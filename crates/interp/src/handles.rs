@@ -6471,3 +6471,32 @@ pub fn uncaught_error(_context: &mut Cx<'_>, text: &str) -> R<()> {
     // permits.
     unsafe { crate::debugger::uncaught_error(text) }
 }
+
+/// The value of the last expression of `text`, parsed and evaluated in `environment`
+/// (`session::eval_text`).
+pub fn eval_text<'s>(
+    context: &mut Cx<'s>,
+    text: &str,
+    environment: Local<'_, Environment>,
+) -> R<Local<'s>> {
+    // SAFETY: the environment is rooted, evaluation runs R code, which `&mut Cx` permits, and
+    // the result is rooted before anything allocates.
+    unsafe {
+        let value = crate::session::eval_text(text, environment.raw())?;
+        Ok(rooted(context, value))
+    }
+}
+
+/// Adds the `session::stable_hash` of `value` to `hash`.
+pub fn stable_hash(_context: &mut Cx<'_>, value: Local<'_>, hash: &mut u64) {
+    // SAFETY: the value is rooted, and hashing reads it, expanding an ALTREP vector at most,
+    // which `&mut Cx` permits.
+    unsafe { crate::session::stable_hash(value.raw(), hash) }
+}
+
+/// Replaces the body of `function`, which every reference to the closure shares.
+pub fn set_closure_body(_context: &mut Cx<'_>, function: Local<'_, Closure>, body: Local<'_>) {
+    // SAFETY: both are rooted, and the store runs the write barrier, a change to the heap that
+    // `&mut Cx` permits.
+    unsafe { crate::heap().set_cdr(function.raw(), body.raw()) }
+}
