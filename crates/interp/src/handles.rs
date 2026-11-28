@@ -1598,6 +1598,28 @@ pub unsafe fn held<'s>(_context: &Cx<'s>, raw: Sexp) -> Local<'s> {
     unsafe { Local::adopt(raw) }
 }
 
+/// A closure of `formals` and `body` over `environment`, with no attributes, built directly as
+/// `formals<-` and the methods package's method rematching build one, without the bookkeeping of
+/// evaluating a `function` expression ([`closure`]).
+pub fn plain_closure<'s>(
+    context: &mut Cx<'s>,
+    formals: Local<'_>,
+    body: Local<'_>,
+    environment: Local<'_, Environment>,
+) -> R<Local<'s, Closure>> {
+    // SAFETY: the three are rooted, and the closure allocates, which `&mut Cx` permits, and is
+    // rooted at once.
+    unsafe {
+        let closure = values::triple(
+            SexpType::Closure,
+            formals.raw(),
+            body.raw(),
+            environment.raw(),
+        )?;
+        Ok(context.root(Gc::<Closure>::adopt(closure)))
+    }
+}
+
 /// The raw unary entry (`builtins::UnaryFn`) of `$function`, a safe fast path that answers for
 /// one argument value or declines with `None`. The answer borrows the context, so the fast
 /// path returns a value it read from the heap without rooting it.
