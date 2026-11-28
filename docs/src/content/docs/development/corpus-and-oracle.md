@@ -119,7 +119,9 @@ says so in a leading `# oracle: runs once` comment, and these engines run it onc
 
 A case that reads or changes the collection stress setting itself (`gctorture`, `gctorture2`)
 prints something else under a stressed engine by design. It says so in a leading
-`# oracle: sets collection stress` comment, and the stress passes of `test_cases` leave it out.
+`# oracle: sets collection stress` comment, and every stressed engine leaves it out: the stress
+passes of `test_cases` and the `ry-gctorture*` engines of `oracle compare`, which count it as
+skipped.
 
 `--engine` takes a comma-separated list, such as
 `--engine ry,ry-jit-gctorture`, which runs GNU R once per case and prints a summary line per engine.
