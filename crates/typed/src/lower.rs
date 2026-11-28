@@ -24,7 +24,10 @@ use {
         object::{NA_INTEGER, Sexp, SexpType},
         records::{Fields, Layout},
     },
-    interp::{eval::in_tail_position, numbers::Observed, records::rest_name, values as rvalues},
+    interp::{
+        eval::in_tail_position, numbers::Observed, records::rest_name,
+        standard_library::UnicodeEncoding, values as rvalues,
+    },
     rustc_hash::FxHashMap,
     smallvec::SmallVec,
     std::{
@@ -418,8 +421,9 @@ const FORCING_BASE_FUNCTIONS: [&str; 11] = [
 
 /// How many variables and walks a function's lowering widens to more tags before it gives up.
 const MAX_WIDENINGS: usize = 8;
-/// How deep in inlined functions a call of a typed function may still inline, which leaves
-/// the levels below `MAX_INLINE_DEPTH` to the local functions of the inlined bodies.
+/// How many typed functions a call of a typed function may sit inside and still inline. The
+/// lambdas between them do not count, so a small function called in a lambda of a lambda
+/// inlines and its loops can fuse; `MAX_INLINE_DEPTH` bounds all levels together.
 const MAX_TYPED_INLINE_DEPTH: usize = 4;
 /// The most calls and operators the body of a typed function may hold and still inline into
 /// its callers.
@@ -533,6 +537,7 @@ unsafe fn lower_calling(
         speculations: Vec::new(),
         nesting: 0,
         control: 0,
+        regions: Vec::new(),
         unusable: SmallVec::new(),
         any_tag: None,
         returned: None,
@@ -864,6 +869,7 @@ struct Checkpoint {
     speculations: usize,
     nesting: usize,
     control: usize,
+    regions: usize,
     unusable: usize,
     returned: Option<Type>,
     constructed: usize,
@@ -920,6 +926,9 @@ struct Lowering<'c> {
     nesting: usize,
     /// How many branches and loop bodies enclose the current point in the current scope.
     control: usize,
+    /// The names of the current scope where each enclosing branch or loop body starts,
+    /// innermost last, which [`Lowering::leave_control`] restores.
+    regions: Vec<FxHashMap<Sexp, Binding>>,
     /// The results of an `if` whose branches have different types, which nothing may read.
     unusable: SmallVec<[Local; 4]>,
     /// What the matches over any tag relied on.
@@ -1107,21 +1116,34 @@ impl Lowering<'_> {
         Ok(())
     }
 
-    /// Enters a branch or a loop body, which may not run, giving the current scope's names to
-    /// hand back to [`Lowering::leave_control`].
-    fn enter_control(&mut self) -> FxHashMap<Sexp, Binding> {
+    /// Enters a branch or a loop body, which may not run, giving the region to hand back to
+    /// [`Lowering::leave_control`].
+    fn enter_control(&mut self) -> usize {
         self.control += 1;
-        self.scopes
+        let names = self
+            .scopes
             .last()
             .map(|scope| scope.names.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.regions.push(names);
+        self.regions.len() - 1
     }
 
     /// Leaves a branch or loop body: the names it created go out of scope, and come back as a
     /// list for the caller to bind as an `if` or a loop leaves them ([`Lowering::join_names`],
     /// [`Lowering::leave_loop`]).
-    fn leave_control(&mut self, saved: FxHashMap<Sexp, Binding>) -> Created {
+    fn leave_control(&mut self, region: usize) -> Created {
         self.control -= 1;
+        debug_assert!(
+            region + 1 == self.regions.len(),
+            "regions leave in nesting order"
+        );
+        let saved = self
+            .regions
+            .get_mut(region)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        self.regions.truncate(region);
         let Some(scope) = self.scopes.last_mut() else {
             return SmallVec::new();
         };
@@ -1720,14 +1742,11 @@ impl Lowering<'_> {
             }
             _ => self.lookup_assignable(symbol),
         };
-        match assignable {
-            Some(variable) => {
-                self.unify_pending(variable, value)?;
-                let ty = self.builder.ty(value);
-                let fits = self.fits_widening(symbol, self.builder.ty(variable), ty);
-                if !fits {
-                    return Err(Refusal::new("a variable that changes type"));
-                }
+        if let Some(variable) = assignable {
+            self.unify_pending(variable, value)?;
+            let held = self.builder.ty(variable);
+            let ty = self.builder.ty(value);
+            if self.fits_widening(symbol, held, ty) {
                 if variable != value {
                     self.builder.push(Some(variable), Op::Copy(value));
                 }
@@ -1735,48 +1754,64 @@ impl Lowering<'_> {
                     self.reassigned.push(variable);
                 }
                 self.bind(symbol, Binding::Value(variable));
-                Ok(variable)
+                return Ok(variable);
             }
-            None => {
-                if self.control > 0
-                    && matches!(
-                        self.scopes
-                            .last()
-                            .and_then(|scope| scope.names.get(&symbol)),
-                        Some(Binding::Function(..))
-                    )
-                {
-                    return Err(Refusal::new("a local function rebound in a branch or loop"));
-                }
-                let family = self.pending_family(value);
-                // A pending empty list gets a variable of its own, never shared, since its type is a
-                // placeholder; it still counts as one of the name's variables for the set flags.
-                let variable = match family {
-                    Some(_) => {
-                        let local = self.builder.local(ty);
-                        let (scope, entry) = self
-                            .scopes
-                            .last()
-                            .map_or((0, (BlockId(0), 0)), |scope| (scope.id, scope.entry));
-                        self.variables.push(Variable {
-                            scope,
-                            entry,
-                            symbol,
-                            local,
-                            flag: None,
-                        });
-                        local
-                    }
-                    None => self.variable(symbol, ty),
-                };
-                self.builder.push(Some(variable), Op::Copy(value));
-                if let Some(family) = family {
-                    self.pending[family].push(variable);
-                }
-                self.bind(symbol, Binding::Value(variable));
-                Ok(variable)
+            // A value of another type goes into a variable of its own type, which is sound
+            // wherever no code after it can read the name's old variable: outside any branch,
+            // loop or `while` condition, or for a name the innermost one bound, which goes out
+            // of scope as it ends. A tag union that needs more tags restarts wider instead.
+            let widening = matches!(
+                (held_tags(held), held_tags(ty)),
+                (Some(held_union), Some(found_union))
+                    if with_tags(held, found_union) == with_tags(ty, held_union)
+            );
+            let entered = self.control > 0
+                && self
+                    .regions
+                    .last()
+                    .is_some_and(|names| names.contains_key(&symbol));
+            if widening || entered {
+                return Err(Refusal::new("a variable that changes type"));
             }
         }
+        let ty = self.builder.ty(value);
+        if self.control > 0
+            && matches!(
+                self.scopes
+                    .last()
+                    .and_then(|scope| scope.names.get(&symbol)),
+                Some(Binding::Function(..))
+            )
+        {
+            return Err(Refusal::new("a local function rebound in a branch or loop"));
+        }
+        let family = self.pending_family(value);
+        // A pending empty list gets a variable of its own, never shared, since its type is a
+        // placeholder; it still counts as one of the name's variables for the set flags.
+        let variable = match family {
+            Some(_) => {
+                let local = self.builder.local(ty);
+                let (scope, entry) = self
+                    .scopes
+                    .last()
+                    .map_or((0, (BlockId(0), 0)), |scope| (scope.id, scope.entry));
+                self.variables.push(Variable {
+                    scope,
+                    entry,
+                    symbol,
+                    local,
+                    flag: None,
+                });
+                local
+            }
+            None => self.variable(symbol, ty),
+        };
+        self.builder.push(Some(variable), Op::Copy(value));
+        if let Some(family) = family {
+            self.pending[family].push(variable);
+        }
+        self.bind(symbol, Binding::Value(variable));
+        Ok(variable)
     }
 
     /// The index of the pending empty list `local` holds, if it holds one.
@@ -1968,13 +2003,22 @@ impl Lowering<'_> {
         Ok((list, ty))
     }
 
-    /// `List.concat(first, second)`. An empty list on either side takes the other's item type.
-    unsafe fn concat(&mut self, arguments: &Arguments) -> Result<Local, Refusal> {
+    /// `List.concat(first, second)`, or `List.concat_utf8` as the concatenation with the
+    /// string's bytes. An empty list on either side takes the other's item type.
+    unsafe fn concat(&mut self, name: &str, arguments: &Arguments) -> Result<Local, Refusal> {
         let [first, second] = arguments.exactly(2)?[..] else {
-            return Err(Refusal::new("a malformed `List.concat`"));
+            return Err(Refusal::new("a malformed list concatenation"));
         };
         let first = self.value(first)?;
-        let second = self.value(second)?;
+        let mut second = self.value(second)?;
+        if name == "List.concat_utf8" {
+            if self.builder.ty(second) != Type::Str {
+                return Err(Refusal::new(
+                    "a `List.concat_utf8` of something other than a string",
+                ));
+            }
+            second = self.encode(UnicodeEncoding::Utf8, second);
+        }
         self.usable(first)?;
         self.usable(second)?;
         let item = |ty: Type| match ty {
@@ -1985,7 +2029,7 @@ impl Lowering<'_> {
             (item(self.builder.ty(first)), item(self.builder.ty(second)))
         else {
             return Err(Refusal::new(
-                "a `List.concat` of something other than ry lists",
+                "a list concatenation of something other than ry lists",
             ));
         };
         match (self.pending_family(first), self.pending_family(second)) {
@@ -1998,7 +2042,7 @@ impl Lowering<'_> {
         let ty = self.builder.ty(first);
         if ty != self.builder.ty(second) {
             return Err(Refusal::new(
-                "a `List.concat` of lists of different item types",
+                "a list concatenation of lists of different item types",
             ));
         }
         Ok(self.builder.emit(ty, Op::Extend(first, second)))
@@ -2709,7 +2753,7 @@ impl Lowering<'_> {
             && (!own || self.self_inlines < MAX_SELF_CALLS)
             && !self.inlining.contains(&function)
             && !self.called.contains(&function)
-            && self.inlined.len() < MAX_TYPED_INLINE_DEPTH
+            && self.inlined.iter().filter(|inlined| inlined.typed).count() < MAX_TYPED_INLINE_DEPTH
             && rvalues::pairlist_items(function.car()).len() == values.len()
             && small_body(body, name, &mut own_calls, &mut 0)
         {
@@ -3435,7 +3479,7 @@ impl Lowering<'_> {
             otherwise: else_block,
         });
         self.builder.switch_to(then_block);
-        let saved = self.enter_control();
+        let region = self.enter_control();
         let then_value = self.part(then, dropped)?;
         if let Some(value) = then_value
             && self.inlined.is_empty()
@@ -3443,15 +3487,15 @@ impl Lowering<'_> {
         {
             self.tail_branch.get_or_insert(self.builder.ty(value));
         }
-        let then_created = self.leave_control(saved);
+        let then_created = self.leave_control(region);
         let then_end = self.builder.current;
         self.builder.switch_to(else_block);
-        let saved = self.enter_control();
+        let region = self.enter_control();
         let else_value = match otherwise {
             Some(otherwise) => self.part(otherwise, dropped)?,
             None => Some(self.builder.emit(Type::Null, Op::Const(Constant::Null))),
         };
-        let else_created = self.leave_control(saved);
+        let else_created = self.leave_control(region);
         let else_end = self.builder.current;
         let ends: SmallVec<[(BlockId, Created); 2]> = [
             then_value.map(|_| (then_end, then_created)),
@@ -3793,7 +3837,7 @@ impl Lowering<'_> {
         };
         // The latch leaves once the counter has reached the end, so stepping never passes it.
         let header = self.loop_header();
-        let saved = self.enter_control();
+        let region = self.enter_control();
         let item = match items {
             Some(held) => self.builder.emit(
                 Type::of_item(
@@ -3811,7 +3855,7 @@ impl Lowering<'_> {
         self.loops.push((latch, exit));
         let completed = self.part(body, true)?;
         self.loops.pop();
-        let created = self.leave_control(saved);
+        let created = self.leave_control(region);
         self.leave_loop(created);
         if completed.is_some() {
             self.builder.terminate(Terminator::Jump(latch));
@@ -4018,7 +4062,20 @@ impl Lowering<'_> {
         };
         let header = self.loop_header();
         let condition_expression = condition;
-        let condition = self.condition(condition)?;
+        // The condition runs again on every pass, so a name bound before the loop keeps its type
+        // there as in the body. Names the condition creates stay bound after it, since it always
+        // runs.
+        self.control += 1;
+        let names = self
+            .scopes
+            .last()
+            .map(|scope| scope.names.clone())
+            .unwrap_or_default();
+        self.regions.push(names);
+        let condition = self.condition(condition);
+        self.regions.pop();
+        self.control -= 1;
+        let condition = condition?;
         let (body_block, exit) = (self.builder.block(), self.builder.block());
         self.builder.terminate(Terminator::Branch {
             condition,
@@ -4027,9 +4084,9 @@ impl Lowering<'_> {
         });
         self.builder.switch_to(body_block);
         self.loops.push((header, exit));
-        let saved = self.enter_control();
+        let region = self.enter_control();
         let completed = self.part(body, true)?;
-        let created = self.leave_control(saved);
+        let created = self.leave_control(region);
         self.leave_loop(created);
         self.loops.pop();
         if completed.is_some() {
@@ -4053,9 +4110,9 @@ impl Lowering<'_> {
         let header = self.loop_header();
         let exit = self.builder.block();
         self.loops.push((header, exit));
-        let saved = self.enter_control();
+        let region = self.enter_control();
         let completed = self.part(body, true)?;
-        let created = self.leave_control(saved);
+        let created = self.leave_control(region);
         self.leave_loop(created);
         self.loops.pop();
         if completed.is_some() {
@@ -4378,9 +4435,9 @@ impl Lowering<'_> {
                 self.builder.push(Some(result), Op::Copy(constant));
                 self.builder.terminate(Terminator::Jump(join));
                 self.builder.switch_to(evaluate);
-                let saved = self.enter_control();
+                let region = self.enter_control();
                 let b = self.condition(b)?;
-                self.leave_control(saved);
+                self.leave_control(region);
                 let b = self.builder.emit(Type::Lgl, Op::Copy(b));
                 self.builder.function.locals[b.0 as usize] = Type::Lgl;
                 self.builder.push(Some(result), Op::Copy(b));
@@ -4757,7 +4814,9 @@ impl Lowering<'_> {
             | "Dict.walk"
             | "Dict.walk_until"
             | "Set.walk"
-            | "Set.walk_until" => self.walk(name, &arguments),
+            | "Set.walk_until"
+            | "Str.walk_utf8"
+            | "Str.walk_utf8_with_index" => self.walk(name, &arguments),
             "List.any" | "List.all" => self.any_all(name == "List.all", &arguments),
             "List.product" => self.product(&arguments),
             "List.single" | "List.prepend" => self.single_or_prepend(name, &arguments),
@@ -5242,6 +5301,25 @@ impl Lowering<'_> {
                     };
                 }
                 self.known_items(vector)?;
+                if name == "["
+                    && let Type::Vector { array: true, .. } = ty
+                {
+                    return match self.builder.ty(index) {
+                        Type::I64
+                        | Type::Vector {
+                            item: Item::I64 | Item::Int,
+                            ..
+                        } => Ok(self.builder.emit(ty, Op::Pick(vector, index))),
+                        // `to_i64` fails on an `NA` integer, which the interpreter rejects.
+                        Type::Int | Type::Dbl => {
+                            let index = self.to_i64(index)?;
+                            Ok(self.builder.emit(ty, Op::Pick(vector, index)))
+                        }
+                        _ => Err(Refusal::new(
+                            "a list indexed by something other than positions",
+                        )),
+                    };
+                }
                 let index = self.integer_index(index)?;
                 let item = ty
                     .items()
@@ -5385,7 +5463,7 @@ impl Lowering<'_> {
                     .builder
                     .emit(Type::Str, Op::ReplaceEach(string, pattern, replacement)))
             }
-            "List.concat" => self.concat(&arguments),
+            "List.concat" | "List.concat_utf8" => self.concat(name, &arguments),
             "List.swap" => self.swap(&arguments),
             "List.is_empty" => {
                 let [list] = arguments.exactly(1)?[..] else {
@@ -5655,6 +5733,8 @@ impl Lowering<'_> {
             }
             "Str.count_utf8_bytes"
             | "Str.to_utf8"
+            | "Str.to_utf16"
+            | "Str.to_utf32"
             | "Str.with_ascii_uppercased"
             | "Str.with_ascii_lowercased"
             | "Str.trim"
@@ -5671,13 +5751,9 @@ impl Lowering<'_> {
                 }
                 Ok(match name {
                     "Str.count_utf8_bytes" => self.builder.emit(Type::I64, Op::ByteCount(a)),
-                    "Str.to_utf8" => self.builder.emit(
-                        Type::Vector {
-                            item: Item::I64,
-                            array: true,
-                        },
-                        Op::ToUtf8(a),
-                    ),
+                    "Str.to_utf8" => self.encode(UnicodeEncoding::Utf8, a),
+                    "Str.to_utf16" => self.encode(UnicodeEncoding::Utf16, a),
+                    "Str.to_utf32" => self.encode(UnicodeEncoding::Utf32, a),
                     "Str.with_ascii_uppercased" => {
                         self.builder.emit(Type::Str, Op::Text(Text::AsciiUpper, a))
                     }
@@ -5689,22 +5765,12 @@ impl Lowering<'_> {
                     _ => self.builder.emit(Type::Str, Op::Text(Text::TrimEnd, a)),
                 })
             }
-            "Str.from_utf8_lossy" => {
-                let [bytes] = arguments.exactly(1)?[..] else {
-                    return Err(Refusal::new("a malformed `Str` function"));
-                };
-                let bytes = self.value(bytes)?;
-                let numbers = Type::Vector {
-                    item: Item::I64,
-                    array: true,
-                };
-                if self.builder.ty(bytes) != numbers {
-                    return Err(Refusal::new(
-                        "a `Str.from_utf8_lossy` of something other than a list of I64s",
-                    ));
-                }
-                Ok(self.builder.emit(Type::Str, Op::FromUtf8Lossy(bytes)))
-            }
+            "Str.from_utf8"
+            | "Str.from_utf8_lossy"
+            | "Str.from_utf16"
+            | "Str.from_utf16_lossy"
+            | "Str.from_utf32"
+            | "Str.from_utf32_lossy" => self.decode(name, &arguments),
             "Str.starts_with"
             | "Str.ends_with"
             | "Str.contains"
@@ -6212,7 +6278,9 @@ impl Lowering<'_> {
     unsafe fn walk(&mut self, name: &str, arguments: &Arguments) -> Result<Local, Refusal> {
         let counting = name == "List.count_if";
         let backwards = name.starts_with("List.walk_backwards");
-        let with_index = name.starts_with("List.walk_with_index");
+        let with_index =
+            name.starts_with("List.walk_with_index") || name == "Str.walk_utf8_with_index";
+        let bytes = name.starts_with("Str.walk_utf8");
         let from = name.starts_with("List.walk_from");
         let over_dict = name.starts_with("Dict.") || name.starts_with("Set.");
         let until = name.ends_with("_until");
@@ -6241,7 +6309,15 @@ impl Lowering<'_> {
         let (list, ty) = match range {
             Some(_) => (None, Type::Null),
             None => {
-                let list = self.value(list)?;
+                let mut list = self.value(list)?;
+                if bytes {
+                    if self.builder.ty(list) != Type::Str {
+                        return Err(Refusal::new(
+                            "a `Str.walk_utf8` of something other than a string",
+                        ));
+                    }
+                    list = self.encode(UnicodeEncoding::Utf8, list);
+                }
                 let ty = self.builder.ty(list);
                 let walkable = if over_dict {
                     ty.entry_items().is_some()
@@ -8323,7 +8399,7 @@ impl Lowering<'_> {
                 _ => self.builder.terminate(Terminator::Jump(body)),
             }
             self.builder.switch_to(body);
-            let saved = self.enter_control();
+            let region = self.enter_control();
             // A shape only confirmed somewhere, which the code may never see, whose arm does not
             // lower (a field of another type than the annotation says, say) gives up for that
             // shape alone rather than for the whole function.
@@ -8352,7 +8428,7 @@ impl Lowering<'_> {
                 }
                 (completed, _) => completed,
             };
-            let created = self.leave_control(saved);
+            let created = self.leave_control(region);
             if let Some(completed) = completed? {
                 if !matches!(expected, Expected::Dropped(_)) {
                     self.usable(completed)?;
@@ -8483,6 +8559,7 @@ impl Lowering<'_> {
             speculations: self.speculations.len(),
             nesting: self.nesting,
             control: self.control,
+            regions: self.regions.len(),
             unusable: self.unusable.len(),
             returned: self.returned,
             constructed: self.constructed.len(),
@@ -8530,6 +8607,7 @@ impl Lowering<'_> {
         self.speculations.truncate(checkpoint.speculations);
         self.nesting = checkpoint.nesting;
         self.control = checkpoint.control;
+        self.regions.truncate(checkpoint.regions);
         self.unusable.truncate(checkpoint.unusable);
         self.returned = checkpoint.returned;
         self.constructed.truncate(checkpoint.constructed);
@@ -8647,23 +8725,23 @@ impl Lowering<'_> {
                 continue;
             }
             if let Some(guard) = arm.guard {
-                let saved = self.enter_control();
+                let region = self.enter_control();
                 for &(symbol, bound) in &bindings {
                     self.bind(symbol, Binding::Value(bound));
                 }
                 let holds = self.condition(guard);
-                self.leave_control(saved);
+                self.leave_control(region);
                 self.pass_if(holds?, next);
                 test = Test::Maybe;
             }
-            let saved = self.enter_control();
+            let region = self.enter_control();
             for &(symbol, bound) in &bindings {
                 self.assign(symbol, bound)?;
             }
             let completed = self
                 .part(arm.body, dropped)?
                 .map(|completed| self.toward(completed, expected).unwrap_or(completed));
-            let created = self.leave_control(saved);
+            let created = self.leave_control(region);
             if let Some(completed) = completed {
                 if !matches!(expected, Expected::Dropped(_)) {
                     self.usable(completed)?;
@@ -11006,32 +11084,96 @@ impl Lowering<'_> {
                 parsed: parses,
             },
         );
-        let (valid, invalid, join) = (
+        self.checked_result(parses, number, "InvalidNumStr")
+    }
+
+    /// `Str.from_utf8`, `Str.from_utf16` or `Str.from_utf32`, or a lossy form.
+    unsafe fn decode(&mut self, name: &str, arguments: &Arguments) -> Result<Local, Refusal> {
+        let [units] = arguments.exactly(1)?[..] else {
+            return Err(Refusal::new("a malformed `Str` function"));
+        };
+        let units = self.value(units)?;
+        let numbers = Type::Vector {
+            item: Item::I64,
+            array: true,
+        };
+        self.settle(units, Item::I64)?;
+        if self.builder.ty(units) != numbers {
+            return Err(Refusal::new(
+                "a decoding of something other than a list of I64s",
+            ));
+        }
+        let (encoding, reason) = match name {
+            "Str.from_utf8" | "Str.from_utf8_lossy" => (UnicodeEncoding::Utf8, "BadUtf8"),
+            "Str.from_utf16" | "Str.from_utf16_lossy" => (UnicodeEncoding::Utf16, "BadUtf16"),
+            _ => (UnicodeEncoding::Utf32, "BadUtf32"),
+        };
+        if name.ends_with("_lossy") {
+            return Ok(self.builder.emit(
+                Type::Str,
+                Op::Decode {
+                    encoding,
+                    units,
+                    valid: None,
+                },
+            ));
+        }
+        let valid = self.builder.local(Type::Bool);
+        let text = self.builder.emit(
+            Type::Str,
+            Op::Decode {
+                encoding,
+                units,
+                valid: Some(valid),
+            },
+        );
+        self.checked_result(valid, text, reason)
+    }
+
+    /// `:Ok(value)` when `valid`, else `:Err(:<reason>)`.
+    unsafe fn checked_result(
+        &mut self,
+        valid: Local,
+        value: Local,
+        reason: &str,
+    ) -> Result<Local, Refusal> {
+        let (then, otherwise, join) = (
             self.builder.block(),
             self.builder.block(),
             self.builder.block(),
         );
         self.builder.terminate(Terminator::Branch {
-            condition: parses,
-            then: valid,
-            otherwise: invalid,
+            condition: valid,
+            then,
+            otherwise,
         });
-        self.builder.switch_to(valid);
-        let ok = self.tag("Ok", &[number])?;
-        self.builder.switch_to(invalid);
-        let reason = self.tag("InvalidNumStr", &[])?;
+        self.builder.switch_to(then);
+        let ok = self.tag("Ok", &[value])?;
+        self.builder.switch_to(otherwise);
+        let reason = self.tag(reason, &[])?;
         let err = self.tag("Err", &[reason])?;
         let Some(Type::Tag(union)) = joined(self.builder.ty(ok), self.builder.ty(err)) else {
-            return Err(Refusal::new("a parse result"));
+            return Err(Refusal::new("a checked result"));
         };
         let result = self.builder.local(Type::Tag(union));
         self.builder.push(Some(result), Op::Copy(err));
         self.builder.terminate(Terminator::Jump(join));
-        self.builder.switch_to(valid);
+        self.builder.switch_to(then);
         self.builder.push(Some(result), Op::Copy(ok));
         self.builder.terminate(Terminator::Jump(join));
         self.builder.switch_to(join);
         Ok(result)
+    }
+
+    /// The code units of a string in an encoding, as a list of `I64`s.
+    fn encode(&mut self, encoding: UnicodeEncoding, string: Local) -> Local {
+        self.builder.emit(
+            Type::Vector {
+                item: Item::I64,
+                array: true,
+            },
+            Op::Encode(encoding, string),
+        )
     }
 
     unsafe fn paste(&mut self, paste0: bool, arguments: &Arguments) -> Result<Local, Refusal> {

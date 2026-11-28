@@ -30,6 +30,7 @@ use {
         },
         rmath::fround,
         sort::collate,
+        standard_library::{Decoded, UnicodeEncoding, decode},
     },
     smallvec::SmallVec,
     std::{
@@ -2434,38 +2435,64 @@ unsafe fn separators_in_word(text: &[u8], index: usize, pattern: u64) -> u64 {
     !(((differing & LOW_BITS) + LOW_BITS) | differing | LOW_BITS) & inside
 }
 
-/// `Str.to_utf8`: the bytes of a borrowed string, as a list of `I64`s.
-pub unsafe extern "C" fn ry_str_to_utf8(lo: u64, hi: u64) -> *mut List {
+/// `Str.to_utf8`, `Str.to_utf16` or `Str.to_utf32` of a borrowed string, by an
+/// [`UnicodeEncoding`]'s discriminant.
+pub unsafe extern "C" fn ry_str_encode(lo: u64, hi: u64, encoding: u64) -> *mut List {
     let string = Str { lo, hi };
-    let bytes = string.bytes();
-    let list = list_alloc(I64, bytes.len(), bytes.len());
-    for (slot, &byte) in slice_mut::<i64>((*list).data, bytes.len())
-        .iter_mut()
-        .zip(bytes)
-    {
-        *slot = i64::from(byte);
+    let text = string.as_str();
+    match encoding_of(encoding) {
+        UnicodeEncoding::Utf8 => units_list(text.len(), text.bytes().map(i64::from)),
+        UnicodeEncoding::Utf16 => units_list(
+            text.encode_utf16().count(),
+            text.encode_utf16().map(i64::from),
+        ),
+        UnicodeEncoding::Utf32 => units_list(
+            text.chars().count(),
+            text.chars()
+                .map(|character| i64::from(u32::from(character))),
+        ),
+    }
+}
+
+unsafe fn units_list(length: usize, units: impl Iterator<Item = i64>) -> *mut List {
+    let list = list_alloc(I64, length, length);
+    for (slot, unit) in slice_mut::<i64>((*list).data, length).iter_mut().zip(units) {
+        *slot = unit;
     }
     list
 }
 
-/// `Str.from_utf8_lossy` of a borrowed list of `I64`s, written to `out`: 1, or 0 when an item is
-/// not a byte, which the interpreter reports. R strings hold no NUL byte, so it is replaced like
-/// a byte that is not UTF-8.
-pub unsafe extern "C" fn ry_list_from_utf8_lossy(list: *mut List, out: *mut Str) -> u32 {
-    let mut bytes = Vec::with_capacity((*list).length as usize);
-    for &item in items::<i64>(list) {
-        match u8::try_from(item) {
-            Ok(byte) => bytes.push(byte),
-            Err(_) => return 0,
+/// A string decoded from a borrowed list of `I64` code units, by an [`UnicodeEncoding`]'s
+/// discriminant, written to `out`: 1, 2 with an empty string when a strict decoding finds the
+/// units invalid, or 0 when a unit is out of the encoding's range, which the interpreter
+/// reports.
+pub unsafe extern "C" fn ry_list_decode(
+    list: *mut List,
+    encoding: u64,
+    lossy: u64,
+    out: *mut Str,
+) -> u32 {
+    match decode(encoding_of(encoding), items::<i64>(list), lossy != 0) {
+        Decoded::Text(text) => {
+            *out = str_from_bytes(text.as_bytes());
+            1
         }
+        Decoded::Invalid => {
+            *out = str_from_bytes(b"");
+            2
+        }
+        Decoded::OutOfRange { .. } => 0,
     }
-    let text = String::from_utf8_lossy(&bytes);
-    *out = if text.contains('\0') {
-        str_from_bytes(text.replace('\0', "\u{FFFD}").as_bytes())
-    } else {
-        str_from_bytes(text.as_bytes())
-    };
-    1
+}
+
+/// The encoding whose discriminant the backend passes, which is always one of the three.
+fn encoding_of(code: u64) -> UnicodeEncoding {
+    match code {
+        code if code == UnicodeEncoding::Utf8 as u64 => UnicodeEncoding::Utf8,
+        code if code == UnicodeEncoding::Utf16 as u64 => UnicodeEncoding::Utf16,
+        code if code == UnicodeEncoding::Utf32 as u64 => UnicodeEncoding::Utf32,
+        _ => unreachable!("the backend passes an encoding's discriminant"),
+    }
 }
 
 /// The string at a 0-based index, with a count of its own.
@@ -2625,11 +2652,77 @@ pub unsafe extern "C" fn ry_list_select(a: *mut List, mask: *mut List) -> *mut L
         );
         kept += 1;
     }
-    if kind == STR {
-        for &item in items::<Str>(result) {
-            str_dup(item);
+    dup_items(kind, (*result).data, count);
+    result
+}
+
+/// `a[positions]` of a ry list and a list of whole-number positions ([`pick`]). Null for
+/// positions that are not whole numbers, or hold an `NA`.
+pub unsafe extern "C" fn ry_list_pick(a: *mut List, positions: *mut List) -> *mut List {
+    match (*positions).kind {
+        I64 => pick(a, items::<i64>(positions)),
+        INT if !items::<i32>(positions).contains(&NA_INTEGER) => {
+            let numbers: SmallVec<[i64; 8]> = items::<i32>(positions)
+                .iter()
+                .map(|&number| i64::from(number))
+                .collect();
+            pick(a, &numbers)
         }
+        _ => null_mut(),
     }
+}
+
+/// `a[position]` of a ry list and one position ([`pick`]).
+pub unsafe extern "C" fn ry_list_pick_one(a: *mut List, position: i64) -> *mut List {
+    pick(a, &[position])
+}
+
+/// The items of `a` that `numbers` select, as the interpreter's lists read positions
+/// (`interp::arrays`): positive ones in their order, or with negative ones every item but
+/// those, and zeros select nothing. Null on a position past the end or a mix of signs.
+unsafe fn pick(a: *mut List, numbers: &[i64]) -> *mut List {
+    let length = (*a).length as usize;
+    if numbers.iter().any(|&number| number > length as i64) {
+        return null_mut();
+    }
+    let kind = (*a).kind;
+    let width = item_size(kind);
+    let copy = |result: *mut List, from: usize, to: usize| {
+        ptr::copy_nonoverlapping(
+            (*a).data.add(from * width),
+            (*result).data.add(to * width),
+            width,
+        );
+    };
+    let result = if numbers.iter().any(|&number| number < 0) {
+        if numbers.iter().any(|&number| number > 0) {
+            return null_mut();
+        }
+        let mut left_out: SmallVec<[u64; 4]> = smallvec::smallvec![0; length.div_ceil(64)];
+        for &number in numbers {
+            let index = number.unsigned_abs() as usize;
+            if (1..=length).contains(&index) {
+                left_out[(index - 1) / 64] |= 1 << ((index - 1) % 64);
+            }
+        }
+        let dropped: usize = left_out.iter().map(|word| word.count_ones() as usize).sum();
+        let count = length - dropped;
+        let result = list_alloc(kind, count, count);
+        let kept = (0..length).filter(|&index| left_out[index / 64] & (1 << (index % 64)) == 0);
+        for (to, from) in kept.enumerate() {
+            copy(result, from, to);
+        }
+        result
+    } else {
+        let count = numbers.iter().filter(|&&number| number > 0).count();
+        let result = list_alloc(kind, count, count);
+        let chosen = numbers.iter().filter(|&&number| number > 0);
+        for (to, &number) in chosen.enumerate() {
+            copy(result, number as usize - 1, to);
+        }
+        result
+    };
+    dup_items(kind, (*result).data, (*result).length as usize);
     result
 }
 
