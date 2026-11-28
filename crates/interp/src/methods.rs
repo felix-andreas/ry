@@ -2190,7 +2190,7 @@ fn slot_value<'s>(
 /// The value `symbol` has in the frame of `env` itself, its promise forced, or `None` when the
 /// frame does not bind it.
 #[inline]
-fn frame_forced<'s>(
+pub(crate) fn frame_forced<'s>(
     context: &mut Cx<'s>,
     env: Local<'_, Environment>,
     symbol: impl Pointer<Symbol>,
@@ -2248,7 +2248,7 @@ fn named_element<'s>(context: &mut Cx<'s>, list: Local<'s>, name: &str) -> R<Loc
 }
 
 /// `value` as a character vector, when it is one.
-fn strings<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
+pub(crate) fn strings<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
     if value.r_type() != SexpType::String {
         return Ok(None);
     }
@@ -2262,7 +2262,7 @@ fn first_text(context: &mut Cx<'_>, value: Local<'_>) -> String {
         .into_owned()
 }
 
-fn is_function(value: Local<'_>) -> bool {
+pub(crate) fn is_function(value: Local<'_>) -> bool {
     matches!(
         value.r_type(),
         SexpType::Closure | SexpType::Builtin | SexpType::Special

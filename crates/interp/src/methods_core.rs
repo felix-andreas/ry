@@ -15,10 +15,13 @@ use {
     crate::{
         builtins::{BuiltinDef, Call, internal},
         dispatch, eval,
-        handles::{self, Cx, Environment, Local, Symbol},
+        handles::{
+            self, Args, Binding, Chars, Closure, Cx, Environment, Gc, Language, List, Local, Owned,
+            Pairlist, Pointer, Promise, Str, Symbol,
+        },
         interp,
         session::{FNV_OFFSET, eval_text, stable_hash},
-        unwind::R,
+        unwind::{R, error},
         values::{
             self, cons, cons_tagged, get_attr, install, lcons, length, missing_arg, nil,
             scalar_integer, symbols, unbound,
@@ -26,6 +29,7 @@ use {
     },
     heap::object::{Sexp, SexpType, gp},
     rustc_hash::FxHashSet,
+    smallvec::SmallVec,
 };
 
 /// Returns `false` from a fast path so the R body runs, noting why for the fallback report of a
@@ -64,7 +68,7 @@ fn trace_bails() -> bool {
 /// The line `LAST_BAIL` holds for a fallback the caller has already reported.
 const UNREPORTED: u32 = u32::MAX;
 
-unsafe fn report_fallback(
+unsafe fn report_fallback_raw(
     call: &Call<'_>,
     function: &str,
     argument: &str,
@@ -74,14 +78,14 @@ unsafe fn report_fallback(
     LAST_BAIL.with(|last| last.set((0, "")));
     let value = define(call)?;
     let frame = call.arg(0);
-    if !(value.kind() == SexpType::Logical && is_false(value)) || !load_verbose() {
+    if !(value.kind() == SexpType::Logical && is_false_raw(value)) || !load_verbose_raw() {
         return Ok(value);
     }
     let (line, reason) = LAST_BAIL.with(|last| last.get());
     if line == UNREPORTED {
         return Ok(value);
     }
-    let name = match quiet_value(install(argument)?, frame)? {
+    let name = match quiet_value_raw(install(argument)?, frame)? {
         Some(name) if name.kind() == SexpType::String && length(name) > 0 => {
             format!("\"{}\"", String::from_utf8_lossy(name.element(0).bytes()))
         }
@@ -99,24 +103,24 @@ unsafe fn report_fallback(
     Ok(value)
 }
 
-unsafe fn load_verbose() -> bool {
+unsafe fn load_verbose_raw() -> bool {
     let option = crate::envir::get_option("ry.load.verbose");
     if option != nil() {
-        return option.kind() == SexpType::Logical && length(option) == 1 && is_true(option);
+        return option.kind() == SexpType::Logical && length(option) == 1 && is_true_raw(option);
     }
     std::env::var("RY_LOAD_VERBOSE").is_ok_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    internal("ryS4New", 1, do_new),
-    internal("ryS4Initialize", 1, do_initialize),
-    internal("ryS4Valid", 2, do_valid),
-    internal("ryS4Is", 2, do_is),
-    internal("ryS4Extends", 1, do_extends),
+    internal("ryS4New", 1, do_new_raw),
+    internal("ryS4Initialize", 1, do_initialize_raw),
+    internal("ryS4Valid", 2, do_valid_raw),
+    internal("ryS4Is", 2, do_is_raw),
+    internal("ryS4Extends", 1, do_extends_raw),
     internal("ryS4SetGeneric", 1, do_set_generic),
     internal("ryS4SetMethod", 1, do_set_method),
     internal("ryS4SetClass", 1, do_set_class),
-    internal("ryS4CheckGroupSigLength", 1, do_check_group_sig_length),
+    internal("ryS4CheckGroupSigLength", 1, do_check_group_sig_length_raw),
     internal("ryS4SetClassUnion", 1, do_set_class_union),
     internal("ryS4CacheMetaData", 1, do_cache_meta_data),
     internal("ryS4CacheGeneric", 2, do_cache_generic),
@@ -168,7 +172,7 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
             continue;
         };
         let closures = if name == "initialize" {
-            default_initialize_methods(namespace)?
+            default_initialize_methods_raw(namespace)?
         } else {
             let value = eval::find_var_in_frame(install(&name)?, namespace)?;
             vec![eval::value_of(value)?]
@@ -192,13 +196,13 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
             // A fast path saved by an older `methods_core.R` is replaced, so editing a fast path
             // needs no rebuild of base R.
             let mut already = false;
-            if let Some([(_, first), (_, original)]) = call_args::<2>(body, "{")? {
+            if let Some([(_, first), (_, original)]) = call_args_raw::<2>(body, "{")? {
                 let mut first_hash = FNV_OFFSET;
                 stable_hash(first, &mut first_hash);
                 if first_hash == prologue_hash {
                     body = original;
                     already = true;
-                } else if calls_fast_path(first) {
+                } else if calls_fast_path_raw(first) {
                     body = original;
                 }
             }
@@ -252,7 +256,7 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
 
 /// Whether `expression` calls one of the `.Internal(ryS4...)` fast paths, which marks the first
 /// statement of a body as a fast path an older ry put there.
-unsafe fn calls_fast_path(expression: Sexp) -> bool {
+unsafe fn calls_fast_path_raw(expression: Sexp) -> bool {
     if expression.kind() != SexpType::Language {
         return false;
     }
@@ -267,7 +271,7 @@ unsafe fn calls_fast_path(expression: Sexp) -> bool {
     }
     let mut cell = expression.cdr();
     while cell.kind() == SexpType::Pairlist {
-        if calls_fast_path(cell.car()) {
+        if calls_fast_path_raw(cell.car()) {
             return true;
         }
         cell = cell.cdr();
@@ -279,7 +283,7 @@ unsafe fn calls_fast_path(expression: Sexp) -> bool {
 /// and every entry of its methods tables. Inherited dispatch caches a copy of the default method
 /// per class (with its own `target`), and the saved namespace already holds such copies, so the
 /// caller picks the default method's copies out by their hash.
-unsafe fn default_initialize_methods(namespace: Sexp) -> R<Vec<Sexp>> {
+unsafe fn default_initialize_methods_raw(namespace: Sexp) -> R<Vec<Sexp>> {
     let generic = eval::value_of(eval::find_var_in_frame(install("initialize")?, namespace)?)?;
     if generic.kind() != SexpType::Closure {
         return Ok(Vec::new());
@@ -298,7 +302,7 @@ unsafe fn default_initialize_methods(namespace: Sexp) -> R<Vec<Sexp>> {
             continue;
         }
         for symbol in crate::heap().frame_symbols(table) {
-            let Some(method) = quiet_value(symbol, table)? else {
+            let Some(method) = quiet_value_raw(symbol, table)? else {
                 continue;
             };
             if !methods.contains(&method) {
@@ -314,18 +318,18 @@ unsafe fn default_initialize_methods(namespace: Sexp) -> R<Vec<Sexp>> {
 
 /// `new(Class, ...)`: binds `ClassDef` and `value` in the frame of `new`, as its body would,
 /// when the class cache has the class, so that `new` goes on to call `initialize(value, ...)`.
-unsafe fn do_new(call: &Call<'_>) -> R<Sexp> {
+unsafe fn do_new_raw(call: &Call<'_>) -> R<Sexp> {
     let frame = call.arg(0);
-    let Some(class) = quiet_value(install("Class")?, frame)? else {
+    let Some(class) = quiet_value_raw(install("Class")?, frame)? else {
         return values::scalar_bool(false);
     };
     if class.kind() != SexpType::String && !class.has_gp(gp::S4_OBJECT) {
         return values::scalar_bool(false);
     }
-    let Some(definition) = cached_class(class)? else {
+    let Some(definition) = cached_class_raw(class)? else {
         return values::scalar_bool(false);
     };
-    if values::as_logical_scalar(slot(definition, symbols().virtual_)?) != 0 {
+    if values::as_logical_scalar(slot_raw(definition, symbols().virtual_)?) != 0 {
         return values::scalar_bool(false);
     }
     let value = handles::with_result(|context| {
@@ -342,12 +346,12 @@ unsafe fn do_new(call: &Call<'_>) -> R<Sexp> {
 /// method `as<-` finds cached for it. Named arguments then set slots on a copy, and the method
 /// binds the result as `.Object` and calls `validObject(.Object)` from its own frame, as the R code
 /// does.
-unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
+unsafe fn do_initialize_raw(call: &Call<'_>) -> R<Sexp> {
     let frame = call.arg(0);
     let done = values::scalar_bool(true)?;
     let skip = values::scalar_bool(false)?;
     let object_symbol = install(".Object")?;
-    let Some(mut object) = quiet_value(object_symbol, frame)? else {
+    let Some(mut object) = quiet_value_raw(object_symbol, frame)? else {
         bail!(skip);
     };
     let list_dots = lcons(install("list")?, cons(symbols().dots, nil())?)?;
@@ -357,10 +361,10 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
         return Ok(done);
     }
     let class = dispatch::class_of_raw(object)?;
-    if length(class) != 1 || basic_classes()?.contains(&class.element(0).bytes()) {
+    if length(class) != 1 || basic_classes_raw()?.contains(&class.element(0).bytes()) {
         bail!(skip);
     }
-    let Some(definition) = cached_class(class)? else {
+    let Some(definition) = cached_class_raw(class)? else {
         bail!(skip);
     };
     let names = values::names(args);
@@ -371,14 +375,14 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
             b""
         }
     };
-    let slots = slot(definition, symbols().slots)?;
+    let slots = slot_raw(definition, symbols().slots)?;
     if slots.kind() != SexpType::List {
         bail!(skip);
     }
     let slot_names = values::names(slots);
-    let package = slot(definition, symbols().package)?;
+    let package = slot_raw(definition, symbols().package)?;
     let class_name = class.element(0).bytes();
-    let data_class = element(slots, b".Data");
+    let data_class = element_raw(slots, b".Data");
 
     let mut supers = Vec::new();
     for index in (0..length(args)).rev() {
@@ -391,7 +395,7 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
             supers.push((value, false));
             continue;
         }
-        if !data_part_super(class, definition, value_class, data_class)? {
+        if !data_part_super_raw(class, definition, value_class, data_class)? {
             bail!(skip);
         }
         supers.push((value, true));
@@ -406,7 +410,7 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
         if (0..index).any(|earlier| name_at(earlier) == name_bytes) {
             bail!(skip);
         }
-        let Some(position) = position_of(slot_names, name_bytes) else {
+        let Some(position) = position_of_raw(slot_names, name_bytes) else {
             bail!(skip);
         };
         let slot_class = slots.element(position);
@@ -424,20 +428,20 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
             bail!(skip);
         }
         if !same {
-            let Some(slot_definition) = cached_class(slot_class)? else {
+            let Some(slot_definition) = cached_class_raw(slot_class)? else {
                 bail!(skip);
             };
             if slot_class.element(0).bytes() == b"ANY" {
                 // `as(value, "ANY")` is the value itself; only the R code's lookup of the
                 // value's class is left, which has no effect once the package is loaded.
-                if cached_class(value_class)?.is_none() && !package_loaded(package)? {
+                if cached_class_raw(value_class)?.is_none() && !package_loaded_raw(package)? {
                     bail!(skip);
                 }
             } else {
-                let Some(value_definition) = cached_class(value_class)? else {
+                let Some(value_definition) = cached_class_raw(value_class)? else {
                     bail!(skip);
                 };
-                let relation = possible_extends(
+                let relation = possible_extends_raw(
                     value_class,
                     slot_class.element(0).bytes(),
                     Some(value_definition),
@@ -447,7 +451,7 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
                 // coerce method the first time; once that method is the identity, the value is
                 // assigned as it is.
                 if !matches!(relation, Some(Relation::No))
-                    && !identity_coerce(
+                    && !identity_coerce_raw(
                         value_class.element(0).bytes(),
                         slot_class.element(0).bytes(),
                     )?
@@ -456,7 +460,7 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
                 }
             }
         }
-        assignments.push((install_text(names.element(index))?, value));
+        assignments.push((install_text_raw(names.element(index))?, value));
     }
 
     for (value, data_part) in supers {
@@ -490,7 +494,7 @@ unsafe fn do_initialize(call: &Call<'_>) -> R<Sexp> {
 /// observable: the class must extend the argument's (and not the reverse), the argument's class
 /// must be the data part's, and `as<-` must find the standard data-part replacement method
 /// already cached in `coerce<-`'s table.
-unsafe fn data_part_super(
+unsafe fn data_part_super_raw(
     class: Sexp,
     definition: Sexp,
     value_class: Sexp,
@@ -507,34 +511,34 @@ unsafe fn data_part_super(
         return Ok(false);
     }
     let super_class = value_class.element(0).bytes();
-    let Some(value_definition) = cached_class(value_class)? else {
+    let Some(value_definition) = cached_class_raw(value_class)? else {
         return Ok(false);
     };
-    if name_extends(
+    if name_extends_raw(
         value_class,
         Some(value_definition),
         class.element(0).bytes(),
     )? != Some(false)
-        || name_extends(class, Some(definition), super_class)? != Some(true)
+        || name_extends_raw(class, Some(definition), super_class)? != Some(true)
     {
         return Ok(false);
     }
     // `getGeneric()` finds the generic in the generic table; the namespace's own binding may be
     // a lazy-load promise no one has forced.
     let methods = interp().globals.methods_namespace;
-    let Some(generics) = quiet_value(install(".genericTable")?, methods)? else {
+    let Some(generics) = quiet_value_raw(install(".genericTable")?, methods)? else {
         return Ok(false);
     };
     if generics.kind() != SexpType::Environment {
         return Ok(false);
     }
-    let Some(generic) = quiet_value(install("coerce<-")?, generics)? else {
+    let Some(generic) = quiet_value_raw(install("coerce<-")?, generics)? else {
         return Ok(false);
     };
     if generic.kind() != SexpType::Closure {
         return Ok(false);
     }
-    let Some(table) = quiet_value(symbols().mtable, generic.tag())? else {
+    let Some(table) = quiet_value_raw(symbols().mtable, generic.tag())? else {
         return Ok(false);
     };
     if table.kind() != SexpType::Environment {
@@ -543,17 +547,17 @@ unsafe fn data_part_super(
     let mut label = class.element(0).bytes().to_vec();
     label.push(b'#');
     label.extend_from_slice(super_class);
-    let Some(method) = quiet_value(values::install_bytes(&label)?, table)? else {
+    let Some(method) = quiet_value_raw(values::install_bytes(&label)?, table)? else {
         return Ok(false);
     };
-    is_data_part_replacement(method, super_class)
+    is_data_part_replacement_raw(method, super_class)
 }
 
 /// Whether `method` is the replacement method the methods package makes for a data part of class
 /// `data_class`: `function(from, to, value) { from@.Data <- as(value, data_class, strict =
 /// FALSE); from }`. For a value of exactly that class, calling it sets the data part with
 /// `setDataPart()` and nothing else.
-unsafe fn is_data_part_replacement(method: Sexp, data_class: &[u8]) -> R<bool> {
+unsafe fn is_data_part_replacement_raw(method: Sexp, data_class: &[u8]) -> R<bool> {
     if method.kind() != SexpType::Closure {
         return Ok(false);
     }
@@ -568,19 +572,19 @@ unsafe fn is_data_part_replacement(method: Sexp, data_class: &[u8]) -> R<bool> {
     if formal != nil() {
         return Ok(false);
     }
-    let Some([assignment, result]) = call_args(crate::bytecode::closure_body(method), "{")? else {
+    let Some([assignment, result]) = call_args_raw(crate::bytecode::closure_body(method), "{")? else {
         return Ok(false);
     };
     if result.1 != from {
         return Ok(false);
     }
-    let Some([target, coercion]) = call_args(assignment.1, "<-")? else {
+    let Some([target, coercion]) = call_args_raw(assignment.1, "<-")? else {
         return Ok(false);
     };
-    let Some([object, part]) = call_args(target.1, "@")? else {
+    let Some([object, part]) = call_args_raw(target.1, "@")? else {
         return Ok(false);
     };
-    let Some([coerced, class, strict]) = call_args(coercion.1, "as")? else {
+    let Some([coerced, class, strict]) = call_args_raw(coercion.1, "as")? else {
         return Ok(false);
     };
     Ok(object.1 == from
@@ -593,11 +597,11 @@ unsafe fn is_data_part_replacement(method: Sexp, data_class: &[u8]) -> R<bool> {
         && strict.0 == install("strict")?
         && strict.1.kind() == SexpType::Logical
         && length(strict.1) == 1
-        && is_false(strict.1))
+        && is_false_raw(strict.1))
 }
 
 /// The tags and values of the arguments of a call to `function` with exactly `N` arguments.
-unsafe fn call_args<const N: usize>(call: Sexp, function: &str) -> R<Option<[(Sexp, Sexp); N]>> {
+unsafe fn call_args_raw<const N: usize>(call: Sexp, function: &str) -> R<Option<[(Sexp, Sexp); N]>> {
     if call.kind() != SexpType::Language || call.car() != install(function)? {
         return Ok(None);
     }
@@ -620,34 +624,34 @@ unsafe fn call_args<const N: usize>(call: Sexp, function: &str) -> R<Option<[(Se
 /// see without the fast path. The fast path then binds the variables the body binds before and
 /// in its slot loop, to the values they would hold after it, and returns `2`, on which the
 /// prologue runs the body's statements after the loop. `0` runs the whole body.
-unsafe fn do_valid(call: &Call<'_>) -> R<Sexp> {
+unsafe fn do_valid_raw(call: &Call<'_>) -> R<Sexp> {
     let (object, frame) = (call.arg(0), call.arg(1));
-    let complete = quiet_value(install("complete")?, frame)?;
-    if !complete.is_some_and(|flag| flag.kind() == SexpType::Logical && is_false(flag)) {
+    let complete = quiet_value_raw(install("complete")?, frame)?;
+    if !complete.is_some_and(|flag| flag.kind() == SexpType::Logical && is_false_raw(flag)) {
         return scalar_integer(BAIL);
     }
-    let Some(check) = check_slots(object)? else {
+    let Some(check) = check_slots_raw(object)? else {
         return scalar_integer(BAIL);
     };
     if !check.runs_validity {
         return scalar_integer(1);
     }
     let last = match check.last {
-        Last::Empty => None,
-        Last::Slot(last) => Some(last),
-        Last::Unmodelled => bail!(scalar_integer(BAIL)?, "the last slot is the data part"),
+        LastRaw::Empty => None,
+        LastRaw::Slot(last) => Some(last),
+        LastRaw::Unmodelled => bail!(scalar_integer(BAIL)?, "the last slot is the data part"),
     };
     let class = get_attr(object, symbols().class);
     // `attributes()` lists the names first, which the fast path does not reorder.
-    if class == nil() || has_attribute(object, symbols().names) {
+    if class == nil() || has_attribute_raw(object, symbols().names) {
         bail!(scalar_integer(BAIL)?);
     }
     // `.classEnv(classDef)`, which is `.requirePackage(classDef@package)`.
-    let package = slot(check.definition, symbols().package)?;
+    let package = slot_raw(check.definition, symbols().package)?;
     let registry = crate::heap().known().namespace_registry;
     let where_ = match package.element(0).bytes() {
         b"" => bail!(scalar_integer(BAIL)?),
-        name => match quiet_value(install_text(package.element(0))?, registry)? {
+        name => match quiet_value_raw(install_text_raw(package.element(0))?, registry)? {
             Some(namespace) => namespace,
             None if name == b".GlobalEnv" => values::global_env(),
             None => bail!(scalar_integer(BAIL)?, "the class's package is not loaded"),
@@ -660,7 +664,7 @@ unsafe fn do_valid(call: &Call<'_>) -> R<Sexp> {
         attribute_names.push(cell.tag().car());
         cell = cell.cdr();
     }
-    let attr_names = alloc_strings(attribute_names.len())?;
+    let attr_names = alloc_strings_raw(attribute_names.len())?;
     crate::heap().root(attr_names);
     for (index, &name) in attribute_names.iter().enumerate() {
         values::set_elt(attr_names, index, name);
@@ -678,7 +682,7 @@ unsafe fn do_valid(call: &Call<'_>) -> R<Sexp> {
         ("Class", class),
         ("classDef", check.definition),
         ("where", where_),
-        ("errors", alloc_strings(0)?),
+        ("errors", alloc_strings_raw(0)?),
         ("slotTypes", check.slots),
         ("slotNames", slot_names),
         ("attrNames", attr_names),
@@ -708,25 +712,25 @@ unsafe fn do_valid(call: &Call<'_>) -> R<Sexp> {
 }
 
 /// What `validObject`'s slot loop leaves when it finds nothing wrong.
-struct SlotCheck {
+struct SlotCheckRaw {
     definition: Sexp,
     slots: Sexp,
-    last: Last,
+    last: LastRaw,
     /// Whether the R code after the loop runs anything: a validity method of the class or of a
     /// superclass, or the checks of a conditional extension or of a superclass not cached.
     runs_validity: bool,
 }
 
-enum Last {
+enum LastRaw {
     /// The class has no slots, so the loop never ran.
     Empty,
-    Slot(LastSlot),
-    /// The last slot is the data part, whose value `slot()` makes.
+    Slot(LastSlotRaw),
+    /// The last slot is the data part, whose value `slot_raw()` makes.
     Unmodelled,
 }
 
 /// The loop's variables after its pass over the last slot.
-struct LastSlot {
+struct LastSlotRaw {
     index: usize,
     class: Sexp,
     definition: Sexp,
@@ -739,21 +743,21 @@ struct LastSlot {
 /// The slot loop of `validObject(object)` with `complete = FALSE`, when every slot holds a value
 /// its declared class accepts and every class involved is cached; `None` when the loop would
 /// record an error or look past the cache.
-unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
+unsafe fn check_slots_raw(object: Sexp) -> R<Option<SlotCheckRaw>> {
     let class = dispatch::class_of_raw(object)?;
-    let Some(definition) = cached_class(class)? else {
+    let Some(definition) = cached_class_raw(class)? else {
         return Ok(None);
     };
     // The R code looks up the class's package first, which loads it when it is not loaded.
-    if !package_loaded(slot(definition, symbols().package)?)? {
+    if !package_loaded_raw(slot_raw(definition, symbols().package)?)? {
         return Ok(None);
     }
-    let slots = slot(definition, symbols().slots)?;
+    let slots = slot_raw(definition, symbols().slots)?;
     if slots.kind() != SexpType::List {
         return Ok(None);
     }
     let slot_names = values::names(slots);
-    let mut last = Last::Empty;
+    let mut last = LastRaw::Empty;
     for index in 0..length(slots) {
         let name = slot_names.element(index);
         if name.bytes() == b".S3Class" {
@@ -763,18 +767,18 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
         if slot_class.kind() != SexpType::String || length(slot_class) != 1 {
             return Ok(None);
         }
-        let Some(slot_definition) = cached_class(slot_class)? else {
+        let Some(slot_definition) = cached_class_raw(slot_class)? else {
             return Ok(None);
         };
         let data_part = name.bytes() == b".Data";
         let (value, value_class) = if data_part {
-            match data_part_class(object, slot_class.element(0).bytes())? {
+            match data_part_class_raw(object, slot_class.element(0).bytes())? {
                 Some(class) => (nil(), values::scalar_string(class)?),
                 None => return Ok(None),
             }
         } else {
-            let symbol = install_text(name)?;
-            if !has_attribute(object, symbol) {
+            let symbol = install_text_raw(name)?;
+            if !has_attribute_raw(object, symbol) {
                 return Ok(None);
             }
             let value = crate::subset::get_slot(object, symbol, nil())?;
@@ -787,10 +791,10 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
         let ok = if value_class.element(0).bytes() == class2 || class2 == b"ANY" {
             None
         } else {
-            let Some(value_definition) = cached_class(value_class)? else {
+            let Some(value_definition) = cached_class_raw(value_class)? else {
                 return Ok(None);
             };
-            match possible_extends(
+            match possible_extends_raw(
                 value_class,
                 class2,
                 Some(value_definition),
@@ -799,11 +803,11 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
                 None | Some(Relation::No) => return Ok(None),
                 Some(Relation::Yes) => None,
                 Some(Relation::Via) => {
-                    let contains = slot(value_definition, symbols().contains)?;
-                    let subclasses = slot(slot_definition, symbols().subclasses)?;
+                    let contains = slot_raw(value_definition, symbols().contains)?;
+                    let subclasses = slot_raw(slot_definition, symbols().subclasses)?;
                     let through_subclass = (0..length(value_class))
-                        .find_map(|index| element(subclasses, value_class.element(index).bytes()));
-                    match element(contains, class2).or(through_subclass) {
+                        .find_map(|index| element_raw(subclasses, value_class.element(index).bytes()));
+                    match element_raw(contains, class2).or(through_subclass) {
                         Some(extension) => Some(extension),
                         None => return Ok(None),
                     }
@@ -811,9 +815,9 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
             }
         };
         last = if data_part {
-            Last::Unmodelled
+            LastRaw::Unmodelled
         } else {
-            Last::Slot(LastSlot {
+            LastRaw::Slot(LastSlotRaw {
                 index,
                 class: slot_class,
                 definition: slot_definition,
@@ -823,18 +827,18 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
             })
         };
     }
-    let mut runs_validity = values::is_function(slot(definition, symbols().validity)?);
-    let contains = slot(definition, symbols().contains)?;
+    let mut runs_validity = values::is_function(slot_raw(definition, symbols().validity)?);
+    let contains = slot_raw(definition, symbols().contains)?;
     for index in 0..length(contains) {
         let extension = contains.element(index);
-        runs_validity |= match cached_class(slot(extension, symbols().super_class)?)? {
-            Some(superclass) if is_true(slot(extension, symbols().simple)?) => {
-                values::is_function(slot(superclass, symbols().validity)?)
+        runs_validity |= match cached_class_raw(slot_raw(extension, symbols().super_class)?)? {
+            Some(superclass) if is_true_raw(slot_raw(extension, symbols().simple)?) => {
+                values::is_function(slot_raw(superclass, symbols().validity)?)
             }
             _ => true,
         };
     }
-    Ok(Some(SlotCheck {
+    Ok(Some(SlotCheckRaw {
         definition,
         slots,
         last,
@@ -844,8 +848,8 @@ unsafe fn check_slots(object: Sexp) -> R<Option<SlotCheck>> {
 
 /// The class of `getDataPart(object)` when the data part is a basic class that `getDataPart`
 /// strips every attribute from, so the class is the implicit class of the object's type.
-unsafe fn data_part_class(object: Sexp, data_class: &[u8]) -> R<Option<&'static str>> {
-    if matches!(data_class, b"matrix" | b"array" | b"ts") || !basic_classes()?.contains(&data_class)
+unsafe fn data_part_class_raw(object: Sexp, data_class: &[u8]) -> R<Option<&'static str>> {
+    if matches!(data_class, b"matrix" | b"array" | b"ts") || !basic_classes_raw()?.contains(&data_class)
     {
         return Ok(None);
     }
@@ -866,7 +870,7 @@ const BAIL: i32 = 0;
 
 /// The code a `switch()` fast path returns: `1` for `FALSE`, `2` for `TRUE`, `0` to run the R
 /// body.
-unsafe fn answer(result: Option<bool>) -> R<Sexp> {
+unsafe fn answer_raw(result: Option<bool>) -> R<Sexp> {
     scalar_integer(match result {
         None => BAIL,
         Some(false) => 1,
@@ -877,11 +881,11 @@ unsafe fn answer(result: Option<bool>) -> R<Sexp> {
 /// `is(object, class2)` with `class2` supplied. The fast path takes the forced value rather than
 /// the frame, so `is` runs in a slot frame; the original body forces `class2` as soon as it has
 /// looked up the class of `object`, before anything observable.
-unsafe fn do_is(call: &Call<'_>) -> R<Sexp> {
-    answer(is_instance(call.arg(0), call.arg(1))?)
+unsafe fn do_is_raw(call: &Call<'_>) -> R<Sexp> {
+    answer_raw(is_instance_raw(call.arg(0), call.arg(1))?)
 }
 
-unsafe fn is_instance(object: Sexp, class2: Sexp) -> R<Option<bool>> {
+unsafe fn is_instance_raw(object: Sexp, class2: Sexp) -> R<Option<bool>> {
     // One scope for both class lookups, which root the class name and the definitions they
     // find until the answer is known.
     handles::with(|context| {
@@ -924,8 +928,8 @@ unsafe fn is_instance(object: Sexp, class2: Sexp) -> R<Option<bool>> {
         let name2 = class2_name.element(0).bytes();
         s3_case = s3_case || (values::class_attr(object) != nil() && !object.has_gp(gp::S4_OBJECT));
         if s3_case {
-            let old_class = basic_classes()?.contains(&name2)
-                || match class_extends(definition2, b"oldClass")? {
+            let old_class = basic_classes_raw()?.contains(&name2)
+                || match class_extends_raw(definition2, b"oldClass")? {
                     Some(extends) => extends,
                     None => return Ok(None),
                 };
@@ -943,36 +947,36 @@ unsafe fn is_instance(object: Sexp, class2: Sexp) -> R<Option<bool>> {
         if name1 == name2 || name2 == b"ANY" {
             return Ok(Some(true));
         }
-        if let Some(extension) = element(slot(definition1, symbols().contains)?, name2) {
-            return Ok(simple(extension)?.then_some(true));
+        if let Some(extension) = element_raw(slot_raw(definition1, symbols().contains)?, name2) {
+            return Ok(simple_raw(extension)?.then_some(true));
         }
-        if !is_plain_representation(definition2) {
-            match is_class_union(definition2)? {
+        if !is_plain_representation_raw(definition2) {
+            match is_class_union_raw(definition2)? {
                 None => return Ok(None),
                 Some(true) => {
-                    let subclasses = values::names(slot(definition2, symbols().subclasses)?);
-                    let contained = values::names(slot(definition1, symbols().contains)?);
-                    let found = position_of(subclasses, name1).is_some()
+                    let subclasses = values::names(slot_raw(definition2, symbols().subclasses)?);
+                    let contained = values::names(slot_raw(definition1, symbols().contains)?);
+                    let found = position_of_raw(subclasses, name1).is_some()
                         || (0..length(contained)).any(|index| {
-                            position_of(subclasses, contained.element(index).bytes()).is_some()
+                            position_of_raw(subclasses, contained.element(index).bytes()).is_some()
                         });
                     return Ok(Some(found));
                 }
                 Some(false) => {}
             }
         }
-        match element(slot(definition2, symbols().subclasses)?, name1) {
+        match element_raw(slot_raw(definition2, symbols().subclasses)?, name1) {
             None => Ok(Some(false)),
-            Some(extension) => Ok(simple(extension)?.then_some(true)),
+            Some(extension) => Ok(simple_raw(extension)?.then_some(true)),
         }
     })
 }
 
 /// `extends(class1, class2)` with `maybe = TRUE` and `fullInfo = FALSE`.
-unsafe fn do_extends(call: &Call<'_>) -> R<Sexp> {
+unsafe fn do_extends_raw(call: &Call<'_>) -> R<Sexp> {
     let frame = call.arg(0);
-    let Some(class1) = quiet_value(install("class1")?, frame)? else {
-        return answer(None);
+    let Some(class1) = quiet_value_raw(install("class1")?, frame)? else {
+        return answer_raw(None);
     };
     let (name1, definition1) = match class1.kind() {
         SexpType::String if length(class1) >= 1 => {
@@ -981,35 +985,35 @@ unsafe fn do_extends(call: &Call<'_>) -> R<Sexp> {
             } else {
                 class1
             };
-            match cached_class(name)? {
+            match cached_class_raw(name)? {
                 Some(definition) => (name, definition),
-                None => return answer(None),
+                None => return answer_raw(None),
             }
         }
         SexpType::Object if class1.has_gp(gp::S4_OBJECT) => {
             let representation = values::scalar_string("classRepresentation")?;
-            if is_instance(class1, representation)? != Some(true) {
-                return answer(None);
+            if is_instance_raw(class1, representation)? != Some(true) {
+                return answer_raw(None);
             }
-            (slot(class1, symbols().class_name)?, class1)
+            (slot_raw(class1, symbols().class_name)?, class1)
         }
-        _ => return answer(None),
+        _ => return answer_raw(None),
     };
     let flags = (
-        quiet_value(install("maybe")?, frame)?,
-        quiet_value(install("fullInfo")?, frame)?,
-        quiet_value(install("class2")?, frame)?,
+        quiet_value_raw(install("maybe")?, frame)?,
+        quiet_value_raw(install("fullInfo")?, frame)?,
+        quiet_value_raw(install("class2")?, frame)?,
     );
     let (Some(maybe), Some(full_info), Some(class2)) = flags else {
-        return answer(None);
+        return answer_raw(None);
     };
-    if !is_true(maybe) || !is_false(full_info) {
-        return answer(None);
+    if !is_true_raw(maybe) || !is_false_raw(full_info) {
+        return answer_raw(None);
     }
     if class2.kind() != SexpType::String || length(class2) != 1 {
-        return answer(None);
+        return answer_raw(None);
     }
-    answer(name_extends(
+    answer_raw(name_extends_raw(
         name1,
         Some(definition1),
         class2.element(0).bytes(),
@@ -1018,24 +1022,16 @@ unsafe fn do_extends(call: &Call<'_>) -> R<Sexp> {
 
 // Class relations.
 
-/// What `possibleExtends()` returns.
-enum Relation {
-    No,
-    Yes,
-    /// Through an `SClassExtension` object, which may have a test or a coercion of its own.
-    Via,
-}
-
 /// Whether `as()` has cached the coerce method from `from` to `to` that returns its argument,
 /// which it does for a simple extension such as a class union's member.
-unsafe fn identity_coerce(from: &[u8], to: &[u8]) -> R<bool> {
-    let Some(coerce) = methods_value("coerce")? else {
+unsafe fn identity_coerce_raw(from: &[u8], to: &[u8]) -> R<bool> {
+    let Some(coerce) = methods_value_raw("coerce")? else {
         return Ok(false);
     };
     if coerce.kind() != SexpType::Closure {
         return Ok(false);
     }
-    let Some(table) = quiet_value(symbols().all_mtable, coerce.tag())? else {
+    let Some(table) = quiet_value_raw(symbols().all_mtable, coerce.tag())? else {
         return Ok(false);
     };
     if table.kind() != SexpType::Environment {
@@ -1044,7 +1040,7 @@ unsafe fn identity_coerce(from: &[u8], to: &[u8]) -> R<bool> {
     let mut label = from.to_vec();
     label.push(b'#');
     label.extend_from_slice(to);
-    let Some(method) = quiet_value(values::install_bytes(&label)?, table)? else {
+    let Some(method) = quiet_value_raw(values::install_bytes(&label)?, table)? else {
         return Ok(false);
     };
     Ok(method.kind() == SexpType::Closure
@@ -1053,7 +1049,7 @@ unsafe fn identity_coerce(from: &[u8], to: &[u8]) -> R<bool> {
 
 /// `possibleExtends(class1, class2, definition1, definition2)`, where `None` stands for a `NULL`
 /// definition. `None` when deciding needs R code.
-unsafe fn possible_extends(
+unsafe fn possible_extends_raw(
     class1: Sexp,
     class2: &[u8],
     definition1: Option<Sexp>,
@@ -1065,16 +1061,16 @@ unsafe fn possible_extends(
     let Some(definition1) = definition1 else {
         return Ok(Some(Relation::No));
     };
-    let contains = slot(definition1, symbols().contains)?;
-    if element(contains, class2).is_some() {
+    let contains = slot_raw(definition1, symbols().contains)?;
+    if element_raw(contains, class2).is_some() {
         return Ok(Some(Relation::Via));
     }
     let Some(definition2) = definition2 else {
         return Ok(Some(Relation::No));
     };
-    let subclasses = slot(definition2, symbols().subclasses)?;
-    if !is_plain_representation(definition2) {
-        match is_class_union(definition2)? {
+    let subclasses = slot_raw(definition2, symbols().subclasses)?;
+    if !is_plain_representation_raw(definition2) {
+        match is_class_union_raw(definition2)? {
             None => return Ok(None),
             Some(true) => {
                 let subclass_names = values::names(subclasses);
@@ -1082,14 +1078,14 @@ unsafe fn possible_extends(
                 let found = (0..length(class1))
                     .map(|index| class1.element(index))
                     .chain((0..length(contained)).map(|index| contained.element(index)))
-                    .any(|name| position_of(subclass_names, name.bytes()).is_some());
+                    .any(|name| position_of_raw(subclass_names, name.bytes()).is_some());
                 return Ok(Some(if found { Relation::Yes } else { Relation::No }));
             }
             Some(false) => {}
         }
     }
     for index in 0..length(class1) {
-        if element(subclasses, class1.element(index).bytes()).is_some() {
+        if element_raw(subclasses, class1.element(index).bytes()).is_some() {
             return Ok(Some(Relation::Via));
         }
     }
@@ -1098,27 +1094,27 @@ unsafe fn possible_extends(
 
 /// `extends(class1, class2)` with `maybe = TRUE`, for the class named by the string `class1`
 /// whose definition the caller looked up.
-unsafe fn name_extends(class1: Sexp, definition1: Option<Sexp>, class2: &[u8]) -> R<Option<bool>> {
+unsafe fn name_extends_raw(class1: Sexp, definition1: Option<Sexp>, class2: &[u8]) -> R<Option<bool>> {
     if class1.element(0).bytes() == class2 || class2 == b"ANY" {
         return Ok(Some(true));
     }
     if let Some(definition1) = definition1
-        && element(slot(definition1, symbols().contains)?, class2).is_some()
+        && element_raw(slot_raw(definition1, symbols().contains)?, class2).is_some()
     {
         return Ok(Some(true));
     }
-    let Some(definition2) = cached_class(values::scalar_string(&String::from_utf8_lossy(class2))?)?
+    let Some(definition2) = cached_class_raw(values::scalar_string(&String::from_utf8_lossy(class2))?)?
     else {
         return Ok(None);
     };
-    let relation = possible_extends(class1, class2, definition1, Some(definition2))?;
+    let relation = possible_extends_raw(class1, class2, definition1, Some(definition2))?;
     Ok(relation.map(|relation| !matches!(relation, Relation::No)))
 }
 
 /// `extends(definition, class2)` for a class definition.
-unsafe fn class_extends(definition: Sexp, class2: &[u8]) -> R<Option<bool>> {
-    name_extends(
-        slot(definition, symbols().class_name)?,
+unsafe fn class_extends_raw(definition: Sexp, class2: &[u8]) -> R<Option<bool>> {
+    name_extends_raw(
+        slot_raw(definition, symbols().class_name)?,
         Some(definition),
         class2,
     )
@@ -1126,27 +1122,27 @@ unsafe fn class_extends(definition: Sexp, class2: &[u8]) -> R<Option<bool>> {
 
 /// `isClassUnion(definition)`: whether the class of the definition extends
 /// `ClassUnionRepresentation`.
-unsafe fn is_class_union(definition: Sexp) -> R<Option<bool>> {
+unsafe fn is_class_union_raw(definition: Sexp) -> R<Option<bool>> {
     let class = values::class_attr(definition);
     if length(class) != 1 {
         return Ok(None);
     }
-    let Some(class_definition) = cached_class(class)? else {
+    let Some(class_definition) = cached_class_raw(class)? else {
         return Ok(None);
     };
-    name_extends(class, Some(class_definition), b"ClassUnionRepresentation")
+    name_extends_raw(class, Some(class_definition), b"ClassUnionRepresentation")
 }
 
 /// Whether the definition's class is `classRepresentation` itself, which `is()` and
 /// `possibleExtends()` take as never being a class union.
-unsafe fn is_plain_representation(definition: Sexp) -> bool {
+unsafe fn is_plain_representation_raw(definition: Sexp) -> bool {
     let class = values::class_attr(definition);
     length(class) == 1 && class.element(0).bytes() == b"classRepresentation"
 }
 
 /// Whether an `SClassExtension` is simple: no test or coercion of its own.
-unsafe fn simple(extension: Sexp) -> R<bool> {
-    Ok(is_true(slot(extension, symbols().simple)?))
+unsafe fn simple_raw(extension: Sexp) -> R<bool> {
+    Ok(is_true_raw(slot_raw(extension, symbols().simple)?))
 }
 
 // Lookups.
@@ -1154,7 +1150,7 @@ unsafe fn simple(extension: Sexp) -> R<bool> {
 /// `getClassDef(class)` when the class cache answers it: the definition of the class the
 /// string `class` names (with its `package` attribute), or a class definition passed in.
 /// `None` when the R code would look further, in the environments or packages it searches.
-unsafe fn cached_class(class: Sexp) -> R<Option<Sexp>> {
+unsafe fn cached_class_raw(class: Sexp) -> R<Option<Sexp>> {
     handles::with_result(|context| {
         // Rooted, as callers pass new strings, and finding the class may run a deferred
         // definition's code.
@@ -1166,25 +1162,9 @@ unsafe fn cached_class(class: Sexp) -> R<Option<Sexp>> {
     })
 }
 
-/// [`cached_class`] in the caller's handle scope.
-fn cached_class_in<'s>(
-    context: &mut Cx<'s>,
-    table: Local<'s, Environment>,
-    class: Local<'s>,
-) -> R<Option<Local<'s>>> {
-    let definition = crate::methods::cached_class_definition(context, class, table)?;
-    // More than one package defines the class: the R code picks one by where it is called from.
-    if definition.raw() == nil()
-        || (definition.r_type() == SexpType::List && !handles::is_s4(definition))
-    {
-        return Ok(None);
-    }
-    Ok(Some(definition))
-}
-
 /// Whether `.requirePackage(package)` returns without loading anything: the package is loaded,
 /// or it names the global environment or the methods package.
-unsafe fn package_loaded(package: Sexp) -> R<bool> {
+unsafe fn package_loaded_raw(package: Sexp) -> R<bool> {
     if package.kind() != SexpType::String || length(package) != 1 {
         return Ok(false);
     }
@@ -1197,12 +1177,12 @@ unsafe fn package_loaded(package: Sexp) -> R<bool> {
     }
     let registry = crate::heap().known().namespace_registry;
     Ok(crate::heap()
-        .frame_cell(registry, install_text(name)?)
+        .frame_cell(registry, install_text_raw(name)?)
         .is_some())
 }
 
 /// The methods package's `.BasicClasses`.
-unsafe fn basic_classes<'a>() -> R<Vec<&'a [u8]>> {
+unsafe fn basic_classes_raw<'a>() -> R<Vec<&'a [u8]>> {
     let namespace = interp().globals.methods_namespace;
     let classes = eval::value_of(eval::find_var_in_frame(
         install(".BasicClasses")?,
@@ -1218,27 +1198,34 @@ unsafe fn basic_classes<'a>() -> R<Vec<&'a [u8]>> {
 
 /// Whether `value` is an unforced promise of `lazyLoadDBfetch()`, the binding a lazy-loaded
 /// namespace or its imports hold until first use.
+///
+/// # Safety
+///
+/// For a caller outside the handle types: `value` is live.
 pub unsafe fn is_lazy_load_promise(value: Sexp) -> R<bool> {
-    Ok(value.kind() == SexpType::Promise
-        && value.car() == unbound()
-        && value.cdr().kind() == SexpType::Language
-        && value.cdr().car() == install("lazyLoadDBfetch")?)
+    // SAFETY: the caller's contract.
+    unsafe {
+        handles::with(|context| {
+            let value = handles::held(context, value);
+            lazy_load_promise(context, value)
+        })
+    }
 }
 
 /// The value bound to `symbol` in `frame` when getting it runs no code and cannot fail: a plain
 /// value, a forced promise, or a promise of a constant or of a variable bound to such a value,
 /// which is forced as the R code would force it. `None` for anything else, a missing argument
 /// included.
-unsafe fn quiet_value(symbol: Sexp, frame: Sexp) -> R<Option<Sexp>> {
+unsafe fn quiet_value_raw(symbol: Sexp, frame: Sexp) -> R<Option<Sexp>> {
     match crate::heap().frame_cell(frame, symbol) {
-        Some(cell) => quiet_binding(cell, 0),
+        Some(cell) => quiet_binding_raw(cell, 0),
         None => Ok(None),
     }
 }
 
 /// The value `get(name, envir = frame, inherits = FALSE)` returns, forcing a promise such as a
 /// lazy-load binding, or `None` when `frame` does not bind the name.
-unsafe fn forced_value(symbol: Sexp, frame: Sexp) -> R<Option<Sexp>> {
+unsafe fn forced_value_raw(symbol: Sexp, frame: Sexp) -> R<Option<Sexp>> {
     if crate::heap().frame_cell(frame, symbol).is_none() {
         return Ok(None);
     }
@@ -1247,7 +1234,7 @@ unsafe fn forced_value(symbol: Sexp, frame: Sexp) -> R<Option<Sexp>> {
     )?)?))
 }
 
-unsafe fn quiet_binding(cell: Sexp, depth: u32) -> R<Option<Sexp>> {
+unsafe fn quiet_binding_raw(cell: Sexp, depth: u32) -> R<Option<Sexp>> {
     if cell.has_gp(gp::ACTIVE_BINDING) {
         return Ok(None);
     }
@@ -1268,7 +1255,7 @@ unsafe fn quiet_binding(cell: Sexp, depth: u32) -> R<Option<Sexp>> {
             depth < 4
                 && code != symbols().dots
                 && match eval::find_cell(code, eval::promise_env(value)?) {
-                    Some(inner) => quiet_binding(inner, depth + 1)?.is_some(),
+                    Some(inner) => quiet_binding_raw(inner, depth + 1)?.is_some(),
                     None => false,
                 }
         }
@@ -1288,16 +1275,16 @@ unsafe fn quiet_binding(cell: Sexp, depth: u32) -> R<Option<Sexp>> {
 /// namespace. Binds the body's `funs` to the value the body returns, or bails where the body
 /// would warn, set up a methods table, reset a signature length or look a generic up past the
 /// generic table.
-unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
+unsafe fn do_check_group_sig_length_raw(call: &Call<'_>) -> R<Sexp> {
     let frame = call.arg(0);
     let skip = values::scalar_bool(false)?;
     let (Some(names), Some(generics)) = (
-        quiet_value(install("gnames")?, frame)?,
-        quiet_value(install("generics")?, frame)?,
+        quiet_value_raw(install("gnames")?, frame)?,
+        quiet_value_raw(install("generics")?, frame)?,
     ) else {
         bail!(skip)
     };
-    let (Some(mut names), Some(mut generics)) = (plain_list(names), plain_list(generics)) else {
+    let (Some(mut names), Some(mut generics)) = (plain_list_raw(names), plain_list_raw(generics)) else {
         bail!(skip)
     };
     let group_class = values::scalar_string("groupGenericFunction")?;
@@ -1316,17 +1303,17 @@ unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
         let (mut next_names, mut next_generics) = (Vec::new(), Vec::new());
         let mut recall = false;
         for (&name, &generic) in names.iter().zip(&generics) {
-            if is_instance(generic, group_class)? != Some(true) {
+            if is_instance_raw(generic, group_class)? != Some(true) {
                 bail!(skip)
             }
-            let Some(group) = plain_list(get_attr(generic, group_symbol)) else {
+            let Some(group) = plain_list_raw(get_attr(generic, group_symbol)) else {
                 bail!(skip)
             };
             if !group.is_empty() {
                 // `gnames[[i]] <- fdef@group` and `generics[[i]] <- lapply(fdef@group,
                 // getGeneric)`, which the recursive call's `unlist(, FALSE)` splices in.
                 for member in group {
-                    let Some(cached) = cached_generic(member)? else {
+                    let Some(cached) = cached_generic_raw(member)? else {
                         bail!(skip)
                     };
                     next_names.push(member);
@@ -1338,7 +1325,7 @@ unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
             // `unlist(, FALSE)` keeps a plain string as a new string without attributes.
             next_names.push(values::scalar_string_charsxp(name.element(0))?);
             next_generics.push(generic);
-            let Some(members) = group_members(generic, group_class, generic_class)? else {
+            let Some(members) = group_members_raw(generic, group_class, generic_class)? else {
                 bail!(skip)
             };
             funs.extend(members);
@@ -1367,7 +1354,7 @@ unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
     let mut lengths = Vec::with_capacity(distinct.len());
     for &fun in &distinct {
         let generic = if fun.kind() == SexpType::String && length(fun) == 1 {
-            let Some(generic) = cached_generic(fun)? else {
+            let Some(generic) = cached_generic_raw(fun)? else {
                 bail!(skip)
             };
             generic
@@ -1378,10 +1365,10 @@ unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
             lengths.push(0.0);
             continue;
         }
-        if is_instance(generic, generic_class)? != Some(true) {
+        if is_instance_raw(generic, generic_class)? != Some(true) {
             bail!(skip)
         }
-        let Some(value) = quiet_value(signature_length, generic.tag())? else {
+        let Some(value) = quiet_value_raw(signature_length, generic.tag())? else {
             bail!(skip)
         };
         if !matches!(value.kind(), SexpType::Integer | SexpType::Real) || length(value) != 1 {
@@ -1407,15 +1394,15 @@ unsafe fn do_check_group_sig_length(call: &Call<'_>) -> R<Sexp> {
 
 /// `getGroupMembers(generic, recursive = TRUE, character = FALSE)` for a group generic of base,
 /// whose members the methods namespace defines. `None` where that needs R code.
-unsafe fn group_members(
+unsafe fn group_members_raw(
     generic: Sexp,
     group_class: Sexp,
     generic_class: Sexp,
 ) -> R<Option<Vec<Sexp>>> {
-    if is_instance(generic, generic_class)? != Some(true) {
+    if is_instance_raw(generic, generic_class)? != Some(true) {
         return Ok(None);
     }
-    if is_instance(generic, group_class)? != Some(true) {
+    if is_instance_raw(generic, group_class)? != Some(true) {
         return Ok(Some(Vec::new()));
     }
     let package = get_attr(generic, install("package")?);
@@ -1425,15 +1412,15 @@ unsafe fn group_members(
     {
         return Ok(None);
     }
-    let Some(members) = plain_list(get_attr(generic, install("groupMembers")?)) else {
+    let Some(members) = plain_list_raw(get_attr(generic, install("groupMembers")?)) else {
         return Ok(None);
     };
-    recursive_members(&members, group_class, 0)
+    recursive_members_raw(&members, group_class, 0)
 }
 
 /// `.recMembers(members, .methodsNamespace)` inside `getGroupMembers()`: each member that has a
 /// generic, or `NULL` in its place, followed by the members of each member that is a group.
-unsafe fn recursive_members(
+unsafe fn recursive_members_raw(
     members: &[Sexp],
     group_class: Sexp,
     depth: u32,
@@ -1446,18 +1433,18 @@ unsafe fn recursive_members(
         if member.kind() != SexpType::String || length(member) != 1 {
             return Ok(None);
         }
-        let Some(generic) = methods_generic(member)? else {
+        let Some(generic) = methods_generic_raw(member)? else {
             return Ok(None);
         };
         if generic == nil() {
             continue;
         }
         all[index] = member;
-        if is_instance(generic, group_class)? == Some(true) {
-            let Some(inner) = plain_list(get_attr(generic, install("groupMembers")?)) else {
+        if is_instance_raw(generic, group_class)? == Some(true) {
+            let Some(inner) = plain_list_raw(get_attr(generic, install("groupMembers")?)) else {
                 return Ok(None);
             };
-            let Some(inner) = recursive_members(&inner, group_class, depth + 1)? else {
+            let Some(inner) = recursive_members_raw(&inner, group_class, depth + 1)? else {
                 return Ok(None);
             };
             all.extend(inner);
@@ -1468,20 +1455,20 @@ unsafe fn recursive_members(
 
 /// `getGeneric(name)`: the generic the generic table holds for `name`, when it holds a single
 /// one. `None` where `getGeneric()` would look further.
-unsafe fn cached_generic(name: Sexp) -> R<Option<Sexp>> {
+unsafe fn cached_generic_raw(name: Sexp) -> R<Option<Sexp>> {
     if name.kind() != SexpType::String
         || length(name) != 1
         || name.element(0) == values::na_string()
     {
         return Ok(None);
     }
-    let Some(table) = methods_value(".genericTable")? else {
+    let Some(table) = methods_value_raw(".genericTable")? else {
         return Ok(None);
     };
     if table.kind() != SexpType::Environment {
         return Ok(None);
     }
-    match quiet_value(values::install_charsxp(name.element(0))?, table)? {
+    match quiet_value_raw(values::install_charsxp(name.element(0))?, table)? {
         Some(generic) if generic.kind() == SexpType::Closure => Ok(Some(generic)),
         _ => Ok(None),
     }
@@ -1490,7 +1477,7 @@ unsafe fn cached_generic(name: Sexp) -> R<Option<Sexp>> {
 /// `getGeneric(name, FALSE, .methodsNamespace)`: the generic visible from the methods namespace,
 /// or the methods package's generic for a base primitive, or `NULL` for neither. `None` where
 /// the lookup would run deferred definitions or change the generic table.
-unsafe fn methods_generic(name: Sexp) -> R<Option<Sexp>> {
+unsafe fn methods_generic_raw(name: Sexp) -> R<Option<Sexp>> {
     let text = name.element(0).bytes();
     if text.is_empty() || text == b"as.double" || name.element(0) == values::na_string() {
         return Ok(None);
@@ -1520,7 +1507,7 @@ unsafe fn methods_generic(name: Sexp) -> R<Option<Sexp>> {
     })?;
     // GNU R's C lookup skips a primitive's generic and lets `getGeneric()` reach
     // `.BasicFunsList`, whose `.cacheGeneric()` is checked below.
-    let primitive = quiet_value(symbol, values::base_env())?.is_some_and(|base| {
+    let primitive = quiet_value_raw(symbol, values::base_env())?.is_some_and(|base| {
         handles::reading(|context| {
             crate::dispatch::primitive_methods(context, handles::held(context, base))
                 .is_some_and(|(generic, _)| generic.raw() == found)
@@ -1535,7 +1522,7 @@ unsafe fn methods_generic(name: Sexp) -> R<Option<Sexp>> {
             },
         );
     }
-    let Some(base) = quiet_value(symbol, values::base_env())? else {
+    let Some(base) = quiet_value_raw(symbol, values::base_env())? else {
         return Ok(Some(nil()));
     };
     if !matches!(
@@ -1544,20 +1531,20 @@ unsafe fn methods_generic(name: Sexp) -> R<Option<Sexp>> {
     ) {
         return Ok(Some(nil()));
     }
-    let Some(basic) = methods_value(".BasicFunsList")? else {
+    let Some(basic) = methods_value_raw(".BasicFunsList")? else {
         return Ok(None);
     };
-    let Some(generic) = element(basic, text) else {
+    let Some(generic) = element_raw(basic, text) else {
         return Ok(Some(nil()));
     };
     if generic.kind() != SexpType::Closure {
         return Ok(Some(nil()));
     }
-    if is_instance(generic, values::scalar_string("genericFunction")?)? != Some(true) {
+    if is_instance_raw(generic, values::scalar_string("genericFunction")?)? != Some(true) {
         return Ok(None);
     }
     // `.cacheGeneric()` leaves the table alone only when it already holds this generic.
-    let Some(cached) = cached_generic(name)? else {
+    let Some(cached) = cached_generic_raw(name)? else {
         return Ok(None);
     };
     if !crate::sort::identical(cached, generic, &crate::sort::IdenticalFlags::default()) {
@@ -1567,7 +1554,7 @@ unsafe fn methods_generic(name: Sexp) -> R<Option<Sexp>> {
 }
 
 /// The elements of a list without names, which `unlist(, FALSE)` and `c()` splice as they are.
-unsafe fn plain_list(value: Sexp) -> Option<Vec<Sexp>> {
+unsafe fn plain_list_raw(value: Sexp) -> Option<Vec<Sexp>> {
     if value.kind() != SexpType::List || values::names(value) != nil() {
         return None;
     }
@@ -1580,28 +1567,28 @@ unsafe fn plain_list(value: Sexp) -> Option<Vec<Sexp>> {
 
 // Helpers.
 
-unsafe fn slot(object: Sexp, symbol: Sexp) -> R<Sexp> {
+unsafe fn slot_raw(object: Sexp, symbol: Sexp) -> R<Sexp> {
     crate::subset::get_slot(object, symbol, nil())
 }
 
 /// `list[[name]]` for a name, which matches exactly: `None` for `NULL`.
-unsafe fn element(list: Sexp, name: &[u8]) -> Option<Sexp> {
+unsafe fn element_raw(list: Sexp, name: &[u8]) -> Option<Sexp> {
     if list.kind() != SexpType::List {
         return None;
     }
-    let index = position_of(values::names(list), name)?;
+    let index = position_of_raw(values::names(list), name)?;
     let value = list.element(index);
     (value != nil()).then_some(value)
 }
 
-unsafe fn position_of(strings: Sexp, name: &[u8]) -> Option<usize> {
+unsafe fn position_of_raw(strings: Sexp, name: &[u8]) -> Option<usize> {
     if strings.kind() != SexpType::String {
         return None;
     }
     (0..length(strings)).find(|&index| strings.element(index).bytes() == name)
 }
 
-unsafe fn has_attribute(object: Sexp, symbol: Sexp) -> bool {
+unsafe fn has_attribute_raw(object: Sexp, symbol: Sexp) -> bool {
     let mut cell = object.attrib();
     while cell.kind() == SexpType::Pairlist {
         if cell.tag() == symbol {
@@ -1612,15 +1599,15 @@ unsafe fn has_attribute(object: Sexp, symbol: Sexp) -> bool {
     false
 }
 
-unsafe fn install_text(name: Sexp) -> R<Sexp> {
+unsafe fn install_text_raw(name: Sexp) -> R<Sexp> {
     values::install_charsxp(name)
 }
 
-unsafe fn is_true(value: Sexp) -> bool {
+unsafe fn is_true_raw(value: Sexp) -> bool {
     value.kind() == SexpType::Logical && length(value) == 1 && values::ints(value)[0] == 1
 }
 
-unsafe fn is_false(value: Sexp) -> bool {
+unsafe fn is_false_raw(value: Sexp) -> bool {
     value.kind() == SexpType::Logical && length(value) == 1 && values::ints(value)[0] == 0
 }
 
@@ -1636,7 +1623,7 @@ unsafe fn is_false(value: Sexp) -> bool {
 /// does what `.GenericAssign()` does: binds it in `where`, caches it in `.genericTable`, and
 /// binds an empty copy of its methods table as the `.__T__` metadata.
 unsafe fn do_set_generic(call: &Call<'_>) -> R<Sexp> {
-    report_fallback(call, "setGeneric", "name", set_generic)
+    report_fallback_raw(call, "setGeneric", "name", set_generic)
 }
 
 unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
@@ -1648,15 +1635,15 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
             "`RY_METHODS_NATIVE=0` turns the native definitions off"
         );
     }
-    let Some(name) = forced_arg(frame, "name")? else {
+    let Some(name) = forced_arg_raw(frame, "name")? else {
         bail!(skip, "`name` is missing");
     };
-    if !is_plain_name(name) {
+    if !is_plain_name_raw(name) {
         bail!(skip, "`name` is not a single plain string");
     }
     let name_text = name.element(0);
     let methods = interp().globals.methods_namespace;
-    if in_basic_funs(name_text.bytes())? {
+    if in_basic_funs_raw(name_text.bytes())? {
         bail!(
             skip,
             "the methods package keeps an implicit generic for this base function"
@@ -1681,30 +1668,30 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
     if eval::is_missing(install("def")?, frame)? {
         bail!(skip, "`def` is missing");
     }
-    let Some(place) = forced_arg(frame, "where")? else {
+    let Some(place) = forced_arg_raw(frame, "where")? else {
         bail!(skip, "`where` is missing");
     };
     if place.kind() != SexpType::Environment {
         bail!(skip, "`where` is not an environment");
     }
-    let name_symbol = install_text(name_text)?;
-    if visible_function(name_symbol, place)? != Visible::None {
+    let name_symbol = install_text_raw(name_text)?;
+    if visible_function_raw(name_symbol, place)? != VisibleRaw::None {
         bail!(
             skip,
             "a function of this name is already visible from `where`"
         );
     }
     if crate::envir::is_namespace(place) {
-        if standard_packages_define(name_symbol)? != Some(false) {
+        if standard_packages_define_raw(name_symbol)? != Some(false) {
             bail!(
                 skip,
                 "a standard package defines a function of this name, or their namespaces are not loaded yet"
             );
         }
-    } else if visible_function(name_symbol, methods)? != Visible::None {
+    } else if visible_function_raw(name_symbol, methods)? != VisibleRaw::None {
         bail!(skip, "the methods package sees a function of this name");
     }
-    let Some(def) = forced_arg(frame, "def")? else {
+    let Some(def) = forced_arg_raw(frame, "def")? else {
         bail!(skip, "`def` is missing");
     };
     if def.kind() != SexpType::Closure {
@@ -1713,10 +1700,10 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
     // A body that calls `standardGeneric("name")` inside braces is what `setGeneric()` calls
     // nonstandard: the generic keeps the body and is a `nonstandardGenericFunction`.
     let body = crate::bytecode::closure_body(def);
-    let generic_class = if is_standard_generic_call(body, name_text.bytes())? {
+    let generic_class = if is_standard_generic_call_raw(body, name_text.bytes())? {
         "standardGeneric"
-    } else if let Some([(_, inner)]) = call_args::<1>(body, "{")?
-        && is_standard_generic_call(inner, name_text.bytes())?
+    } else if let Some([(_, inner)]) = call_args_raw::<1>(body, "{")?
+        && is_standard_generic_call_raw(inner, name_text.bytes())?
     {
         "nonstandardGenericFunction"
     } else {
@@ -1725,17 +1712,17 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
             "the body of `def` is neither `standardGeneric(\"name\")` nor that call in braces"
         );
     };
-    let Some(package) = package_name(place)? else {
+    let Some(package) = package_name_raw(place)? else {
         bail!(skip, "the package name of `where` needs a search");
     };
-    let table_symbol = table_meta_symbol(name_text.bytes(), package.element(0).bytes())?;
-    if !assignable(place, name_symbol) || !assignable(place, table_symbol) {
+    let table_symbol = table_meta_symbol_raw(name_text.bytes(), package.element(0).bytes())?;
+    if !assignable_raw(place, name_symbol) || !assignable_raw(place, table_symbol) {
         bail!(
             skip,
             "the generic or its methods table cannot be assigned in `where`"
         );
     }
-    let Some(generics) = methods_value(".genericTable")? else {
+    let Some(generics) = methods_value_raw(".genericTable")? else {
         bail!(skip, "the methods package's generic table is missing");
     };
     if generics.kind() != SexpType::Environment {
@@ -1744,7 +1731,7 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
             "the methods package's generic table is not an environment"
         );
     }
-    match quiet_value(name_symbol, generics)? {
+    match quiet_value_raw(name_symbol, generics)? {
         None => {}
         Some(previous) if previous.kind() == SexpType::Closure => {
             let previous_package = get_attr(previous, symbols().package);
@@ -1763,7 +1750,7 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
             "a generic of this name is cached in an unexpected shape"
         ),
     }
-    let formal_names = formal_names(def.car());
+    let formal_names = formal_names_raw(def.car());
     if formal_names.is_empty() {
         bail!(skip, "`def` has no formal arguments");
     }
@@ -1785,7 +1772,7 @@ unsafe fn set_generic(call: &Call<'_>) -> R<Sexp> {
     )?;
     eval::define(name_symbol, generic, place)?;
     eval::define(name_symbol, generic, generics)?;
-    let table = hashed_env(generic.tag())?;
+    let table = hashed_env_raw(generic.tag())?;
     eval::define(table_symbol, table, place)?;
     values::scalar_bool(true)
 }
@@ -1804,19 +1791,19 @@ unsafe fn make_generic(
     let package_symbol = symbols().package;
     let generic_name = values::scalar_string_charsxp(name_text)?;
     values::set_attr(generic_name, package_symbol, package)?;
-    let env = hashed_env(def.tag())?;
+    let env = hashed_env_raw(def.tag())?;
     let generic = values::triple(SexpType::Closure, def.car(), def.cdr(), env)?;
     eval::define(symbols().dot_generic, generic_name, env)?;
     eval::define(install(".Methods")?, nil(), env)?;
     eval::define(symbols().sig_length, values::scalar_real(1.0)?, env)?;
     let signature_symbols = values::list_vector(signature)?;
     eval::define(symbols().sig_args, signature_symbols, env)?;
-    let methods_table = hashed_env(env)?;
+    let methods_table = hashed_env_raw(env)?;
     eval::define(symbols().mtable, methods_table, env)?;
-    let all_table = hashed_env(env)?;
+    let all_table = hashed_env_raw(env)?;
     eval::define(symbols().all_mtable, all_table, env)?;
 
-    let signature_names = alloc_strings(signature.len())?;
+    let signature_names = alloc_strings_raw(signature.len())?;
     for (index, symbol) in signature.iter().enumerate() {
         heap.set_element(signature_names, index, symbol.car());
     }
@@ -1825,16 +1812,16 @@ unsafe fn make_generic(
         ("generic", generic_name),
         ("package", package),
         ("group", values::alloc(SexpType::List, 0)?),
-        ("valueClass", alloc_strings(0)?),
+        ("valueClass", alloc_strings_raw(0)?),
         ("signature", signature_names),
-        ("default", s4_null()?),
+        ("default", s4_null_raw()?),
         ("skeleton", skeleton),
-        ("class", methods_class(class)?),
+        ("class", methods_class_raw(class)?),
     ];
     for (attribute, value) in attributes {
         values::set_attr(generic, install(attribute)?, value)?;
     }
-    append_attributes(def, generic)?;
+    append_attributes_raw(def, generic)?;
     generic.set_gp_bits(gp::S4_OBJECT, true);
     Ok(generic)
 }
@@ -1866,16 +1853,16 @@ unsafe fn implicit_generic(
     if function.kind() != SexpType::Closure
         || function.has_gp(gp::S4_OBJECT)
         || function.tag() != base
-        || quiet_value(name_symbol, base)? != Some(function)
+        || quiet_value_raw(name_symbol, base)? != Some(function)
         || !crate::envir::is_namespace(place)
         || !calls_use_method(crate::bytecode::closure_body(function))
     {
         return Ok(None);
     }
-    let Some(package) = package_name(place)? else {
+    let Some(package) = package_name_raw(place)? else {
         return Ok(None);
     };
-    if package.element(0).bytes() == b"base" || in_basic_funs_entry(name)? {
+    if package.element(0).bytes() == b"base" || in_basic_funs_entry_raw(name)? {
         return Ok(None);
     }
     if crate::heap()
@@ -1884,15 +1871,15 @@ unsafe fn implicit_generic(
     {
         return Ok(None);
     }
-    if let Some(groups) = methods_value(".__IGM__table")?
+    if let Some(groups) = methods_value_raw(".__IGM__table")?
         && (groups.kind() != SexpType::Environment
             || crate::heap().frame_cell(groups, name_symbol).is_some())
     {
         return Ok(None);
     }
     let (Some(generic_table), Some(implicit_table)) = (
-        methods_value(".genericTable")?,
-        methods_value(".implicitTable")?,
+        methods_value_raw(".genericTable")?,
+        methods_value_raw(".implicitTable")?,
     ) else {
         return Ok(None);
     };
@@ -1904,11 +1891,11 @@ unsafe fn implicit_generic(
         || crate::heap()
             .frame_cell(implicit_table, name_symbol)
             .is_some()
-        || !assignable(place, name_symbol)
+        || !assignable_raw(place, name_symbol)
     {
         return Ok(None);
     }
-    let formal_names = formal_names(function.car());
+    let formal_names = formal_names_raw(function.car());
     let mut signature: Vec<Sexp> = formal_names.clone();
     signature.retain(|&symbol| symbol != symbols().dots);
     if signature.is_empty() {
@@ -1942,7 +1929,7 @@ unsafe fn implicit_generic(
     let any = values::scalar_string("ANY")?;
     values::set_attr(any, symbols().package, values::scalar_string("methods")?)?;
     heap.root(any);
-    let arguments = alloc_strings(formal_names.len())?;
+    let arguments = alloc_strings_raw(formal_names.len())?;
     for (index, symbol) in formal_names.iter().enumerate() {
         heap.set_element(arguments, index, symbol.car());
     }
@@ -1959,11 +1946,11 @@ unsafe fn implicit_generic(
         (symbols().target, target),
         (symbols().defined, target),
         (symbols().generic, generic_name),
-        (symbols().class, methods_class("derivedDefaultMethod")?),
+        (symbols().class, methods_class_raw("derivedDefaultMethod")?),
     ] {
         values::set_attr(default, attribute, value)?;
     }
-    append_attributes(function, default)?;
+    append_attributes_raw(function, default)?;
     default.set_gp_bits(gp::S4_OBJECT, true);
 
     let env = generic.tag();
@@ -1978,11 +1965,11 @@ unsafe fn implicit_generic(
     // copy of the direct one.
     let any_label = install("ANY")?;
     for table in [symbols().mtable, symbols().all_mtable] {
-        if let Some(table) = quiet_value(table, env)? {
+        if let Some(table) = quiet_value_raw(table, env)? {
             eval::define(any_label, default, table)?;
         }
     }
-    let meta_table = hashed_env(env)?;
+    let meta_table = hashed_env_raw(env)?;
     eval::define(any_label, default, meta_table)?;
     Ok(Some(ImplicitGeneric {
         generic,
@@ -2056,7 +2043,7 @@ unsafe fn generic_skeleton(generic_name: Sexp, formals: Sexp, formal_names: &[Se
 /// generic's tables and in `where`'s `.__T__` metadata, then resets the inherited methods
 /// (and marks a primitive's methods for reset), without the quadratic table rebuild.
 unsafe fn do_set_method(call: &Call<'_>) -> R<Sexp> {
-    report_fallback(call, "setMethod", "f", set_method)
+    report_fallback_raw(call, "setMethod", "f", set_method)
 }
 
 unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
@@ -2068,19 +2055,19 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
             "`RY_METHODS_NATIVE=0` turns the native definitions off"
         );
     }
-    let Some(name) = forced_arg(frame, "f")? else {
+    let Some(name) = forced_arg_raw(frame, "f")? else {
         bail!(skip, "`f` is missing");
     };
-    if !is_plain_name(name) || name.element(0).bytes() == b"as.double" {
+    if !is_plain_name_raw(name) || name.element(0).bytes() == b"as.double" {
         bail!(skip, "`f` is not a single plain string, or is `as.double`");
     }
-    let Some(place) = forced_arg(frame, "where")? else {
+    let Some(place) = forced_arg_raw(frame, "where")? else {
         bail!(skip, "`where` is missing");
     };
     if place.kind() != SexpType::Environment || place.has_gp(gp::FRAME_LOCKED) {
         bail!(skip, "`where` is not an environment, or is locked");
     }
-    let name_symbol = install_text(name.element(0))?;
+    let name_symbol = install_text_raw(name.element(0))?;
     let mut generic = handles::with_result(|context| {
         let Some(symbol) = handles::held(context, name_symbol).downcast::<Symbol>() else {
             return Ok(nil());
@@ -2091,9 +2078,9 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
         };
         crate::methods::visible_generic(context, symbol, place).map(Local::raw)
     })?;
-    let visible = visible_function(name_symbol, place)?;
+    let visible = visible_function_raw(name_symbol, place)?;
     let primitive = match visible {
-        Visible::Function(function)
+        VisibleRaw::Function(function)
             if matches!(function.kind(), SexpType::Builtin | SexpType::Special) =>
         {
             Some(function)
@@ -2105,8 +2092,8 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     // while the primitive keeps dispatching to the generic it registered.
     let mut generic_table = None;
     if primitive.is_some()
-        && let Some(basic) = methods_value(".BasicFunsList")?
-        && let Some(basic_generic) = element(basic, name.element(0).bytes())
+        && let Some(basic) = methods_value_raw(".BasicFunsList")?
+        && let Some(basic_generic) = element_raw(basic, name.element(0).bytes())
     {
         if generic != nil()
             && generic != basic_generic
@@ -2117,10 +2104,10 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
                 "the generic visible for this primitive differs from the methods package's own"
             );
         }
-        let Some(table) = methods_value(".genericTable")? else {
+        let Some(table) = methods_value_raw(".genericTable")? else {
             bail!(skip, "the methods package's generic table is missing");
         };
-        match quiet_value(name_symbol, table)? {
+        match quiet_value_raw(name_symbol, table)? {
             None => generic_table = Some(table),
             Some(cached)
                 if cached == basic_generic
@@ -2138,7 +2125,7 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     let mut implicit = None;
     if generic == nil()
         && primitive.is_none()
-        && let Visible::Function(function) = visible
+        && let VisibleRaw::Function(function) = visible
         && let Some(made) = implicit_generic(name_symbol, function, place)?
     {
         generic = made.generic;
@@ -2146,7 +2133,7 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     }
     // `setMethod()` stores a method for a generic whose body does more than dispatch, such as
     // `coerce` and `initialize`, exactly as for a standard one.
-    if !is_standard_generic(generic, true)? {
+    if !is_standard_generic_raw(generic, true)? {
         bail!(skip, "no standard generic of this name is found");
     }
     match primitive {
@@ -2165,18 +2152,18 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
                 );
             }
         }
-        None if !has_closure_default(generic)? => bail!(
+        None if !has_closure_default_raw(generic)? => bail!(
             skip,
             "the generic's default method is a primitive or an internal function"
         ),
         None => {}
     }
     // `getGeneric()` caches a generic it finds that is also the global binding.
-    if let Some(global) = quiet_value(name_symbol, values::global_env())?
+    if let Some(global) = quiet_value_raw(name_symbol, values::global_env())?
         && values::is_function(global)
     {
-        let cached = methods_value(".genericTable")?
-            .map(|table| quiet_value(name_symbol, table))
+        let cached = methods_value_raw(".genericTable")?
+            .map(|table| quiet_value_raw(name_symbol, table))
             .transpose()?
             .flatten();
         if global != generic || cached != Some(generic) {
@@ -2186,16 +2173,16 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
             );
         }
     }
-    let table_symbol = table_meta_symbol(
-        slot_text(generic, "generic")?,
-        slot_text(generic, "package")?,
+    let table_symbol = table_meta_symbol_raw(
+        slot_text_raw(generic, "generic")?,
+        slot_text_raw(generic, "package")?,
     )?;
     let sealed_check_table = match visible {
         _ if implicit.is_some() => None,
-        Visible::None => None,
-        Visible::Function(function) if primitive == Some(function) => None,
-        Visible::Function(function) if function == generic => {
-            match quiet_value(table_symbol, place)? {
+        VisibleRaw::None => None,
+        VisibleRaw::Function(function) if primitive == Some(function) => None,
+        VisibleRaw::Function(function) if function == generic => {
+            match quiet_value_raw(table_symbol, place)? {
                 Some(table) if table.kind() == SexpType::Environment => Some(table),
                 Some(_) => bail!(
                     skip,
@@ -2207,7 +2194,7 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
         _ => bail!(skip, "the visible function of this name is not the generic"),
     };
 
-    let Some(signature) = forced_arg(frame, "signature")? else {
+    let Some(signature) = forced_arg_raw(frame, "signature")? else {
         bail!(skip, "`signature` is missing");
     };
     let Some(signature) = match_signature(signature, generic)? else {
@@ -2223,7 +2210,7 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
             "the method is for a primitive and its signature names only basic classes, which seals it"
         );
     }
-    let Some(definition) = forced_arg(frame, "definition")? else {
+    let Some(definition) = forced_arg_raw(frame, "definition")? else {
         bail!(skip, "`definition` is missing");
     };
     if definition.kind() != SexpType::Closure
@@ -2241,15 +2228,15 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     crate::heap().root(definition);
     let env = generic.tag();
     let (Some(methods_table), Some(all_table)) = (
-        quiet_value(symbols().mtable, env)?,
-        quiet_value(symbols().all_mtable, env)?,
+        quiet_value_raw(symbols().mtable, env)?,
+        quiet_value_raw(symbols().all_mtable, env)?,
     ) else {
         bail!(skip, "the generic's environment has no methods tables");
     };
     if methods_table.kind() != SexpType::Environment || all_table.kind() != SexpType::Environment {
         bail!(skip, "the generic's methods tables are not environments");
     }
-    let Some(signature_length) = quiet_value(symbols().sig_length, env)?
+    let Some(signature_length) = quiet_value_raw(symbols().sig_length, env)?
         .and_then(|length| usize::try_from(values::as_integer_scalar(length)).ok())
     else {
         bail!(skip, "the generic's signature length is not a number");
@@ -2261,22 +2248,22 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
         );
     };
     crate::heap().root(signature);
-    let label = signature_label(signature)?;
+    let label = signature_label_raw(signature)?;
     if let Some(table) = sealed_check_table
-        && let Some(existing) = quiet_value(label, table)?
+        && let Some(existing) = quiet_value_raw(label, table)?
         && (existing.kind() == SexpType::Environment
             || values::inherits(existing, "SealedMethodDefinition"))
     {
         bail!(skip, "a sealed method for this signature exists");
     }
-    if !no_methods_lists()? || !cache_on_assign(place)? || duplicate_classes()? {
+    if !no_methods_lists_raw()? || !cache_on_assign_raw(place)? || duplicate_classes_raw()? {
         bail!(
             skip,
             "methods lists are on, `where` does not cache on assign, or two packages define a class of the same name"
         );
     }
-    let meta_table = match quiet_value(table_symbol, place)? {
-        _ if implicit.is_some() && !assignable(place, table_symbol) => bail!(
+    let meta_table = match quiet_value_raw(table_symbol, place)? {
+        _ if implicit.is_some() && !assignable_raw(place, table_symbol) => bail!(
             skip,
             "the implicit generic's method table cannot be assigned in this namespace"
         ),
@@ -2292,15 +2279,15 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     };
     // `.resetInheritedMethods()` turns a `MethodWithNext` it keeps back into a plain method
     // with `as()`, which runs R code.
-    let direct = with_label(crate::heap().frame_symbols(methods_table), label);
-    let all = with_label(crate::heap().frame_symbols(all_table), label);
+    let direct = with_label_raw(crate::heap().frame_symbols(methods_table), label);
+    let all = with_label_raw(crate::heap().frame_symbols(all_table), label);
     let copy_all = direct.iter().any(|symbol| !all.contains(symbol));
     for &symbol in &direct {
         if symbol == label {
             continue;
         }
         let source = if copy_all { methods_table } else { all_table };
-        match quiet_value(symbol, source)? {
+        match quiet_value_raw(symbol, source)? {
             Some(method) if !values::inherits(method, "MethodWithNext") => {}
             _ => bail!(
                 skip,
@@ -2327,7 +2314,7 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
     let meta_table = match meta_table {
         Some(table) => table,
         None => {
-            let table = hashed_env(env)?;
+            let table = hashed_env_raw(env)?;
             eval::define(table_symbol, table, place)?;
             table
         }
@@ -2361,11 +2348,11 @@ unsafe fn set_method(call: &Call<'_>) -> R<Sexp> {
 unsafe fn conform_definition(definition: Sexp, generic: Sexp, signature: Sexp) -> R<Option<Sexp>> {
     let method_formals = definition.car();
     let generic_formals = generic.car();
-    let method_names = formal_names(method_formals);
-    let generic_names = formal_names(generic_formals);
+    let method_names = formal_names_raw(method_formals);
+    let generic_names = formal_names_raw(generic_formals);
     let dots = symbols().dots;
     if method_names == generic_names {
-        if same_formals(method_formals, generic_formals) {
+        if same_formals_raw(method_formals, generic_formals) {
             return Ok(Some(definition));
         }
         // `formals<-` makes a plain closure, so the method's attributes go.
@@ -2402,7 +2389,7 @@ unsafe fn conform_definition(definition: Sexp, generic: Sexp, signature: Sexp) -
 
     // `conformMethod()`: an omitted argument the signature names changes the signature or is an
     // error, and an order the generic does not share is an error.
-    let signature_arguments = slot(generic, symbols().signature)?;
+    let signature_arguments = slot_raw(generic, symbols().signature)?;
     if signature_arguments.kind() != SexpType::String
         || length(signature_arguments) < length(signature)
     {
@@ -2559,7 +2546,7 @@ unsafe fn sealed_primitive_method(name: &[u8], signature: Sexp) -> R<bool> {
     if length(signature) == 0 || matches!(name, b"%*%" | b"crossprod" | b"tcrossprod") {
         return Ok(true);
     }
-    let basic = basic_classes()?;
+    let basic = basic_classes_raw()?;
     let is_basic = |index: usize| basic.contains(&signature.element(index).bytes());
     Ok(if matches!(name, b"[" | b"[[" | b"[<-" | b"[[<-") {
         (0..length(signature)).all(is_basic)
@@ -2598,16 +2585,16 @@ unsafe fn method_definition(definition: Sexp, signature: Sexp, generic: Sexp) ->
         definition.cdr(),
         definition.tag(),
     )?;
-    let target = signature_object(signature, slot(generic, symbols().signature)?)?;
+    let target = signature_object(signature, slot_raw(generic, symbols().signature)?)?;
     for (attribute, value) in [
         ("target", target),
         ("defined", target),
         ("generic", get_attr(generic, symbols().generic)),
-        ("class", methods_class("MethodDefinition")?),
+        ("class", methods_class_raw("MethodDefinition")?),
     ] {
         values::set_attr(method, install(attribute)?, value)?;
     }
-    append_attributes(definition, method)?;
+    append_attributes_raw(definition, method)?;
     method.set_gp_bits(gp::S4_OBJECT, true);
     Ok(method)
 }
@@ -2617,8 +2604,8 @@ unsafe fn method_definition(definition: Sexp, signature: Sexp, generic: Sexp) ->
 /// the names `matchSignature()` gave, the same ones), with their packages.
 unsafe fn signature_object(signature: Sexp, arguments: Sexp) -> R<Sexp> {
     let count = length(signature);
-    let object = alloc_strings(count)?;
-    let names = alloc_strings(count)?;
+    let object = alloc_strings_raw(count)?;
+    let names = alloc_strings_raw(count)?;
     for index in 0..count {
         crate::heap().set_element(object, index, signature.element(index));
         let name = if index < length(arguments) {
@@ -2631,7 +2618,7 @@ unsafe fn signature_object(signature: Sexp, arguments: Sexp) -> R<Sexp> {
     let package_symbol = symbols().package;
     values::set_attr(object, symbols().names, names)?;
     values::set_attr(object, package_symbol, get_attr(signature, package_symbol))?;
-    values::set_attr(object, symbols().class, methods_class("signature")?)?;
+    values::set_attr(object, symbols().class, methods_class_raw("signature")?)?;
     object.set_gp_bits(gp::S4_OBJECT, true);
     Ok(object)
 }
@@ -2642,7 +2629,7 @@ unsafe fn signature_object(signature: Sexp, arguments: Sexp) -> R<Sexp> {
 /// attribute. Classes come from the class cache; `None` for anything else.
 unsafe fn match_signature(signature: Sexp, generic: Sexp) -> R<Option<Sexp>> {
     let heap = crate::heap();
-    let arguments = slot(generic, symbols().signature)?;
+    let arguments = slot_raw(generic, symbols().signature)?;
     if arguments.kind() != SexpType::String {
         return Ok(None);
     }
@@ -2659,7 +2646,7 @@ unsafe fn match_signature(signature: Sexp, generic: Sexp) -> R<Option<Sexp>> {
         cell = cell.cdr();
     }
     if count == 0 {
-        return Ok(Some(alloc_strings(0)?));
+        return Ok(Some(alloc_strings_raw(0)?));
     }
     if count > length(arguments) {
         return Ok(None);
@@ -2683,10 +2670,10 @@ unsafe fn match_signature(signature: Sexp, generic: Sexp) -> R<Option<Sexp>> {
             given_packages.element(index)
         };
         let package = if given.bytes().is_empty() {
-            let Some(definition) = cached_class(values::scalar_string_charsxp(class)?)? else {
+            let Some(definition) = cached_class_raw(values::scalar_string_charsxp(class)?)? else {
                 return Ok(None);
             };
-            let package = slot(definition, symbols().package)?;
+            let package = slot_raw(definition, symbols().package)?;
             if package.kind() != SexpType::String || length(package) != 1 {
                 return Ok(None);
             }
@@ -2709,7 +2696,7 @@ unsafe fn match_signature(signature: Sexp, generic: Sexp) -> R<Option<Sexp>> {
             if name.is_empty() {
                 continue;
             }
-            let Some(position) = position_of(arguments, name) else {
+            let Some(position) = position_of_raw(arguments, name) else {
                 return Ok(None);
             };
             if taken[position] {
@@ -2745,9 +2732,9 @@ unsafe fn match_signature(signature: Sexp, generic: Sexp) -> R<Option<Sexp>> {
     while kept > 1 && value[kept - 1].bytes() == b"ANY" {
         kept -= 1;
     }
-    let result = alloc_strings(kept)?;
-    let result_names = alloc_strings(kept)?;
-    let result_packages = alloc_strings(kept)?;
+    let result = alloc_strings_raw(kept)?;
+    let result_names = alloc_strings_raw(kept)?;
+    let result_packages = alloc_strings_raw(kept)?;
     for index in 0..kept {
         heap.set_element(result, index, value[index]);
         heap.set_element(result_names, index, arguments.element(index));
@@ -2773,8 +2760,8 @@ unsafe fn match_signature_length(signature: Sexp, signature_length: usize) -> R<
     let package_symbol = symbols().package;
     let packages = get_attr(signature, package_symbol);
     let size = signature_length.max(kept);
-    let result = alloc_strings(size)?;
-    let result_packages = alloc_strings(size)?;
+    let result = alloc_strings_raw(size)?;
+    let result_packages = alloc_strings_raw(size)?;
     let any = values::mkchar("ANY")?;
     let methods = values::mkchar("methods")?;
     for index in 0..size {
@@ -2803,7 +2790,7 @@ unsafe fn match_signature_length(signature: Sexp, signature_length: usize) -> R<
 /// class is reached twice. Every class involved is defined by the package itself, so its
 /// definition is rebound where it lives.
 unsafe fn do_set_class(call: &Call<'_>) -> R<Sexp> {
-    report_fallback(call, "setClass", "Class", set_class)
+    report_fallback_raw(call, "setClass", "Class", set_class)
 }
 
 unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
@@ -2830,33 +2817,33 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
             );
         }
     }
-    let Some(class) = forced_arg(frame, "Class")? else {
+    let Some(class) = forced_arg_raw(frame, "Class")? else {
         bail!(skip, "`Class` is missing");
     };
-    if !is_plain_name(class) {
+    if !is_plain_name_raw(class) {
         bail!(skip, "`Class` is not a single plain string");
     }
-    let Some(place) = forced_arg(frame, "where")? else {
+    let Some(place) = forced_arg_raw(frame, "where")? else {
         bail!(skip, "`where` is missing");
     };
     if place.kind() != SexpType::Environment || place.has_gp(gp::FRAME_LOCKED) {
         bail!(skip, "`where` is not an environment, or is locked");
     }
-    let Some(package) = package_name(place)? else {
+    let Some(package) = package_name_raw(place)? else {
         bail!(skip, "the package name of `where` needs a search");
     };
     // `.requirePackage(package)`, the environment of the coerce and replace methods.
     let registry = crate::heap().known().namespace_registry;
-    if quiet_value(install_text(package.element(0))?, registry)? != Some(place) {
+    if quiet_value_raw(install_text_raw(package.element(0))?, registry)? != Some(place) {
         bail!(skip, "`where` is not the namespace of a loaded package");
     }
-    if !cache_on_assign(place)? || duplicate_classes()? {
+    if !cache_on_assign_raw(place)? || duplicate_classes_raw()? {
         bail!(
             skip,
             "`where` does not cache on assign, or two packages define a class of the same name"
         );
     }
-    let Some(class_table) = methods_value(".classTable")? else {
+    let Some(class_table) = methods_value_raw(".classTable")? else {
         bail!(skip, "the methods package's class table is missing");
     };
     if class_table.kind() != SexpType::Environment
@@ -2871,8 +2858,8 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         bail!(skip, "the class is already defined");
     }
     let name = class.element(0);
-    let meta = class_meta_symbol(name.bytes())?;
-    if bound_from(meta, place) || !assignable(place, meta) {
+    let meta = class_meta_symbol_raw(name.bytes())?;
+    if bound_from_raw(meta, place) || !assignable_raw(place, meta) {
         bail!(
             skip,
             "a definition of the class is already visible from `where`, or its binding there is locked"
@@ -2887,10 +2874,10 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         if !eval::is_missing(symbols().representation, frame)? {
             bail!(skip, "both `slots` and `representation` are given");
         }
-        let Some(slots) = forced_arg(frame, "slots")? else {
+        let Some(slots) = forced_arg_raw(frame, "slots")? else {
             bail!(skip, "`slots` is missing");
         };
-        let Some(pairs) = named_classes(slots) else {
+        let Some(pairs) = named_classes_raw(slots) else {
             bail!(
                 skip,
                 "`slots` is not a named character vector of distinct slot names"
@@ -2898,10 +2885,10 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         };
         own = pairs;
     } else if !eval::is_missing(symbols().representation, frame)? {
-        let Some(representation) = forced_arg(frame, "representation")? else {
+        let Some(representation) = forced_arg_raw(frame, "representation")? else {
             bail!(skip, "`representation` is missing");
         };
-        let Some((pairs, listed)) = representation_parts(representation) else {
+        let Some((pairs, listed)) = representation_parts_raw(representation) else {
             if values::inherits(representation, "ClassUnionRepresentation") {
                 // `setClassUnion()`'s R code defines the union this way, and has said why.
                 LAST_BAIL.with(|last| last.set((UNREPORTED, "")));
@@ -2913,7 +2900,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         super_names = listed;
     }
     if !eval::is_missing(symbols().contains, frame)? {
-        let Some(contains) = forced_arg(frame, "contains")? else {
+        let Some(contains) = forced_arg_raw(frame, "contains")? else {
             bail!(skip, "`contains` is missing");
         };
         if contains.kind() != SexpType::String || contains.attrib() != nil() {
@@ -2926,9 +2913,9 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     let prototype = if eval::is_missing(symbols().prototype, frame)? {
         None
     } else {
-        match forced_arg(frame, "prototype")? {
+        match forced_arg_raw(frame, "prototype")? {
             Some(value) if value == nil() => None,
-            Some(value) if value.has_gp(gp::S4_OBJECT) => match prototype_def_list(value)? {
+            Some(value) if value.has_gp(gp::S4_OBJECT) => match prototype_def_list_raw(value)? {
                 Some(list) => {
                     crate::heap().root(list);
                     Some(list)
@@ -2943,7 +2930,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     let validity = if eval::is_missing(symbols().validity, frame)? {
         nil()
     } else {
-        match forced_arg(frame, "validity")? {
+        match forced_arg_raw(frame, "validity")? {
             Some(value) if value == nil() => value,
             Some(value)
                 if value.kind() == SexpType::Closure
@@ -2973,7 +2960,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
             let names: Vec<Sexp> = (0..length(list))
                 .map(|index| names.element(index))
                 .collect();
-            if !distinct_names(&names) {
+            if !distinct_names_raw(&names) {
                 bail!(skip, "`prototype` names a slot twice");
             }
             names
@@ -3006,7 +2993,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
             Ok(definition) => definition,
             Err(reason) => bail!(skip, reason),
         };
-        let superclasses = slot(definition, symbols().contains)?;
+        let superclasses = slot_raw(definition, symbols().contains)?;
         if index > 0 && length(superclasses) > 0 {
             bail!(
                 skip,
@@ -3021,7 +3008,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     // The superclasses of the first superclass, which the new class extends through it.
     let mut ancestors: Vec<Super> = Vec::new();
     if let Some(first) = supers.first() {
-        let extensions = slot(first.definition, symbols().contains)?;
+        let extensions = slot_raw(first.definition, symbols().contains)?;
         let extension_names = values::names(extensions);
         for index in 0..length(extensions) {
             let ancestor_name = extension_names.element(index);
@@ -3053,10 +3040,10 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     let mut lineage: Vec<Sexp> = supers.iter().map(|known| known.name).collect();
     lineage.extend(ancestors.iter().map(|known| known.name));
     for known in supers.iter().chain(&ancestors) {
-        if element(slot(known.definition, symbols().subclasses)?, name.bytes()).is_some() {
+        if element_raw(slot_raw(known.definition, symbols().subclasses)?, name.bytes()).is_some() {
             bail!(skip, "a superclass already lists this class as a subclass");
         }
-        if is_class_union(known.definition)? == Some(true) && !recachable(known.definition)? {
+        if is_class_union_raw(known.definition)? == Some(true) && !recachable(known.definition)? {
             bail!(
                 skip,
                 "a member of a class union the class extends is not defined yet, or is at a distance that is not a number"
@@ -3064,11 +3051,11 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         }
     }
 
-    if let Some(needed) = methods_value(".NeedPrimitiveMethods")? {
+    if let Some(needed) = methods_value_raw(".NeedPrimitiveMethods")? {
         let needed = values::names(needed);
         if lineage
             .iter()
-            .any(|known| position_of(needed, known.bytes()).is_some())
+            .any(|known| position_of_raw(needed, known.bytes()).is_some())
         {
             bail!(skip, "a superclass needs primitive methods set up");
         }
@@ -3090,19 +3077,19 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     let mut slots: Vec<(Sexp, Sexp)> = Vec::with_capacity(own.len());
     let mut slot_names: FxHashSet<&[u8]> = own.iter().map(|&(name, _)| name.bytes()).collect();
     for &(slot_name, slot_class) in &own {
-        let Some(definition) = cached_class(values::scalar_string_charsxp(slot_class)?)? else {
+        let Some(definition) = cached_class_raw(values::scalar_string_charsxp(slot_class)?)? else {
             bail!(skip, "a slot class is not defined yet");
         };
         let qualified = values::scalar_string_charsxp(slot_class)?;
         values::set_attr(
             qualified,
             package_symbol,
-            slot(definition, symbols().package)?,
+            slot_raw(definition, symbols().package)?,
         )?;
         slots.push((slot_name, qualified));
     }
     for known in &supers {
-        let super_slots = slot(known.definition, symbols().slots)?;
+        let super_slots = slot_raw(known.definition, symbols().slots)?;
         let super_names = values::names(super_slots);
         for index in 0..length(super_slots) {
             let slot_name = super_names.element(index);
@@ -3124,15 +3111,15 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         bail!(skip, "`prototype` names a slot the class does not have");
     }
 
-    let Some(default_prototype) = methods_value(".defaultPrototype")? else {
+    let Some(default_prototype) = methods_value_raw(".defaultPrototype")? else {
         bail!(skip, "the methods package's default prototype is missing");
     };
     let prototype_object = values::duplicate(default_prototype)?;
     if let Some(list) = prototype {
         for (index, &prototype_name) in prototype_names.iter().enumerate() {
             let value = list.element(index);
-            let stored = if value == nil() { s4_null()? } else { value };
-            values::set_attr(prototype_object, install_text(prototype_name)?, stored)?;
+            let stored = if value == nil() { s4_null_raw()? } else { value };
+            values::set_attr(prototype_object, install_text_raw(prototype_name)?, stored)?;
         }
     }
     // Without a prototype list, `reconcilePropertiesAndPrototype()` fills the missing own slots
@@ -3143,8 +3130,8 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     for phase in [true, false] {
         if phase == own_first {
             for &(slot_name, slot_class) in &own {
-                let symbol = install_text(slot_name)?;
-                if has_attribute(prototype_object, symbol) {
+                let symbol = install_text_raw(slot_name)?;
+                if has_attribute_raw(prototype_object, symbol) {
                     continue;
                 }
                 let Some(value) = try_new(slot_class, place)? else {
@@ -3153,16 +3140,16 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
                         "the default value of a slot needs an `initialize` method or other R code to make"
                     );
                 };
-                let stored = if value == nil() { s4_null()? } else { value };
+                let stored = if value == nil() { s4_null_raw()? } else { value };
                 values::set_attr(prototype_object, symbol, stored)?;
             }
         } else {
             for known in &supers {
-                let super_prototype = slot(known.definition, symbols().prototype)?;
-                let super_slots = values::names(slot(known.definition, symbols().slots)?);
+                let super_prototype = slot_raw(known.definition, symbols().prototype)?;
+                let super_slots = values::names(slot_raw(known.definition, symbols().slots)?);
                 for index in 0..length(super_slots) {
-                    let symbol = install_text(super_slots.element(index))?;
-                    if !has_attribute(prototype_object, symbol) {
+                    let symbol = install_text_raw(super_slots.element(index))?;
+                    if !has_attribute_raw(prototype_object, symbol) {
                         values::set_attr(
                             prototype_object,
                             symbol,
@@ -3174,21 +3161,21 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         }
     }
     for &(slot_name, slot_class) in &slots {
-        let value = get_attr(prototype_object, install_text(slot_name)?);
-        if value == s4_null()? {
+        let value = get_attr(prototype_object, install_text_raw(slot_name)?);
+        if value == s4_null_raw()? {
             continue;
         }
         let Some(class_definition) =
-            cached_class(values::scalar_string_charsxp(slot_class.element(0))?)?
+            cached_class_raw(values::scalar_string_charsxp(slot_class.element(0))?)?
         else {
             bail!(skip, "a slot class is not defined yet");
         };
-        if is_true(slot(class_definition, symbols().virtual_)?) {
+        if is_true_raw(slot_raw(class_definition, symbols().virtual_)?) {
             continue;
         }
         let value_class = dispatch::class_of_raw(value)?;
         let first = values::scalar_string_charsxp(value_class.element(0))?;
-        if name_extends(first, cached_class(first)?, slot_class.element(0).bytes())? != Some(true) {
+        if name_extends_raw(first, cached_class_raw(first)?, slot_class.element(0).bytes())? != Some(true) {
             bail!(
                 skip,
                 "a prototype value does not belong to its slot's class"
@@ -3197,11 +3184,11 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     }
     prototype_object.set_gp_bits(gp::S4_OBJECT, true);
 
-    let Some(representation_class) = cached_class(values::scalar_string("classRepresentation")?)?
+    let Some(representation_class) = cached_class_raw(values::scalar_string("classRepresentation")?)?
     else {
         bail!(skip, "the class `classRepresentation` is not defined yet");
     };
-    let Some(extension_class) = cached_class(values::scalar_string("SClassExtension")?)? else {
+    let Some(extension_class) = cached_class_raw(values::scalar_string("SClassExtension")?)? else {
         bail!(skip, "the class `SClassExtension` is not defined yet");
     };
     let class_name = values::scalar_string_charsxp(name)?;
@@ -3227,8 +3214,8 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
     let mut through_contains = Vec::with_capacity(ancestors.len());
     let mut through_subclasses = Vec::with_capacity(ancestors.len());
     if let (Some(first), Some(&direct)) = (supers.first(), directs.first()) {
-        let extensions = slot(first.definition, symbols().contains)?;
-        let first_class_name = slot(first.definition, symbols().class_name)?;
+        let extensions = slot_raw(first.definition, symbols().contains)?;
+        let first_class_name = slot_raw(first.definition, symbols().class_name)?;
         for (index, ancestor) in ancestors.iter().enumerate() {
             let to_extension = extensions.element(index);
             let plain = values::scalar_string_charsxp(first.name)?;
@@ -3264,17 +3251,17 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
             .zip(&through_contains)
             .map(|(known, &extension)| (known.name, extension)),
     );
-    sort_by_distance(&mut contains_entries)?;
+    sort_by_distance_raw(&mut contains_entries)?;
     // `contains[["VIRTUAL"]] <- NULL` leaves the list's names behind.
     let contains_list = if !contains_entries.is_empty() || virtual_class {
-        named_list(&contains_entries)?
+        named_list_raw(&contains_entries)?
     } else {
         values::alloc(SexpType::List, 0)?
     };
     let slots_list = if slots.is_empty() {
         values::alloc(SexpType::List, 0)?
     } else {
-        named_list(&slots)?
+        named_list_raw(&slots)?
     };
     let definition = handles::with_result(|context| {
         let definition = handles::held(context, representation_class);
@@ -3304,7 +3291,7 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         if class.bytes() == name.bytes() {
             return Ok(None);
         }
-        cached_class(values::scalar_string_charsxp(class)?)
+        cached_class_raw(values::scalar_string_charsxp(class)?)
     };
     for (known, &direct) in supers.iter().zip(&directs) {
         let Some(subclasses) = walked_subclasses(known.definition, name, direct, &lookup)? else {
@@ -3324,32 +3311,32 @@ unsafe fn set_class(call: &Call<'_>) -> R<Sexp> {
         // `completeSubclasses()` adds the class to an ancestor only when `possibleExtends()`
         // finds no relation yet, and for a class union that is any of the class and its direct
         // superclasses among the union's subclasses.
-        let existing = slot(known.definition, symbols().subclasses)?;
-        if is_class_union(known.definition)? == Some(true) {
+        let existing = slot_raw(known.definition, symbols().subclasses)?;
+        if is_class_union_raw(known.definition)? == Some(true) {
             if std::iter::once(name)
                 .chain(super_names.iter().copied())
-                .any(|class| element(existing, class.bytes()).is_some())
+                .any(|class| element_raw(existing, class.bytes()).is_some())
             {
                 continue;
             }
-            let mut subclasses = list_entries(existing);
+            let mut subclasses = list_entries_raw(existing);
             subclasses.push((name, extension));
             record_subclasses(known, &subclasses, true, place, class_table)?;
             recache_subclasses(known.name, &subclasses, name, class_table)?;
         } else {
-            let mut subclasses = list_entries(existing);
+            let mut subclasses = list_entries_raw(existing);
             subclasses.push((name, extension));
             record_subclasses(known, &subclasses, true, place, class_table)?;
         }
     }
     for (index, (known, subclasses)) in supers.iter().zip(&rebuilt).enumerate() {
         record_subclasses(known, subclasses, index > 0, place, class_table)?;
-        if is_class_union(known.definition)? == Some(true) {
+        if is_class_union_raw(known.definition)? == Some(true) {
             recache_subclasses(known.name, subclasses, name, class_table)?;
         }
     }
     eval::define(meta, definition, place)?;
-    eval::define(install_text(name)?, definition, class_table)?;
+    eval::define(install_text_raw(name)?, definition, class_table)?;
     if !supers.is_empty() {
         cache_extends(name, contains_list)?;
     }
@@ -3375,7 +3362,7 @@ unsafe fn class_generator(class_name: Sexp, package: Sexp, place: Sexp) -> R<Sex
     for (attribute, value) in [
         ("className", class_name),
         ("package", package),
-        ("class", methods_class("classGeneratorFunction")?),
+        ("class", methods_class_raw("classGeneratorFunction")?),
     ] {
         values::set_attr(generator, install(attribute)?, value)?;
     }
@@ -3394,7 +3381,7 @@ unsafe fn class_generator(class_name: Sexp, package: Sexp, place: Sexp) -> R<Sex
 /// Each member's step reads the definitions the earlier steps changed, so the fast path keeps
 /// its changes in a [`Pending`] overlay and writes them only once every step has succeeded.
 unsafe fn do_set_class_union(call: &Call<'_>) -> R<Sexp> {
-    report_fallback(call, "setClassUnion", "name", set_class_union)
+    report_fallback_raw(call, "setClassUnion", "name", set_class_union)
 }
 
 unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
@@ -3408,15 +3395,15 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
     }
     // GNU R forces `members`, then `where`, then `name`, which shows when a promise has effects.
     for argument in ["members", "where"] {
-        forced_arg(frame, argument)?;
+        forced_arg_raw(frame, argument)?;
     }
-    let Some(class) = forced_arg(frame, "name")? else {
+    let Some(class) = forced_arg_raw(frame, "name")? else {
         bail!(skip, "`name` is missing");
     };
-    if !is_plain_name(class) {
+    if !is_plain_name_raw(class) {
         bail!(skip, "`name` is not a single plain string");
     }
-    let Some(members) = forced_arg(frame, "members")? else {
+    let Some(members) = forced_arg_raw(frame, "members")? else {
         bail!(skip, "`members` is missing");
     };
     if members.kind() != SexpType::String || members.attrib() != nil() || length(members) == 0 {
@@ -3425,7 +3412,7 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
     let mut member_names: Vec<Sexp> = (0..length(members))
         .map(|index| members.element(index))
         .collect();
-    if !distinct_names(&member_names) {
+    if !distinct_names_raw(&member_names) {
         bail!(skip, "`members` lists a class twice");
     }
     if let Some(index) = member_names
@@ -3435,7 +3422,7 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
         let null = member_names.remove(index);
         member_names.insert(0, null);
     }
-    let Some(place) = forced_arg(frame, "where")? else {
+    let Some(place) = forced_arg_raw(frame, "where")? else {
         bail!(skip, "`where` is missing");
     };
     if place.kind() != SexpType::Environment
@@ -3444,20 +3431,20 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
     {
         bail!(skip, "`where` is not a package namespace, or is locked");
     }
-    let Some(package) = package_name(place)? else {
+    let Some(package) = package_name_raw(place)? else {
         bail!(skip, "the package name of `where` needs a search");
     };
     let registry = crate::heap().known().namespace_registry;
-    if quiet_value(install_text(package.element(0))?, registry)? != Some(place) {
+    if quiet_value_raw(install_text_raw(package.element(0))?, registry)? != Some(place) {
         bail!(skip, "`where` is not the namespace of a loaded package");
     }
-    if !cache_on_assign(place)? || duplicate_classes()? {
+    if !cache_on_assign_raw(place)? || duplicate_classes_raw()? {
         bail!(
             skip,
             "`where` does not cache on assign, or two packages define a class of the same name"
         );
     }
-    let Some(class_table) = methods_value(".classTable")? else {
+    let Some(class_table) = methods_value_raw(".classTable")? else {
         bail!(skip, "the methods package's class table is missing");
     };
     if class_table.kind() != SexpType::Environment
@@ -3472,8 +3459,8 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
         bail!(skip, "the class is already defined");
     }
     let name = class.element(0);
-    let meta = class_meta_symbol(name.bytes())?;
-    if bound_from(meta, place) || !assignable(place, meta) {
+    let meta = class_meta_symbol_raw(name.bytes())?;
+    if bound_from_raw(meta, place) || !assignable_raw(place, meta) {
         bail!(
             skip,
             "a definition of the class is already visible from `where`, or its binding there is locked"
@@ -3498,8 +3485,8 @@ unsafe fn set_class_union(call: &Call<'_>) -> R<Sexp> {
         );
     };
     let (Some(union_class), Some(extension_class)) = (
-        cached_class(values::scalar_string("ClassUnionRepresentation")?)?,
-        cached_class(values::scalar_string("SClassExtension")?)?,
+        cached_class_raw(values::scalar_string("ClassUnionRepresentation")?)?,
+        cached_class_raw(values::scalar_string("SClassExtension")?)?,
     ) else {
         bail!(
             skip,
@@ -3591,7 +3578,7 @@ impl Pending {
         {
             return Ok(Some(definition));
         }
-        cached_class(values::scalar_string_charsxp(name)?)
+        cached_class_raw(values::scalar_string_charsxp(name)?)
     }
 
     /// The value bound to `symbol` in `env`'s own frame.
@@ -3604,7 +3591,7 @@ impl Pending {
         {
             return Ok(Some(definition));
         }
-        quiet_value(symbol, env)
+        quiet_value_raw(symbol, env)
     }
 
     /// Writes the changes. A locked binding is assigned over, as `assignClassDef(force = TRUE)`
@@ -3622,9 +3609,9 @@ impl Pending {
             }
         }
         for (name, definition, extends) in self.cached {
-            eval::define(install_text(name)?, definition, class_table)?;
+            eval::define(install_text_raw(name)?, definition, class_table)?;
             if extends {
-                cache_extends(name, slot(definition, symbols().contains)?)?;
+                cache_extends(name, slot_raw(definition, symbols().contains)?)?;
             }
         }
         Ok(())
@@ -3647,12 +3634,12 @@ unsafe fn add_union_member(
     let Some(member_definition) = pending.class(member)? else {
         bail!(false, "a member class is not defined yet");
     };
-    let member_contains = slot(member_definition, symbols().contains)?;
-    let union_subclasses = slot(union_definition, symbols().subclasses)?;
+    let member_contains = slot_raw(member_definition, symbols().contains)?;
+    let union_subclasses = slot_raw(union_definition, symbols().subclasses)?;
     // A member that already extends the union, through an earlier member, has a relation for
     // `setIs()` to revise.
-    if element(member_contains, union.bytes()).is_some()
-        || element(union_subclasses, member.bytes()).is_some()
+    if element_raw(member_contains, union.bytes()).is_some()
+        || element_raw(union_subclasses, member.bytes()).is_some()
         || !matches!(
             values::class_attr(member_definition).element(0).bytes(),
             b"classRepresentation"
@@ -3663,7 +3650,7 @@ unsafe fn add_union_member(
             "a member already extends the union, or is not a plain class"
         );
     }
-    let member_package = slot(member_definition, symbols().package)?;
+    let member_package = slot_raw(member_definition, symbols().package)?;
     let member_class_name = values::scalar_string_charsxp(member)?;
     values::set_attr(member_class_name, symbols().package, member_package)?;
     let union_super = Super {
@@ -3690,17 +3677,17 @@ unsafe fn add_union_member(
     crate::subset::assign_slot(
         union_updated,
         symbols().subclasses,
-        named_list(&subclasses)?,
+        named_list_raw(&subclasses)?,
     )?;
     // The union's prototype: `NULL` once `NULL` is a member, otherwise the first member's.
-    let member_virtual = is_true(slot(member_definition, symbols().virtual_)?);
-    if member.bytes() == b"NULL" || element(member_contains, b"NULL").is_some() {
+    let member_virtual = is_true_raw(slot_raw(member_definition, symbols().virtual_)?);
+    if member.bytes() == b"NULL" || element_raw(member_contains, b"NULL").is_some() {
         crate::subset::assign_slot(union_updated, symbols().prototype, nil())?;
-    } else if slot(union_definition, symbols().prototype)? == nil()
+    } else if slot_raw(union_definition, symbols().prototype)? == nil()
         && !subclasses.iter().any(|entry| entry.0.bytes() == b"NULL")
     {
         let prototype = if member_virtual {
-            slot(member_definition, symbols().prototype)?
+            slot_raw(member_definition, symbols().prototype)?
         } else {
             handles::with_result(|context| {
                 let definition = handles::held(context, member_definition);
@@ -3712,14 +3699,14 @@ unsafe fn add_union_member(
 
     // `assignClassDef(union, ...)`: binds it, then `.recacheSubclasses()` puts the union among
     // the superclasses of each subclass in the cache, ordered by distance.
-    pending.bind(place, class_meta_symbol(union.bytes())?, union_updated);
+    pending.bind(place, class_meta_symbol_raw(union.bytes())?, union_updated);
     for &(subclass, subclass_extension) in &subclasses {
         let Some(subclass_definition) = pending.class(subclass)? else {
             bail!(false, "a subclass of the union is not defined yet");
         };
         // GNU R tests whether the subclass's own name is among its superclasses, which it never
         // is, so every subclass gets the union's extension, replacing one it has.
-        let mut contains = list_entries(slot(subclass_definition, symbols().contains)?);
+        let mut contains = list_entries_raw(slot_raw(subclass_definition, symbols().contains)?);
         match contains
             .iter_mut()
             .find(|entry| entry.0.bytes() == union.bytes())
@@ -3727,17 +3714,17 @@ unsafe fn add_union_member(
             Some(entry) => entry.1 = subclass_extension,
             None => contains.push((union, subclass_extension)),
         }
-        sort_by_distance(&mut contains)?;
+        sort_by_distance_raw(&mut contains)?;
         let recached = values::shallow_duplicate(subclass_definition)?;
         crate::heap().root(recached);
-        crate::subset::assign_slot(recached, symbols().contains, named_list(&contains)?)?;
+        crate::subset::assign_slot(recached, symbols().contains, named_list_raw(&contains)?)?;
         pending.cache(subclass, recached, true);
     }
     pending.cache(union, union_updated, true);
 
     // `.findOrCopyClass(member)`: the first environment from `place` outward that binds the
     // member's metadata object, of the member's package when more than one does.
-    let member_meta = class_meta_symbol(member.bytes())?;
+    let member_meta = class_meta_symbol_raw(member.bytes())?;
     let mut homes = Vec::new();
     let mut frame = place;
     while frame != values::empty_env() {
@@ -3770,7 +3757,7 @@ unsafe fn add_union_member(
                     "a member's definition is bound in several environments and one of them holds no class definition"
                 );
             }
-            if slot_text(bound, "package")? == member_package.element(0).bytes() {
+            if slot_text_raw(bound, "package")? == member_package.element(0).bytes() {
                 found = Some(frame);
                 break;
             }
@@ -3783,7 +3770,7 @@ unsafe fn add_union_member(
             "no environment from `where` outward binds the member's definition from its own package"
         );
     };
-    if !cache_on_assign(home)? {
+    if !cache_on_assign_raw(home)? {
         bail!(
             false,
             "the environment that holds a member's definition does not cache on assign"
@@ -3796,8 +3783,8 @@ unsafe fn add_union_member(
         bail!(false, "a member's superclasses have unresolved conflicts");
     }
     let mut directs: Vec<(Sexp, Sexp)> = Vec::new();
-    for (superclass, superclass_extension) in list_entries(member_contains) {
-        if length(slot(superclass_extension, symbols().by)?) == 0 {
+    for (superclass, superclass_extension) in list_entries_raw(member_contains) {
+        if length(slot_raw(superclass_extension, symbols().by)?) == 0 {
             directs.push((superclass, superclass_extension));
         }
     }
@@ -3807,7 +3794,7 @@ unsafe fn add_union_member(
         let Some(by_definition) = pending.class(superclass)? else {
             bail!(false, "a superclass of a member is not defined yet");
         };
-        let ancestors = slot(by_definition, symbols().contains)?;
+        let ancestors = slot_raw(by_definition, symbols().contains)?;
         if get_attr(ancestors, install("conflicts")?) != nil() {
             bail!(
                 false,
@@ -3815,7 +3802,7 @@ unsafe fn add_union_member(
             );
         }
         let plain = values::scalar_string_charsxp(superclass)?;
-        for (ancestor, ancestor_extension) in list_entries(ancestors) {
+        for (ancestor, ancestor_extension) in list_entries_raw(ancestors) {
             if directs
                 .iter()
                 .any(|known| known.0.bytes() == ancestor.bytes())
@@ -3838,7 +3825,7 @@ unsafe fn add_union_member(
             contains.push((ancestor, combined));
         }
     }
-    sort_by_distance(&mut contains)?;
+    sort_by_distance_raw(&mut contains)?;
     if contains
         .iter()
         .any(|entry| entry.0.bytes() == member.bytes())
@@ -3846,7 +3833,7 @@ unsafe fn add_union_member(
         bail!(false, "a member would become its own superclass");
     }
     let contains_names: Vec<Sexp> = contains.iter().map(|entry| entry.0).collect();
-    if !distinct_names(&contains_names) {
+    if !distinct_names_raw(&contains_names) {
         let Some(removed) = resolved_superclasses(pending, member, &directs, &contains)? else {
             bail!(
                 false,
@@ -3863,18 +3850,18 @@ unsafe fn add_union_member(
     // coerce and replace methods of each indirect superclass that is itself a registered S3
     // class listed in its own `.S3Class`.
     if contains.iter().any(|entry| entry.0.bytes() == b"oldClass")
-        && length(slot(member_definition, symbols().slots)?) > 1
+        && length(slot_raw(member_definition, symbols().slots)?) > 1
     {
         for &(superclass, superclass_extension) in &contains {
-            if values::as_real_scalar(slot(superclass_extension, symbols().distance)?) == 1.0 {
+            if values::as_real_scalar(slot_raw(superclass_extension, symbols().distance)?) == 1.0 {
                 continue;
             }
             let Some(superclass_definition) = pending.class(superclass)? else {
                 bail!(false, "a superclass of a member is not defined yet");
             };
-            if element(slot(superclass_definition, symbols().slots)?, b".S3Class").is_some() {
+            if element_raw(slot_raw(superclass_definition, symbols().slots)?, b".S3Class").is_some() {
                 let s3_class = get_attr(
-                    slot(superclass_definition, symbols().prototype)?,
+                    slot_raw(superclass_definition, symbols().prototype)?,
                     install(".S3Class")?,
                 );
                 if s3_class.kind() == SexpType::String
@@ -3891,11 +3878,11 @@ unsafe fn add_union_member(
     }
     let member_updated = values::shallow_duplicate(member_definition)?;
     crate::heap().root(member_updated);
-    crate::subset::assign_slot(member_updated, symbols().contains, named_list(&contains)?)?;
+    crate::subset::assign_slot(member_updated, symbols().contains, named_list_raw(&contains)?)?;
 
     // `completeExtends()` calls `setIs()` for each subclass of the member that does not extend
     // the union yet; the recaching above gave every one the union.
-    let member_subclasses = list_entries(slot(member_definition, symbols().subclasses)?);
+    let member_subclasses = list_entries_raw(slot_raw(member_definition, symbols().subclasses)?);
     for &(subclass, _) in &member_subclasses {
         if !subclasses
             .iter()
@@ -3918,7 +3905,7 @@ unsafe fn add_union_member(
                 continue;
             }
             let subclass_package = get_attr(
-                slot(subclass_extension, symbols().sub_class)?,
+                slot_raw(subclass_extension, symbols().sub_class)?,
                 symbols().package,
             );
             if subclass_package.kind() != SexpType::String
@@ -3927,7 +3914,7 @@ unsafe fn add_union_member(
             {
                 continue;
             }
-            let subclass_meta = class_meta_symbol(subclass.bytes())?;
+            let subclass_meta = class_meta_symbol_raw(subclass.bytes())?;
             if crate::heap().frame_cell(place, subclass_meta).is_none() {
                 bail!(
                     false,
@@ -3941,21 +3928,21 @@ unsafe fn add_union_member(
                 );
             };
             let Some(union_extension) =
-                element(slot(union_updated, symbols().subclasses)?, subclass.bytes())
+                element_raw(slot_raw(union_updated, symbols().subclasses)?, subclass.bytes())
             else {
                 bail!(
                     false,
                     "a subclass of a member is missing from the union's subclasses"
                 );
             };
-            let mut bound_contains = list_entries(slot(bound, symbols().contains)?);
+            let mut bound_contains = list_entries_raw(slot_raw(bound, symbols().contains)?);
             if bound_contains
                 .iter()
                 .any(|entry| entry.0.bytes() == union.bytes())
             {
                 continue;
             }
-            if !is_plain_representation(bound) || pending.class(subclass)?.is_none() {
+            if !is_plain_representation_raw(bound) || pending.class(subclass)?.is_none() {
                 bail!(
                     false,
                     "a subclass of a member is not a plain class, or is not defined yet"
@@ -3964,7 +3951,7 @@ unsafe fn add_union_member(
             bound_contains.push((union, union_extension));
             let rebound = values::shallow_duplicate(bound)?;
             crate::heap().root(rebound);
-            crate::subset::assign_slot(rebound, symbols().contains, named_list(&bound_contains)?)?;
+            crate::subset::assign_slot(rebound, symbols().contains, named_list_raw(&bound_contains)?)?;
             pending.bind(place, subclass_meta, rebound);
             pending.cache(subclass, rebound, true);
         }
@@ -3972,7 +3959,7 @@ unsafe fn add_union_member(
         // `.recacheSubclasses(member)` overwrites the member's entry in each subclass's
         // superclasses with the member's extension for it, re-sorts them by distance, and caches
         // the result.
-        for &(subclass, extension) in &list_entries(slot(member_updated, symbols().subclasses)?) {
+        for &(subclass, extension) in &list_entries_raw(slot_raw(member_updated, symbols().subclasses)?) {
             let Some(subclass_definition) = pending.class(subclass)? else {
                 bail!(false, "a subclass of a member is not defined yet");
             };
@@ -4028,7 +4015,7 @@ unsafe fn resolved_superclasses(
     }
     let mut orderings: Vec<Vec<Sexp>> = Vec::new();
     for (index, &(direct, extension)) in directs.iter().enumerate() {
-        if values::as_real_scalar(slot(extension, symbols().distance)?) != 1.0
+        if values::as_real_scalar(slot_raw(extension, symbols().distance)?) != 1.0
             || directs[..index]
                 .iter()
                 .any(|earlier| earlier.0.bytes() == direct.bytes())
@@ -4039,7 +4026,7 @@ unsafe fn resolved_superclasses(
             Some(definition) => {
                 let mut names = Vec::new();
                 for (name, superclass_extension) in
-                    list_entries(slot(definition, symbols().contains)?)
+                    list_entries_raw(slot_raw(definition, symbols().contains)?)
                 {
                     if is_simple(superclass_extension) {
                         names.push(name);
@@ -4115,16 +4102,16 @@ unsafe fn do_cache_meta_data(call: &Call<'_>) -> R<Sexp> {
         bail!(skip);
     }
     let (Some(place), Some(attach), Some(do_check)) = (
-        forced_arg(frame, "where")?,
-        forced_arg(frame, "attach")?,
-        forced_arg(frame, "doCheck")?,
+        forced_arg_raw(frame, "where")?,
+        forced_arg_raw(frame, "attach")?,
+        forced_arg_raw(frame, "doCheck")?,
     ) else {
         bail!(skip);
     };
-    if place.kind() != SexpType::Environment || !is_true(attach) || !is_true(do_check) {
+    if place.kind() != SexpType::Environment || !is_true_raw(attach) || !is_true_raw(do_check) {
         bail!(skip);
     }
-    if forced_arg(frame, "searchWhere")? != Some(place)
+    if forced_arg_raw(frame, "searchWhere")? != Some(place)
         || std::env::var_os("_R_TRACE_LOADNAMESPACE_").is_some_and(|value| !value.is_empty())
     {
         bail!(skip);
@@ -4133,7 +4120,7 @@ unsafe fn do_cache_meta_data(call: &Call<'_>) -> R<Sexp> {
     // joins the generics as `c(generics, others)` with its `package` attribute.
     let mut required = Vec::new();
     let required_symbol = install(".requireCachedGenerics")?;
-    if let Some(others) = forced_value(required_symbol, place)? {
+    if let Some(others) = forced_value_raw(required_symbol, place)? {
         let others_packages = get_attr(others, symbols().package);
         if !matches!(others.kind(), SexpType::List | SexpType::String)
             || others_packages.kind() != SexpType::String
@@ -4162,16 +4149,16 @@ unsafe fn do_cache_meta_data(call: &Call<'_>) -> R<Sexp> {
             ));
         }
     }
-    let Some(package) = forced_value(symbols().dot_package_name, place)? else {
+    let Some(package) = forced_value_raw(symbols().dot_package_name, place)? else {
         bail!(skip);
     };
-    if !is_plain_name(package) {
+    if !is_plain_name_raw(package) {
         bail!(skip);
     }
     let package_name = package.element(0).bytes();
     let (Some(class_table), Some(generic_table)) = (
-        methods_value(".classTable")?,
-        methods_value(".genericTable")?,
+        methods_value_raw(".classTable")?,
+        methods_value_raw(".genericTable")?,
     ) else {
         bail!(skip);
     };
@@ -4284,16 +4271,16 @@ unsafe fn do_cache_meta_data(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_cache_generic(call: &Call<'_>) -> R<Sexp> {
     let (place, name) = (call.arg(0), call.arg(1));
     let skip = values::scalar_bool(false)?;
-    if !native_definitions() || place.kind() != SexpType::Environment || !is_plain_name(name) {
+    if !native_definitions() || place.kind() != SexpType::Environment || !is_plain_name_raw(name) {
         bail!(skip);
     }
-    let Some(package) = quiet_value(symbols().dot_package_name, place)? else {
+    let Some(package) = quiet_value_raw(symbols().dot_package_name, place)? else {
         bail!(skip);
     };
-    let Some(generic_table) = methods_value(".genericTable")? else {
+    let Some(generic_table) = methods_value_raw(".genericTable")? else {
         bail!(skip);
     };
-    if !is_plain_name(package) || generic_table.kind() != SexpType::Environment {
+    if !is_plain_name_raw(package) || generic_table.kind() != SexpType::Environment {
         bail!(skip);
     }
     let cached = cache_own_generic(
@@ -4324,7 +4311,7 @@ fn trace_delegate(line: u32) {
 /// effect, when the definition is not a plain class, union or reference class representation,
 /// or when the class table holds a definition of the name from another package.
 unsafe fn cache_class_item(symbol: Sexp, name: &[u8], place: Sexp, class_table: Sexp) -> R<bool> {
-    let Some(definition) = forced_value(symbol, place)? else {
+    let Some(definition) = forced_value_raw(symbol, place)? else {
         bail!(false);
     };
     let class = values::class_attr(definition);
@@ -4340,8 +4327,8 @@ unsafe fn cache_class_item(symbol: Sexp, name: &[u8], place: Sexp, class_table: 
     let mut pending = Pending::default();
     // `.recacheSubclasses()` gives every subclass the union's extension for it.
     if union {
-        for (member, extension) in list_entries(slot(definition, symbols().subclasses)?) {
-            let Some(member_definition) = cached_class(values::scalar_string_charsxp(member)?)?
+        for (member, extension) in list_entries_raw(slot_raw(definition, symbols().subclasses)?) {
+            let Some(member_definition) = cached_class_raw(values::scalar_string_charsxp(member)?)?
             else {
                 bail!(false);
             };
@@ -4352,7 +4339,7 @@ unsafe fn cache_class_item(symbol: Sexp, name: &[u8], place: Sexp, class_table: 
             }
         }
     }
-    match quiet_value(install_text(name_text)?, class_table)? {
+    match quiet_value_raw(install_text_raw(name_text)?, class_table)? {
         None => pending.cache(name_text, definition, false),
         Some(previous) if previous == definition => {}
         Some(previous) => {
@@ -4389,7 +4376,7 @@ enum Recache {
 /// `.recacheSubclasses()` for one class: `contains[[superclass]] <- extension`, which replaces an
 /// entry in place or appends one, and a stable sort by distance.
 unsafe fn recached(definition: Sexp, superclass: Sexp, extension: Sexp) -> R<Recache> {
-    let mut contains = list_entries(slot(definition, symbols().contains)?);
+    let mut contains = list_entries_raw(slot_raw(definition, symbols().contains)?);
     let mut unchanged = true;
     match contains
         .iter_mut()
@@ -4408,7 +4395,7 @@ unsafe fn recached(definition: Sexp, superclass: Sexp, extension: Sexp) -> R<Rec
     }
     let mut distances = Vec::with_capacity(contains.len());
     for &(_, entry_extension) in &contains {
-        let distance = values::as_real_scalar(slot(entry_extension, symbols().distance)?);
+        let distance = values::as_real_scalar(slot_raw(entry_extension, symbols().distance)?);
         if distance.is_nan() {
             return Ok(Recache::Unsupported);
         }
@@ -4416,7 +4403,7 @@ unsafe fn recached(definition: Sexp, superclass: Sexp, extension: Sexp) -> R<Rec
     }
     // Subsetting to sort keeps only the names, so a `conflicts` attribute goes too.
     let only_names = {
-        let attributes = slot(definition, symbols().contains)?.attrib();
+        let attributes = slot_raw(definition, symbols().contains)?.attrib();
         attributes == nil() || (attributes.tag() == symbols().names && attributes.cdr() == nil())
     };
     if distances.is_sorted() {
@@ -4430,7 +4417,7 @@ unsafe fn recached(definition: Sexp, superclass: Sexp, extension: Sexp) -> R<Rec
     }
     let updated = values::shallow_duplicate(definition)?;
     crate::heap().root(updated);
-    crate::subset::assign_slot(updated, symbols().contains, named_list(&contains)?)?;
+    crate::subset::assign_slot(updated, symbols().contains, named_list_raw(&contains)?)?;
     Ok(Recache::Changed(updated))
 }
 
@@ -4472,24 +4459,24 @@ unsafe fn cache_own_generic(
     {
         bail!(false);
     }
-    let Some(generic) = quiet_value(symbol, place)? else {
+    let Some(generic) = quiet_value_raw(symbol, place)? else {
         bail!(false);
     };
-    if !is_standard_generic(generic, false)?
-        || !has_closure_default(generic)?
-        || slot_text(generic, "package")? != package
+    if !is_standard_generic_raw(generic, false)?
+        || !has_closure_default_raw(generic)?
+        || slot_text_raw(generic, "package")? != package
     {
         bail!(false);
     }
-    let default = slot(generic, symbols().default)?;
+    let default = slot_raw(generic, symbols().default)?;
     if default != nil() && default.kind() != SexpType::Closure {
         bail!(false);
     }
     let environment = generic.tag();
     let (Some(methods_table), Some(all_table), Some(signature_length)) = (
-        quiet_value(symbols().mtable, environment)?,
-        quiet_value(symbols().all_mtable, environment)?,
-        quiet_value(symbols().sig_length, environment)?,
+        quiet_value_raw(symbols().mtable, environment)?,
+        quiet_value_raw(symbols().all_mtable, environment)?,
+        quiet_value_raw(symbols().sig_length, environment)?,
     ) else {
         bail!(false);
     };
@@ -4507,30 +4494,30 @@ unsafe fn cache_own_generic(
     let cached = match crate::heap().frame_cell(generic_table, symbol) {
         None => false,
         Some(_) => {
-            if quiet_value(symbol, generic_table)? != Some(generic) {
+            if quiet_value_raw(symbol, generic_table)? != Some(generic) {
                 bail!(false);
             }
             true
         }
     };
     let mut table_name = b".__T__".to_vec();
-    table_name.extend_from_slice(slot_text(generic, "generic")?);
+    table_name.extend_from_slice(slot_text_raw(generic, "generic")?);
     table_name.push(b':');
-    table_name.extend_from_slice(slot_text(generic, "package")?);
+    table_name.extend_from_slice(slot_text_raw(generic, "package")?);
     let table_symbol = values::install_bytes(&table_name)?;
     let mut merged = Vec::new();
     if crate::heap().frame_cell(place, table_symbol).is_some() {
-        let Some(package_table) = quiet_value(table_symbol, place)? else {
+        let Some(package_table) = quiet_value_raw(table_symbol, place)? else {
             bail!(false);
         };
         if package_table.kind() != SexpType::Environment {
             bail!(false);
         }
-        if duplicate_classes()? {
+        if duplicate_classes_raw()? {
             bail!(false);
         }
         for label in crate::envir::env_symbols(package_table, true, false) {
-            let Some(method) = quiet_value(label, package_table)? else {
+            let Some(method) = quiet_value_raw(label, package_table)? else {
                 bail!(false);
             };
             if !is_method_definition(method)
@@ -4562,9 +4549,9 @@ unsafe fn cache_own_generic(
         let value = if let Some(&(_, method)) = merged.iter().rev().find(|entry| entry.0 == label) {
             Some(method)
         } else if refill || !all_after.contains(&label) {
-            quiet_value(label, methods_table)?
+            quiet_value_raw(label, methods_table)?
         } else {
-            quiet_value(label, all_table)?
+            quiet_value_raw(label, all_table)?
         };
         let Some(value) = value else {
             bail!(false);
@@ -4592,7 +4579,7 @@ unsafe fn cache_own_generic(
     }
     if refill {
         for label in crate::envir::env_symbols(methods_table, true, false) {
-            let Some(value) = quiet_value(label, methods_table)? else {
+            let Some(value) = quiet_value_raw(label, methods_table)? else {
                 return Err(crate::unwind::error(
                     "a methods table holds an unforced promise",
                 ));
@@ -4636,8 +4623,8 @@ unsafe fn cache_foreign_generic(
     })?;
     if generic == nil()
         || generic.kind() != SexpType::Closure
-        || slot_text(generic, "package")? != generic_package
-        || !same_generic(quiet_value(symbol, generic_table)?, generic)
+        || slot_text_raw(generic, "package")? != generic_package
+        || !same_generic(quiet_value_raw(symbol, generic_table)?, generic)
         || length(get_attr(generic, install("group")?)) != 0
     {
         bail!(false);
@@ -4652,9 +4639,9 @@ unsafe fn cache_foreign_generic(
     while let Some(node) = pending.pop() {
         let environment = node.tag();
         let (Some(methods_table), Some(all_table), Some(length_value)) = (
-            quiet_value(symbols().mtable, environment)?,
-            quiet_value(symbols().all_mtable, environment)?,
-            quiet_value(symbols().sig_length, environment)?,
+            quiet_value_raw(symbols().mtable, environment)?,
+            quiet_value_raw(symbols().all_mtable, environment)?,
+            quiet_value_raw(symbols().sig_length, environment)?,
         ) else {
             bail!(false);
         };
@@ -4671,9 +4658,9 @@ unsafe fn cache_foreign_generic(
             bail!(false);
         }
         let mut table_name = b".__T__".to_vec();
-        table_name.extend_from_slice(slot_text(node, "generic")?);
+        table_name.extend_from_slice(slot_text_raw(node, "generic")?);
         table_name.push(b':');
-        table_name.extend_from_slice(slot_text(node, "package")?);
+        table_name.extend_from_slice(slot_text_raw(node, "package")?);
         if crate::heap()
             .frame_cell(place, values::install_bytes(&table_name)?)
             .is_some()
@@ -4697,7 +4684,7 @@ unsafe fn cache_foreign_generic(
                 }
                 // `getGeneric()` answers from the generic table first, which is the only place
                 // the generic of a primitive member such as `&` lives.
-                let cached = quiet_value(member_symbol, generic_table)?;
+                let cached = quiet_value_raw(member_symbol, generic_table)?;
                 let visible = handles::with_result(|context| {
                     let Some(symbol) = handles::held(context, member_symbol).downcast::<Symbol>()
                     else {
@@ -4722,7 +4709,7 @@ unsafe fn cache_foreign_generic(
                 pending.push(visible);
             }
         } else {
-            let default = slot(node, symbols().default)?;
+            let default = slot_raw(node, symbols().default)?;
             if matches!(default.kind(), SexpType::Builtin | SexpType::Special) {
                 primitives.push((default, node, methods_table));
             } else if node != generic || values::inherits(default, "internalDispatchMethod") {
@@ -4739,7 +4726,7 @@ unsafe fn cache_foreign_generic(
         let refill = direct.iter().any(|label| !all.contains(label));
         for &label in &direct {
             let source = if refill { methods_table } else { all_table };
-            let Some(value) = quiet_value(label, source)? else {
+            let Some(value) = quiet_value_raw(label, source)? else {
                 bail!(false);
             };
             if value.has_gp(gp::S4_OBJECT) && !is_method_definition(value) {
@@ -4760,7 +4747,7 @@ unsafe fn cache_foreign_generic(
                 .map_err(|error| crate::unwind::error(error.to_string()))?;
         }
         for label in refill.unwrap_or_default() {
-            let Some(value) = quiet_value(label, methods_table)? else {
+            let Some(value) = quiet_value_raw(label, methods_table)? else {
                 return Err(crate::unwind::error(
                     "a methods table holds an unforced promise",
                 ));
@@ -4823,14 +4810,14 @@ unsafe fn union_initialize() -> R<Option<UnionInitialize>> {
     };
     let label = values::scalar_string("ClassUnionRepresentation")?;
     crate::heap().root(label);
-    if let Some(method) = quiet_value(install_text(label.element(0))?, all_table)? {
+    if let Some(method) = quiet_value_raw(install_text_raw(label.element(0))?, all_table)? {
         return Ok(is_default_initialize(method)?.then_some(UnionInitialize::Cached));
     }
     // Lazy definitions still to run may add an `initialize` method that dispatch would prefer.
     if crate::methods::first_units_pending() {
         return Ok(None);
     }
-    let Some(generic) = methods_value("initialize")? else {
+    let Some(generic) = methods_value_raw("initialize")? else {
         return Ok(None);
     };
     let Some(method) = find_inherited_method(&[label], generic)? else {
@@ -4856,36 +4843,36 @@ struct Super {
 /// coercion of its own toward its superclasses, and with a prototype for a virtual class to give
 /// its subclasses unless it has `NULL` among them.
 unsafe fn local_class(name: Sexp, package: Sexp, place: Sexp) -> R<Result<Sexp, &'static str>> {
-    let Some(definition) = cached_class(values::scalar_string_charsxp(name)?)? else {
+    let Some(definition) = cached_class_raw(values::scalar_string_charsxp(name)?)? else {
         return Ok(Err("a superclass is not in the class cache"));
     };
-    let meta = class_meta_symbol(name.bytes())?;
+    let meta = class_meta_symbol_raw(name.bytes())?;
     let class = values::class_attr(definition);
     let union = length(class) == 1 && class.element(0).bytes() == b"ClassUnionRepresentation";
-    if !(is_plain_representation(definition) || union) {
+    if !(is_plain_representation_raw(definition) || union) {
         return Ok(Err("a superclass has a special representation"));
     }
     // `getClassDef()` reads the class cache first, so the R code works on the cached definition
     // and assigns it back over the binding. The two can differ: `setClassUnion()` orders a
     // subclass's extensions differently in the cache than in the namespace, in GNU R too.
-    if slot_text(definition, "package")? != package.element(0).bytes() {
+    if slot_text_raw(definition, "package")? != package.element(0).bytes() {
         return Ok(Err(
             "a superclass is a basic class or comes from another package",
         ));
     }
-    if quiet_value(meta, place)?.is_none() || !assignable(place, meta) {
+    if quiet_value_raw(meta, place)?.is_none() || !assignable_raw(place, meta) {
         return Ok(Err(
             "a superclass is not defined in this package's namespace",
         ));
     }
-    if !is_false(slot(definition, symbols().sealed)?) {
+    if !is_false_raw(slot_raw(definition, symbols().sealed)?) {
         return Ok(Err("a superclass is sealed"));
     }
-    let slots = slot(definition, symbols().slots)?;
-    if element(slots, b".Data").is_some() || element(slots, b".S3Class").is_some() {
+    let slots = slot_raw(definition, symbols().slots)?;
+    if element_raw(slots, b".Data").is_some() || element_raw(slots, b".S3Class").is_some() {
         return Ok(Err("a superclass has a data part or is an S3 class"));
     }
-    let contains = slot(definition, symbols().contains)?;
+    let contains = slot_raw(definition, symbols().contains)?;
     for index in 0..length(contains) {
         if !plain_extension(contains.element(index))? {
             return Ok(Err(
@@ -4893,12 +4880,12 @@ unsafe fn local_class(name: Sexp, package: Sexp, place: Sexp) -> R<Result<Sexp, 
             ));
         }
     }
-    let is_virtual = is_true(slot(definition, symbols().virtual_)?);
+    let is_virtual = is_true_raw(slot_raw(definition, symbols().virtual_)?);
     // `setIs()` gives a virtual class without a prototype the prototype of its first subclass,
     // unless `NULL` is among its subclasses.
     if is_virtual
-        && slot(definition, symbols().prototype)? == nil()
-        && element(slot(definition, symbols().subclasses)?, b"NULL").is_none()
+        && slot_raw(definition, symbols().prototype)? == nil()
+        && element_raw(slot_raw(definition, symbols().subclasses)?, b"NULL").is_none()
     {
         return Ok(Err("a virtual superclass has no prototype yet"));
     }
@@ -4915,8 +4902,8 @@ unsafe fn plain_extension(extension: Sexp) -> R<bool> {
     let class = values::class_attr(extension);
     Ok(length(class) == 1
         && class.element(0).bytes() == b"SClassExtension"
-        && simple(extension)?
-        && is_false(slot(extension, symbols().data_part)?))
+        && simple_raw(extension)?
+        && is_false_raw(slot_raw(extension, symbols().data_part)?))
 }
 
 /// The subclass list of the class `definition` defines once the class `name` is its direct
@@ -4934,7 +4921,7 @@ unsafe fn walked_subclasses(
     lookup: &dyn Fn(Sexp) -> R<Option<Sexp>>,
 ) -> R<Option<Vec<(Sexp, Sexp)>>> {
     // `subclasses[[name]] <- direct` replaces an entry in place or appends one.
-    let mut entries = list_entries(slot(definition, symbols().subclasses)?);
+    let mut entries = list_entries_raw(slot_raw(definition, symbols().subclasses)?);
     match entries
         .iter_mut()
         .find(|entry| entry.0.bytes() == name.bytes())
@@ -4944,11 +4931,11 @@ unsafe fn walked_subclasses(
     }
     let mut directs: Vec<(Sexp, Sexp)> = Vec::new();
     for (subclass, extension) in entries {
-        if length(slot(extension, symbols().by)?) == 0 {
+        if length(slot_raw(extension, symbols().by)?) == 0 {
             directs.push((subclass, extension));
         }
     }
-    let class_name = slot(definition, symbols().class_name)?;
+    let class_name = slot_raw(definition, symbols().class_name)?;
     let mut walked = directs.clone();
     for &(subclass, extension) in &directs {
         let by_definition = match lookup(subclass)? {
@@ -4957,7 +4944,7 @@ unsafe fn walked_subclasses(
             None => return Ok(None),
         };
         let plain = values::scalar_string_charsxp(subclass)?;
-        for (deeper, deeper_extension) in list_entries(slot(by_definition, symbols().subclasses)?) {
+        for (deeper, deeper_extension) in list_entries_raw(slot_raw(by_definition, symbols().subclasses)?) {
             if directs
                 .iter()
                 .any(|known| known.0.bytes() == deeper.bytes())
@@ -4981,7 +4968,7 @@ unsafe fn walked_subclasses(
             walked.push((deeper, combined));
         }
     }
-    sort_by_distance(&mut walked)?;
+    sort_by_distance_raw(&mut walked)?;
     Ok(Some(walked))
 }
 
@@ -4989,7 +4976,7 @@ unsafe fn walked_subclasses(
 /// and no coerce method from the new class to the classes it extends exists for `setIs()` to
 /// replace.
 unsafe fn definition_caches(name: &[u8], lineage: &[Sexp], prototype: bool) -> R<bool> {
-    let Some(generics) = methods_value(".genericTable")? else {
+    let Some(generics) = methods_value_raw(".genericTable")? else {
         return Ok(false);
     };
     if generics.kind() != SexpType::Environment {
@@ -5008,7 +4995,7 @@ unsafe fn definition_caches(name: &[u8], lineage: &[Sexp], prototype: bool) -> R
         ("coerce<-", &[b"classGeneratorFunction#function"]),
     ];
     for (generic_name, labels) in requirements {
-        if generic_name != "initialize" && quiet_value(install(generic_name)?, generics)?.is_none()
+        if generic_name != "initialize" && quiet_value_raw(install(generic_name)?, generics)?.is_none()
         {
             return Ok(false);
         }
@@ -5016,7 +5003,7 @@ unsafe fn definition_caches(name: &[u8], lineage: &[Sexp], prototype: bool) -> R
             return Ok(false);
         };
         for label in labels {
-            let Some(method) = quiet_value(values::install_bytes(label)?, all_table)? else {
+            let Some(method) = quiet_value_raw(values::install_bytes(label)?, all_table)? else {
                 return Ok(false);
             };
             // A package may define `initialize` for `classRepresentation` or
@@ -5044,15 +5031,15 @@ unsafe fn definition_caches(name: &[u8], lineage: &[Sexp], prototype: bool) -> R
 
 /// The `.MTable` and `.AllMTable` of a generic of the methods package.
 unsafe fn generic_tables(generic_name: &str) -> R<Option<(Sexp, Sexp)>> {
-    let Some(generic) = methods_value(generic_name)? else {
+    let Some(generic) = methods_value_raw(generic_name)? else {
         return Ok(None);
     };
     if generic.kind() != SexpType::Closure {
         return Ok(None);
     }
     let (Some(methods_table), Some(all_table)) = (
-        quiet_value(symbols().mtable, generic.tag())?,
-        quiet_value(symbols().all_mtable, generic.tag())?,
+        quiet_value_raw(symbols().mtable, generic.tag())?,
+        quiet_value_raw(symbols().all_mtable, generic.tag())?,
     ) else {
         return Ok(None);
     };
@@ -5066,16 +5053,16 @@ unsafe fn generic_tables(generic_name: &str) -> R<Option<(Sexp, Sexp)>> {
 /// the class when no `initialize` method of its own could fail without arguments. `None` when
 /// that needs R code that could fail.
 unsafe fn try_new(class: Sexp, place: Sexp) -> R<Option<Sexp>> {
-    let Some(definition) = cached_class(values::scalar_string_charsxp(class)?)? else {
+    let Some(definition) = cached_class_raw(values::scalar_string_charsxp(class)?)? else {
         return Ok(None);
     };
-    if is_true(slot(definition, symbols().virtual_)?) {
-        return slot(definition, symbols().prototype).map(Some);
+    if is_true_raw(slot_raw(definition, symbols().virtual_)?) {
+        return slot_raw(definition, symbols().prototype).map(Some);
     }
     let Some((methods_table, all_table)) = generic_tables("initialize")? else {
         return Ok(None);
     };
-    let contained = values::names(slot(definition, symbols().contains)?);
+    let contained = values::names(slot_raw(definition, symbols().contains)?);
     let mut labels = vec![class.bytes()];
     labels.extend((0..length(contained)).map(|index| contained.element(index).bytes()));
     // The methods package's own `initialize` methods for `environment`, `matrix` and `array`
@@ -5086,7 +5073,7 @@ unsafe fn try_new(class: Sexp, place: Sexp) -> R<Option<Sexp>> {
     for label in labels {
         let symbol = values::install_bytes(label)?;
         if crate::heap().frame_cell(methods_table, symbol).is_some() {
-            let Some(method) = quiet_value(symbol, methods_table)? else {
+            let Some(method) = quiet_value_raw(symbol, methods_table)? else {
                 return Ok(None);
             };
             let namespace = interp().globals.methods_namespace;
@@ -5114,9 +5101,9 @@ unsafe fn try_new(class: Sexp, place: Sexp) -> R<Option<Sexp>> {
             let value = handles::held(context, value);
             crate::methods::dispatch_class(context, value).map(Local::raw)
         })?;
-        let method = match quiet_value(install_text(label.element(0))?, all_table)? {
+        let method = match quiet_value_raw(install_text_raw(label.element(0))?, all_table)? {
             Some(method) => Some(method),
-            None => match methods_value("initialize")? {
+            None => match methods_value_raw("initialize")? {
                 Some(generic) => inherited_method(&[label], generic, all_table)?,
                 None => None,
             },
@@ -5127,7 +5114,7 @@ unsafe fn try_new(class: Sexp, place: Sexp) -> R<Option<Sexp>> {
             return Ok(Some(value));
         }
     }
-    let Some(new) = methods_value("new")? else {
+    let Some(new) = methods_value_raw("new")? else {
         return Ok(None);
     };
     eval::eval(values::call(new, &[definition])?, place).map(Some)
@@ -5149,7 +5136,7 @@ pub(crate) unsafe fn inherited_method(
     let &[class] = classes else {
         return Ok(None);
     };
-    eval::define(install_text(class.element(0))?, method, table)?;
+    eval::define(install_text_raw(class.element(0))?, method, table)?;
     Ok(Some(method))
 }
 
@@ -5165,37 +5152,37 @@ unsafe fn find_inherited_method(classes: &[Sexp], generic: Sexp) -> R<Option<Sex
     {
         return Ok(None);
     }
-    let group = slot(generic, symbols().group)?;
-    if length(group) != 0 || duplicate_classes()? {
+    let group = slot_raw(generic, symbols().group)?;
+    if length(group) != 0 || duplicate_classes_raw()? {
         return Ok(None);
     }
-    let Some(methods_table) = quiet_value(symbols().mtable, generic.tag())? else {
+    let Some(methods_table) = quiet_value_raw(symbols().mtable, generic.tag())? else {
         return Ok(None);
     };
     if methods_table.kind() != SexpType::Environment {
         return Ok(None);
     }
-    let arguments = slot(generic, symbols().signature)?;
+    let arguments = slot_raw(generic, symbols().signature)?;
     if arguments.kind() != SexpType::String || length(arguments) == 0 {
         return Ok(None);
     }
-    let simple_only = is_true(get_attr(arguments, install("simpleOnly")?));
-    let Some(definition) = cached_class(class)? else {
+    let simple_only = is_true_raw(get_attr(arguments, install("simpleOnly")?));
+    let Some(definition) = cached_class_raw(class)? else {
         return Ok(None);
     };
     // The labels `.findInheritedMethods()` looks up after the exact one: the superclasses
     // whose inheritance holds without a test, nearest first, then `ANY`.
     let mut found: Vec<(Sexp, Sexp, Sexp)> = Vec::new();
     let mut seen: Vec<&[u8]> = vec![class.element(0).bytes()];
-    let mut candidates = list_entries(slot(definition, symbols().contains)?);
+    let mut candidates = list_entries_raw(slot_raw(definition, symbols().contains)?);
     candidates.push((values::mkchar("ANY")?, values::scalar_bool(true)?));
     for (label, extension) in candidates {
         let eligible = if extension.kind() == SexpType::Logical {
-            is_true(extension)
+            is_true_raw(extension)
         } else {
-            simple(extension)?
+            simple_raw(extension)?
                 || (!simple_only
-                    && is_true(crate::bytecode::closure_body(slot(
+                    && is_true_raw(crate::bytecode::closure_body(slot_raw(
                         extension,
                         symbols().test,
                     )?)))
@@ -5204,8 +5191,8 @@ unsafe fn find_inherited_method(classes: &[Sexp], generic: Sexp) -> R<Option<Sex
             continue;
         }
         seen.push(label.bytes());
-        if let Some(cell) = crate::heap().frame_cell(methods_table, install_text(label)?) {
-            let Some(method) = quiet_binding(cell, 0)? else {
+        if let Some(cell) = crate::heap().frame_cell(methods_table, install_text_raw(label)?) {
+            let Some(method) = quiet_binding_raw(cell, 0)? else {
                 return Ok(None);
             };
             found.push((label, extension, method));
@@ -5226,7 +5213,7 @@ unsafe fn find_inherited_method(classes: &[Sexp], generic: Sexp) -> R<Option<Sex
             || defined.element(0).bytes() != label.bytes()
             || (label.bytes() != b"ANY"
                 && extension.kind() != SexpType::Logical
-                && !simple(extension)?)
+                && !simple_raw(extension)?)
         {
             return Ok(None);
         }
@@ -5239,7 +5226,7 @@ unsafe fn find_inherited_method(classes: &[Sexp], generic: Sexp) -> R<Option<Sex
         };
         let target = values::scalar_string_charsxp(class.element(0))?;
         crate::heap().root(target);
-        values::set_attr(target, symbols().class, methods_class("signature")?)?;
+        values::set_attr(target, symbols().class, methods_class_raw("signature")?)?;
         values::set_attr(
             target,
             symbols().names,
@@ -5270,13 +5257,13 @@ unsafe fn is_default_initialize(method: Sexp) -> R<bool> {
         return Ok(false);
     }
     let body = crate::bytecode::closure_body(method);
-    let Some([(_, prologue), _]) = call_args::<2>(body, "{")? else {
+    let Some([(_, prologue), _]) = call_args_raw::<2>(body, "{")? else {
         return Ok(false);
     };
-    let Some([(_, condition), _]) = call_args::<2>(prologue, "if")? else {
+    let Some([(_, condition), _]) = call_args_raw::<2>(prologue, "if")? else {
         return Ok(false);
     };
-    let Some([(_, internal)]) = call_args::<1>(condition, ".Internal")? else {
+    let Some([(_, internal)]) = call_args_raw::<1>(condition, ".Internal")? else {
         return Ok(false);
     };
     Ok(internal.kind() == SexpType::Language && internal.car() == symbols().ry_s4_initialize)
@@ -5294,35 +5281,35 @@ unsafe fn direct_extension(
     known: &Super,
     place: Sexp,
 ) -> R<Sexp> {
-    let super_name = slot(known.definition, symbols().class_name)?;
+    let super_name = slot_raw(known.definition, symbols().class_name)?;
     let (Some(simple_coerce), Some(simple_test), Some(simple_replace)) = (
-        methods_value(".simpleExtCoerce")?,
-        methods_value(".simpleExtTest")?,
-        methods_value(".simpleExtReplace")?,
+        methods_value_raw(".simpleExtCoerce")?,
+        methods_value_raw(".simpleExtTest")?,
+        methods_value_raw(".simpleExtReplace")?,
     ) else {
         return Err(crate::unwind::error(
             "the methods package lacks its extension functions",
         ));
     };
-    let (coerce, replace) = if is_true(slot(known.definition, symbols().virtual_)?) {
-        let body = template(
+    let (coerce, replace) = if is_true_raw(slot_raw(known.definition, symbols().virtual_)?) {
+        let body = template_raw(
             Template::ReplaceVirtual,
             &[("FROM", class_name), ("TO", super_name)],
         )?;
         let replace = values::triple(SexpType::Closure, simple_replace.car(), body, place)?;
         (simple_coerce, replace)
     } else {
-        let super_slots = values::names(slot(known.definition, symbols().slots)?);
+        let super_slots = values::names(slot_raw(known.definition, symbols().slots)?);
         let same_slots = slot_names.len() == length(super_slots)
             && slot_names
                 .iter()
-                .all(|slot_name| position_of(super_slots, slot_name.bytes()).is_some());
+                .all(|slot_name| position_of_raw(super_slots, slot_name.bytes()).is_some());
         let coerce_body = if same_slots {
-            template(Template::CoerceSame, &[("CLASS", super_name)])?
+            template_raw(Template::CoerceSame, &[("CLASS", super_name)])?
         } else if length(super_slots) == 0 {
-            template(Template::CoerceStrip, &[("CLASS", super_name)])?
+            template_raw(Template::CoerceStrip, &[("CLASS", super_name)])?
         } else {
-            template(
+            template_raw(
                 Template::CoerceNew,
                 &[
                     ("CLASS", values::scalar_string_charsxp(known.name)?),
@@ -5333,9 +5320,9 @@ unsafe fn direct_extension(
         // A class without slots has superclasses without slots, which `makeExtends()` takes
         // as the same representation, so replacing relabels the value.
         let replace_body = if slot_names.is_empty() {
-            template(Template::ReplaceClass, &[("FROM", class_name)])?
+            template_raw(Template::ReplaceClass, &[("FROM", class_name)])?
         } else {
-            template(Template::ReplaceSlots, &[("TOSLOTS", super_slots)])?
+            template_raw(Template::ReplaceSlots, &[("TOSLOTS", super_slots)])?
         };
         (
             values::triple(SexpType::Closure, simple_coerce.car(), coerce_body, place)?,
@@ -5356,7 +5343,7 @@ unsafe fn direct_extension(
         (names.test, simple_test),
         (names.replace, replace),
         (names.simple, values::scalar_bool(true)?),
-        (names.by, alloc_strings(0)?),
+        (names.by, alloc_strings_raw(0)?),
         (names.data_part, values::scalar_bool(false)?),
         (names.distance, values::scalar_real(1.0)?),
     ] {
@@ -5384,32 +5371,32 @@ unsafe fn combine_extensions(
         }
     }
     let from = symbols().from;
-    let to_coerce = slot(to_extension, symbols().coerce)?;
+    let to_coerce = slot_raw(to_extension, symbols().coerce)?;
     let to_body = crate::bytecode::closure_body(to_coerce);
-    let by_body = crate::bytecode::closure_body(slot(by_extension, symbols().coerce)?);
-    let both_simple = simple(by_extension)? && simple(to_extension)?;
+    let by_body = crate::bytecode::closure_body(slot_raw(by_extension, symbols().coerce)?);
+    let both_simple = simple_raw(by_extension)? && simple_raw(to_extension)?;
     let coerce = if both_simple {
-        let body = if is_true(slot(by_extension, symbols().data_part)?) {
-            template(Template::CombineCoerceDataPart, &[("EXPR", to_body)])?
-        } else if is_true(slot(to_extension, symbols().data_part)?) {
+        let body = if is_true_raw(slot_raw(by_extension, symbols().data_part)?) {
+            template_raw(Template::CombineCoerceDataPart, &[("EXPR", to_body)])?
+        } else if is_true_raw(slot_raw(to_extension, symbols().data_part)?) {
             return Ok(None);
         } else if by_body == from && to_body == from {
             from
         } else {
-            template(Template::CombineCoerce, &[("E1", by_body), ("E2", to_body)])?
+            template_raw(Template::CombineCoerce, &[("E1", by_body), ("E2", to_body)])?
         };
         values::triple(SexpType::Closure, to_coerce.car(), body, to_coerce.tag())?
     } else if by_body != from {
-        let body = template(Template::CombineCoerceAs, &[("BY", by), ("TO", to_body)])?;
+        let body = template_raw(Template::CombineCoerceAs, &[("BY", by), ("TO", to_body)])?;
         values::triple(SexpType::Closure, to_coerce.car(), body, to_coerce.tag())?
     } else {
         to_coerce
     };
-    let to_test = slot(to_extension, symbols().test)?;
-    let by_test_body = crate::bytecode::closure_body(slot(by_extension, symbols().test)?);
-    let test = if is_true(by_test_body) {
+    let to_test = slot_raw(to_extension, symbols().test)?;
+    let by_test_body = crate::bytecode::closure_body(slot_raw(by_extension, symbols().test)?);
+    let test = if is_true_raw(by_test_body) {
         to_test
-    } else if is_true(crate::bytecode::closure_body(to_test)) {
+    } else if is_true_raw(crate::bytecode::closure_body(to_test)) {
         values::triple(
             SexpType::Closure,
             to_test.car(),
@@ -5419,23 +5406,23 @@ unsafe fn combine_extensions(
     } else {
         return Ok(None);
     };
-    let by_replace = slot(by_extension, symbols().replace)?;
+    let by_replace = slot_raw(by_extension, symbols().replace)?;
     let by_replace_body = crate::bytecode::closure_body(by_replace);
-    let replace = if is_true(slot(by_definition, symbols().virtual_)?) {
+    let replace = if is_true_raw(slot_raw(by_definition, symbols().virtual_)?) {
         // The replace method goes through the extension from `by` to `to`, when `by` has one.
-        match element(
-            slot(by_definition, symbols().contains)?,
+        match element_raw(
+            slot_raw(by_definition, symbols().contains)?,
             to.element(0).bytes(),
         ) {
             Some(skip) => {
-                let body = template(
+                let body = template_raw(
                     Template::CombineReplaceVirtual,
                     &[
                         (
                             "BODY",
-                            crate::bytecode::closure_body(slot(skip, symbols().replace)?),
+                            crate::bytecode::closure_body(slot_raw(skip, symbols().replace)?),
                         ),
-                        ("TO", slot(by_extension, symbols().sub_class)?),
+                        ("TO", slot_raw(by_extension, symbols().sub_class)?),
                     ],
                 )?;
                 values::triple(SexpType::Closure, by_replace.car(), body, by_replace.tag())?
@@ -5443,7 +5430,7 @@ unsafe fn combine_extensions(
             None => by_replace,
         }
     } else {
-        let body = template(
+        let body = template_raw(
             Template::CombineReplace,
             &[
                 ("BY", by),
@@ -5454,8 +5441,8 @@ unsafe fn combine_extensions(
         )?;
         values::triple(SexpType::Closure, by_replace.car(), body, by_replace.tag())?
     };
-    let distance = values::as_real_scalar(slot(to_extension, symbols().distance)?)
-        + values::as_real_scalar(slot(by_extension, symbols().distance)?);
+    let distance = values::as_real_scalar(slot_raw(to_extension, symbols().distance)?)
+        + values::as_real_scalar(slot_raw(by_extension, symbols().distance)?);
     let combined = values::shallow_duplicate(to_extension)?;
     crate::heap().root(combined);
     if !both_simple {
@@ -5465,10 +5452,10 @@ unsafe fn combine_extensions(
         ("coerce", coerce),
         ("test", test),
         ("replace", replace),
-        ("by", slot(to_extension, symbols().sub_class)?),
-        ("subClass", slot(by_extension, symbols().sub_class)?),
+        ("by", slot_raw(to_extension, symbols().sub_class)?),
+        ("subClass", slot_raw(by_extension, symbols().sub_class)?),
         ("distance", values::scalar_real(distance)?),
-        ("package", slot(by_extension, symbols().package)?),
+        ("package", slot_raw(by_extension, symbols().package)?),
     ] {
         crate::subset::assign_slot(combined, install(slot_name)?, value)?;
     }
@@ -5487,16 +5474,16 @@ unsafe fn record_subclasses(
     // A `fresh` step reads the definition again, which a class union's recache may have
     // replaced since `known` was read; the first superclass's step keeps the one it read first.
     let current = if fresh {
-        cached_class(values::scalar_string_charsxp(known.name)?)?
+        cached_class_raw(values::scalar_string_charsxp(known.name)?)?
     } else {
         None
     };
     let definition = values::shallow_duplicate(current.unwrap_or(known.definition))?;
     crate::heap().root(definition);
-    crate::subset::assign_slot(definition, symbols().subclasses, named_list(subclasses)?)?;
-    eval::define(class_meta_symbol(known.name.bytes())?, definition, place)?;
-    eval::define(install_text(known.name)?, definition, class_table)?;
-    cache_extends(known.name, slot(definition, symbols().contains)?)
+    crate::subset::assign_slot(definition, symbols().subclasses, named_list_raw(subclasses)?)?;
+    eval::define(class_meta_symbol_raw(known.name.bytes())?, definition, place)?;
+    eval::define(install_text_raw(known.name)?, definition, class_table)?;
+    cache_extends(known.name, slot_raw(definition, symbols().contains)?)
 }
 
 /// Whether `.recacheSubclasses()` for the class union `definition` takes only shapes
@@ -5504,16 +5491,16 @@ unsafe fn record_subclasses(
 /// sorts by is a number.
 unsafe fn recachable(definition: Sexp) -> R<bool> {
     let numeric = |extension: Sexp| -> R<bool> {
-        Ok(!values::as_real_scalar(slot(extension, symbols().distance)?).is_nan())
+        Ok(!values::as_real_scalar(slot_raw(extension, symbols().distance)?).is_nan())
     };
-    for (member, extension) in list_entries(slot(definition, symbols().subclasses)?) {
-        let Some(member_definition) = cached_class(values::scalar_string_charsxp(member)?)? else {
+    for (member, extension) in list_entries_raw(slot_raw(definition, symbols().subclasses)?) {
+        let Some(member_definition) = cached_class_raw(values::scalar_string_charsxp(member)?)? else {
             return Ok(false);
         };
         if !numeric(extension)? {
             return Ok(false);
         }
-        for (_, member_extension) in list_entries(slot(member_definition, symbols().contains)?) {
+        for (_, member_extension) in list_entries_raw(slot_raw(member_definition, symbols().contains)?) {
             if !numeric(member_extension)? {
                 return Ok(false);
             }
@@ -5535,7 +5522,7 @@ unsafe fn recache_subclasses(
         if member.bytes() == name.bytes() {
             continue;
         }
-        let Some(definition) = cached_class(values::scalar_string_charsxp(member)?)? else {
+        let Some(definition) = cached_class_raw(values::scalar_string_charsxp(member)?)? else {
             return Err(crate::unwind::error(format!(
                 "the cached definition of class \"{}\" disappeared while recaching a class union",
                 String::from_utf8_lossy(member.bytes())
@@ -5544,8 +5531,8 @@ unsafe fn recache_subclasses(
         match recached(definition, union, extension)? {
             Recache::Unchanged => {}
             Recache::Changed(updated) => {
-                eval::define(install_text(member)?, updated, class_table)?;
-                cache_extends(member, slot(updated, symbols().contains)?)?;
+                eval::define(install_text_raw(member)?, updated, class_table)?;
+                cache_extends(member, slot_raw(updated, symbols().contains)?)?;
             }
             Recache::Unsupported => {
                 return Err(crate::unwind::error(
@@ -5565,7 +5552,7 @@ unsafe fn cache_extends(name: Sexp, contains: Sexp) -> R<()> {
     } else {
         0
     };
-    let extends = alloc_strings(count + 1)?;
+    let extends = alloc_strings_raw(count + 1)?;
     let heap = crate::heap();
     heap.set_element(extends, 0, name);
     for index in 0..count {
@@ -5580,7 +5567,7 @@ unsafe fn cache_extends(name: Sexp, contains: Sexp) -> R<()> {
 
 /// The slot names and classes of a `slots` argument or a `representation` list: a character
 /// vector or a list of single strings, every element named, the names distinct.
-unsafe fn named_classes(value: Sexp) -> Option<Vec<(Sexp, Sexp)>> {
+unsafe fn named_classes_raw(value: Sexp) -> Option<Vec<(Sexp, Sexp)>> {
     let names = values::names(value);
     if names.kind() != SexpType::String
         || value.attrib().cdr() != nil()
@@ -5595,7 +5582,7 @@ unsafe fn named_classes(value: Sexp) -> Option<Vec<(Sexp, Sexp)>> {
             SexpType::String => value.element(index),
             SexpType::List => {
                 let item = value.element(index);
-                if !is_plain_name(item) {
+                if !is_plain_name_raw(item) {
                     return None;
                 }
                 item.element(0)
@@ -5608,7 +5595,7 @@ unsafe fn named_classes(value: Sexp) -> Option<Vec<(Sexp, Sexp)>> {
         pairs.push((names.element(index), class));
     }
     let slot_names: Vec<Sexp> = pairs.iter().map(|&(slot_name, _)| slot_name).collect();
-    if !distinct_names(&slot_names)
+    if !distinct_names_raw(&slot_names)
         || slot_names
             .iter()
             .any(|slot_name| matches!(slot_name.bytes(), b".Data" | b"class" | b".S3Class"))
@@ -5621,11 +5608,11 @@ unsafe fn named_classes(value: Sexp) -> Option<Vec<(Sexp, Sexp)>> {
 /// The slots and superclasses of a `representation` argument: a single class name, which is a
 /// superclass, or a character vector or list of single class names, the named ones slots and
 /// the others superclasses. Slot names and superclass names are each distinct.
-unsafe fn representation_parts(value: Sexp) -> Option<(Vec<(Sexp, Sexp)>, Vec<Sexp>)> {
+unsafe fn representation_parts_raw(value: Sexp) -> Option<(Vec<(Sexp, Sexp)>, Vec<Sexp>)> {
     // `representation()` returns a list; the only character vector `setClass()` accepts is a
     // single unnamed class name.
     if value.kind() == SexpType::String {
-        if is_plain_name(value) && values::names(value) == nil() {
+        if is_plain_name_raw(value) && values::names(value) == nil() {
             return Some((Vec::new(), vec![value.element(0)]));
         }
         return None;
@@ -5642,7 +5629,7 @@ unsafe fn representation_parts(value: Sexp) -> Option<(Vec<(Sexp, Sexp)>, Vec<Se
         let class = match value.kind() {
             SexpType::List => {
                 let item = value.element(index);
-                if !is_plain_name(item) || values::names(item) != nil() {
+                if !is_plain_name_raw(item) || values::names(item) != nil() {
                     return None;
                 }
                 item.element(0)
@@ -5670,7 +5657,7 @@ unsafe fn representation_parts(value: Sexp) -> Option<(Vec<(Sexp, Sexp)>, Vec<Se
         }
     }
     let slot_names: Vec<Sexp> = slots.iter().map(|&(slot_name, _)| slot_name).collect();
-    if !distinct_names(&slot_names)
+    if !distinct_names_raw(&slot_names)
         || slot_names
             .iter()
             .any(|slot_name| matches!(slot_name.bytes(), b".Data" | b"class" | b".S3Class"))
@@ -5681,7 +5668,7 @@ unsafe fn representation_parts(value: Sexp) -> Option<(Vec<(Sexp, Sexp)>, Vec<Se
 }
 
 /// Whether names are non-empty, not `NA` and distinct.
-unsafe fn distinct_names(names: &[Sexp]) -> bool {
+unsafe fn distinct_names_raw(names: &[Sexp]) -> bool {
     names.iter().enumerate().all(|(index, &name)| {
         name != values::na_string()
             && !name.bytes().is_empty()
@@ -5692,7 +5679,7 @@ unsafe fn distinct_names(names: &[Sexp]) -> bool {
 }
 
 /// Whether `symbol` is bound in `env` or an environment it encloses.
-unsafe fn bound_from(symbol: Sexp, env: Sexp) -> bool {
+unsafe fn bound_from_raw(symbol: Sexp, env: Sexp) -> bool {
     let mut frame = env;
     while frame != values::empty_env() {
         if crate::heap().frame_cell(frame, symbol).is_some() {
@@ -5704,14 +5691,14 @@ unsafe fn bound_from(symbol: Sexp, env: Sexp) -> bool {
 }
 
 /// `classMetaName(name)`: the symbol `.__C__name`.
-unsafe fn class_meta_symbol(name: &[u8]) -> R<Sexp> {
+unsafe fn class_meta_symbol_raw(name: &[u8]) -> R<Sexp> {
     let mut text = b".__C__".to_vec();
     text.extend_from_slice(name);
     values::install_bytes(&text)
 }
 
 /// The names and elements of a list.
-unsafe fn list_entries(list: Sexp) -> Vec<(Sexp, Sexp)> {
+unsafe fn list_entries_raw(list: Sexp) -> Vec<(Sexp, Sexp)> {
     let names = values::names(list);
     if list.kind() != SexpType::List || names.kind() != SexpType::String {
         return Vec::new();
@@ -5725,7 +5712,7 @@ unsafe fn list_entries(list: Sexp) -> Vec<(Sexp, Sexp)> {
 /// the call named only slots. `reconcilePropertiesAndPrototype()` turns a prototype list into
 /// that same object with `do.call("prototype", list)`, so the two forms define the same class.
 /// `None` for a data part, or for a slot whose value is `NULL` and so left no attribute.
-unsafe fn prototype_def_list(value: Sexp) -> R<Option<Sexp>> {
+unsafe fn prototype_def_list_raw(value: Sexp) -> R<Option<Sexp>> {
     let class = values::get_attr(value, symbols().class);
     if class.kind() != SexpType::String
         || length(class) != 1
@@ -5733,9 +5720,9 @@ unsafe fn prototype_def_list(value: Sexp) -> R<Option<Sexp>> {
     {
         return Ok(None);
     }
-    let object = slot(value, install("object")?)?;
-    let slot_names = slot(value, install("slots")?)?;
-    if !is_false(slot(value, install("dataPart")?)?)
+    let object = slot_raw(value, install("object")?)?;
+    let slot_names = slot_raw(value, install("slots")?)?;
+    if !is_false_raw(slot_raw(value, install("dataPart")?)?)
         || object.kind() != SexpType::Object
         || slot_names.kind() != SexpType::String
     {
@@ -5755,13 +5742,13 @@ unsafe fn prototype_def_list(value: Sexp) -> R<Option<Sexp>> {
     {
         return Ok(None);
     }
-    named_list(&entries).map(Some)
+    named_list_raw(&entries).map(Some)
 }
 
-unsafe fn named_list(entries: &[(Sexp, Sexp)]) -> R<Sexp> {
+unsafe fn named_list_raw(entries: &[(Sexp, Sexp)]) -> R<Sexp> {
     let heap = crate::heap();
     let list = values::alloc(SexpType::List, entries.len())?;
-    let names = alloc_strings(entries.len())?;
+    let names = alloc_strings_raw(entries.len())?;
     for (index, &(name, value)) in entries.iter().enumerate() {
         heap.set_element(list, index, value);
         heap.set_element(names, index, name);
@@ -5771,10 +5758,10 @@ unsafe fn named_list(entries: &[(Sexp, Sexp)]) -> R<Sexp> {
 }
 
 /// Orders extensions by distance, keeping the order of equal ones, as `sort.list()` does.
-unsafe fn sort_by_distance(entries: &mut [(Sexp, Sexp)]) -> R<()> {
+unsafe fn sort_by_distance_raw(entries: &mut [(Sexp, Sexp)]) -> R<()> {
     let mut keyed = Vec::with_capacity(entries.len());
     for &(name, extension) in entries.iter() {
-        let distance = values::as_real_scalar(slot(extension, symbols().distance)?);
+        let distance = values::as_real_scalar(slot_raw(extension, symbols().distance)?);
         keyed.push((distance, name, extension));
     }
     keyed.sort_by(|left, right| left.0.total_cmp(&right.0));
@@ -5870,7 +5857,7 @@ const METHODS_TEMPLATES: &str = r#"list(
 
 /// The template `which` with its placeholders replaced, as `substitute()` replaces them: every
 /// call is copied and the values go in as they are.
-unsafe fn template(which: Template, bindings: &[(&str, Sexp)]) -> R<Sexp> {
+unsafe fn template_raw(which: Template, bindings: &[(&str, Sexp)]) -> R<Sexp> {
     let templates = interp().globals.methods_templates;
     if templates.kind() != SexpType::List || length(templates) <= which as usize {
         return Err(crate::unwind::error("the methods templates are not loaded"));
@@ -5879,18 +5866,18 @@ unsafe fn template(which: Template, bindings: &[(&str, Sexp)]) -> R<Sexp> {
     for &(placeholder, value) in bindings {
         symbols.push((install(placeholder)?, value));
     }
-    substitute_symbols(templates.element(which as usize), &symbols)
+    substitute_symbols_raw(templates.element(which as usize), &symbols)
 }
 
-unsafe fn substitute_symbols(expression: Sexp, bindings: &[(Sexp, Sexp)]) -> R<Sexp> {
+unsafe fn substitute_symbols_raw(expression: Sexp, bindings: &[(Sexp, Sexp)]) -> R<Sexp> {
     match expression.kind() {
         SexpType::Symbol => Ok(bindings
             .iter()
             .find(|&&(symbol, _)| symbol == expression)
             .map_or(expression, |&(_, value)| value)),
         SexpType::Language | SexpType::Pairlist => {
-            let head = substitute_symbols(expression.car(), bindings)?;
-            let rest = substitute_symbols(expression.cdr(), bindings)?;
+            let head = substitute_symbols_raw(expression.car(), bindings)?;
+            let rest = substitute_symbols_raw(expression.cdr(), bindings)?;
             values::triple(expression.kind(), head, rest, expression.tag())
         }
         _ => Ok(expression),
@@ -5908,7 +5895,7 @@ fn native_definitions() -> bool {
 
 /// The value of the argument `name` in `frame`, forced as the R body forces it at this point,
 /// which runs whatever code the promise holds. `None` when the argument is missing.
-unsafe fn forced_arg(frame: Sexp, name: &str) -> R<Option<Sexp>> {
+unsafe fn forced_arg_raw(frame: Sexp, name: &str) -> R<Option<Sexp>> {
     let Some(cell) = crate::heap().frame_cell(frame, install(name)?) else {
         return Ok(None);
     };
@@ -5919,7 +5906,7 @@ unsafe fn forced_arg(frame: Sexp, name: &str) -> R<Option<Sexp>> {
     if value == missing_arg() || value == unbound() {
         return Ok(None);
     }
-    if let Some(place) = default_where(frame, value)? {
+    if let Some(place) = default_where_raw(frame, value)? {
         crate::moves::forcing(value)?;
         return eval::settle_promise(value, place).map(Some);
     }
@@ -5930,7 +5917,7 @@ unsafe fn forced_arg(frame: Sexp, name: &str) -> R<Option<Sexp>> {
 /// the methods function running in `frame`, worked out directly: `topenv()` of the frame that
 /// called that function, stopping at the `topLevelEnvironment` option. Both functions only read
 /// the call stack, so the result is the one evaluating the promise gives.
-unsafe fn default_where(frame: Sexp, promise: Sexp) -> R<Option<Sexp>> {
+unsafe fn default_where_raw(frame: Sexp, promise: Sexp) -> R<Option<Sexp>> {
     if promise.kind() != SexpType::Promise
         || promise.car() != unbound()
         || promise.tag() != frame
@@ -5938,7 +5925,7 @@ unsafe fn default_where(frame: Sexp, promise: Sexp) -> R<Option<Sexp>> {
     {
         return Ok(None);
     }
-    let Some([(tag, inner)]) = call_args::<1>(promise.cdr(), "topenv")? else {
+    let Some([(tag, inner)]) = call_args_raw::<1>(promise.cdr(), "topenv")? else {
         return Ok(None);
     };
     if tag != nil()
@@ -5971,7 +5958,7 @@ unsafe fn default_where(frame: Sexp, promise: Sexp) -> R<Option<Sexp>> {
 }
 
 /// A single, non-empty string without attributes.
-unsafe fn is_plain_name(value: Sexp) -> bool {
+unsafe fn is_plain_name_raw(value: Sexp) -> bool {
     value.kind() == SexpType::String
         && length(value) == 1
         && value.attrib() == nil()
@@ -5981,7 +5968,7 @@ unsafe fn is_plain_name(value: Sexp) -> bool {
 
 /// The value bound to `name` in the methods namespace. Its bindings are lazy-load promises, and
 /// forcing one only reads the saved value, as the R code reading the variable would.
-unsafe fn methods_value(name: &str) -> R<Option<Sexp>> {
+unsafe fn methods_value_raw(name: &str) -> R<Option<Sexp>> {
     let Some(cell) = crate::heap().frame_cell(interp().globals.methods_namespace, install(name)?)
     else {
         return Ok(None);
@@ -5994,27 +5981,27 @@ unsafe fn methods_value(name: &str) -> R<Option<Sexp>> {
 
 /// `inBasicFuns(name)`: whether the methods package keeps an implicit generic for the base
 /// function `name`, which `setGeneric()` treats specially.
-unsafe fn in_basic_funs(name: &[u8]) -> R<bool> {
-    let Some(functions) = methods_value(".BasicFunsList")? else {
+unsafe fn in_basic_funs_raw(name: &[u8]) -> R<bool> {
+    let Some(functions) = methods_value_raw(".BasicFunsList")? else {
         return Ok(true);
     };
-    Ok(match element(functions, name) {
+    Ok(match element_raw(functions, name) {
         None => false,
-        Some(value) => !is_false(value),
+        Some(value) => !is_false_raw(value),
     })
 }
 
 /// Whether `.BasicFunsList` has an entry for `name` at all, a generic or `FALSE` for a function
 /// whose methods are prohibited, which `genericForBasic()` reads.
-unsafe fn in_basic_funs_entry(name: &[u8]) -> R<bool> {
-    let Some(functions) = methods_value(".BasicFunsList")? else {
+unsafe fn in_basic_funs_entry_raw(name: &[u8]) -> R<bool> {
+    let Some(functions) = methods_value_raw(".BasicFunsList")? else {
         return Ok(true);
     };
-    Ok(element(functions, name).is_some())
+    Ok(element_raw(functions, name).is_some())
 }
 
 #[derive(PartialEq, Eq)]
-enum Visible {
+enum VisibleRaw {
     None,
     Function(Sexp),
 }
@@ -6022,7 +6009,7 @@ enum Visible {
 /// `getFunction(name, mustFind = FALSE, where = env)`: the first function bound to `symbol` from
 /// `env` outward, up to the base namespace for a namespace and up to the base environment
 /// otherwise. Bindings are forced as `get0()` forces them.
-unsafe fn visible_function(symbol: Sexp, env: Sexp) -> R<Visible> {
+unsafe fn visible_function_raw(symbol: Sexp, env: Sexp) -> R<VisibleRaw> {
     let last = if crate::envir::is_namespace(env) {
         values::base_namespace()
     } else {
@@ -6033,11 +6020,11 @@ unsafe fn visible_function(symbol: Sexp, env: Sexp) -> R<Visible> {
         if let Some(cell) = crate::heap().frame_cell(frame, symbol) {
             let value = eval::value_of(eval::cell_value(cell)?)?;
             if values::is_function(value) {
-                return Ok(Visible::Function(value));
+                return Ok(VisibleRaw::Function(value));
             }
         }
         if frame == last || frame == values::empty_env() {
-            return Ok(Visible::None);
+            return Ok(VisibleRaw::None);
         }
         frame = frame.enclosure();
     }
@@ -6046,8 +6033,8 @@ unsafe fn visible_function(symbol: Sexp, env: Sexp) -> R<Visible> {
 /// `.getFromStandardPackages(name)` finding nothing: `Some(false)` when no standard package
 /// namespace defines a function `name`, `None` when the namespaces are not loaded yet, which the
 /// R code does first.
-unsafe fn standard_packages_define(symbol: Sexp) -> R<Option<bool>> {
-    let Some(namespaces) = methods_value(".standardPackageNamespaces")? else {
+unsafe fn standard_packages_define_raw(symbol: Sexp) -> R<Option<bool>> {
+    let Some(namespaces) = methods_value_raw(".standardPackageNamespaces")? else {
         return Ok(None);
     };
     if namespaces.kind() != SexpType::Environment {
@@ -6073,8 +6060,8 @@ unsafe fn standard_packages_define(symbol: Sexp) -> R<Option<bool>> {
 }
 
 /// Whether `body` is exactly the call `standardGeneric("name")`.
-unsafe fn is_standard_generic_call(body: Sexp, name: &[u8]) -> R<bool> {
-    let Some([(tag, argument)]) = call_args::<1>(body, "standardGeneric")? else {
+unsafe fn is_standard_generic_call_raw(body: Sexp, name: &[u8]) -> R<bool> {
+    let Some([(tag, argument)]) = call_args_raw::<1>(body, "standardGeneric")? else {
         return Ok(false);
     };
     Ok(tag == nil()
@@ -6086,7 +6073,7 @@ unsafe fn is_standard_generic_call(body: Sexp, name: &[u8]) -> R<bool> {
 
 /// `getPackageName(env)` where the answer needs no search: the environment's `.packageName`, or
 /// `.GlobalEnv` for the global environment.
-unsafe fn package_name(env: Sexp) -> R<Option<Sexp>> {
+unsafe fn package_name_raw(env: Sexp) -> R<Option<Sexp>> {
     if env == values::global_env() {
         if crate::heap()
             .frame_cell(env, symbols().dot_package_name)
@@ -6096,7 +6083,7 @@ unsafe fn package_name(env: Sexp) -> R<Option<Sexp>> {
         }
         return values::scalar_string(".GlobalEnv").map(Some);
     }
-    match quiet_value(symbols().dot_package_name, env)? {
+    match quiet_value_raw(symbols().dot_package_name, env)? {
         Some(name)
             if name.kind() == SexpType::String
                 && length(name) == 1
@@ -6110,7 +6097,7 @@ unsafe fn package_name(env: Sexp) -> R<Option<Sexp>> {
 }
 
 /// `.TableMetaName(name, package)`: the symbol `.__T__name:package`.
-unsafe fn table_meta_symbol(name: &[u8], package: &[u8]) -> R<Sexp> {
+unsafe fn table_meta_symbol_raw(name: &[u8], package: &[u8]) -> R<Sexp> {
     let mut text = b".__T__".to_vec();
     text.extend_from_slice(name);
     text.push(b':');
@@ -6119,7 +6106,7 @@ unsafe fn table_meta_symbol(name: &[u8], package: &[u8]) -> R<Sexp> {
 }
 
 /// Whether `assign(symbol, value, env)` succeeds without calling an active binding.
-unsafe fn assignable(env: Sexp, symbol: Sexp) -> bool {
+unsafe fn assignable_raw(env: Sexp, symbol: Sexp) -> bool {
     match crate::heap().frame_cell(env, symbol) {
         Some(cell) => !cell.has_gp(gp::BINDING_LOCKED | gp::ACTIVE_BINDING),
         None => !env.has_gp(gp::FRAME_LOCKED),
@@ -6127,7 +6114,7 @@ unsafe fn assignable(env: Sexp, symbol: Sexp) -> bool {
 }
 
 /// The names of a formals pairlist, as symbols.
-unsafe fn formal_names(formals: Sexp) -> Vec<Sexp> {
+unsafe fn formal_names_raw(formals: Sexp) -> Vec<Sexp> {
     let mut names = Vec::new();
     let mut cell = formals;
     while cell.kind() == SexpType::Pairlist {
@@ -6139,7 +6126,7 @@ unsafe fn formal_names(formals: Sexp) -> Vec<Sexp> {
 
 /// Whether a method's formals have the generic's names and give no argument a default the
 /// generic's lacks, so `matchDefaults()` leaves the method as it is.
-unsafe fn same_formals(method: Sexp, generic: Sexp) -> bool {
+unsafe fn same_formals_raw(method: Sexp, generic: Sexp) -> bool {
     let (mut method, mut generic) = (method, generic);
     while method.kind() == SexpType::Pairlist && generic.kind() == SexpType::Pairlist {
         if method.tag() != generic.tag()
@@ -6154,23 +6141,23 @@ unsafe fn same_formals(method: Sexp, generic: Sexp) -> bool {
 }
 
 /// `new.env(TRUE, parent)`, whose hash table size decides the order its names list in.
-unsafe fn hashed_env(parent: Sexp) -> R<Sexp> {
+unsafe fn hashed_env_raw(parent: Sexp) -> R<Sexp> {
     let env = values::new_env(parent)?;
     crate::heap().set_frame_hashed(env, 29);
     Ok(env)
 }
 
-unsafe fn alloc_strings(count: usize) -> R<Sexp> {
+unsafe fn alloc_strings_raw(count: usize) -> R<Sexp> {
     values::alloc(SexpType::String, count)
 }
 
 /// The symbol a `NULL` slot holds.
-unsafe fn s4_null() -> R<Sexp> {
+unsafe fn s4_null_raw() -> R<Sexp> {
     values::install_bytes(b"\x01NULL\x01")
 }
 
 /// A class attribute for a class of the methods package.
-unsafe fn methods_class(class: &str) -> R<Sexp> {
+unsafe fn methods_class_raw(class: &str) -> R<Sexp> {
     let value = values::scalar_string(class)?;
     values::set_attr(value, symbols().package, values::scalar_string("methods")?)?;
     Ok(value)
@@ -6178,10 +6165,10 @@ unsafe fn methods_class(class: &str) -> R<Sexp> {
 
 /// Appends the attributes of `from` that `to` lacks, after its own: setting the data part of an
 /// S4 function keeps the function's attributes, such as its `srcref`, after the slots.
-unsafe fn append_attributes(from: Sexp, to: Sexp) -> R<()> {
+unsafe fn append_attributes_raw(from: Sexp, to: Sexp) -> R<()> {
     let mut cell = from.attrib();
     while cell.kind() == SexpType::Pairlist {
-        if !has_attribute(to, cell.tag()) {
+        if !has_attribute_raw(to, cell.tag()) {
             values::set_attr(to, cell.tag(), cell.car())?;
         }
         cell = cell.cdr();
@@ -6192,7 +6179,7 @@ unsafe fn append_attributes(from: Sexp, to: Sexp) -> R<()> {
 /// Whether `generic` is a plain `standardGeneric`, or with `nonstandard` also a
 /// `nonstandardGenericFunction`, whose methods dispatch through its own tables: not a group
 /// generic or a member of a group.
-unsafe fn is_standard_generic(generic: Sexp, nonstandard: bool) -> R<bool> {
+unsafe fn is_standard_generic_raw(generic: Sexp, nonstandard: bool) -> R<bool> {
     if generic.kind() != SexpType::Closure || !generic.has_gp(gp::S4_OBJECT) {
         return Ok(false);
     }
@@ -6220,7 +6207,7 @@ unsafe fn is_standard_generic(generic: Sexp, nonstandard: bool) -> R<bool> {
 
 /// Whether the default method of `generic` is an R function, not a primitive or the
 /// `.Internal` function of an internal generic, which dispatch from C code.
-unsafe fn has_closure_default(generic: Sexp) -> R<bool> {
+unsafe fn has_closure_default_raw(generic: Sexp) -> R<bool> {
     let default = get_attr(generic, symbols().default);
     Ok(
         !matches!(default.kind(), SexpType::Builtin | SexpType::Special)
@@ -6229,12 +6216,12 @@ unsafe fn has_closure_default(generic: Sexp) -> R<bool> {
 }
 
 /// The text of a slot that holds a single string.
-unsafe fn slot_text<'a>(object: Sexp, name: &str) -> R<&'a [u8]> {
+unsafe fn slot_text_raw<'a>(object: Sexp, name: &str) -> R<&'a [u8]> {
     Ok(get_attr(object, install(name)?).element(0).bytes())
 }
 
 /// `.sigLabel(signature)`: the class names joined by `#`, as a symbol.
-unsafe fn signature_label(signature: Sexp) -> R<Sexp> {
+unsafe fn signature_label_raw(signature: Sexp) -> R<Sexp> {
     let mut text = Vec::new();
     for index in 0..length(signature) {
         if index > 0 {
@@ -6247,35 +6234,1206 @@ unsafe fn signature_label(signature: Sexp) -> R<Sexp> {
 
 /// `.noMlists()`: methods lists are off. R 4.6 removed them, and with them the flag that turned
 /// them off, so a methods package without the flag has none.
-unsafe fn no_methods_lists() -> R<bool> {
-    Ok(methods_value(".noMlistsFlag")?.is_none_or(|value| is_true(value)))
+unsafe fn no_methods_lists_raw() -> R<bool> {
+    Ok(methods_value_raw(".noMlistsFlag")?.is_none_or(|value| is_true_raw(value)))
 }
 
 /// `cacheOnAssign(env)`: the environment's `.cacheOnAssign` is unset or `TRUE`.
-unsafe fn cache_on_assign(env: Sexp) -> R<bool> {
+unsafe fn cache_on_assign_raw(env: Sexp) -> R<bool> {
     match crate::heap().frame_cell(env, install(".cacheOnAssign")?) {
         None => Ok(true),
-        Some(_) => Ok(quiet_value(install(".cacheOnAssign")?, env)?
-            .is_some_and(|value| value == nil() || is_true(value))),
+        Some(_) => Ok(quiet_value_raw(install(".cacheOnAssign")?, env)?
+            .is_some_and(|value| value == nil() || is_true_raw(value))),
     }
 }
 
 /// `.duplicateClassesExist()`: whether two packages define a class of the same name, which makes
 /// the methods tables key methods by package too. Unknown counts as yes.
-unsafe fn duplicate_classes() -> R<bool> {
-    let Some(table) = methods_value(".classTable")? else {
+unsafe fn duplicate_classes_raw() -> R<bool> {
+    let Some(table) = methods_value_raw(".classTable")? else {
         return Ok(true);
     };
     if table.kind() != SexpType::Environment {
         return Ok(true);
     }
-    Ok(!quiet_value(install("#HAS_DUPLICATE_CLASS_NAMES")?, table)?
-        .is_some_and(|value| is_false(value)))
+    Ok(!quiet_value_raw(install("#HAS_DUPLICATE_CLASS_NAMES")?, table)?
+        .is_some_and(|value| is_false_raw(value)))
 }
 
-fn with_label(mut symbols: Vec<Sexp>, label: Sexp) -> Vec<Sexp> {
+fn with_label_raw(mut symbols: Vec<Sexp>, label: Sexp) -> Vec<Sexp> {
     if !symbols.contains(&label) {
         symbols.push(label);
     }
     symbols
+}
+
+/// Runs the definition fast path `define` for the frame the `.Internal` call passes, and reports
+/// a definition that runs the methods package's R code instead, which is many times slower, when
+/// load reports are on: `options(ry.load.verbose = TRUE)` or `RY_LOAD_VERBOSE=true`. The report
+/// names the definition, the reason, and the bail's source line for a contributor.
+fn report_fallback<'s>(
+    context: &mut Cx<'s>,
+    args: &Args<'_, 's>,
+    function: &str,
+    argument: &str,
+    define: fn(&mut Cx<'s>, Local<'s, Environment>) -> R<Local<'s>>,
+) -> R<Local<'s>> {
+    // A fallback that records no reason must not print the one an earlier call left behind.
+    LAST_BAIL.with(|last| last.set((0, "")));
+    let frame = frame_argument(args, 0)?;
+    let value = define(context, frame)?;
+    if !is_false(context, value) || !load_verbose(context) {
+        return Ok(value);
+    }
+    let (line, reason) = LAST_BAIL.with(|last| last.get());
+    if line == UNREPORTED {
+        return Ok(value);
+    }
+    let symbol = handles::install_bytes(context, argument.as_bytes())?;
+    let name = match quiet_value(context, symbol, frame)? {
+        Some(name) => match crate::methods::strings(context, name)? {
+            Some(name) if !name.is_empty() => {
+                format!("\"{}\"", String::from_utf8_lossy(first(context, name)))
+            }
+            _ => "...".to_string(),
+        },
+        None => "...".to_string(),
+    };
+    if reason.is_empty() {
+        eprintln!(
+            "ry: {function}({name}) runs the methods package's R code: a case the fast path does not cover"
+        );
+    } else {
+        eprintln!(
+            "ry: {function}({name}) runs the methods package's R code: {reason} (methods_core.rs:{line})"
+        );
+    }
+    Ok(value)
+}
+
+fn load_verbose(context: &mut Cx<'_>) -> bool {
+    let option = handles::option(context, "ry.load.verbose");
+    if option.r_type() != SexpType::Nil {
+        return is_true(context, option);
+    }
+    std::env::var("RY_LOAD_VERBOSE").is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+// Reads on handles. Every helper below roots what it returns in the caller's scope.
+
+/// The frame a fast path's `.Internal` call passes as argument `index`.
+fn frame_argument<'s>(args: &Args<'_, 's>, index: usize) -> R<Local<'s, Environment>> {
+    args.value(index)
+        .downcast::<Environment>()
+        .ok_or_else(|| error("a methods fast path was called without its frame"))
+}
+
+/// The symbol spelled `name`.
+fn symbol_named<'s>(context: &mut Cx<'s>, name: &[u8]) -> R<Local<'s, Symbol>> {
+    let symbol = handles::install_bytes(context, name)?;
+    Ok(handles::interned_symbol(symbol))
+}
+
+/// One of the interpreter's well-known symbols.
+fn known<'s>(pick: impl FnOnce(&values::Symbols) -> Sexp) -> Local<'s, Symbol> {
+    handles::permanent_symbol(pick)
+}
+
+/// The symbol spelled by element `index` of the strings `names`.
+fn symbol_at<'s>(context: &mut Cx<'s>, names: Local<'s, Str>, index: usize) -> R<Local<'s, Symbol>> {
+    let symbol = handles::install_name_at(context, names, index)?;
+    Ok(handles::interned_symbol(symbol))
+}
+
+/// The value bound to `symbol` in `frame` when getting it runs no code and cannot fail: a plain
+/// value, a forced promise, or a promise of a constant or of a variable bound to such a value,
+/// which is forced as the R code would force it. `None` for anything else, a missing argument
+/// included.
+fn quiet_value<'s>(
+    context: &mut Cx<'s>,
+    symbol: impl Pointer<Symbol>,
+    frame: Local<'_, Environment>,
+) -> R<Option<Local<'s>>> {
+    let Some(binding) = handles::frame_binding(context, frame, symbol) else {
+        return Ok(None);
+    };
+    let binding = context.root(binding);
+    quiet_binding(context, binding, 0)
+}
+
+fn quiet_binding<'s>(
+    context: &mut Cx<'s>,
+    binding: Local<'s, Binding>,
+    depth: u32,
+) -> R<Option<Local<'s>>> {
+    let fields = binding.read(context);
+    let content = fields.content();
+    if fields.is_active()
+        || handles::is_unbound(content)
+        || content.is(handles::missing_argument())
+    {
+        return Ok(None);
+    }
+    let Some(promise) = content.downcast::<Promise>() else {
+        return Ok(Some(context.root(content)));
+    };
+    let result = promise.result();
+    if !handles::is_unbound(result) {
+        return Ok(Some(context.root(result)));
+    }
+    let code = promise.code();
+    let variable = match code.r_type() {
+        SexpType::Language | SexpType::Promise | SexpType::Bytecode | SexpType::Dots => {
+            return Ok(None);
+        }
+        SexpType::Symbol => code.downcast::<Symbol>().map(handles::permanent),
+        _ => None,
+    };
+    let promise = context.root(promise);
+    if let Some(variable) = variable {
+        if depth >= 4 || variable.is(handles::symbol(|symbols| symbols.dots)) {
+            return Ok(None);
+        }
+        let environment =
+            context.root_answer(|context| eval::promise_environment(context, promise))?;
+        let Some(environment) = environment.downcast::<Environment>() else {
+            return Ok(None);
+        };
+        let Some(inner) = eval::visible_binding(context, variable, environment.read(context))
+        else {
+            return Ok(None);
+        };
+        let inner = context.root(inner);
+        if quiet_binding(context, inner, depth + 1)?.is_none() {
+            return Ok(None);
+        }
+    }
+    eval::promise_value(context, promise).map(Some)
+}
+
+/// The slot `symbol` of `object`.
+fn slot<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    symbol: Local<'s, Symbol>,
+) -> R<Local<'s>> {
+    crate::subset::slot_of(context, object, symbol, Some(handles::null()))
+}
+
+/// `list[[name]]` for a name, which matches exactly: `None` for `NULL`, and for a value that is
+/// not a list.
+fn element<'s>(context: &mut Cx<'s>, list: Local<'s>, name: &[u8]) -> R<Option<Local<'s>>> {
+    let Some(elements) = list.standard::<List>() else {
+        return element_expanded(context, list, name);
+    };
+    let found = match handles::stored_names(context, list) {
+        Some(names) if names.r_type() == SexpType::Nil => return Ok(None),
+        Some(names) => match names.standard::<Str>() {
+            Some(names) => names.elements().iter().position(|text| text.bytes() == name),
+            None => return element_expanded(context, list, name),
+        },
+        None => return element_expanded(context, list, name),
+    };
+    let Some(index) = found.filter(|&index| index < elements.len()) else {
+        return Ok(None);
+    };
+    let value = elements.get(context, index);
+    Ok((value.r_type() != SexpType::Nil).then(|| context.root(value)))
+}
+
+/// [`element`] for a list or names that are ALTREP vectors.
+#[cold]
+#[inline(never)]
+fn element_expanded<'s>(
+    context: &mut Cx<'s>,
+    list: Local<'s>,
+    name: &[u8],
+) -> R<Option<Local<'s>>> {
+    if list.r_type() != SexpType::List {
+        return Ok(None);
+    }
+    let Some(names) = names_strings(context, list)? else {
+        return Ok(None);
+    };
+    let Some(index) = names.iter(context).position(|text| text.bytes() == name) else {
+        return Ok(None);
+    };
+    let Some(elements) = handles::dense::<List>(context, list)? else {
+        return Ok(None);
+    };
+    if index >= elements.len() {
+        return Ok(None);
+    }
+    let value = elements.get(context, index);
+    Ok((value.r_type() != SexpType::Nil).then(|| context.root(value)))
+}
+
+/// The names of `value` as a character vector, when it has some.
+fn names_strings<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
+    let names = handles::names_of(context, value)?;
+    crate::methods::strings(context, names)
+}
+
+/// The position of the first element of the character vector `strings` that is `name`: `None`
+/// when there is none, or when `strings` is not a character vector.
+fn position_of(context: &mut Cx<'_>, strings: Local<'_>, name: &[u8]) -> R<Option<usize>> {
+    if let Some(strings) = strings.standard::<Str>() {
+        return Ok(strings.iter(context).position(|text| text.bytes() == name));
+    }
+    if strings.r_type() != SexpType::String {
+        return Ok(None);
+    }
+    let strings = context.root(strings);
+    let Some(strings) = handles::dense::<Str>(context, strings.value())? else {
+        return Ok(None);
+    };
+    Ok(strings.iter(context).position(|text| text.bytes() == name))
+}
+
+/// Whether `object` has the attribute `symbol`, whatever its value.
+fn has_attribute(context: &Cx<'_>, object: Local<'_>, symbol: impl Pointer<Symbol>) -> bool {
+    handles::attribute_cells(context, object).any(|(tag, _)| tag.is(symbol))
+}
+
+fn is_true(context: &mut Cx<'_>, value: Local<'_>) -> bool {
+    is_logical(context, value, 1)
+}
+
+fn is_false(context: &mut Cx<'_>, value: Local<'_>) -> bool {
+    is_logical(context, value, 0)
+}
+
+/// Whether `value` is a logical vector of the one element `expected`.
+fn is_logical(context: &mut Cx<'_>, value: Local<'_>, expected: i32) -> bool {
+    value.r_type() == SexpType::Logical
+        && handles::length(context, value) == 1
+        && handles::logical_scalar(context, value) == expected
+}
+
+/// `value` as a character vector of one element, the only shape a class name has here.
+fn single_string<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
+    match crate::methods::strings(context, value)? {
+        Some(strings) if strings.len() == 1 => Ok(Some(strings)),
+        _ => Ok(None),
+    }
+}
+
+/// The bytes of the first element of `strings`, which must have one.
+fn first<'a, 's>(context: &'a Cx<'s>, strings: Local<'s, Str>) -> &'a [u8] {
+    strings.get(context, 0).bytes()
+}
+
+/// The bytes of the first element of `strings` as a copy, for a caller that allocates while it
+/// holds them.
+fn first_copy<'s>(context: &Cx<'s>, strings: Local<'s, Str>) -> Name {
+    Name::from_slice(first(context, strings))
+}
+
+/// A class or slot name copied out of the heap.
+type Name = SmallVec<[u8; 32]>;
+
+/// A new character vector holding the first element of `strings`, without attributes.
+fn first_only<'s>(context: &mut Cx<'s>, strings: Local<'s, Str>) -> R<Local<'s, Str>> {
+    let mut single = context.alloc::<Str>(1)?;
+    let text = strings.get(context, 0);
+    single.set(context, 0, text);
+    Ok(single.finish())
+}
+
+/// The class vector `class()` reports, as strings.
+fn class_names<'s>(context: &mut Cx<'s>, object: Local<'s>) -> R<Local<'s, Str>> {
+    let class = crate::dispatch::class_of(context, object)?;
+    handles::dense::<Str>(context, class)?
+        .ok_or_else(|| error("an object's class is not a character vector"))
+}
+
+/// The class names of a class attribute, or `None` when it is not a character vector.
+fn class_attribute<'s>(context: &mut Cx<'s>, object: Local<'s>) -> R<Option<Local<'s, Str>>> {
+    let class = context.root(handles::get_attribute(
+        context,
+        object,
+        handles::symbol(|symbols| symbols.class),
+    ));
+    crate::methods::strings(context, class)
+}
+
+/// A new character vector of the one string `text`.
+fn string<'s>(context: &mut Cx<'s>, text: &[u8]) -> R<Local<'s, Str>> {
+    handles::text_vector(context, &[String::from_utf8_lossy(text)])
+}
+
+/// `getClassDef(class)` when the class cache answers it: the definition of the class the
+/// string `class` names (with its `package` attribute), or a class definition passed in.
+/// `None` when the R code would look further, in the environments or packages it searches.
+fn cached_class<'s>(context: &mut Cx<'s>, class: Local<'s>) -> R<Option<Local<'s>>> {
+    let Some(table) = crate::methods::class_table(context)? else {
+        return Ok(None);
+    };
+    cached_class_in(context, table, class)
+}
+
+/// [`cached_class`] for the class named `name`.
+fn cached_class_named<'s>(context: &mut Cx<'s>, name: &[u8]) -> R<Option<Local<'s>>> {
+    let class = string(context, name)?;
+    cached_class(context, class.value())
+}
+
+/// [`cached_class`] in a class table the caller has looked up.
+fn cached_class_in<'s>(
+    context: &mut Cx<'s>,
+    table: Local<'s, Environment>,
+    class: Local<'s>,
+) -> R<Option<Local<'s>>> {
+    let definition = crate::methods::cached_class_definition(context, class, table)?;
+    // More than one package defines the class: the R code picks one by where it is called from.
+    if definition.r_type() == SexpType::Nil
+        || (definition.r_type() == SexpType::List && !handles::is_s4(definition))
+    {
+        return Ok(None);
+    }
+    Ok(Some(definition))
+}
+
+/// Whether `.requirePackage(package)` returns without loading anything: the package is loaded,
+/// or it names the global environment or the methods package.
+fn package_loaded<'s>(context: &mut Cx<'s>, package: Local<'s>) -> R<bool> {
+    let Some(package) = single_string(context, package)? else {
+        return Ok(false);
+    };
+    match first(context, package) {
+        b".GlobalEnv" | b"methods" => return Ok(true),
+        b"" => return Ok(false),
+        _ => {}
+    }
+    let symbol = handles::install_name_at(context, package, 0)?;
+    Ok(handles::frame_binding(context, handles::namespace_registry(), symbol).is_some())
+}
+
+/// The methods package's `.BasicClasses`.
+fn basic_classes<'s>(context: &mut Cx<'s>) -> R<Option<Local<'s, Str>>> {
+    let Some(namespace) = handles::methods_namespace(context) else {
+        return Ok(None);
+    };
+    let symbol = handles::install_bytes(context, b".BasicClasses")?;
+    match crate::methods::frame_forced(context, namespace, symbol)? {
+        Some(classes) => crate::methods::strings(context, classes),
+        None => Ok(None),
+    }
+}
+
+/// Whether `.BasicClasses` names `class`.
+fn is_basic_class(context: &mut Cx<'_>, class: &[u8]) -> R<bool> {
+    Ok(basic_classes(context)?
+        .is_some_and(|classes| classes.iter(context).any(|text| text.bytes() == class)))
+}
+
+/// The tags and values of the arguments of a call to `function` with exactly `N` arguments.
+fn call_args<'s, const N: usize>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    function: &str,
+) -> R<Option<[(Local<'s>, Local<'s>); N]>> {
+    let Some(language) = call.downcast::<Language>() else {
+        return Ok(None);
+    };
+    let head = symbol_named(context, function.as_bytes())?;
+    let fields = language.read(context);
+    if !fields.head().is(head) {
+        return Ok(None);
+    }
+    let mut args = [(handles::null(), handles::null()); N];
+    let mut cell = fields.rest();
+    for arg in &mut args {
+        let Some(pair) = cell.downcast::<Pairlist>() else {
+            return Ok(None);
+        };
+        *arg = (context.root(pair.tag()), context.root(pair.head()));
+        cell = pair.rest();
+    }
+    Ok((cell.r_type() == SexpType::Nil).then_some(args))
+}
+
+/// The code a `switch()` fast path returns: `1` for `FALSE`, `2` for `TRUE`, `0` to run the R
+/// body.
+fn answer<'s>(context: &mut Cx<'s>, result: Option<bool>) -> R<Local<'s>> {
+    handles::integer(
+        context,
+        match result {
+            None => BAIL,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+    )
+}
+
+// Class relations.
+
+/// What `possibleExtends()` returns.
+enum Relation {
+    No,
+    Yes,
+    /// Through an `SClassExtension` object, which may have a test or a coercion of its own.
+    Via,
+}
+
+/// `is(object, class2)`, or `None` where the answer needs R code.
+fn is_instance<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    class2: Local<'s>,
+) -> R<Option<bool>> {
+    // The table comes first: forcing a lazy-loaded table allocates.
+    let Some(table) = crate::methods::class_table(context)? else {
+        return Ok(None);
+    };
+    let classes = class_names(context, object)?;
+    let mut s3_case = classes.len() > 1;
+    let class1 = if s3_case {
+        first_only(context, classes)?
+    } else {
+        classes
+    };
+    if class1.is_empty() {
+        return Ok(None);
+    }
+    let (class2_name, given_definition) = match class2.r_type() {
+        SexpType::String => match single_string(context, class2)? {
+            Some(name) => (name, None),
+            None => return Ok(None),
+        },
+        SexpType::Object if handles::is_s4(class2) => {
+            let name = context.root(handles::get_attribute(
+                context,
+                class2,
+                handles::symbol(|symbols| symbols.class_name),
+            ));
+            match single_string(context, name)? {
+                Some(name) => (name, Some(class2)),
+                None => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    let Some(definition1) = cached_class_in(context, table, class1.value())? else {
+        return Ok(None);
+    };
+    let definition2 = match given_definition {
+        Some(definition) => definition,
+        None => match cached_class_in(context, table, class2_name.value())? {
+            Some(definition) => definition,
+            None => return Ok(None),
+        },
+    };
+    let name2 = first_copy(context, class2_name);
+    s3_case = s3_case
+        || (has_attribute(context, object, handles::symbol(|symbols| symbols.class))
+            && !handles::is_s4(object));
+    if s3_case {
+        let old_class = is_basic_class(context, &name2)?
+            || match class_extends(context, definition2, b"oldClass")? {
+                Some(extends) => extends,
+                None => return Ok(None),
+            };
+        if old_class {
+            if handles::is_s4(object) {
+                return Ok(None);
+            }
+            let classes = class_names(context, object)?;
+            return Ok(Some(classes.iter(context).any(|text| text.bytes() == &name2[..])));
+        }
+    }
+    let name1 = first_copy(context, class1);
+    if name1 == name2 || &name2[..] == b"ANY" {
+        return Ok(Some(true));
+    }
+    let contains = slot(context, definition1, known(|symbols| symbols.contains))?;
+    if let Some(extension) = element(context, contains, &name2)? {
+        return Ok(simple(context, extension)?.then_some(true));
+    }
+    let subclasses = slot(context, definition2, known(|symbols| symbols.subclasses))?;
+    if !is_plain_representation(context, definition2)? {
+        match is_class_union(context, definition2)? {
+            None => return Ok(None),
+            Some(true) => {
+                let found = match names_strings(context, subclasses)? {
+                    None => false,
+                    Some(subclass_names) => {
+                        let contained = names_strings(context, contains)?;
+                        let listed = |text: &[u8]| {
+                            subclass_names.iter(context).any(|name| name.bytes() == text)
+                        };
+                        listed(&name1)
+                            || contained.is_some_and(|contained| {
+                                contained.iter(context).any(|name| listed(name.bytes()))
+                            })
+                    }
+                };
+                return Ok(Some(found));
+            }
+            Some(false) => {}
+        }
+    }
+    match element(context, subclasses, &name1)? {
+        None => Ok(Some(false)),
+        Some(extension) => Ok(simple(context, extension)?.then_some(true)),
+    }
+}
+
+/// Whether `as()` has cached the coerce method from `from` to `to` that returns its argument,
+/// which it does for a simple extension such as a class union's member.
+fn identity_coerce(context: &mut Cx<'_>, from: &[u8], to: &[u8]) -> R<bool> {
+    let Some(coerce) = methods_value(context, "coerce")? else {
+        return Ok(false);
+    };
+    let Some(coerce) = coerce.downcast::<Closure>() else {
+        return Ok(false);
+    };
+    let environment = context.root(coerce.read(context).environment());
+    let Some(table) = quiet_value(context, known(|symbols| symbols.all_mtable), environment)?
+        .and_then(|table| table.downcast::<Environment>())
+    else {
+        return Ok(false);
+    };
+    let label = class_label(context, from, to)?;
+    let Some(method) = quiet_value(context, label, table)? else {
+        return Ok(false);
+    };
+    Ok(method.downcast::<Closure>().is_some_and(|method| {
+        handles::closure_source(method.read(context))
+            .is_some_and(|body| body.is(handles::symbol(|symbols| symbols.from)))
+    }))
+}
+
+/// The symbol `from#to` that labels a methods table's entry for a signature of two classes.
+fn class_label<'s>(context: &mut Cx<'s>, from: &[u8], to: &[u8]) -> R<Local<'s, Symbol>> {
+    let mut label = Name::from_slice(from);
+    label.push(b'#');
+    label.extend_from_slice(to);
+    symbol_named(context, &label)
+}
+
+/// `possibleExtends(class1, class2, definition1, definition2)`, where `None` stands for a `NULL`
+/// definition. `None` when deciding needs R code.
+fn possible_extends<'s>(
+    context: &mut Cx<'s>,
+    class1: Local<'s, Str>,
+    class2: &[u8],
+    definition1: Option<Local<'s>>,
+    definition2: Option<Local<'s>>,
+) -> R<Option<Relation>> {
+    if class1.is_empty() {
+        return Ok(None);
+    }
+    if first(context, class1) == class2 || class2 == b"ANY" {
+        return Ok(Some(Relation::Yes));
+    }
+    let Some(definition1) = definition1 else {
+        return Ok(Some(Relation::No));
+    };
+    let contains = slot(context, definition1, known(|symbols| symbols.contains))?;
+    if element(context, contains, class2)?.is_some() {
+        return Ok(Some(Relation::Via));
+    }
+    let Some(definition2) = definition2 else {
+        return Ok(Some(Relation::No));
+    };
+    let subclasses = slot(context, definition2, known(|symbols| symbols.subclasses))?;
+    if !is_plain_representation(context, definition2)? {
+        match is_class_union(context, definition2)? {
+            None => return Ok(None),
+            Some(true) => {
+                let found = match names_strings(context, subclasses)? {
+                    None => false,
+                    Some(subclass_names) => {
+                        let contained = names_strings(context, contains)?;
+                        let listed = |text: &[u8]| {
+                            subclass_names.iter(context).any(|name| name.bytes() == text)
+                        };
+                        class1.iter(context).any(|name| listed(name.bytes()))
+                            || contained.is_some_and(|contained| {
+                                contained.iter(context).any(|name| listed(name.bytes()))
+                            })
+                    }
+                };
+                return Ok(Some(if found { Relation::Yes } else { Relation::No }));
+            }
+            Some(false) => {}
+        }
+    }
+    for index in 0..class1.len() {
+        let name = Name::from_slice(class1.get(context, index).bytes());
+        if element(context, subclasses, &name)?.is_some() {
+            return Ok(Some(Relation::Via));
+        }
+    }
+    Ok(Some(Relation::No))
+}
+
+/// `extends(class1, class2)` with `maybe = TRUE`, for the class named by the string `class1`
+/// whose definition the caller looked up.
+fn name_extends<'s>(
+    context: &mut Cx<'s>,
+    class1: Local<'s, Str>,
+    definition1: Option<Local<'s>>,
+    class2: &[u8],
+) -> R<Option<bool>> {
+    if class1.is_empty() {
+        return Ok(None);
+    }
+    if first(context, class1) == class2 || class2 == b"ANY" {
+        return Ok(Some(true));
+    }
+    if let Some(definition1) = definition1 {
+        let contains = slot(context, definition1, known(|symbols| symbols.contains))?;
+        if element(context, contains, class2)?.is_some() {
+            return Ok(Some(true));
+        }
+    }
+    let Some(definition2) = cached_class_named(context, class2)? else {
+        return Ok(None);
+    };
+    let relation = possible_extends(context, class1, class2, definition1, Some(definition2))?;
+    Ok(relation.map(|relation| !matches!(relation, Relation::No)))
+}
+
+/// `extends(definition, class2)` for a class definition.
+fn class_extends<'s>(
+    context: &mut Cx<'s>,
+    definition: Local<'s>,
+    class2: &[u8],
+) -> R<Option<bool>> {
+    let name = slot(context, definition, known(|symbols| symbols.class_name))?;
+    let Some(name) = crate::methods::strings(context, name)? else {
+        return Ok(None);
+    };
+    name_extends(context, name, Some(definition), class2)
+}
+
+/// `isClassUnion(definition)`: whether the class of the definition extends
+/// `ClassUnionRepresentation`.
+fn is_class_union<'s>(context: &mut Cx<'s>, definition: Local<'s>) -> R<Option<bool>> {
+    let Some(class) = class_attribute(context, definition)? else {
+        return Ok(None);
+    };
+    if class.len() != 1 {
+        return Ok(None);
+    }
+    let Some(class_definition) = cached_class(context, class.value())? else {
+        return Ok(None);
+    };
+    name_extends(
+        context,
+        class,
+        Some(class_definition),
+        b"ClassUnionRepresentation",
+    )
+}
+
+/// Whether the definition's class is `classRepresentation` itself, which `is()` and
+/// `possibleExtends()` take as never being a class union.
+fn is_plain_representation<'s>(context: &mut Cx<'s>, definition: Local<'s>) -> R<bool> {
+    Ok(class_attribute(context, definition)?.is_some_and(|class| {
+        class.len() == 1 && first(context, class) == b"classRepresentation"
+    }))
+}
+
+/// Whether an `SClassExtension` is simple: no test or coercion of its own.
+fn simple<'s>(context: &mut Cx<'s>, extension: Local<'s>) -> R<bool> {
+    let flag = slot(context, extension, known(|symbols| symbols.simple))?;
+    Ok(is_true(context, flag))
+}
+
+/// Whether `value` is an unforced promise of `lazyLoadDBfetch()`, the binding a lazy-loaded
+/// namespace or its imports hold until first use.
+fn lazy_load_promise(context: &mut Cx<'_>, value: Local<'_>) -> R<bool> {
+    let Some(promise) = value.downcast::<Promise>() else {
+        return Ok(false);
+    };
+    let fetch = handles::install_bytes(context, b"lazyLoadDBfetch")?;
+    let fields = promise.read(context);
+    Ok(handles::is_unbound(fields.result())
+        && fields
+            .code()
+            .downcast::<Language>()
+            .is_some_and(|code| code.head().is(fetch)))
+}
+
+// Definition helpers.
+
+/// The value of the argument `name` in `frame`, forced as the R body forces it at this point,
+/// which runs whatever code the promise holds. `None` when the argument is missing.
+fn forced_arg<'s>(
+    context: &mut Cx<'s>,
+    frame: Local<'s, Environment>,
+    name: &str,
+) -> R<Option<Local<'s>>> {
+    let symbol = handles::install_bytes(context, name.as_bytes())?;
+    let Some(binding) = handles::frame_binding(context, frame, symbol) else {
+        return Ok(None);
+    };
+    let content = binding.content();
+    if binding.is_active()
+        || handles::is_unbound(content)
+        || content.is(handles::missing_argument())
+    {
+        return Ok(None);
+    }
+    let content = context.root(content);
+    if let Some(promise) = content.downcast::<Promise>()
+        && let Some(place) = default_where(context, frame, promise)?
+    {
+        handles::forcing(context, promise)?;
+        return eval::settle(context, promise, place).map(Some);
+    }
+    handles::force(context, content).map(Some)
+}
+
+/// The value of `promise` when it is the unforced default `where = topenv(parent.frame())` of
+/// the methods function running in `frame`, worked out directly: `topenv()` of the frame that
+/// called that function, stopping at the `topLevelEnvironment` option. Both functions only read
+/// the call stack, so the result is the one evaluating the promise gives.
+fn default_where<'s>(
+    context: &mut Cx<'s>,
+    frame: Local<'s, Environment>,
+    promise: Local<'s, Promise>,
+) -> R<Option<Local<'s>>> {
+    let Some(namespace) = handles::methods_namespace(context) else {
+        return Ok(None);
+    };
+    let fields = promise.read(context);
+    if !handles::is_unbound(fields.result())
+        || !fields.environment().is(frame)
+        || !frame
+            .read(context)
+            .enclosure()
+            .is_some_and(|enclosure| enclosure.is(namespace))
+    {
+        return Ok(None);
+    }
+    let code = context.root(fields.code());
+    let Some([(tag, inner)]) = call_args::<1>(context, code, "topenv")? else {
+        return Ok(None);
+    };
+    let parent_frame = symbol_named(context, b"parent.frame")?;
+    let plain_call = inner.downcast::<Language>().is_some_and(|inner| {
+        let inner = inner.read(context);
+        inner.head().is(parent_frame) && inner.rest().r_type() == SexpType::Nil
+    });
+    if tag.r_type() != SexpType::Nil || !plain_call {
+        return Ok(None);
+    }
+    for name in [&b"topenv"[..], b"parent.frame"] {
+        let symbol = symbol_named(context, name)?;
+        if handles::frame_binding(context, frame, symbol).is_some()
+            || handles::frame_binding(context, namespace, symbol).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(position) = interp()
+        .frames
+        .iter()
+        .rposition(|record| record.owns(frame.raw()))
+    else {
+        return Ok(None);
+    };
+    let caller = handles::frame_sys_parent(
+        context,
+        position,
+        eval::Reify::Site(eval::Site::S4Dispatch),
+    )?;
+    let Some(caller) = caller.downcast::<Environment>() else {
+        return Ok(None);
+    };
+    let target = handles::option(context, "topLevelEnvironment");
+    Ok(Some(
+        crate::envir::top_environment(context, caller, target).value(),
+    ))
+}
+
+/// A single, non-empty string without attributes.
+fn is_plain_name(context: &Cx<'_>, value: Local<'_>) -> bool {
+    value.standard::<Str>().is_some_and(|strings| {
+        strings.len() == 1
+            && value.attributes(context).r_type() == SexpType::Nil
+            && plain_text(strings.get(context, 0))
+    })
+}
+
+/// Whether `text` is neither `NA` nor empty.
+fn plain_text(text: Gc<'_, Chars>) -> bool {
+    !handles::is_na(text) && !text.bytes().is_empty()
+}
+
+/// The value bound to `name` in the methods namespace. Its bindings are lazy-load promises, and
+/// forcing one only reads the saved value, as the R code reading the variable would.
+fn methods_value<'s>(context: &mut Cx<'s>, name: &str) -> R<Option<Local<'s>>> {
+    let Some(namespace) = handles::methods_namespace(context) else {
+        return Ok(None);
+    };
+    let symbol = handles::install_bytes(context, name.as_bytes())?;
+    if handles::frame_binding(context, namespace, symbol).is_some_and(|binding| binding.is_active())
+    {
+        return Ok(None);
+    }
+    crate::methods::frame_forced(context, namespace, symbol)
+}
+
+/// `inBasicFuns(name)`: whether the methods package keeps an implicit generic for the base
+/// function `name`, which `setGeneric()` treats specially.
+fn in_basic_funs(context: &mut Cx<'_>, name: &[u8]) -> R<bool> {
+    let Some(functions) = methods_value(context, ".BasicFunsList")? else {
+        return Ok(true);
+    };
+    Ok(match element(context, functions, name)? {
+        None => false,
+        Some(value) => !is_false(context, value),
+    })
+}
+
+/// Whether `.BasicFunsList` has an entry for `name` at all, a generic or `FALSE` for a function
+/// whose methods are prohibited, which `genericForBasic()` reads.
+fn in_basic_funs_entry(context: &mut Cx<'_>, name: &[u8]) -> R<bool> {
+    let Some(functions) = methods_value(context, ".BasicFunsList")? else {
+        return Ok(true);
+    };
+    Ok(element(context, functions, name)?.is_some())
+}
+
+/// `getFunction(name, mustFind = FALSE, where = env)`: the first function bound to `symbol` from
+/// `env` outward, up to the base namespace for a namespace and up to the base environment
+/// otherwise. Bindings are forced as `get0()` forces them.
+fn visible_function<'s>(
+    context: &mut Cx<'s>,
+    symbol: Local<'s, Symbol>,
+    env: Local<'s, Environment>,
+) -> R<Option<Local<'s>>> {
+    let last = if crate::envir::is_namespace_environment(context, env.read(context).value()) {
+        handles::base_namespace()
+    } else {
+        handles::base_environment()
+    };
+    let mut frame = env;
+    loop {
+        if let Some(value) = crate::methods::frame_forced(context, frame, symbol)?
+            && crate::methods::is_function(value)
+        {
+            return Ok(Some(value));
+        }
+        if frame.is(last) || frame.is(handles::empty_environment()) {
+            return Ok(None);
+        }
+        let Some(enclosure) = frame.read(context).enclosure() else {
+            return Ok(None);
+        };
+        frame = context.root(enclosure);
+    }
+}
+
+/// `.getFromStandardPackages(name)` finding nothing: `Some(false)` when no standard package
+/// namespace defines a function `name`, `None` when the namespaces are not loaded yet, which the
+/// R code does first.
+fn standard_packages_define<'s>(
+    context: &mut Cx<'s>,
+    symbol: Local<'s, Symbol>,
+) -> R<Option<bool>> {
+    let Some(namespaces) = methods_value(context, ".standardPackageNamespaces")?
+        .and_then(|namespaces| namespaces.downcast::<Environment>())
+    else {
+        return Ok(None);
+    };
+    let names = handles::bound_symbols(context, namespaces, true);
+    if names.is_empty() {
+        return Ok(None);
+    }
+    for name in names {
+        let Some(namespace) = crate::methods::frame_forced(context, namespaces, name)?
+            .and_then(|namespace| namespace.downcast::<Environment>())
+        else {
+            return Ok(None);
+        };
+        if crate::methods::frame_forced(context, namespace, symbol)?
+            .is_some_and(crate::methods::is_function)
+        {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
+}
+
+/// Whether `body` is exactly the call `standardGeneric("name")`.
+fn is_standard_generic_call<'s>(
+    context: &mut Cx<'s>,
+    body: Local<'s>,
+    name: &[u8],
+) -> R<bool> {
+    let Some([(tag, argument)]) = call_args::<1>(context, body, "standardGeneric")? else {
+        return Ok(false);
+    };
+    Ok(tag.r_type() == SexpType::Nil
+        && is_plain_name(context, argument)
+        && argument
+            .standard::<Str>()
+            .is_some_and(|argument| first(context, argument) == name))
+}
+
+/// `getPackageName(env)` where the answer needs no search: the environment's `.packageName`, or
+/// `.GlobalEnv` for the global environment.
+fn package_name<'s>(
+    context: &mut Cx<'s>,
+    env: Local<'s, Environment>,
+) -> R<Option<Local<'s, Str>>> {
+    let package_symbol = known(|symbols| symbols.dot_package_name);
+    if env.is(handles::global_environment()) {
+        if handles::frame_binding(context, env, package_symbol).is_some() {
+            return Ok(None);
+        }
+        return string(context, b".GlobalEnv").map(Some);
+    }
+    let Some(name) = quiet_value(context, package_symbol, env)? else {
+        return Ok(None);
+    };
+    match name.standard::<Str>() {
+        Some(strings)
+            if strings.len() == 1
+                && name.attributes(context).r_type() == SexpType::Nil
+                && !handles::is_na(strings.get(context, 0)) =>
+        {
+            Ok(Some(strings))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `classMetaName(name)`: the symbol `.__C__name`.
+fn class_meta_symbol<'s>(context: &mut Cx<'s>, name: &[u8]) -> R<Local<'s, Symbol>> {
+    let mut text = Name::from_slice(b".__C__");
+    text.extend_from_slice(name);
+    symbol_named(context, &text)
+}
+
+/// `.TableMetaName(name, package)`: the symbol `.__T__name:package`.
+fn table_meta_symbol<'s>(
+    context: &mut Cx<'s>,
+    name: &[u8],
+    package: &[u8],
+) -> R<Local<'s, Symbol>> {
+    let mut text = Name::from_slice(b".__T__");
+    text.extend_from_slice(name);
+    text.push(b':');
+    text.extend_from_slice(package);
+    symbol_named(context, &text)
+}
+
+/// Whether `assign(symbol, value, env)` succeeds without calling an active binding.
+fn assignable(context: &Cx<'_>, env: Local<'_, Environment>, symbol: impl Pointer<Symbol>) -> bool {
+    match handles::frame_binding(context, env, symbol) {
+        Some(binding) => !binding.is_locked() && !binding.is_active(),
+        None => !env.read(context).has_flag(gp::FRAME_LOCKED),
+    }
+}
+
+/// Whether `symbol` is bound in `env` or an environment it encloses.
+fn bound_from(context: &Cx<'_>, symbol: impl Pointer<Symbol>, env: Local<'_, Environment>) -> bool {
+    let symbol = handles::permanent(symbol);
+    let mut scope = Some(env.read(context));
+    while let Some(frame) = scope.filter(|frame| !frame.is(handles::empty_environment())) {
+        if handles::frame_binding(context, frame, symbol).is_some() {
+            return true;
+        }
+        scope = frame.enclosure();
+    }
+    false
+}
+
+/// The names of a formals pairlist, as symbols.
+fn formal_names<'s>(context: &Cx<'s>, formals: Local<'s>) -> Vec<Local<'s, Symbol>> {
+    let mut names = Vec::new();
+    let mut cell = formals.read(context);
+    while let Some(pair) = cell.downcast::<Pairlist>() {
+        if let Some(name) = pair.tag().downcast::<Symbol>() {
+            names.push(handles::interned_symbol(name));
+        }
+        cell = pair.rest();
+    }
+    names
+}
+
+/// Whether a method's formals have the generic's names and give no argument a default the
+/// generic's lacks, so `matchDefaults()` leaves the method as it is.
+fn same_formals(context: &Cx<'_>, method: Local<'_>, generic: Local<'_>) -> bool {
+    let missing = handles::missing_argument();
+    let (mut method, mut generic) = (method.read(context), generic.read(context));
+    while let (Some(method_cell), Some(generic_cell)) =
+        (method.downcast::<Pairlist>(), generic.downcast::<Pairlist>())
+    {
+        if !method_cell.tag().is(generic_cell.tag())
+            || (method_cell.head().is(missing) && !generic_cell.head().is(missing))
+        {
+            return false;
+        }
+        method = method_cell.rest();
+        generic = generic_cell.rest();
+    }
+    method.r_type() == SexpType::Nil && generic.r_type() == SexpType::Nil
+}
+
+/// `new.env(TRUE, parent)`, whose hash table size decides the order its names list in.
+fn hashed_env<'s>(
+    context: &mut Cx<'s>,
+    parent: Local<'_, Environment>,
+) -> R<Local<'s, Environment>> {
+    let env = handles::new_environment(context, parent)?;
+    handles::set_frame_hashed(context, env, 29);
+    Ok(env)
+}
+
+/// The symbol a `NULL` slot holds.
+fn s4_null<'s>(context: &mut Cx<'s>) -> R<Local<'s, Symbol>> {
+    symbol_named(context, b"\x01NULL\x01")
+}
+
+/// A class attribute for a class of the methods package.
+fn methods_class<'s>(context: &mut Cx<'s>, class: &str) -> R<Local<'s>> {
+    let package = handles::text_vector(context, &["methods"])?;
+    let value = handles::text_vector(context, &[class])?;
+    let mut value = handles::unshared(context, value.value())?;
+    handles::set_attribute(
+        context,
+        &mut value,
+        handles::symbol(|symbols| symbols.package),
+        package.value(),
+    )?;
+    Ok(value.finish())
+}
+
+/// Appends the attributes of `from` that `to` lacks, after its own: setting the data part of an
+/// S4 function keeps the function's attributes, such as its `srcref`, after the slots.
+fn append_attributes<'s>(context: &mut Cx<'s>, from: Local<'s>, to: &mut Owned<'s>) -> R<()> {
+    let mut cell = context.root(from.attributes(context));
+    while let Some(pair) = cell.downcast::<Pairlist>() {
+        let fields = pair.read(context);
+        let next = context.root(fields.rest());
+        if let Some(tag) = fields.tag().downcast::<Symbol>().map(handles::permanent)
+            && !has_attribute(context, to.get(), tag)
+        {
+            let value = context.root(fields.head());
+            handles::set_attribute(context, to, tag, value)?;
+        }
+        cell = next;
+    }
+    Ok(())
+}
+
+/// Whether `generic` is a plain `standardGeneric`, or with `nonstandard` also a
+/// `nonstandardGenericFunction`, whose methods dispatch through its own tables: not a group
+/// generic or a member of a group.
+fn is_standard_generic<'s>(
+    context: &mut Cx<'s>,
+    generic: Local<'s>,
+    nonstandard: bool,
+) -> R<bool> {
+    if generic.r_type() != SexpType::Closure || !handles::is_s4(generic) {
+        return Ok(false);
+    }
+    let Some(class) = class_attribute(context, generic)? else {
+        return Ok(false);
+    };
+    if class.len() != 1 {
+        return Ok(false);
+    }
+    match first(context, class) {
+        b"standardGeneric" => {}
+        b"nonstandardGenericFunction" if nonstandard => {}
+        _ => return Ok(false),
+    }
+    let group = handles::get_attribute(context, generic, handles::symbol(|symbols| symbols.group));
+    if !group.standard::<List>().is_some_and(|group| group.is_empty()) {
+        return Ok(false);
+    }
+    for name in [&b"generic"[..], b"package"] {
+        let symbol = handles::install_bytes(context, name)?;
+        let value = handles::get_attribute(context, generic, symbol);
+        if !value.standard::<Str>().is_some_and(|value| value.len() == 1) {
+            return Ok(false);
+        }
+    }
+    Ok(
+        handles::get_attribute(context, generic, handles::symbol(|symbols| symbols.signature))
+            .r_type()
+            == SexpType::String,
+    )
+}
+
+/// Whether the default method of `generic` is an R function, not a primitive or the
+/// `.Internal` function of an internal generic, which dispatch from C code.
+fn has_closure_default<'s>(context: &mut Cx<'s>, generic: Local<'s>) -> R<bool> {
+    let default = context.root(handles::get_attribute(
+        context,
+        generic,
+        handles::symbol(|symbols| symbols.default),
+    ));
+    Ok(
+        !matches!(default.r_type(), SexpType::Builtin | SexpType::Special)
+            && !handles::inherits(context, default, "internalDispatchMethod"),
+    )
+}
+
+/// The text of a slot that holds a single string, copied.
+fn slot_text(context: &mut Cx<'_>, object: Local<'_>, name: &str) -> R<Name> {
+    let symbol = handles::install_bytes(context, name.as_bytes())?;
+    let value = handles::get_attribute(context, object, symbol);
+    Ok(value
+        .standard::<Str>()
+        .filter(|value| !value.is_empty())
+        .map(|value| Name::from_slice(value.get(0).bytes()))
+        .unwrap_or_default())
+}
+
+/// `.sigLabel(signature)`: the class names joined by `#`, as a symbol.
+fn signature_label<'s>(context: &mut Cx<'s>, signature: Local<'s, Str>) -> R<Local<'s, Symbol>> {
+    let mut text = Name::new();
+    for (index, class) in signature.iter(context).enumerate() {
+        if index > 0 {
+            text.push(b'#');
+        }
+        text.extend_from_slice(class.bytes());
+    }
+    symbol_named(context, &text)
+}
+
+/// `.noMlists()`: methods lists are off. R 4.6 removed them, and with them the flag that turned
+/// them off, so a methods package without the flag has none.
+fn no_methods_lists(context: &mut Cx<'_>) -> R<bool> {
+    Ok(match methods_value(context, ".noMlistsFlag")? {
+        None => true,
+        Some(value) => is_true(context, value),
+    })
+}
+
+/// `cacheOnAssign(env)`: the environment's `.cacheOnAssign` is unset or `TRUE`.
+fn cache_on_assign<'s>(context: &mut Cx<'s>, env: Local<'s, Environment>) -> R<bool> {
+    let symbol = symbol_named(context, b".cacheOnAssign")?;
+    if handles::frame_binding(context, env, symbol).is_none() {
+        return Ok(true);
+    }
+    Ok(match quiet_value(context, symbol, env)? {
+        None => false,
+        Some(value) => value.r_type() == SexpType::Nil || is_true(context, value),
+    })
+}
+
+/// `.duplicateClassesExist()`: whether two packages define a class of the same name, which makes
+/// the methods tables key methods by package too. Unknown counts as yes.
+fn duplicate_classes(context: &mut Cx<'_>) -> R<bool> {
+    let Some(table) = methods_value(context, ".classTable")?
+        .and_then(|table| table.downcast::<Environment>())
+    else {
+        return Ok(true);
+    };
+    let symbol = symbol_named(context, b"#HAS_DUPLICATE_CLASS_NAMES")?;
+    Ok(match quiet_value(context, symbol, table)? {
+        None => true,
+        Some(value) => !is_false(context, value),
+    })
 }
