@@ -1880,7 +1880,7 @@ fn identical_strings<'s>(context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -
 }
 
 /// Turns S4 dispatch on, with `where` as the methods namespace.
-fn init_method_dispatch<'s>(_context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -> R<Local<'s>> {
+fn init_method_dispatch<'s>(context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -> R<Local<'s>> {
     let namespace = arguments.value(0);
     let globals = &mut interp().globals;
     let environment = namespace.downcast::<Environment>();
@@ -1889,8 +1889,7 @@ fn init_method_dispatch<'s>(_context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's
     }
     globals.methods_dispatch = true;
     if let Some(environment) = environment {
-        // SAFETY: the call's arguments hold the namespace, and the globals hold it from here on.
-        unsafe { crate::methods_core::install_fast_paths(environment.raw())? };
+        crate::methods_core::install_fast_paths(context, environment)?;
     }
     Ok(namespace)
 }

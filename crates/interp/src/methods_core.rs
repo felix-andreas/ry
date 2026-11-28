@@ -16,15 +16,15 @@ use {
         builtins::{BuiltinDef, Call, internal},
         dispatch, eval,
         handles::{
-            self, Args, Binding, Chars, Closure, Cx, Environment, Gc, Language, List, Local, Owned,
-            Pairlist, Pointer, Promise, Real, Str, Symbol,
+            self, Args, Binding, Chars, Closure, Cx, Environment, Gc, Integer, Language, List,
+            Local, Owned, Pairlist, Pointer, Promise, Real, Str, Symbol, safe,
         },
         interp,
-        session::{FNV_OFFSET, eval_text, stable_hash},
+        session::FNV_OFFSET,
         unwind::{R, error},
         values::{
-            self, cons, cons_tagged, get_attr, install, lcons, length, missing_arg, nil,
-            scalar_integer, symbols, unbound,
+            self, cons, cons_tagged, get_attr, install, lcons, length, missing_arg, nil, symbols,
+            unbound,
         },
     },
     heap::object::{Sexp, SexpType, gp},
@@ -112,15 +112,19 @@ unsafe fn load_verbose_raw() -> bool {
 }
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    internal("ryS4New", 1, do_new_raw),
-    internal("ryS4Initialize", 1, do_initialize_raw),
-    internal("ryS4Valid", 2, do_valid_raw),
-    internal("ryS4Is", 2, do_is_raw),
-    internal("ryS4Extends", 1, do_extends_raw),
-    internal("ryS4SetGeneric", 1, crate::safe!(do_set_generic)),
-    internal("ryS4SetMethod", 1, crate::safe!(do_set_method)),
+    internal("ryS4New", 1, safe!(do_new)),
+    internal("ryS4Initialize", 1, safe!(do_initialize)),
+    internal("ryS4Valid", 2, safe!(do_valid)),
+    internal("ryS4Is", 2, safe!(do_is)),
+    internal("ryS4Extends", 1, safe!(do_extends)),
+    internal("ryS4SetGeneric", 1, safe!(do_set_generic)),
+    internal("ryS4SetMethod", 1, safe!(do_set_method)),
     internal("ryS4SetClass", 1, do_set_class),
-    internal("ryS4CheckGroupSigLength", 1, do_check_group_sig_length_raw),
+    internal(
+        "ryS4CheckGroupSigLength",
+        1,
+        safe!(do_check_group_sig_length),
+    ),
     internal("ryS4SetClassUnion", 1, do_set_class_union),
     internal("ryS4CacheMetaData", 1, do_cache_meta_data),
     internal("ryS4CacheGeneric", 2, do_cache_generic),
@@ -157,58 +161,72 @@ pub(crate) const BUNDLED_VERSION: &str = include_str!("../../../tools/base-r/VER
 /// Puts the fast paths of `methods_core.R` in front of the functions of the methods namespace
 /// `namespace` they were made for, changing each closure in place so that every reference to it
 /// gets the fast path. On the bundled version of the package every fast path must install.
-pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
-    let prologues = eval_text(include_str!("methods_core.R"), namespace)?;
-    crate::heap().root(prologues);
-    interp().globals.methods_templates = eval_text(METHODS_TEMPLATES, namespace)?;
-    let version = eval_text(".__NAMESPACE__.$spec[[\"version\"]]", namespace)?;
-    let bundled =
-        values::first_string(version).is_some_and(|version| version == BUNDLED_VERSION.trim());
-    let names = values::names(prologues);
+pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) -> R<()> {
+    let prologues = handles::eval_text(context, include_str!("methods_core.R"), namespace)?;
+    let templates = handles::eval_text(context, METHODS_TEMPLATES, namespace)?;
+    interp().globals.methods_templates = templates.raw();
+    let version = handles::eval_text(context, ".__NAMESPACE__.$spec[[\"version\"]]", namespace)?;
+    let bundled = crate::methods::strings(context, version)?.is_some_and(|version| {
+        !version.is_empty()
+            && !handles::is_na(version.get(context, 0))
+            && first(context, version) == BUNDLED_VERSION.trim().as_bytes()
+    });
+    let names = names_strings(context, prologues)?;
     let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     let mut missed = Vec::new();
-    for index in 0..length(prologues) {
-        let Some(name) = values::string_at(names, index) else {
+    for index in 0..handles::length(context, prologues) {
+        let Some(names) = names.filter(|names| index < names.len()) else {
             continue;
         };
+        let text = names.get(context, index);
+        if handles::is_na(text) {
+            continue;
+        }
+        let name = String::from_utf8_lossy(text.bytes()).into_owned();
         let closures = if name == "initialize" {
-            default_initialize_methods_raw(namespace)?
+            default_initialize_methods(context, namespace)?
         } else {
-            let value = eval::find_var_in_frame(install(&name)?, namespace)?;
-            vec![eval::value_of(value)?]
+            let symbol = handles::install_bytes(context, name.as_bytes())?;
+            crate::methods::frame_forced(context, namespace, symbol)?
+                .into_iter()
+                .collect()
         };
         let expected = FAST_PATHS
             .iter()
             .find(|(known, _)| *known == name)
             .map_or(&[][..], |&(_, hashes)| hashes);
-        let prologue = prologues.element(index);
+        let prologue = handles::item(context, prologues, index)?;
         let mut prologue_hash = FNV_OFFSET;
-        stable_hash(prologue, &mut prologue_hash);
+        handles::stable_hash(context, prologue, &mut prologue_hash);
         let (mut seen, mut installed) = (false, false);
         for closure in closures {
-            if closure.kind() != SexpType::Closure {
+            let Some(closure) = closure.downcast::<Closure>() else {
                 continue;
-            }
+            };
             seen = true;
-            let mut body = crate::bytecode::closure_body(closure);
+            let Some(source) = handles::closure_source(closure.read(context)) else {
+                continue;
+            };
+            let mut body = context.root(source);
             // ry builds its bundled base R itself, so the methods namespace it saved holds the
             // closures with their fast paths already in front: hash the original body behind it.
             // A fast path saved by an older `methods_core.R` is replaced, so editing a fast path
             // needs no rebuild of base R.
             let mut already = false;
-            if let Some([(_, first), (_, original)]) = call_args_raw::<2>(body, "{")? {
-                let mut first_hash = FNV_OFFSET;
-                stable_hash(first, &mut first_hash);
-                if first_hash == prologue_hash {
+            if let Some([(_, statement), (_, original)]) = call_args::<2>(context, body, "{")? {
+                let mut statement_hash = FNV_OFFSET;
+                handles::stable_hash(context, statement, &mut statement_hash);
+                if statement_hash == prologue_hash {
                     body = original;
                     already = true;
-                } else if calls_fast_path_raw(first) {
+                } else if calls_fast_path(statement.read(context)) {
                     body = original;
                 }
             }
+            let formals = context.root(closure.read(context).formals());
             let mut hash = FNV_OFFSET;
-            stable_hash(closure.car(), &mut hash);
-            stable_hash(body, &mut hash);
+            handles::stable_hash(context, formals, &mut hash);
+            handles::stable_hash(context, body, &mut hash);
             if print {
                 eprintln!("{name} {hash:#018x}");
             }
@@ -216,8 +234,11 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
                 continue;
             }
             if !already {
-                let block = lcons(install("{")?, cons(prologue, cons(body, nil())?)?)?;
-                crate::heap().set_cdr(closure, block);
+                let brace = symbol_named(context, b"{")?;
+                let tail = handles::cons(context, handles::null(), body, handles::null())?;
+                let statements = handles::cons(context, handles::null(), prologue, tail)?;
+                let block = handles::language(context, brace.value(), statements)?;
+                handles::set_closure_body(context, closure, block.value());
             }
             installed = true;
         }
@@ -227,25 +248,30 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
             missed.push(name);
         }
     }
-    let check = eval::value_of(eval::find_var_in_frame(
-        symbols().check_at_assignment,
+    let check = crate::methods::frame_forced(
+        context,
         namespace,
-    )?)?;
-    if check.kind() == SexpType::Closure {
+        known(|symbols| symbols.check_at_assignment),
+    )?;
+    if let Some(check) = check.and_then(|check| check.downcast::<Closure>()) {
+        let formals = context.root(check.read(context).formals());
+        let body = handles::closure_source(check.read(context)).map(|body| context.root(body));
         let mut hash = FNV_OFFSET;
-        stable_hash(check.car(), &mut hash);
-        stable_hash(crate::bytecode::closure_body(check), &mut hash);
+        handles::stable_hash(context, formals, &mut hash);
+        if let Some(body) = body {
+            handles::stable_hash(context, body, &mut hash);
+        }
         if print {
             eprintln!("checkAtAssignment {hash:#018x}");
         }
         if CHECK_AT_ASSIGNMENT.contains(&hash) {
-            interp().globals.answered_slot_check = check;
+            interp().globals.answered_slot_check = check.raw();
         } else {
             missed.push("checkAtAssignment".into());
         }
     }
     if bundled && !missed.is_empty() {
-        return Err(crate::unwind::error(format!(
+        return Err(error(format!(
             "the native fast paths for {} do not match ry's bundled methods package; update \
              FAST_PATHS or CHECK_AT_ASSIGNMENT in methods_core.rs (RY_PRINT_FAST_PATH_HASHES=1 prints the hashes)",
             missed.join(", ")
@@ -256,25 +282,28 @@ pub unsafe fn install_fast_paths(namespace: Sexp) -> R<()> {
 
 /// Whether `expression` calls one of the `.Internal(ryS4...)` fast paths, which marks the first
 /// statement of a body as a fast path an older ry put there.
-unsafe fn calls_fast_path_raw(expression: Sexp) -> bool {
-    if expression.kind() != SexpType::Language {
+fn calls_fast_path(expression: Gc<'_>) -> bool {
+    let Some(call) = expression.downcast::<Language>() else {
         return false;
+    };
+    if call
+        .head()
+        .is(handles::symbol(|symbols| symbols.dot_internal))
+        && call
+            .rest()
+            .downcast::<Pairlist>()
+            .and_then(|argument| argument.head().downcast::<Language>())
+            .and_then(|inner| inner.head().downcast::<Symbol>())
+            .is_some_and(|function| function.name().bytes().starts_with(b"ryS4"))
+    {
+        return true;
     }
-    if expression.car() == symbols().dot_internal {
-        let inner = expression.cdr().car();
-        if inner.kind() == SexpType::Language
-            && inner.car().kind() == SexpType::Symbol
-            && values::symbol_name(inner.car()).starts_with("ryS4")
-        {
+    let mut cell = call.rest();
+    while let Some(pair) = cell.downcast::<Pairlist>() {
+        if calls_fast_path(pair.head()) {
             return true;
         }
-    }
-    let mut cell = expression.cdr();
-    while cell.kind() == SexpType::Pairlist {
-        if calls_fast_path_raw(cell.car()) {
-            return true;
-        }
-        cell = cell.cdr();
+        cell = pair.rest();
     }
     false
 }
@@ -283,29 +312,38 @@ unsafe fn calls_fast_path_raw(expression: Sexp) -> bool {
 /// and every entry of its methods tables. Inherited dispatch caches a copy of the default method
 /// per class (with its own `target`), and the saved namespace already holds such copies, so the
 /// caller picks the default method's copies out by their hash.
-unsafe fn default_initialize_methods_raw(namespace: Sexp) -> R<Vec<Sexp>> {
-    let generic = eval::value_of(eval::find_var_in_frame(install("initialize")?, namespace)?)?;
-    if generic.kind() != SexpType::Closure {
+fn default_initialize_methods<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<Vec<Local<'s>>> {
+    let initialize = symbol_named(context, b"initialize")?;
+    let Some(generic) = crate::methods::frame_forced(context, namespace, initialize)?
+        .and_then(|generic| generic.downcast::<Closure>())
+    else {
         return Ok(Vec::new());
+    };
+    let default = context.root(handles::get_attribute(
+        context,
+        generic,
+        handles::symbol(|symbols| symbols.default),
+    ));
+    let mut methods = vec![default];
+    let table = symbol_named(context, b".__T__initialize:methods")?;
+    let mut tables = vec![crate::methods::frame_forced(context, namespace, table)?];
+    let environment = context.root(generic.read(context).environment());
+    for name in [&b".MTable"[..], b".AllMTable"] {
+        let symbol = symbol_named(context, name)?;
+        tables.push(crate::methods::frame_forced(context, environment, symbol)?);
     }
-    let mut methods = vec![get_attr(generic, symbols().default)];
-    let table = eval::find_var_in_frame(install(".__T__initialize:methods")?, namespace)?;
-    let mut tables = vec![eval::value_of(table)?];
-    for name in [".MTable", ".AllMTable"] {
-        tables.push(eval::value_of(eval::find_var_in_frame(
-            install(name)?,
-            generic.tag(),
-        )?)?);
-    }
-    for table in tables {
-        if table.kind() != SexpType::Environment {
+    for table in tables.into_iter().flatten() {
+        let Some(table) = table.downcast::<Environment>() else {
             continue;
-        }
-        for symbol in crate::heap().frame_symbols(table) {
-            let Some(method) = quiet_value_raw(symbol, table)? else {
+        };
+        for symbol in handles::bound_symbols(context, table, true) {
+            let Some(method) = quiet_value(context, symbol, table)? else {
                 continue;
             };
-            if !methods.contains(&method) {
+            if !methods.iter().any(|known| known.is(method)) {
                 methods.push(method);
             }
         }
@@ -318,27 +356,27 @@ unsafe fn default_initialize_methods_raw(namespace: Sexp) -> R<Vec<Sexp>> {
 
 /// `new(Class, ...)`: binds `ClassDef` and `value` in the frame of `new`, as its body would,
 /// when the class cache has the class, so that `new` goes on to call `initialize(value, ...)`.
-unsafe fn do_new_raw(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.arg(0);
-    let Some(class) = quiet_value_raw(install("Class")?, frame)? else {
-        return values::scalar_bool(false);
+fn do_new<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = frame_argument(args, 0)?;
+    let class_symbol = symbol_named(context, b"Class")?;
+    let Some(class) = quiet_value(context, class_symbol, frame)? else {
+        return handles::logical_constant(context, 0);
     };
-    if class.kind() != SexpType::String && !class.has_gp(gp::S4_OBJECT) {
-        return values::scalar_bool(false);
+    if class.r_type() != SexpType::String && !handles::is_s4(class) {
+        return handles::logical_constant(context, 0);
     }
-    let Some(definition) = cached_class_raw(class)? else {
-        return values::scalar_bool(false);
+    let Some(definition) = cached_class(context, class)? else {
+        return handles::logical_constant(context, 0);
     };
-    if values::as_logical_scalar(slot_raw(definition, symbols().virtual_)?) != 0 {
-        return values::scalar_bool(false);
+    let is_virtual = slot(context, definition, known(|symbols| symbols.virtual_))?;
+    if handles::logical_scalar(context, is_virtual) != 0 {
+        return handles::logical_constant(context, 0);
     }
-    let value = handles::with_result(|context| {
-        let definition = handles::held(context, definition);
-        crate::methods::new_object_copying(context, definition, false).map(Local::raw)
-    })?;
-    eval::define(install("ClassDef")?, definition, frame)?;
-    eval::define(symbols().value, value, frame)?;
-    values::scalar_bool(true)
+    let value = crate::methods::new_object_copying(context, definition, false)?;
+    let class_definition = symbol_named(context, b"ClassDef")?;
+    eval::define_variable(context, class_definition, definition, frame)?;
+    eval::define_variable(context, known(|symbols| symbols.value), value, frame)?;
+    handles::logical_constant(context, 1)
 }
 
 /// The default `initialize` method. Unnamed arguments are taken last first: one of the object's
@@ -346,147 +384,181 @@ unsafe fn do_new_raw(call: &Call<'_>) -> R<Sexp> {
 /// method `as<-` finds cached for it. Named arguments then set slots on a copy, and the method
 /// binds the result as `.Object` and calls `validObject(.Object)` from its own frame, as the R code
 /// does.
-unsafe fn do_initialize_raw(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.arg(0);
-    let done = values::scalar_bool(true)?;
-    let skip = values::scalar_bool(false)?;
-    let object_symbol = install(".Object")?;
-    let Some(mut object) = quiet_value_raw(object_symbol, frame)? else {
+fn do_initialize<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = frame_argument(args, 0)?;
+    let done = handles::logical_constant(context, 1)?;
+    let skip = handles::logical_constant(context, 0)?;
+    let object_symbol = symbol_named(context, b".Object")?;
+    let Some(mut object) = quiet_value(context, object_symbol, frame)? else {
         bail!(skip);
     };
-    let list_dots = lcons(install("list")?, cons(symbols().dots, nil())?)?;
-    let args = eval::eval(list_dots, frame)?;
-    crate::heap().root(args);
-    if length(args) == 0 {
+    let list = symbol_named(context, b"list")?;
+    let dots = handles::cons(
+        context,
+        handles::null(),
+        known(|symbols| symbols.dots).value(),
+        handles::null(),
+    )?;
+    let list_dots = handles::language(context, list.value(), dots)?;
+    let arguments = handles::evaluate(context, list_dots.value(), frame)?;
+    if handles::length(context, arguments) == 0 {
         return Ok(done);
     }
-    let class = dispatch::class_of_raw(object)?;
-    if length(class) != 1 || basic_classes_raw()?.contains(&class.element(0).bytes()) {
-        bail!(skip);
-    }
-    let Some(definition) = cached_class_raw(class)? else {
+    let Some(elements) = arguments.standard::<List>() else {
         bail!(skip);
     };
-    let names = values::names(args);
-    let name_at = |index: usize| -> &[u8] {
-        if names.kind() == SexpType::String {
-            names.element(index).bytes()
-        } else {
-            b""
-        }
-    };
-    let slots = slot_raw(definition, symbols().slots)?;
-    if slots.kind() != SexpType::List {
+    let classes = class_names(context, object)?;
+    if classes.len() != 1 {
         bail!(skip);
     }
-    let slot_names = values::names(slots);
-    let package = slot_raw(definition, symbols().package)?;
-    let class_name = class.element(0).bytes();
-    let data_class = element_raw(slots, b".Data");
+    let class_name = first_copy(context, classes);
+    if is_basic_class(context, &class_name)? {
+        bail!(skip);
+    }
+    let Some(definition) = cached_class(context, classes.value())? else {
+        bail!(skip);
+    };
+    let names = names_strings(context, arguments)?;
+    let slots = slot(context, definition, known(|symbols| symbols.slots))?;
+    let Some(slot_list) = slots.standard::<List>() else {
+        bail!(skip);
+    };
+    let slot_names = names_strings(context, slots)?;
+    let package = slot(context, definition, known(|symbols| symbols.package))?;
+    let data_class = element(context, slots, b".Data")?;
 
     let mut supers = Vec::new();
-    for index in (0..length(args)).rev() {
-        if !name_at(index).is_empty() {
+    for index in (0..elements.len()).rev() {
+        if !argument_name(context, names, index).is_empty() {
             continue;
         }
-        let value = args.element(index);
-        let value_class = dispatch::class_of_raw(value)?;
-        if value_class.element(0).bytes() == class_name {
+        let value = context.root(elements.get(context, index));
+        let value_class = class_names(context, value)?;
+        if !value_class.is_empty() && first(context, value_class) == &class_name[..] {
             supers.push((value, false));
             continue;
         }
-        if !data_part_super_raw(class, definition, value_class, data_class)? {
+        if !data_part_super(context, classes, definition, value_class, data_class)? {
             bail!(skip);
         }
         supers.push((value, true));
     }
 
-    let mut assignments = Vec::with_capacity(length(args));
-    for index in 0..length(args) {
-        let name_bytes = name_at(index);
-        if name_bytes.is_empty() {
+    let mut assignments = Vec::with_capacity(elements.len());
+    for index in 0..elements.len() {
+        let name = Name::from_slice(argument_name(context, names, index));
+        if name.is_empty() {
             continue;
         }
-        if (0..index).any(|earlier| name_at(earlier) == name_bytes) {
+        if (0..index).any(|earlier| argument_name(context, names, earlier) == &name[..]) {
             bail!(skip);
         }
-        let Some(position) = position_of_raw(slot_names, name_bytes) else {
+        let position = match slot_names {
+            Some(slot_names) => position_of(context, slot_names.value(), &name)?,
+            None => None,
+        };
+        let Some(position) = position.filter(|&position| position < slot_list.len()) else {
             bail!(skip);
         };
-        let slot_class = slots.element(position);
-        if slot_class.kind() != SexpType::String || length(slot_class) != 1 {
+        let slot_class = context.root(slot_list.get(context, position));
+        let Some(slot_class) = single_string(context, slot_class)? else {
+            bail!(skip);
+        };
+        let value = context.root(elements.get(context, index));
+        let value_class = class_names(context, value)?;
+        if value_class.is_empty() {
             bail!(skip);
         }
-        let value = args.element(index);
-        let value_class = dispatch::class_of_raw(value)?;
-        let same = length(value_class) == 1
-            && value_class.element(0).bytes() == slot_class.element(0).bytes();
+        let same =
+            value_class.len() == 1 && first(context, value_class) == first(context, slot_class);
         // The R code replaces `.Object` with what the first slot assignment returns and drops
         // what later ones return, relying on `slot<-` modifying its argument. A data part is set
         // on a new object, so it is kept only as the first named argument.
-        if name_bytes == b".Data" && (!same || !assignments.is_empty()) {
+        if &name[..] == b".Data" && (!same || !assignments.is_empty()) {
             bail!(skip);
         }
         if !same {
-            let Some(slot_definition) = cached_class_raw(slot_class)? else {
+            let Some(slot_definition) = cached_class(context, slot_class.value())? else {
                 bail!(skip);
             };
-            if slot_class.element(0).bytes() == b"ANY" {
+            let slot_name = first_copy(context, slot_class);
+            if &slot_name[..] == b"ANY" {
                 // `as(value, "ANY")` is the value itself; only the R code's lookup of the
                 // value's class is left, which has no effect once the package is loaded.
-                if cached_class_raw(value_class)?.is_none() && !package_loaded_raw(package)? {
+                if cached_class(context, value_class.value())?.is_none()
+                    && !package_loaded(context, package)?
+                {
                     bail!(skip);
                 }
             } else {
-                let Some(value_definition) = cached_class_raw(value_class)? else {
+                let Some(value_definition) = cached_class(context, value_class.value())? else {
                     bail!(skip);
                 };
-                let relation = possible_extends_raw(
+                let relation = possible_extends(
+                    context,
                     value_class,
-                    slot_class.element(0).bytes(),
+                    &slot_name,
                     Some(value_definition),
                     Some(slot_definition),
                 )?;
                 // A value of a class that extends the slot's goes through `as()`, which caches a
                 // coerce method the first time; once that method is the identity, the value is
                 // assigned as it is.
-                if !matches!(relation, Some(Relation::No))
-                    && !identity_coerce_raw(
-                        value_class.element(0).bytes(),
-                        slot_class.element(0).bytes(),
-                    )?
-                {
-                    bail!(skip);
+                if !matches!(relation, Some(Relation::No)) {
+                    let value_name = first_copy(context, value_class);
+                    if !identity_coerce(context, &value_name, &slot_name)? {
+                        bail!(skip);
+                    }
                 }
             }
         }
-        assignments.push((install_text_raw(names.element(index))?, value));
+        let Some(names) = names else {
+            bail!(skip);
+        };
+        assignments.push((handles::install_name_at(context, names, index)?, value));
     }
 
     for (value, data_part) in supers {
         object = if data_part {
-            crate::subset::assign_slot(object, symbols().dot_data, value)?
+            let data = handles::symbol(|symbols| symbols.dot_data);
+            crate::subset::set_slot_in_place(context, object, data, value)?
         } else {
             value
         };
-        crate::heap().root(object);
     }
     if !assignments.is_empty() {
-        let mut copy = values::shallow_duplicate(object)?;
-        crate::heap().root(copy);
+        let mut copy = handles::shallow_copy(context, object)?.finish();
         for (index, (symbol, value)) in assignments.into_iter().enumerate() {
-            let assigned = crate::subset::assign_slot(copy, symbol, value)?;
+            let assigned = crate::subset::set_slot_in_place(context, copy, symbol, value)?;
             if index == 0 {
                 copy = assigned;
-                crate::heap().root(copy);
             }
         }
         object = copy;
     }
-    eval::define(object_symbol, object, frame)?;
-    let validate = lcons(install("validObject")?, cons(object_symbol, nil())?)?;
-    eval::eval(validate, frame)?;
+    eval::define_variable(context, object_symbol, object, frame)?;
+    let valid_object = symbol_named(context, b"validObject")?;
+    let object_argument = handles::cons(
+        context,
+        handles::null(),
+        object_symbol.value(),
+        handles::null(),
+    )?;
+    let validate = handles::language(context, valid_object.value(), object_argument)?;
+    handles::evaluate(context, validate.value(), frame)?;
     Ok(done)
+}
+
+/// The name of argument `index` of a list with the names `names`: empty for an unnamed one.
+fn argument_name<'a, 's>(
+    context: &'a Cx<'s>,
+    names: Option<Local<'s, Str>>,
+    index: usize,
+) -> &'a [u8] {
+    match names {
+        Some(names) => names.get(context, index).bytes(),
+        None => b"",
+    }
 }
 
 /// Whether the R code takes an unnamed argument of class `value_class` as the data part of an
@@ -494,111 +566,849 @@ unsafe fn do_initialize_raw(call: &Call<'_>) -> R<Sexp> {
 /// observable: the class must extend the argument's (and not the reverse), the argument's class
 /// must be the data part's, and `as<-` must find the standard data-part replacement method
 /// already cached in `coerce<-`'s table.
-unsafe fn data_part_super_raw(
-    class: Sexp,
-    definition: Sexp,
-    value_class: Sexp,
-    data_class: Option<Sexp>,
+fn data_part_super<'s>(
+    context: &mut Cx<'s>,
+    class: Local<'s, Str>,
+    definition: Local<'s>,
+    value_class: Local<'s, Str>,
+    data_class: Option<Local<'s>>,
 ) -> R<bool> {
     let Some(data_class) = data_class else {
         return Ok(false);
     };
-    if length(value_class) != 1
-        || data_class.kind() != SexpType::String
-        || length(data_class) != 1
-        || data_class.element(0).bytes() != value_class.element(0).bytes()
-    {
-        return Ok(false);
-    }
-    let super_class = value_class.element(0).bytes();
-    let Some(value_definition) = cached_class_raw(value_class)? else {
+    let Some(data_class) = single_string(context, data_class)? else {
         return Ok(false);
     };
-    if name_extends_raw(
-        value_class,
-        Some(value_definition),
-        class.element(0).bytes(),
-    )? != Some(false)
-        || name_extends_raw(class, Some(definition), super_class)? != Some(true)
+    if value_class.len() != 1 || first(context, data_class) != first(context, value_class) {
+        return Ok(false);
+    }
+    let super_class = first_copy(context, value_class);
+    let class_name = first_copy(context, class);
+    let Some(value_definition) = cached_class(context, value_class.value())? else {
+        return Ok(false);
+    };
+    if name_extends(context, value_class, Some(value_definition), &class_name)? != Some(false)
+        || name_extends(context, class, Some(definition), &super_class)? != Some(true)
     {
         return Ok(false);
     }
     // `getGeneric()` finds the generic in the generic table; the namespace's own binding may be
     // a lazy-load promise no one has forced.
-    let methods = interp().globals.methods_namespace;
-    let Some(generics) = quiet_value_raw(install(".genericTable")?, methods)? else {
+    let Some(methods) = handles::methods_namespace(context) else {
         return Ok(false);
     };
-    if generics.kind() != SexpType::Environment {
-        return Ok(false);
-    }
-    let Some(generic) = quiet_value_raw(install("coerce<-")?, generics)? else {
-        return Ok(false);
-    };
-    if generic.kind() != SexpType::Closure {
-        return Ok(false);
-    }
-    let Some(table) = quiet_value_raw(symbols().mtable, generic.tag())? else {
+    let generic_table = symbol_named(context, b".genericTable")?;
+    let Some(generics) = quiet_value(context, generic_table, methods)?
+        .and_then(|generics| generics.downcast::<Environment>())
+    else {
         return Ok(false);
     };
-    if table.kind() != SexpType::Environment {
-        return Ok(false);
-    }
-    let mut label = class.element(0).bytes().to_vec();
-    label.push(b'#');
-    label.extend_from_slice(super_class);
-    let Some(method) = quiet_value_raw(values::install_bytes(&label)?, table)? else {
+    let coerce = symbol_named(context, b"coerce<-")?;
+    let Some(generic) =
+        quiet_value(context, coerce, generics)?.and_then(|generic| generic.downcast::<Closure>())
+    else {
         return Ok(false);
     };
-    is_data_part_replacement_raw(method, super_class)
+    let environment = context.root(generic.read(context).environment());
+    let Some(table) = quiet_value(context, known(|symbols| symbols.mtable), environment)?
+        .and_then(|table| table.downcast::<Environment>())
+    else {
+        return Ok(false);
+    };
+    let label = class_label(context, &class_name, &super_class)?;
+    let Some(method) = quiet_value(context, label, table)? else {
+        return Ok(false);
+    };
+    is_data_part_replacement(context, method, &super_class)
 }
 
 /// Whether `method` is the replacement method the methods package makes for a data part of class
 /// `data_class`: `function(from, to, value) { from@.Data <- as(value, data_class, strict =
 /// FALSE); from }`. For a value of exactly that class, calling it sets the data part with
 /// `setDataPart()` and nothing else.
-unsafe fn is_data_part_replacement_raw(method: Sexp, data_class: &[u8]) -> R<bool> {
-    if method.kind() != SexpType::Closure {
+fn is_data_part_replacement<'s>(
+    context: &mut Cx<'s>,
+    method: Local<'s>,
+    data_class: &[u8],
+) -> R<bool> {
+    let Some(method) = method.downcast::<Closure>() else {
         return Ok(false);
-    }
-    let (from, value) = (symbols().from, symbols().value);
-    let mut formal = method.car();
-    for expected in [from, install("to")?, value] {
-        if formal.kind() != SexpType::Pairlist || formal.tag() != expected {
+    };
+    let from = handles::symbol(|symbols| symbols.from);
+    let value = handles::symbol(|symbols| symbols.value);
+    let to = handles::install_bytes(context, b"to")?;
+    let strict_symbol = handles::install_bytes(context, b"strict")?;
+    let mut formal = method.read(context).formals();
+    for expected in [from, to, value] {
+        let Some(pair) = formal.downcast::<Pairlist>() else {
+            return Ok(false);
+        };
+        if !pair.tag().is(expected) {
             return Ok(false);
         }
-        formal = formal.cdr();
+        formal = pair.rest();
     }
-    if formal != nil() {
+    if formal.r_type() != SexpType::Nil {
         return Ok(false);
     }
-    let Some([assignment, result]) = call_args_raw(crate::bytecode::closure_body(method), "{")?
+    let Some(body) = handles::closure_source(method.read(context)) else {
+        return Ok(false);
+    };
+    let body = context.root(body);
+    let Some([assignment, result]) = call_args::<2>(context, body, "{")? else {
+        return Ok(false);
+    };
+    if !result.1.is(from) {
+        return Ok(false);
+    }
+    let Some([target, coercion]) = call_args::<2>(context, assignment.1, "<-")? else {
+        return Ok(false);
+    };
+    let Some([object, part]) = call_args::<2>(context, target.1, "@")? else {
+        return Ok(false);
+    };
+    let Some([coerced, class, strict]) = call_args::<3>(context, coercion.1, "as")? else {
+        return Ok(false);
+    };
+    let class_matches = class.0.r_type() == SexpType::Nil
+        && single_string(context, class.1)?
+            .is_some_and(|class| first(context, class) == data_class);
+    Ok(object.1.is(from)
+        && part.1.is(handles::symbol(|symbols| symbols.dot_data))
+        && coerced.1.is(value)
+        && class_matches
+        && strict.0.is(strict_symbol)
+        && is_false(context, strict.1))
+}
+
+/// `validObject(object)` when its slot loop would find every slot holding a value of its
+/// declared class: `1` (`TRUE`) when no validity method or conditional superclass is left to
+/// run. Otherwise a validity method has to run, and R code has to call it, so that
+/// `sys.call()`, `sys.function()`, `parent.frame()` and `sys.calls()` inside it see what they
+/// see without the fast path. The fast path then binds the variables the body binds before and
+/// in its slot loop, to the values they would hold after it, and returns `2`, on which the
+/// prologue runs the body's statements after the loop. `0` runs the whole body.
+fn do_valid<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let object = args.value(0);
+    let frame = frame_argument(args, 1)?;
+    let complete_symbol = symbol_named(context, b"complete")?;
+    let complete = quiet_value(context, complete_symbol, frame)?;
+    if !complete.is_some_and(|flag| is_false(context, flag)) {
+        return handles::integer(context, BAIL);
+    }
+    let Some(check) = check_slots(context, object)? else {
+        return handles::integer(context, BAIL);
+    };
+    if !check.runs_validity {
+        return handles::integer(context, 1);
+    }
+    let last = match check.last {
+        Last::Empty => None,
+        Last::Slot(last) => Some(last),
+        Last::Unmodelled => bail!(
+            handles::integer(context, BAIL)?,
+            "the last slot is the data part"
+        ),
+    };
+    let class = context.root(handles::get_attribute(
+        context,
+        object,
+        handles::symbol(|symbols| symbols.class),
+    ));
+    // `attributes()` lists the names first, which the fast path does not reorder.
+    if class.r_type() == SexpType::Nil
+        || has_attribute(context, object, handles::symbol(|symbols| symbols.names))
+    {
+        bail!(handles::integer(context, BAIL)?);
+    }
+    // `.classEnv(classDef)`, which is `.requirePackage(classDef@package)`.
+    let package = slot(context, check.definition, known(|symbols| symbols.package))?;
+    let Some(package) = crate::methods::strings(context, package)?.filter(|name| !name.is_empty())
     else {
-        return Ok(false);
+        bail!(handles::integer(context, BAIL)?);
     };
-    if result.1 != from {
-        return Ok(false);
+    let where_ = match &first_copy(context, package)[..] {
+        b"" => bail!(handles::integer(context, BAIL)?),
+        name => {
+            let symbol = handles::install_name_at(context, package, 0)?;
+            match quiet_value(context, symbol, handles::namespace_registry())? {
+                Some(namespace) => namespace,
+                None if name == b".GlobalEnv" => handles::global_environment().value(),
+                None => bail!(
+                    handles::integer(context, BAIL)?,
+                    "the class's package is not loaded"
+                ),
+            }
+        }
+    };
+    // `attrNames` is `c(".Data", ".S3Class", names(attributes(object)))`, and `idx` the
+    // position of each slot's name in it.
+    const FIXED: [&[u8]; 2] = [b".Data", b".S3Class"];
+    let slot_count = handles::length(context, check.slots);
+    let mut positions = Vec::with_capacity(slot_count);
+    for index in 0..slot_count {
+        let Some(slot_names) = check.slot_names else {
+            bail!(handles::integer(context, BAIL)?);
+        };
+        let name = slot_names.get(context, index).bytes();
+        let position = FIXED.iter().position(|&fixed| fixed == name).or_else(|| {
+            handles::attribute_cells(context, object)
+                .position(|(tag, _)| {
+                    tag.downcast::<Symbol>()
+                        .is_some_and(|tag| tag.name().bytes() == name)
+                })
+                .map(|position| position + FIXED.len())
+        });
+        let Some(position) = position else {
+            bail!(handles::integer(context, BAIL)?);
+        };
+        positions.push(i32::try_from(position + 1).unwrap_or(i32::MAX));
     }
-    let Some([target, coercion]) = call_args_raw(assignment.1, "<-")? else {
-        return Ok(false);
+    let fixed = handles::text_vector(context, &[".Data", ".S3Class"])?;
+    let attribute_count = handles::attribute_cells(context, object).count();
+    let mut attribute_names = context.alloc::<Str>(FIXED.len() + attribute_count)?;
+    for index in 0..FIXED.len() {
+        attribute_names.set(context, index, fixed.get(context, index));
+    }
+    for (index, (tag, _)) in handles::attribute_cells(context, object).enumerate() {
+        if let Some(tag) = tag.downcast::<Symbol>() {
+            attribute_names.set(context, FIXED.len() + index, tag.name());
+        }
+    }
+    let attribute_names = attribute_names.finish();
+    let idx = context
+        .alloc_unfilled::<Integer>(positions.len())?
+        .fill(positions.into_iter())
+        .finish();
+    let errors = context.alloc::<Str>(0)?.finish();
+    let slot_names = check
+        .slot_names
+        .map_or(handles::null(), |slot_names| slot_names.value());
+    for (name, value) in [
+        (&b"Class"[..], class),
+        (b"classDef", check.definition),
+        (b"where", where_),
+        (b"errors", errors.value()),
+        (b"slotTypes", check.slots),
+        (b"slotNames", slot_names),
+        (b"attrNames", attribute_names.value()),
+        (b"idx", idx.value()),
+    ] {
+        let symbol = symbol_named(context, name)?;
+        eval::define_variable(context, symbol, value, frame)?;
+    }
+    let variable = symbol_named(context, b"i")?;
+    match last {
+        // `for` over an empty sequence leaves its variable `NULL`.
+        None => eval::define_variable(context, variable, handles::null(), frame)?,
+        Some(last) => {
+            let index =
+                handles::integer(context, i32::try_from(last.index + 1).unwrap_or(i32::MAX))?;
+            eval::define_variable(context, variable, index, frame)?;
+            let mut name = context.alloc::<Str>(1)?;
+            if let Some(slot_names) = check.slot_names {
+                name.set(context, 0, slot_names.get(context, last.index));
+            }
+            let name = name.finish();
+            let ok = match last.ok {
+                Some(extension) => extension,
+                None => handles::logical_constant(context, 1)?,
+            };
+            for (variable, value) in [
+                (&b"classi"[..], last.class),
+                (b"classDefi", last.definition),
+                (b"namei", name.value()),
+                (b"sloti", last.value),
+                (b"ok", ok),
+            ] {
+                let symbol = symbol_named(context, variable)?;
+                eval::define_variable(context, symbol, value, frame)?;
+            }
+        }
+    }
+    handles::integer(context, 2)
+}
+
+/// What `validObject`'s slot loop leaves when it finds nothing wrong.
+struct SlotCheck<'s> {
+    definition: Local<'s>,
+    slots: Local<'s>,
+    slot_names: Option<Local<'s, Str>>,
+    last: Last<'s>,
+    /// Whether the R code after the loop runs anything: a validity method of the class or of a
+    /// superclass, or the checks of a conditional extension or of a superclass not cached.
+    runs_validity: bool,
+}
+
+enum Last<'s> {
+    /// The class has no slots, so the loop never ran.
+    Empty,
+    Slot(LastSlot<'s>),
+    /// The last slot is the data part, whose value `slot()` makes.
+    Unmodelled,
+}
+
+/// The loop's variables after its pass over the last slot, whose name is element `index` of
+/// the slot names.
+struct LastSlot<'s> {
+    index: usize,
+    class: Local<'s>,
+    definition: Local<'s>,
+    value: Local<'s>,
+    /// `ok`: `None` for `TRUE`.
+    ok: Option<Local<'s>>,
+}
+
+/// The slot loop of `validObject(object)` with `complete = FALSE`, when every slot holds a value
+/// its declared class accepts and every class involved is cached; `None` when the loop would
+/// record an error or look past the cache.
+fn check_slots<'s>(context: &mut Cx<'s>, object: Local<'s>) -> R<Option<SlotCheck<'s>>> {
+    let class = class_names(context, object)?;
+    let Some(definition) = cached_class(context, class.value())? else {
+        return Ok(None);
     };
-    let Some([object, part]) = call_args_raw(target.1, "@")? else {
-        return Ok(false);
+    // The R code looks up the class's package first, which loads it when it is not loaded.
+    let package = slot(context, definition, known(|symbols| symbols.package))?;
+    if !package_loaded(context, package)? {
+        return Ok(None);
+    }
+    let slots = slot(context, definition, known(|symbols| symbols.slots))?;
+    let Some(slot_list) = slots.standard::<List>() else {
+        return Ok(None);
     };
-    let Some([coerced, class, strict]) = call_args_raw(coercion.1, "as")? else {
-        return Ok(false);
+    let slot_names = names_strings(context, slots)?;
+    let mut last = Last::Empty;
+    for index in 0..slot_list.len() {
+        let Some(names) = slot_names.filter(|names| index < names.len()) else {
+            return Ok(None);
+        };
+        let name = Name::from_slice(names.get(context, index).bytes());
+        if &name[..] == b".S3Class" {
+            return Ok(None);
+        }
+        let slot_class = context.root(slot_list.get(context, index));
+        let Some(slot_class) = single_string(context, slot_class)? else {
+            return Ok(None);
+        };
+        let Some(slot_definition) = cached_class(context, slot_class.value())? else {
+            return Ok(None);
+        };
+        let data_part = &name[..] == b".Data";
+        let class2 = first_copy(context, slot_class);
+        let (value, value_class) = if data_part {
+            match data_part_class(context, object, &class2)? {
+                Some(class) => (handles::null(), string(context, class.as_bytes())?),
+                None => return Ok(None),
+            }
+        } else {
+            let symbol = handles::install_name_at(context, names, index)?;
+            if !has_attribute(context, object, symbol) {
+                return Ok(None);
+            }
+            let value = slot(context, object, handles::interned_symbol(symbol))?;
+            (value, class_names(context, value)?)
+        };
+        // What `possibleExtends()` returns, which the loop binds as `ok`: `TRUE`, or the
+        // `SClassExtension` through which the value's class extends the slot's.
+        let ok = if (!value_class.is_empty() && first(context, value_class) == &class2[..])
+            || &class2[..] == b"ANY"
+        {
+            None
+        } else {
+            let Some(value_definition) = cached_class(context, value_class.value())? else {
+                return Ok(None);
+            };
+            match possible_extends(
+                context,
+                value_class,
+                &class2,
+                Some(value_definition),
+                Some(slot_definition),
+            )? {
+                None | Some(Relation::No) => return Ok(None),
+                Some(Relation::Yes) => None,
+                Some(Relation::Via) => {
+                    let contains =
+                        slot(context, value_definition, known(|symbols| symbols.contains))?;
+                    match element(context, contains, &class2)? {
+                        Some(extension) => Some(extension),
+                        None => match through_subclass(context, slot_definition, value_class)? {
+                            Some(extension) => Some(extension),
+                            None => return Ok(None),
+                        },
+                    }
+                }
+            }
+        };
+        last = if data_part {
+            Last::Unmodelled
+        } else {
+            Last::Slot(LastSlot {
+                index,
+                class: slot_class.value(),
+                definition: slot_definition,
+                value,
+                ok,
+            })
+        };
+    }
+    let validity = slot(context, definition, known(|symbols| symbols.validity))?;
+    let mut runs_validity = crate::methods::is_function(validity);
+    let contains = slot(context, definition, known(|symbols| symbols.contains))?;
+    for index in 0..handles::length(context, contains) {
+        let extension = handles::item(context, contains, index)?;
+        let super_class = slot(context, extension, known(|symbols| symbols.super_class))?;
+        runs_validity |= match cached_class(context, super_class)? {
+            Some(superclass) => {
+                let simple_flag = slot(context, extension, known(|symbols| symbols.simple))?;
+                if is_true(context, simple_flag) {
+                    let validity = slot(context, superclass, known(|symbols| symbols.validity))?;
+                    crate::methods::is_function(validity)
+                } else {
+                    true
+                }
+            }
+            None => true,
+        };
+    }
+    Ok(Some(SlotCheck {
+        definition,
+        slots,
+        slot_names,
+        last,
+        runs_validity,
+    }))
+}
+
+/// The `SClassExtension` in the `subclasses` slot of `definition` for the first of the classes
+/// `classes` it lists.
+fn through_subclass<'s>(
+    context: &mut Cx<'s>,
+    definition: Local<'s>,
+    classes: Local<'s, Str>,
+) -> R<Option<Local<'s>>> {
+    let subclasses = slot(context, definition, known(|symbols| symbols.subclasses))?;
+    for index in 0..classes.len() {
+        let name = Name::from_slice(classes.get(context, index).bytes());
+        if let Some(extension) = element(context, subclasses, &name)? {
+            return Ok(Some(extension));
+        }
+    }
+    Ok(None)
+}
+
+/// The class of `getDataPart(object)` when the data part is a basic class that `getDataPart`
+/// strips every attribute from, so the class is the implicit class of the object's type.
+fn data_part_class(
+    context: &mut Cx<'_>,
+    object: Local<'_>,
+    data_class: &[u8],
+) -> R<Option<&'static str>> {
+    if matches!(data_class, b"matrix" | b"array" | b"ts") || !is_basic_class(context, data_class)? {
+        return Ok(None);
+    }
+    Ok(match object.r_type() {
+        SexpType::Logical => Some("logical"),
+        SexpType::Integer => Some("integer"),
+        SexpType::Real => Some("numeric"),
+        SexpType::Complex => Some("complex"),
+        SexpType::String => Some("character"),
+        SexpType::List => Some("list"),
+        SexpType::Raw => Some("raw"),
+        SexpType::Closure | SexpType::Builtin | SexpType::Special => Some("function"),
+        _ => None,
+    })
+}
+
+/// `is(object, class2)` with `class2` supplied. The fast path takes the forced value rather than
+/// the frame, so `is` runs in a slot frame; the original body forces `class2` as soon as it has
+/// looked up the class of `object`, before anything observable.
+fn do_is<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let result = is_instance(context, args.value(0), args.value(1))?;
+    answer(context, result)
+}
+
+/// `extends(class1, class2)` with `maybe = TRUE` and `fullInfo = FALSE`.
+fn do_extends<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = frame_argument(args, 0)?;
+    let class1_symbol = symbol_named(context, b"class1")?;
+    let Some(class1) = quiet_value(context, class1_symbol, frame)? else {
+        return answer(context, None);
     };
-    Ok(object.1 == from
-        && part.1 == symbols().dot_data
-        && coerced.1 == value
-        && class.0 == nil()
-        && class.1.kind() == SexpType::String
-        && length(class.1) == 1
-        && class.1.element(0).bytes() == data_class
-        && strict.0 == install("strict")?
-        && strict.1.kind() == SexpType::Logical
-        && length(strict.1) == 1
-        && is_false_raw(strict.1))
+    let (name1, definition1) = match class1.r_type() {
+        SexpType::String => {
+            let Some(names) =
+                crate::methods::strings(context, class1)?.filter(|names| !names.is_empty())
+            else {
+                return answer(context, None);
+            };
+            let name = if names.len() > 1 {
+                first_only(context, names)?
+            } else {
+                names
+            };
+            match cached_class(context, name.value())? {
+                Some(definition) => (name, definition),
+                None => return answer(context, None),
+            }
+        }
+        SexpType::Object if handles::is_s4(class1) => {
+            let representation = string(context, b"classRepresentation")?;
+            if is_instance(context, class1, representation.value())? != Some(true) {
+                return answer(context, None);
+            }
+            let name = slot(context, class1, known(|symbols| symbols.class_name))?;
+            let Some(name) = crate::methods::strings(context, name)? else {
+                return answer(context, None);
+            };
+            (name, class1)
+        }
+        _ => return answer(context, None),
+    };
+    let maybe_symbol = symbol_named(context, b"maybe")?;
+    let maybe = quiet_value(context, maybe_symbol, frame)?;
+    let full_info_symbol = symbol_named(context, b"fullInfo")?;
+    let full_info = quiet_value(context, full_info_symbol, frame)?;
+    let class2_symbol = symbol_named(context, b"class2")?;
+    let class2 = quiet_value(context, class2_symbol, frame)?;
+    let (Some(maybe), Some(full_info), Some(class2)) = (maybe, full_info, class2) else {
+        return answer(context, None);
+    };
+    if !is_true(context, maybe) || !is_false(context, full_info) {
+        return answer(context, None);
+    }
+    let Some(class2) = single_string(context, class2)? else {
+        return answer(context, None);
+    };
+    let class2 = first_copy(context, class2);
+    let result = name_extends(context, name1, Some(definition1), &class2)?;
+    answer(context, result)
+}
+
+/// `.checkGroupSigLength(gnames, generics)` when every generic it reaches is in the generic
+/// table and their signature lengths already agree, which holds for every call once the group
+/// generics are set up. Every namespace whose classes involve a group generic (`setOldClass()`
+/// asks for `Ops`) runs `.updateMethodsInTable()` on each member of the group, which calls this
+/// once per member, and in R each call walks the whole group again: about ten milliseconds a
+/// namespace. Binds the body's `funs` to the value the body returns, or bails where the body
+/// would warn, set up a methods table, reset a signature length or look a generic up past the
+/// generic table.
+fn do_check_group_sig_length<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = frame_argument(args, 0)?;
+    let skip = handles::logical_constant(context, 0)?;
+    let names_symbol = symbol_named(context, b"gnames")?;
+    let generics_symbol = symbol_named(context, b"generics")?;
+    let names = quiet_value(context, names_symbol, frame)?;
+    let generics = quiet_value(context, generics_symbol, frame)?;
+    let (Some(names), Some(generics)) = (names, generics) else {
+        bail!(skip)
+    };
+    let (Some(mut names), Some(mut generics)) =
+        (plain_list(context, names), plain_list(context, generics))
+    else {
+        bail!(skip)
+    };
+    let group_class = string(context, b"groupGenericFunction")?;
+    let generic_class = string(context, b"genericFunction")?;
+    let group_symbol = handles::install_bytes(context, b"group")?;
+    let mut rounds = 0;
+    let funs = loop {
+        if names.len() != generics.len()
+            || !names.iter().all(|&name| {
+                name.r_type() == SexpType::String && handles::length(context, name) == 1
+            })
+        {
+            bail!(skip)
+        }
+        let mut funs = names.clone();
+        let (mut next_names, mut next_generics) = (Vec::new(), Vec::new());
+        let mut recall = false;
+        for (&name, &generic) in names.iter().zip(&generics) {
+            if is_instance(context, generic, group_class.value())? != Some(true) {
+                bail!(skip)
+            }
+            let group = context.root(handles::get_attribute(context, generic, group_symbol));
+            let Some(group) = plain_list(context, group) else {
+                bail!(skip)
+            };
+            if !group.is_empty() {
+                // `gnames[[i]] <- fdef@group` and `generics[[i]] <- lapply(fdef@group,
+                // getGeneric)`, which the recursive call's `unlist(, FALSE)` splices in.
+                for member in group {
+                    let Some(cached) = cached_generic(context, member)? else {
+                        bail!(skip)
+                    };
+                    next_names.push(member);
+                    next_generics.push(cached);
+                }
+                recall = true;
+                continue;
+            }
+            // `unlist(, FALSE)` keeps a plain string as a new string without attributes.
+            let Some(name) = single_string(context, name)? else {
+                bail!(skip)
+            };
+            next_names.push(first_only(context, name)?.value());
+            next_generics.push(generic);
+            let Some(members) = group_members(context, generic, group_class, generic_class)? else {
+                bail!(skip)
+            };
+            funs.extend(members);
+        }
+        if !recall {
+            break funs;
+        }
+        rounds += 1;
+        if rounds > 8 {
+            bail!(skip)
+        }
+        names = next_names;
+        generics = next_generics;
+    };
+    let mut distinct: Vec<Local<'s>> = Vec::with_capacity(funs.len());
+    for fun in funs {
+        if !distinct
+            .iter()
+            .any(|&seen| handles::identical(context, seen, fun))
+        {
+            distinct.push(fun);
+        }
+    }
+    let signature_length = symbol_named(context, b".SigLength")?;
+    let mut lengths = Vec::with_capacity(distinct.len());
+    for &fun in &distinct {
+        let generic = if fun.r_type() == SexpType::String && handles::length(context, fun) == 1 {
+            let Some(generic) = cached_generic(context, fun)? else {
+                bail!(skip)
+            };
+            generic
+        } else {
+            fun
+        };
+        if generic.r_type() == SexpType::Nil {
+            lengths.push(0.0);
+            continue;
+        }
+        if is_instance(context, generic, generic_class.value())? != Some(true) {
+            bail!(skip)
+        }
+        let Some(generic) = generic.downcast::<Closure>() else {
+            bail!(skip)
+        };
+        let environment = context.root(generic.read(context).environment());
+        let Some(value) = quiet_value(context, signature_length, environment)? else {
+            bail!(skip)
+        };
+        if !matches!(value.r_type(), SexpType::Integer | SexpType::Real)
+            || handles::length(context, value) != 1
+        {
+            bail!(skip)
+        }
+        lengths.push(if value.r_type() == SexpType::Real {
+            handles::real_element(context, value, 0)?
+        } else {
+            match handles::int_element(context, value, 0)? {
+                i32::MIN => f64::NAN,
+                length => f64::from(length),
+            }
+        });
+    }
+    // `max()` of a missing length is NA, and GNU R's `if (any(reset))` then fails.
+    if lengths.iter().any(|length| length.is_nan()) {
+        bail!(skip)
+    }
+    let longest = lengths.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if lengths
+        .iter()
+        .any(|&length| length < longest && length > 0.0)
+    {
+        bail!(skip)
+    }
+    let mut value = context.alloc::<List>(distinct.len())?;
+    for (index, &fun) in distinct.iter().enumerate() {
+        value.set(context, index, fun);
+    }
+    let value = value.finish();
+    let funs_symbol = symbol_named(context, b"funs")?;
+    context.define(frame, funs_symbol, value.value())?;
+    handles::logical_constant(context, 1)
+}
+
+/// `getGroupMembers(generic, recursive = TRUE, character = FALSE)` for a group generic of base,
+/// whose members the methods namespace defines. `None` where that needs R code.
+fn group_members<'s>(
+    context: &mut Cx<'s>,
+    generic: Local<'s>,
+    group_class: Local<'s, Str>,
+    generic_class: Local<'s, Str>,
+) -> R<Option<Vec<Local<'s>>>> {
+    if is_instance(context, generic, generic_class.value())? != Some(true) {
+        return Ok(None);
+    }
+    if is_instance(context, generic, group_class.value())? != Some(true) {
+        return Ok(Some(Vec::new()));
+    }
+    let package = context.root(handles::get_attribute(
+        context,
+        generic,
+        handles::symbol(|symbols| symbols.package),
+    ));
+    match single_string(context, package)? {
+        Some(package) if first(context, package) == b"base" => {}
+        _ => return Ok(None),
+    }
+    let members_symbol = handles::install_bytes(context, b"groupMembers")?;
+    let members = context.root(handles::get_attribute(context, generic, members_symbol));
+    let Some(members) = plain_list(context, members) else {
+        return Ok(None);
+    };
+    recursive_members(context, &members, group_class, 0)
+}
+
+/// `.recMembers(members, .methodsNamespace)` inside `getGroupMembers()`: each member that has a
+/// generic, or `NULL` in its place, followed by the members of each member that is a group.
+fn recursive_members<'s>(
+    context: &mut Cx<'s>,
+    members: &[Local<'s>],
+    group_class: Local<'s, Str>,
+    depth: u32,
+) -> R<Option<Vec<Local<'s>>>> {
+    if depth > 8 {
+        return Ok(None);
+    }
+    let members_symbol = handles::install_bytes(context, b"groupMembers")?;
+    let mut all = vec![handles::null(); members.len()];
+    for (index, &member) in members.iter().enumerate() {
+        let Some(name) = single_string(context, member)? else {
+            return Ok(None);
+        };
+        let Some(generic) = methods_generic(context, name)? else {
+            return Ok(None);
+        };
+        if generic.r_type() == SexpType::Nil {
+            continue;
+        }
+        all[index] = member;
+        if is_instance(context, generic, group_class.value())? == Some(true) {
+            let inner = context.root(handles::get_attribute(context, generic, members_symbol));
+            let Some(inner) = plain_list(context, inner) else {
+                return Ok(None);
+            };
+            let Some(inner) = recursive_members(context, &inner, group_class, depth + 1)? else {
+                return Ok(None);
+            };
+            all.extend(inner);
+        }
+    }
+    Ok(Some(all))
+}
+
+/// `getGeneric(name)`: the generic the generic table holds for `name`, when it holds a single
+/// one. `None` where `getGeneric()` would look further.
+fn cached_generic<'s>(context: &mut Cx<'s>, name: Local<'s>) -> R<Option<Local<'s>>> {
+    let Some(name) = single_string(context, name)? else {
+        return Ok(None);
+    };
+    if handles::is_na(name.get(context, 0)) {
+        return Ok(None);
+    }
+    let Some(table) =
+        methods_value(context, ".genericTable")?.and_then(|table| table.downcast::<Environment>())
+    else {
+        return Ok(None);
+    };
+    let symbol = handles::install_name_at(context, name, 0)?;
+    match quiet_value(context, symbol, table)? {
+        Some(generic) if generic.r_type() == SexpType::Closure => Ok(Some(generic)),
+        _ => Ok(None),
+    }
+}
+
+/// `getGeneric(name, FALSE, .methodsNamespace)` for the single string `name`: the generic
+/// visible from the methods namespace, or the methods package's generic for a base primitive,
+/// or `NULL` for neither. `None` where the lookup would run deferred definitions or change the
+/// generic table.
+fn methods_generic<'s>(context: &mut Cx<'s>, name: Local<'s, Str>) -> R<Option<Local<'s>>> {
+    if handles::is_na(name.get(context, 0)) {
+        return Ok(None);
+    }
+    let text = first_copy(context, name);
+    if text.is_empty() || &text[..] == b"as.double" {
+        return Ok(None);
+    }
+    if interp()
+        .globals
+        .deferred_definitions
+        .iter()
+        .any(|definitions| {
+            (definitions.first_pending && definitions.generics.contains(&text[..]))
+                || definitions.lazy.contains(&text[..])
+        })
+    {
+        return Ok(None);
+    }
+    let symbol = handles::install_name_at(context, name, 0)?;
+    let found = match handles::methods_namespace(context) {
+        Some(namespace) => crate::methods::find_generic(context, symbol, namespace, "")?,
+        None => handles::null(),
+    };
+    let base = quiet_value(context, symbol, handles::base_environment())?;
+    // GNU R's C lookup skips a primitive's generic and lets `getGeneric()` reach
+    // `.BasicFunsList`, whose `.cacheGeneric()` is checked below.
+    let primitive = base.is_some_and(|base| {
+        crate::dispatch::primitive_methods(context, base)
+            .is_some_and(|(generic, _)| generic.is(found))
+    });
+    if found.r_type() != SexpType::Nil && !primitive {
+        // `.getGeneric()` caches a generic the global environment also binds.
+        return Ok(
+            match handles::frame_binding(context, handles::global_environment(), symbol) {
+                Some(_) => None,
+                None => Some(found),
+            },
+        );
+    }
+    let Some(base) = base else {
+        return Ok(Some(handles::null()));
+    };
+    if !crate::methods::is_function(base) {
+        return Ok(Some(handles::null()));
+    }
+    let Some(basic) = methods_value(context, ".BasicFunsList")? else {
+        return Ok(None);
+    };
+    let Some(generic) = element(context, basic, &text)? else {
+        return Ok(Some(handles::null()));
+    };
+    if generic.r_type() != SexpType::Closure {
+        return Ok(Some(handles::null()));
+    }
+    let generic_class = string(context, b"genericFunction")?;
+    if is_instance(context, generic, generic_class.value())? != Some(true) {
+        return Ok(None);
+    }
+    // `.cacheGeneric()` leaves the table alone only when it already holds this generic.
+    let Some(cached) = cached_generic(context, name.value())? else {
+        return Ok(None);
+    };
+    if !handles::identical(context, cached, generic) {
+        return Ok(None);
+    }
+    Ok(Some(generic))
+}
+
+/// The elements of a list without names, which `unlist(, FALSE)` and `c()` splice as they are.
+/// `None` also for a list that is an ALTREP object, where the R code runs.
+fn plain_list<'s>(context: &Cx<'s>, value: Local<'s>) -> Option<Vec<Local<'s>>> {
+    let list = value.standard::<List>()?;
+    if has_attribute(context, value, handles::symbol(|symbols| symbols.names)) {
+        return None;
+    }
+    Some(
+        (0..list.len())
+            .map(|index| context.root(list.get(context, index)))
+            .collect(),
+    )
 }
 
 /// The tags and values of the arguments of a call to `function` with exactly `N` arguments.
@@ -621,437 +1431,9 @@ unsafe fn call_args_raw<const N: usize>(
     Ok((cell == nil()).then_some(args))
 }
 
-/// `validObject(object)` when its slot loop would find every slot holding a value of its
-/// declared class: `1` (`TRUE`) when no validity method or conditional superclass is left to
-/// run. Otherwise a validity method has to run, and R code has to call it, so that
-/// `sys.call()`, `sys.function()`, `parent.frame()` and `sys.calls()` inside it see what they
-/// see without the fast path. The fast path then binds the variables the body binds before and
-/// in its slot loop, to the values they would hold after it, and returns `2`, on which the
-/// prologue runs the body's statements after the loop. `0` runs the whole body.
-unsafe fn do_valid_raw(call: &Call<'_>) -> R<Sexp> {
-    let (object, frame) = (call.arg(0), call.arg(1));
-    let complete = quiet_value_raw(install("complete")?, frame)?;
-    if !complete.is_some_and(|flag| flag.kind() == SexpType::Logical && is_false_raw(flag)) {
-        return scalar_integer(BAIL);
-    }
-    let Some(check) = check_slots_raw(object)? else {
-        return scalar_integer(BAIL);
-    };
-    if !check.runs_validity {
-        return scalar_integer(1);
-    }
-    let last = match check.last {
-        LastRaw::Empty => None,
-        LastRaw::Slot(last) => Some(last),
-        LastRaw::Unmodelled => bail!(scalar_integer(BAIL)?, "the last slot is the data part"),
-    };
-    let class = get_attr(object, symbols().class);
-    // `attributes()` lists the names first, which the fast path does not reorder.
-    if class == nil() || has_attribute_raw(object, symbols().names) {
-        bail!(scalar_integer(BAIL)?);
-    }
-    // `.classEnv(classDef)`, which is `.requirePackage(classDef@package)`.
-    let package = slot_raw(check.definition, symbols().package)?;
-    let registry = crate::heap().known().namespace_registry;
-    let where_ = match package.element(0).bytes() {
-        b"" => bail!(scalar_integer(BAIL)?),
-        name => match quiet_value_raw(install_text_raw(package.element(0))?, registry)? {
-            Some(namespace) => namespace,
-            None if name == b".GlobalEnv" => values::global_env(),
-            None => bail!(scalar_integer(BAIL)?, "the class's package is not loaded"),
-        },
-    };
-    let slot_names = values::names(check.slots);
-    let mut attribute_names = vec![values::mkchar(".Data")?, values::mkchar(".S3Class")?];
-    let mut cell = object.attrib();
-    while cell.kind() == SexpType::Pairlist {
-        attribute_names.push(cell.tag().car());
-        cell = cell.cdr();
-    }
-    let attr_names = alloc_strings_raw(attribute_names.len())?;
-    crate::heap().root(attr_names);
-    for (index, &name) in attribute_names.iter().enumerate() {
-        values::set_elt(attr_names, index, name);
-    }
-    let idx = values::alloc(SexpType::Integer, length(check.slots))?;
-    crate::heap().root(idx);
-    for (index, matched) in values::ints_mut(idx).iter_mut().enumerate() {
-        let name = slot_names.element(index).bytes();
-        let Some(position) = attribute_names.iter().position(|&tag| tag.bytes() == name) else {
-            bail!(scalar_integer(BAIL)?);
-        };
-        *matched = i32::try_from(position + 1).unwrap_or(i32::MAX);
-    }
-    for (name, value) in [
-        ("Class", class),
-        ("classDef", check.definition),
-        ("where", where_),
-        ("errors", alloc_strings_raw(0)?),
-        ("slotTypes", check.slots),
-        ("slotNames", slot_names),
-        ("attrNames", attr_names),
-        ("idx", idx),
-    ] {
-        eval::define(install(name)?, value, frame)?;
-    }
-    match last {
-        // `for` over an empty sequence leaves its variable `NULL`.
-        None => eval::define(install("i")?, nil(), frame)?,
-        Some(last) => {
-            let index = scalar_integer(i32::try_from(last.index + 1).unwrap_or(i32::MAX))?;
-            eval::define(install("i")?, index, frame)?;
-            eval::define(install("classi")?, last.class, frame)?;
-            eval::define(install("classDefi")?, last.definition, frame)?;
-            let name = values::scalar_string_charsxp(last.name)?;
-            eval::define(install("namei")?, name, frame)?;
-            eval::define(install("sloti")?, last.value, frame)?;
-            let ok = match last.ok {
-                Some(extension) => extension,
-                None => values::scalar_bool(true)?,
-            };
-            eval::define(install("ok")?, ok, frame)?;
-        }
-    }
-    scalar_integer(2)
-}
-
-/// What `validObject`'s slot loop leaves when it finds nothing wrong.
-struct SlotCheckRaw {
-    definition: Sexp,
-    slots: Sexp,
-    last: LastRaw,
-    /// Whether the R code after the loop runs anything: a validity method of the class or of a
-    /// superclass, or the checks of a conditional extension or of a superclass not cached.
-    runs_validity: bool,
-}
-
-enum LastRaw {
-    /// The class has no slots, so the loop never ran.
-    Empty,
-    Slot(LastSlotRaw),
-    /// The last slot is the data part, whose value `slot_raw()` makes.
-    Unmodelled,
-}
-
-/// The loop's variables after its pass over the last slot.
-struct LastSlotRaw {
-    index: usize,
-    class: Sexp,
-    definition: Sexp,
-    name: Sexp,
-    value: Sexp,
-    /// `ok`: `None` for `TRUE`.
-    ok: Option<Sexp>,
-}
-
-/// The slot loop of `validObject(object)` with `complete = FALSE`, when every slot holds a value
-/// its declared class accepts and every class involved is cached; `None` when the loop would
-/// record an error or look past the cache.
-unsafe fn check_slots_raw(object: Sexp) -> R<Option<SlotCheckRaw>> {
-    let class = dispatch::class_of_raw(object)?;
-    let Some(definition) = cached_class_raw(class)? else {
-        return Ok(None);
-    };
-    // The R code looks up the class's package first, which loads it when it is not loaded.
-    if !package_loaded_raw(slot_raw(definition, symbols().package)?)? {
-        return Ok(None);
-    }
-    let slots = slot_raw(definition, symbols().slots)?;
-    if slots.kind() != SexpType::List {
-        return Ok(None);
-    }
-    let slot_names = values::names(slots);
-    let mut last = LastRaw::Empty;
-    for index in 0..length(slots) {
-        let name = slot_names.element(index);
-        if name.bytes() == b".S3Class" {
-            return Ok(None);
-        }
-        let slot_class = slots.element(index);
-        if slot_class.kind() != SexpType::String || length(slot_class) != 1 {
-            return Ok(None);
-        }
-        let Some(slot_definition) = cached_class_raw(slot_class)? else {
-            return Ok(None);
-        };
-        let data_part = name.bytes() == b".Data";
-        let (value, value_class) = if data_part {
-            match data_part_class_raw(object, slot_class.element(0).bytes())? {
-                Some(class) => (nil(), values::scalar_string(class)?),
-                None => return Ok(None),
-            }
-        } else {
-            let symbol = install_text_raw(name)?;
-            if !has_attribute_raw(object, symbol) {
-                return Ok(None);
-            }
-            let value = crate::subset::get_slot(object, symbol, nil())?;
-            crate::heap().root(value);
-            (value, dispatch::class_of_raw(value)?)
-        };
-        let class2 = slot_class.element(0).bytes();
-        // What `possibleExtends()` returns, which the loop binds as `ok`: `TRUE`, or the
-        // `SClassExtension` through which the value's class extends the slot's.
-        let ok = if value_class.element(0).bytes() == class2 || class2 == b"ANY" {
-            None
-        } else {
-            let Some(value_definition) = cached_class_raw(value_class)? else {
-                return Ok(None);
-            };
-            match possible_extends_raw(
-                value_class,
-                class2,
-                Some(value_definition),
-                Some(slot_definition),
-            )? {
-                None | Some(Relation::No) => return Ok(None),
-                Some(Relation::Yes) => None,
-                Some(Relation::Via) => {
-                    let contains = slot_raw(value_definition, symbols().contains)?;
-                    let subclasses = slot_raw(slot_definition, symbols().subclasses)?;
-                    let through_subclass = (0..length(value_class)).find_map(|index| {
-                        element_raw(subclasses, value_class.element(index).bytes())
-                    });
-                    match element_raw(contains, class2).or(through_subclass) {
-                        Some(extension) => Some(extension),
-                        None => return Ok(None),
-                    }
-                }
-            }
-        };
-        last = if data_part {
-            LastRaw::Unmodelled
-        } else {
-            LastRaw::Slot(LastSlotRaw {
-                index,
-                class: slot_class,
-                definition: slot_definition,
-                name,
-                value,
-                ok,
-            })
-        };
-    }
-    let mut runs_validity = values::is_function(slot_raw(definition, symbols().validity)?);
-    let contains = slot_raw(definition, symbols().contains)?;
-    for index in 0..length(contains) {
-        let extension = contains.element(index);
-        runs_validity |= match cached_class_raw(slot_raw(extension, symbols().super_class)?)? {
-            Some(superclass) if is_true_raw(slot_raw(extension, symbols().simple)?) => {
-                values::is_function(slot_raw(superclass, symbols().validity)?)
-            }
-            _ => true,
-        };
-    }
-    Ok(Some(SlotCheckRaw {
-        definition,
-        slots,
-        last,
-        runs_validity,
-    }))
-}
-
-/// The class of `getDataPart(object)` when the data part is a basic class that `getDataPart`
-/// strips every attribute from, so the class is the implicit class of the object's type.
-unsafe fn data_part_class_raw(object: Sexp, data_class: &[u8]) -> R<Option<&'static str>> {
-    if matches!(data_class, b"matrix" | b"array" | b"ts")
-        || !basic_classes_raw()?.contains(&data_class)
-    {
-        return Ok(None);
-    }
-    Ok(match object.kind() {
-        SexpType::Logical => Some("logical"),
-        SexpType::Integer => Some("integer"),
-        SexpType::Real => Some("numeric"),
-        SexpType::Complex => Some("complex"),
-        SexpType::String => Some("character"),
-        SexpType::List => Some("list"),
-        SexpType::Raw => Some("raw"),
-        SexpType::Closure | SexpType::Builtin | SexpType::Special => Some("function"),
-        _ => None,
-    })
-}
-
 const BAIL: i32 = 0;
 
-/// The code a `switch()` fast path returns: `1` for `FALSE`, `2` for `TRUE`, `0` to run the R
-/// body.
-unsafe fn answer_raw(result: Option<bool>) -> R<Sexp> {
-    scalar_integer(match result {
-        None => BAIL,
-        Some(false) => 1,
-        Some(true) => 2,
-    })
-}
-
-/// `is(object, class2)` with `class2` supplied. The fast path takes the forced value rather than
-/// the frame, so `is` runs in a slot frame; the original body forces `class2` as soon as it has
-/// looked up the class of `object`, before anything observable.
-unsafe fn do_is_raw(call: &Call<'_>) -> R<Sexp> {
-    answer_raw(is_instance_raw(call.arg(0), call.arg(1))?)
-}
-
-unsafe fn is_instance_raw(object: Sexp, class2: Sexp) -> R<Option<bool>> {
-    // One scope for both class lookups, which root the class name and the definitions they
-    // find until the answer is known.
-    handles::with(|context| {
-        // The table comes first: forcing a lazy-loaded table allocates, which the new class
-        // string below would not survive before it is rooted.
-        let Some(table) = crate::methods::class_table(context)? else {
-            return Ok(None);
-        };
-        let class1 = dispatch::class_of_raw(object)?;
-        let mut s3_case = length(class1) > 1;
-        let class1 = if s3_case {
-            values::scalar_string_charsxp(class1.element(0))?
-        } else {
-            class1
-        };
-        let (class2_name, given_definition) = match class2.kind() {
-            SexpType::String if length(class2) == 1 => (class2, None),
-            SexpType::Object if class2.has_gp(gp::S4_OBJECT) => {
-                let name = get_attr(class2, symbols().class_name);
-                if name.kind() != SexpType::String || length(name) != 1 {
-                    return Ok(None);
-                }
-                (name, Some(class2))
-            }
-            _ => return Ok(None),
-        };
-        let class1 = handles::adopt(context, class1);
-        let Some(definition1) = cached_class_in(context, table, class1)? else {
-            return Ok(None);
-        };
-        let definition1 = definition1.raw();
-        let class1 = class1.raw();
-        let definition2 = match given_definition {
-            Some(definition) => definition,
-            None => match cached_class_in(context, table, handles::held(context, class2_name))? {
-                Some(definition) => definition.raw(),
-                None => return Ok(None),
-            },
-        };
-        let name2 = class2_name.element(0).bytes();
-        s3_case = s3_case || (values::class_attr(object) != nil() && !object.has_gp(gp::S4_OBJECT));
-        if s3_case {
-            let old_class = basic_classes_raw()?.contains(&name2)
-                || match class_extends_raw(definition2, b"oldClass")? {
-                    Some(extends) => extends,
-                    None => return Ok(None),
-                };
-            if old_class {
-                if object.has_gp(gp::S4_OBJECT) {
-                    return Ok(None);
-                }
-                let classes = dispatch::class_of_raw(object)?;
-                return Ok(Some(
-                    (0..length(classes)).any(|index| classes.element(index).bytes() == name2),
-                ));
-            }
-        }
-        let name1 = class1.element(0).bytes();
-        if name1 == name2 || name2 == b"ANY" {
-            return Ok(Some(true));
-        }
-        if let Some(extension) = element_raw(slot_raw(definition1, symbols().contains)?, name2) {
-            return Ok(simple_raw(extension)?.then_some(true));
-        }
-        if !is_plain_representation_raw(definition2) {
-            match is_class_union_raw(definition2)? {
-                None => return Ok(None),
-                Some(true) => {
-                    let subclasses = values::names(slot_raw(definition2, symbols().subclasses)?);
-                    let contained = values::names(slot_raw(definition1, symbols().contains)?);
-                    let found = position_of_raw(subclasses, name1).is_some()
-                        || (0..length(contained)).any(|index| {
-                            position_of_raw(subclasses, contained.element(index).bytes()).is_some()
-                        });
-                    return Ok(Some(found));
-                }
-                Some(false) => {}
-            }
-        }
-        match element_raw(slot_raw(definition2, symbols().subclasses)?, name1) {
-            None => Ok(Some(false)),
-            Some(extension) => Ok(simple_raw(extension)?.then_some(true)),
-        }
-    })
-}
-
-/// `extends(class1, class2)` with `maybe = TRUE` and `fullInfo = FALSE`.
-unsafe fn do_extends_raw(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.arg(0);
-    let Some(class1) = quiet_value_raw(install("class1")?, frame)? else {
-        return answer_raw(None);
-    };
-    let (name1, definition1) = match class1.kind() {
-        SexpType::String if length(class1) >= 1 => {
-            let name = if length(class1) > 1 {
-                values::scalar_string_charsxp(class1.element(0))?
-            } else {
-                class1
-            };
-            match cached_class_raw(name)? {
-                Some(definition) => (name, definition),
-                None => return answer_raw(None),
-            }
-        }
-        SexpType::Object if class1.has_gp(gp::S4_OBJECT) => {
-            let representation = values::scalar_string("classRepresentation")?;
-            if is_instance_raw(class1, representation)? != Some(true) {
-                return answer_raw(None);
-            }
-            (slot_raw(class1, symbols().class_name)?, class1)
-        }
-        _ => return answer_raw(None),
-    };
-    let flags = (
-        quiet_value_raw(install("maybe")?, frame)?,
-        quiet_value_raw(install("fullInfo")?, frame)?,
-        quiet_value_raw(install("class2")?, frame)?,
-    );
-    let (Some(maybe), Some(full_info), Some(class2)) = flags else {
-        return answer_raw(None);
-    };
-    if !is_true_raw(maybe) || !is_false_raw(full_info) {
-        return answer_raw(None);
-    }
-    if class2.kind() != SexpType::String || length(class2) != 1 {
-        return answer_raw(None);
-    }
-    answer_raw(name_extends_raw(
-        name1,
-        Some(definition1),
-        class2.element(0).bytes(),
-    )?)
-}
-
 // Class relations.
-
-/// Whether `as()` has cached the coerce method from `from` to `to` that returns its argument,
-/// which it does for a simple extension such as a class union's member.
-unsafe fn identity_coerce_raw(from: &[u8], to: &[u8]) -> R<bool> {
-    let Some(coerce) = methods_value_raw("coerce")? else {
-        return Ok(false);
-    };
-    if coerce.kind() != SexpType::Closure {
-        return Ok(false);
-    }
-    let Some(table) = quiet_value_raw(symbols().all_mtable, coerce.tag())? else {
-        return Ok(false);
-    };
-    if table.kind() != SexpType::Environment {
-        return Ok(false);
-    }
-    let mut label = from.to_vec();
-    label.push(b'#');
-    label.extend_from_slice(to);
-    let Some(method) = quiet_value_raw(values::install_bytes(&label)?, table)? else {
-        return Ok(false);
-    };
-    Ok(method.kind() == SexpType::Closure
-        && crate::bytecode::closure_body(method) == symbols().from)
-}
 
 /// `possibleExtends(class1, class2, definition1, definition2)`, where `None` stands for a `NULL`
 /// definition. `None` when deciding needs R code.
@@ -1122,15 +1504,6 @@ unsafe fn name_extends_raw(
     Ok(relation.map(|relation| !matches!(relation, Relation::No)))
 }
 
-/// `extends(definition, class2)` for a class definition.
-unsafe fn class_extends_raw(definition: Sexp, class2: &[u8]) -> R<Option<bool>> {
-    name_extends_raw(
-        slot_raw(definition, symbols().class_name)?,
-        Some(definition),
-        class2,
-    )
-}
-
 /// `isClassUnion(definition)`: whether the class of the definition extends
 /// `ClassUnionRepresentation`.
 unsafe fn is_class_union_raw(definition: Sexp) -> R<Option<bool>> {
@@ -1171,25 +1544,6 @@ unsafe fn cached_class_raw(class: Sexp) -> R<Option<Sexp>> {
         };
         Ok(cached_class_in(context, table, class)?.map(Local::raw))
     })
-}
-
-/// Whether `.requirePackage(package)` returns without loading anything: the package is loaded,
-/// or it names the global environment or the methods package.
-unsafe fn package_loaded_raw(package: Sexp) -> R<bool> {
-    if package.kind() != SexpType::String || length(package) != 1 {
-        return Ok(false);
-    }
-    let name = package.element(0);
-    if matches!(name.bytes(), b".GlobalEnv" | b"methods") {
-        return Ok(true);
-    }
-    if name.bytes().is_empty() {
-        return Ok(false);
-    }
-    let registry = crate::heap().known().namespace_registry;
-    Ok(crate::heap()
-        .frame_cell(registry, install_text_raw(name)?)
-        .is_some())
 }
 
 /// The methods package's `.BasicClasses`.
@@ -1276,305 +1630,6 @@ unsafe fn quiet_binding_raw(cell: Sexp, depth: u32) -> R<Option<Sexp>> {
         return Ok(None);
     }
     eval::force_promise(value).map(Some)
-}
-
-/// `.checkGroupSigLength(gnames, generics)` when every generic it reaches is in the generic
-/// table and their signature lengths already agree, which holds for every call once the group
-/// generics are set up. Every namespace whose classes involve a group generic (`setOldClass()`
-/// asks for `Ops`) runs `.updateMethodsInTable()` on each member of the group, which calls this
-/// once per member, and in R each call walks the whole group again: about ten milliseconds a
-/// namespace. Binds the body's `funs` to the value the body returns, or bails where the body
-/// would warn, set up a methods table, reset a signature length or look a generic up past the
-/// generic table.
-unsafe fn do_check_group_sig_length_raw(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.arg(0);
-    let skip = values::scalar_bool(false)?;
-    let (Some(names), Some(generics)) = (
-        quiet_value_raw(install("gnames")?, frame)?,
-        quiet_value_raw(install("generics")?, frame)?,
-    ) else {
-        bail!(skip)
-    };
-    let (Some(mut names), Some(mut generics)) = (plain_list_raw(names), plain_list_raw(generics))
-    else {
-        bail!(skip)
-    };
-    let group_class = values::scalar_string("groupGenericFunction")?;
-    let generic_class = values::scalar_string("genericFunction")?;
-    let group_symbol = install("group")?;
-    let mut rounds = 0;
-    let funs = loop {
-        if names.len() != generics.len()
-            || !names
-                .iter()
-                .all(|&name| name.kind() == SexpType::String && length(name) == 1)
-        {
-            bail!(skip)
-        }
-        let mut funs = names.clone();
-        let (mut next_names, mut next_generics) = (Vec::new(), Vec::new());
-        let mut recall = false;
-        for (&name, &generic) in names.iter().zip(&generics) {
-            if is_instance_raw(generic, group_class)? != Some(true) {
-                bail!(skip)
-            }
-            let Some(group) = plain_list_raw(get_attr(generic, group_symbol)) else {
-                bail!(skip)
-            };
-            if !group.is_empty() {
-                // `gnames[[i]] <- fdef@group` and `generics[[i]] <- lapply(fdef@group,
-                // getGeneric)`, which the recursive call's `unlist(, FALSE)` splices in.
-                for member in group {
-                    let Some(cached) = cached_generic_raw(member)? else {
-                        bail!(skip)
-                    };
-                    next_names.push(member);
-                    next_generics.push(cached);
-                }
-                recall = true;
-                continue;
-            }
-            // `unlist(, FALSE)` keeps a plain string as a new string without attributes.
-            next_names.push(values::scalar_string_charsxp(name.element(0))?);
-            next_generics.push(generic);
-            let Some(members) = group_members_raw(generic, group_class, generic_class)? else {
-                bail!(skip)
-            };
-            funs.extend(members);
-        }
-        if !recall {
-            break funs;
-        }
-        rounds += 1;
-        if rounds > 8 {
-            bail!(skip)
-        }
-        names = next_names;
-        generics = next_generics;
-    };
-    let mut distinct: Vec<Sexp> = Vec::with_capacity(funs.len());
-    let flags = crate::sort::IdenticalFlags::default();
-    for fun in funs {
-        if !distinct
-            .iter()
-            .any(|&seen| crate::sort::identical(seen, fun, &flags))
-        {
-            distinct.push(fun);
-        }
-    }
-    let signature_length = install(".SigLength")?;
-    let mut lengths = Vec::with_capacity(distinct.len());
-    for &fun in &distinct {
-        let generic = if fun.kind() == SexpType::String && length(fun) == 1 {
-            let Some(generic) = cached_generic_raw(fun)? else {
-                bail!(skip)
-            };
-            generic
-        } else {
-            fun
-        };
-        if generic == nil() {
-            lengths.push(0.0);
-            continue;
-        }
-        if is_instance_raw(generic, generic_class)? != Some(true) {
-            bail!(skip)
-        }
-        let Some(value) = quiet_value_raw(signature_length, generic.tag())? else {
-            bail!(skip)
-        };
-        if !matches!(value.kind(), SexpType::Integer | SexpType::Real) || length(value) != 1 {
-            bail!(skip)
-        }
-        lengths.push(crate::arith::real_at(value, 0));
-    }
-    // `max()` of a missing length is NA, and GNU R's `if (any(reset))` then fails.
-    if lengths.iter().any(|length| length.is_nan()) {
-        bail!(skip)
-    }
-    let longest = lengths.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if lengths
-        .iter()
-        .any(|&length| length < longest && length > 0.0)
-    {
-        bail!(skip)
-    }
-    let value = values::list_vector(&distinct)?;
-    crate::heap().define(frame, install("funs")?, value)?;
-    values::scalar_bool(true)
-}
-
-/// `getGroupMembers(generic, recursive = TRUE, character = FALSE)` for a group generic of base,
-/// whose members the methods namespace defines. `None` where that needs R code.
-unsafe fn group_members_raw(
-    generic: Sexp,
-    group_class: Sexp,
-    generic_class: Sexp,
-) -> R<Option<Vec<Sexp>>> {
-    if is_instance_raw(generic, generic_class)? != Some(true) {
-        return Ok(None);
-    }
-    if is_instance_raw(generic, group_class)? != Some(true) {
-        return Ok(Some(Vec::new()));
-    }
-    let package = get_attr(generic, install("package")?);
-    if package.kind() != SexpType::String
-        || length(package) != 1
-        || package.element(0).bytes() != b"base"
-    {
-        return Ok(None);
-    }
-    let Some(members) = plain_list_raw(get_attr(generic, install("groupMembers")?)) else {
-        return Ok(None);
-    };
-    recursive_members_raw(&members, group_class, 0)
-}
-
-/// `.recMembers(members, .methodsNamespace)` inside `getGroupMembers()`: each member that has a
-/// generic, or `NULL` in its place, followed by the members of each member that is a group.
-unsafe fn recursive_members_raw(
-    members: &[Sexp],
-    group_class: Sexp,
-    depth: u32,
-) -> R<Option<Vec<Sexp>>> {
-    if depth > 8 {
-        return Ok(None);
-    }
-    let mut all = vec![nil(); members.len()];
-    for (index, &member) in members.iter().enumerate() {
-        if member.kind() != SexpType::String || length(member) != 1 {
-            return Ok(None);
-        }
-        let Some(generic) = methods_generic_raw(member)? else {
-            return Ok(None);
-        };
-        if generic == nil() {
-            continue;
-        }
-        all[index] = member;
-        if is_instance_raw(generic, group_class)? == Some(true) {
-            let Some(inner) = plain_list_raw(get_attr(generic, install("groupMembers")?)) else {
-                return Ok(None);
-            };
-            let Some(inner) = recursive_members_raw(&inner, group_class, depth + 1)? else {
-                return Ok(None);
-            };
-            all.extend(inner);
-        }
-    }
-    Ok(Some(all))
-}
-
-/// `getGeneric(name)`: the generic the generic table holds for `name`, when it holds a single
-/// one. `None` where `getGeneric()` would look further.
-unsafe fn cached_generic_raw(name: Sexp) -> R<Option<Sexp>> {
-    if name.kind() != SexpType::String
-        || length(name) != 1
-        || name.element(0) == values::na_string()
-    {
-        return Ok(None);
-    }
-    let Some(table) = methods_value_raw(".genericTable")? else {
-        return Ok(None);
-    };
-    if table.kind() != SexpType::Environment {
-        return Ok(None);
-    }
-    match quiet_value_raw(values::install_charsxp(name.element(0))?, table)? {
-        Some(generic) if generic.kind() == SexpType::Closure => Ok(Some(generic)),
-        _ => Ok(None),
-    }
-}
-
-/// `getGeneric(name, FALSE, .methodsNamespace)`: the generic visible from the methods namespace,
-/// or the methods package's generic for a base primitive, or `NULL` for neither. `None` where
-/// the lookup would run deferred definitions or change the generic table.
-unsafe fn methods_generic_raw(name: Sexp) -> R<Option<Sexp>> {
-    let text = name.element(0).bytes();
-    if text.is_empty() || text == b"as.double" || name.element(0) == values::na_string() {
-        return Ok(None);
-    }
-    if interp()
-        .globals
-        .deferred_definitions
-        .iter()
-        .any(|definitions| {
-            (definitions.first_pending && definitions.generics.contains(text))
-                || definitions.lazy.contains(text)
-        })
-    {
-        return Ok(None);
-    }
-    let symbol = values::install_charsxp(name.element(0))?;
-    let namespace = interp().globals.methods_namespace;
-    let found = handles::with_result(|context| {
-        let Some(symbol) = handles::held(context, symbol).downcast::<Symbol>() else {
-            return Ok(nil());
-        };
-        let symbol = handles::permanent(symbol);
-        let Some(namespace) = handles::held(context, namespace).downcast::<Environment>() else {
-            return Ok(nil());
-        };
-        crate::methods::find_generic(context, symbol, namespace, "").map(Local::raw)
-    })?;
-    // GNU R's C lookup skips a primitive's generic and lets `getGeneric()` reach
-    // `.BasicFunsList`, whose `.cacheGeneric()` is checked below.
-    let primitive = quiet_value_raw(symbol, values::base_env())?.is_some_and(|base| {
-        handles::reading(|context| {
-            crate::dispatch::primitive_methods(context, handles::held(context, base))
-                .is_some_and(|(generic, _)| generic.raw() == found)
-        })
-    });
-    if found != nil() && !primitive {
-        // `.getGeneric()` caches a generic the global environment also binds.
-        return Ok(
-            match crate::heap().frame_cell(values::global_env(), symbol) {
-                Some(_) => None,
-                None => Some(found),
-            },
-        );
-    }
-    let Some(base) = quiet_value_raw(symbol, values::base_env())? else {
-        return Ok(Some(nil()));
-    };
-    if !matches!(
-        base.kind(),
-        SexpType::Closure | SexpType::Builtin | SexpType::Special
-    ) {
-        return Ok(Some(nil()));
-    }
-    let Some(basic) = methods_value_raw(".BasicFunsList")? else {
-        return Ok(None);
-    };
-    let Some(generic) = element_raw(basic, text) else {
-        return Ok(Some(nil()));
-    };
-    if generic.kind() != SexpType::Closure {
-        return Ok(Some(nil()));
-    }
-    if is_instance_raw(generic, values::scalar_string("genericFunction")?)? != Some(true) {
-        return Ok(None);
-    }
-    // `.cacheGeneric()` leaves the table alone only when it already holds this generic.
-    let Some(cached) = cached_generic_raw(name)? else {
-        return Ok(None);
-    };
-    if !crate::sort::identical(cached, generic, &crate::sort::IdenticalFlags::default()) {
-        return Ok(None);
-    }
-    Ok(Some(generic))
-}
-
-/// The elements of a list without names, which `unlist(, FALSE)` and `c()` splice as they are.
-unsafe fn plain_list_raw(value: Sexp) -> Option<Vec<Sexp>> {
-    if value.kind() != SexpType::List || values::names(value) != nil() {
-        return None;
-    }
-    Some(
-        (0..length(value))
-            .map(|index| value.element(index))
-            .collect(),
-    )
 }
 
 // Helpers.
