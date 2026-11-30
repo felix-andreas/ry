@@ -440,12 +440,11 @@ pub enum TypeErrorKind<'db> {
         r_side: Option<Ty<'db>>,
     },
     /// A function compares two operands that stay separate types, and a call gives one side a
-    /// ry value and the other a value of another type. `argument` says whether the finding
-    /// underlines the argument that passed `found` or the whole call.
+    /// ry value and the other a value of another type. `source` says where `found` came from.
     ComparedOperands {
         expected: Ty<'db>,
         found: Ty<'db>,
-        argument: bool,
+        source: ComparedFound<'db>,
     },
     /// `/` on a ry integer type, which has no exact quotient.
     IntegerDivision {
@@ -3692,11 +3691,22 @@ fn holds_ry_scalar(db: &dyn Db, ty: Ty<'_>) -> bool {
 }
 
 /// Where a call's value for one side of a compared pair comes from.
+/// Where the other side of a [`TypeErrorKind::ComparedOperands`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub enum ComparedFound<'db> {
+    /// The argument the finding underlines.
+    Argument,
+    /// The default of the named parameter, which the call leaves out.
+    Default(Name<'db>),
+    /// The comparison itself, or a value the call does not pass.
+    Call,
+}
+
 enum ComparedSource<'call, 'db> {
     /// The arguments matched to the parameter typed by the side.
     Passed(SmallVec<[&'call CallArgument<'db>; 1]>),
     /// The parameter typed by the side has a default, and no argument passed it.
-    Default(Ty<'db>),
+    Default { name: Name<'db>, default: Ty<'db> },
     /// No parameter is typed by the side, or one without a default went unpassed.
     Unpassed,
 }
@@ -3730,12 +3740,12 @@ fn compared_source<'call, 'db>(
     if !passed.is_empty() {
         return ComparedSource::Passed(passed);
     }
-    match named
-        .and_then(|index| function.named.get(index))
-        .and_then(|parameter| parameter.default)
-    {
-        Some(default) => ComparedSource::Default(default),
-        None => ComparedSource::Unpassed,
+    match named.and_then(|index| function.named.get(index)) {
+        Some(parameter) if let Some(default) = parameter.default => ComparedSource::Default {
+            name: parameter.name,
+            default,
+        },
+        _ => ComparedSource::Unpassed,
     }
 }
 
@@ -14579,7 +14589,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                 TyKind::Var(var) => matches!(
                     *self.table.entry(self.table.find(*var)),
                     Entry::Unbound {
-                        constraint: Constraint::ArithmeticOrF64 | Constraint::NumericOrF64,
+                        constraint: Constraint::ArithmeticOrF64
+                            | Constraint::NumericOrF64
+                            | Constraint::Frac,
                         ..
                     }
                 ),
@@ -14735,7 +14747,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 TypeErrorKind::ComparedOperands {
                     expected,
                     found,
-                    argument: false,
+                    source: ComparedFound::Call,
                 }
             }
         };
@@ -21376,7 +21388,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 error.kind = TypeErrorKind::ComparedOperands {
                                     expected,
                                     found,
-                                    argument: true,
+                                    source: ComparedFound::Argument,
                                 };
                             }
                             findings.push(error);
@@ -21385,7 +21397,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 // The parameter's default is what the body compares, and a literal default
                 // adapts as a passed literal does.
-                ComparedSource::Default(default) => {
+                ComparedSource::Default { name, default } => {
                     let literal = if found_side == pair.left {
                         pair.left_literal
                     } else {
@@ -21403,7 +21415,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             kind: TypeErrorKind::ComparedOperands {
                                 expected,
                                 found: self.table.resolve(self.db, default),
-                                argument: false,
+                                source: ComparedFound::Default(name),
                             },
                         });
                     }
@@ -21426,7 +21438,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         kind: TypeErrorKind::ComparedOperands {
                             expected,
                             found,
-                            argument: false,
+                            source: ComparedFound::Call,
                         },
                     });
                 }

@@ -413,6 +413,14 @@ impl<'db> InferenceTable<'db> {
                     // A class's arithmetic methods give the class (`Sys.Date() - 0.5` is a
                     // `Date`, a `matrix` times 2 a `matrix`), as a fold's accumulator does.
                     _ if self.keeps_class(result, *name) => operand,
+                    // Two dates subtract to the `difftime` the stubs' `-.Date` gives.
+                    _ if let FamilyResult::Difference = result
+                        && let Some(difference) = self
+                            .arithmetic_classes
+                            .and_then(|classes| classes.difference(name.symbol())) =>
+                    {
+                        Ty::new(db, TyKind::Named(Name::new(db, difference), &[]))
+                    }
                     _ => result.r_outcome(db),
                 };
             }
@@ -447,7 +455,7 @@ impl<'db> InferenceTable<'db> {
 
     /// Whether a family over the class `name` gives the class back: arithmetic does for a
     /// class with any arithmetic method, a difference of two of it only for one closed under
-    /// arithmetic (two dates subtract to a `difftime`).
+    /// arithmetic (two dates subtract to a `difftime`, [`crate::ArithmeticClasses::difference`]).
     fn keeps_class(&self, result: FamilyResult, name: Name<'db>) -> bool {
         self.arithmetic_classes.is_some_and(|classes| match result {
             FamilyResult::Arithmetic => classes.contains(name.symbol()),
@@ -1876,11 +1884,17 @@ impl<'db> InferenceTable<'db> {
         }
         // Two function types pair their parts before resolving them, so a callback's return
         // still names the fold target it is expected to give back once an earlier argument has
-        // bound it (`pair(1L, 2L, function(acc, x) acc * 2)` beside an unrelated `B`).
-        if let (TyKind::Function(actual_function), TyKind::Function(expected_function)) = (
-            self.shallow_resolve(db, actual).kind(db),
-            self.shallow_resolve(db, expected).kind(db),
-        ) {
+        // bound it (`apart(1L, 2L, function(acc, x) acc * 2)` beside an unrelated `B`).
+        let (actual_head, expected_head) = (
+            self.resolve_vars_only(db, actual),
+            self.resolve_vars_only(db, expected),
+        );
+        if actual_head == expected_head {
+            return true;
+        }
+        if let (TyKind::Function(actual_function), TyKind::Function(expected_function)) =
+            (actual_head.kind(db), expected_head.kind(db))
+        {
             return self.function_compatible(db, actual_function, expected_function, depth);
         }
         let actual = self.resolve(db, actual);
@@ -2547,7 +2561,8 @@ impl<'db> InferenceTable<'db> {
         expected: &FunctionType<'db>,
         depth: usize,
     ) -> bool {
-        let Some(pairing) = pair_parameters(db, actual, expected) else {
+        let forwards_anything = self.forwards_anything(db, expected);
+        let Some(pairing) = pair_parameters(actual, expected, forwards_anything) else {
             return false;
         };
         for (expected_element, actual_element) in pairing.rest {
@@ -2574,6 +2589,17 @@ impl<'db> InferenceTable<'db> {
             .compared
             .iter()
             .all(|&pair| self.compared_pair_fits(db, pair, depth + 1))
+    }
+
+    /// Whether `function`'s `...` takes `Any`, as its element resolves: a function type paired
+    /// before it is resolved can hold a variable bound to `Any` there.
+    fn forwards_anything(&self, db: &'db dyn Db, function: &FunctionType<'db>) -> bool {
+        function.variadic.as_ref().is_some_and(|rest| {
+            matches!(
+                self.resolve_vars_only(db, rest.element).kind(db),
+                TyKind::Any
+            )
+        })
     }
 
     /// Whether the two sides of a compared pair may meet as they resolve: a ry value on one
@@ -2604,7 +2630,8 @@ impl<'db> InferenceTable<'db> {
         actual: &FunctionType<'db>,
         expected: &FunctionType<'db>,
     ) -> Option<FunctionMismatch<'db>> {
-        let pairing = pair_parameters(db, actual, expected)?;
+        let forwards_anything = self.forwards_anything(db, expected);
+        let pairing = pair_parameters(actual, expected, forwards_anything)?;
         for pair in pairing.parameters {
             if self.compatible(db, pair.passed, pair.accepts) {
                 continue;
@@ -2842,15 +2869,13 @@ struct ParameterPair<'db> {
 /// A variadic interface pairs only with a variadic at the same formal position, unless its
 /// `...` takes `Any`: a callback called with forwarded dots (`function(f, ...) f(...)`) may
 /// receive any arguments, so any function serves it.
+/// `forwards_anything` says the expected function's `...` takes `Any`
+/// ([`InferenceTable::forwards_anything`]).
 fn pair_parameters<'db>(
-    db: &'db dyn Db,
     actual: &FunctionType<'db>,
     expected: &FunctionType<'db>,
+    forwards_anything: bool,
 ) -> Option<Pairing<'db>> {
-    let forwards_anything = expected
-        .variadic
-        .as_ref()
-        .is_some_and(|rest| matches!(rest.element.kind(db), TyKind::Any));
     let mut rest = Vec::new();
     match (&actual.variadic, &expected.variadic) {
         (Some(actual_variadic), Some(expected_variadic)) => {
