@@ -57,6 +57,25 @@ macro_rules! safe {
         entry
     }};
 }
+/// The methods package's templates list, once the package has cached it.
+pub fn methods_templates<'s>(context: &Cx<'s>) -> Local<'s> {
+    // SAFETY: the interpreter's globals are traced, so the list they name is live, and the root
+    // keeps it alive if they change.
+    context.root(unsafe { Gc::<Value>::adopt(crate::interp().globals.methods_templates) })
+}
+
+/// Whether `x` and `y` are `identical()` under `flags`.
+pub fn identical_with(
+    _context: &mut Cx<'_>,
+    x: Local<'_>,
+    y: Local<'_>,
+    flags: &crate::sort::IdenticalFlags,
+) -> bool {
+    // SAFETY: both are rooted, and comparing may expand an ALTREP object, which `&mut Cx`
+    // permits.
+    unsafe { crate::sort::identical(x.raw(), y.raw(), flags) }
+}
+
 pub use safe;
 
 /// The arguments of the foreign call a safe native routine runs for.
