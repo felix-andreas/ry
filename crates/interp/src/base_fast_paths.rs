@@ -28,8 +28,8 @@ use {
     heap::{
         activity::{self, Counter},
         handle::{
-            Atomic, Chars, Closure, Cx, Environment, Gc, Integer, Language, List, Local, Logical,
-            Pairlist, Promise, Real, Step, Str, Symbol,
+            Atomic, Chars, Closure, Complex, Cx, Environment, Gc, Integer, Language, List, Local,
+            Logical, Pairlist, Promise, Real, Step, Str, Symbol,
         },
         object::{NA_INTEGER, NA_LOGICAL, NA_REAL, Sexp, SexpType, gp},
     },
@@ -76,9 +76,9 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryUnname", 0, do_unname).prologue(),
     internal("ryIn", 0, do_in).prologue(),
     internal("ryUnlist", 0, safe!(do_unlist)).prologue(),
-    internal("ryOrder", 0, do_order_prologue).prologue(),
-    internal("rySortInt", 0, do_sort_int).prologue(),
-    internal("rySortDefault", 0, do_sort_default).prologue(),
+    internal("ryOrder", 0, safe!(do_order_prologue)).prologue(),
+    internal("rySortInt", 0, safe!(do_sort_int)).prologue(),
+    internal("rySortDefault", 0, safe!(do_sort_default)).prologue(),
 ];
 
 /// The base functions that get a fast path, with the internal their prologue calls and the
@@ -1749,14 +1749,14 @@ pub(crate) fn fast_paths_enabled() -> bool {
 
 /// The prologue's result when the R body is to run.
 #[inline]
-pub(crate) fn decline_raw() -> R<Sexp> {
-    Ok(nil())
-}
-
-/// The prologue's result when the R body is to run.
-#[inline]
 pub(crate) fn decline<'s>() -> R<Local<'s>> {
     Ok(handles::null())
+}
+
+/// [`decline`] for the raw prologues.
+#[inline]
+pub(crate) fn decline_raw() -> R<Sexp> {
+    Ok(nil())
 }
 
 /// The frame of the closure whose prologue is running: its environment, or a slot frame that
@@ -5592,103 +5592,129 @@ enum SortMethod {
 /// `match.arg`'s frame, so it must be left out or read without running code. An `na.last = NA`
 /// outside the radix sort, a `decreasing` the internals would reject, keys of differing lengths
 /// or of a type a kernel reports, and any kernel error decline, so the body reports them.
-unsafe fn do_order_prologue(call: &Call<'_>) -> R<Sexp> {
+fn do_order_prologue<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let items: SmallVec<[Local<'s>; 4]> = match dots(context, frame) {
+        Some(items) => items.iter().map(|&(_, item)| context.root(item)).collect(),
+        None => return decline(),
     };
-    let mut keys: SmallVec<[Sexp; 4]> = SmallVec::new();
-    for (_, item) in items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        keys.push(value);
+    let mut keys: SmallVec<[Local<'s>; 4]> = SmallVec::new();
+    for item in items {
+        keys.push(handles::force(context, item)?);
     }
-    let Some(decreasing) = argument_raw(frame, symbols.decreasing)? else {
-        return decline_raw();
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let Some(decreasing) = argument(context, frame, decreasing_symbol)? else {
+        return decline();
     };
-    let Some(directions) = plain_logicals(decreasing) else {
-        return decline_raw();
-    };
-    let numeric = |key: Sexp| matches!(key.kind(), SexpType::Integer | SexpType::Real);
+    if plain_logicals(decreasing.read(context)).is_none() {
+        return decline();
+    }
+    let numeric = |key: Local<'_>| matches!(key.r_type(), SexpType::Integer | SexpType::Real);
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
     let mut na_last = None;
-    if keys.len() == 1 && numeric(keys[0]) && !keys[0].is_object() && length(keys[0]) > 0 {
-        na_last = argument_raw(frame, symbols.na_last)?;
+    if keys.len() == 1
+        && numeric(keys[0])
+        && !handles::is_object(keys[0])
+        && handles::length(context, keys[0]) > 0
+    {
+        na_last = argument(context, frame, na_last_symbol)?;
         if na_last.is_none() {
-            return decline_raw();
+            return decline();
         }
     }
-    let Some(method) = sort_method(frame)? else {
-        return decline_raw();
+    let Some(method) = sort_method(context, frame) else {
+        return decline();
     };
-    if keys.iter().any(|key| key.is_object()) {
-        return decline_raw();
+    if keys.iter().any(|&key| handles::is_object(key)) {
+        return decline();
     }
     let radix = match method {
         SortMethod::Radix => true,
-        SortMethod::Auto => keys.iter().all(|&key| {
-            (numeric(key) || key.kind() == SexpType::Logical) && length(key) <= i32::MAX as usize
-        }),
+        SortMethod::Auto => {
+            let mut all = true;
+            for &key in &keys {
+                if !(numeric(key) || key.r_type() == SexpType::Logical)
+                    || handles::length(context, key) > i32::MAX as usize
+                {
+                    all = false;
+                    break;
+                }
+            }
+            all
+        }
         SortMethod::Shell => false,
         // `order` has no quick sort, so `match.arg` reports the choice.
-        SortMethod::Quick => return decline_raw(),
+        SortMethod::Quick => return decline(),
     };
     let na_last = match na_last {
         Some(value) => value,
-        None => match argument_raw(frame, symbols.na_last)? {
+        None => match argument(context, frame, na_last_symbol)? {
             Some(value) => value,
-            None => return decline_raw(),
+            None => return decline(),
         },
     };
-    let Some(na_last_flag) = plain_flag_or_na(na_last) else {
-        return decline_raw();
+    let Some(na_last_flag) = plain_flag_or_na(na_last.read(context)) else {
+        return decline();
     };
-    let readable = |key: Sexp| match key.kind() {
+    let readable = |key: Local<'_>| match key.r_type() {
         SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::String => true,
         SexpType::Complex => !radix,
         _ => false,
     };
-    if !keys.iter().all(|&key| readable(key))
-        || keys.iter().any(|&key| length(key) != length(keys[0]))
-    {
-        return decline_raw();
+    if !keys.iter().all(|&key| readable(key)) {
+        return decline();
     }
-    let mut args: SmallVec<[Sexp; 8]> = SmallVec::new();
+    if let Some(&first) = keys.first() {
+        let extent = handles::length(context, first);
+        for &key in &keys {
+            if handles::length(context, key) != extent {
+                return decline();
+            }
+        }
+    }
+    let mut kernel_args: SmallVec<[Local<'s>; 8]> = SmallVec::new();
     let value = if radix {
+        let Some(directions) = plain_logicals(decreasing.read(context)) else {
+            return decline();
+        };
         // `rep_len(decreasing, length(z))` pads an empty `decreasing` with NA.
         if directions.is_empty() && !keys.is_empty() {
-            return decline_raw();
+            return decline();
         }
         let recycled: SmallVec<[i32; 4]> = (0..keys.len())
             .map(|position| directions[position % directions.len()])
             .collect();
         if recycled.contains(&NA_LOGICAL) {
-            return decline_raw();
+            return decline();
         }
-        let recycled = values::logical_vector(&recycled)?;
-        crate::heap().root(recycled);
-        args.extend([
+        let recycled = context
+            .alloc_unfilled::<Logical>(recycled.len())?
+            .fill(recycled.iter().copied())
+            .finish()
+            .value();
+        kernel_args.extend([
             na_last,
             recycled,
-            values::scalar_bool(false)?,
-            values::scalar_bool(true)?,
+            handles::logical_constant(context, 0)?,
+            handles::logical_constant(context, 1)?,
         ]);
-        args.extend(keys.iter().copied());
-        kernel_raw(sort::do_radixsort, &args, frame)
+        kernel_args.extend(keys.iter().copied());
+        kernel(context, sort::do_radixsort, &kernel_args, frame)
     } else {
+        let directions = plain_logicals(decreasing.read(context)).unwrap_or_default();
         if na_last_flag == NA_LOGICAL || directions != [0] && directions != [1] {
-            return decline_raw();
+            return decline();
         }
-        args.extend([na_last, decreasing]);
-        args.extend(keys.iter().copied());
-        kernel_raw(sort::do_order, &args, frame)
+        kernel_args.extend([na_last, decreasing]);
+        kernel_args.extend(keys.iter().copied());
+        kernel(context, sort::do_order, &kernel_args, frame)
     };
     match value {
-        Ok(value) => finish_raw(frame, value, true),
-        Err(Unwind::Error(_)) => decline_raw(),
+        Ok(value) => finish(context, frame, value, true),
+        Err(Unwind::Error(_)) => decline(),
         Err(other) => Err(other),
     }
 }
@@ -5697,66 +5723,70 @@ unsafe fn do_order_prologue(call: &Call<'_>) -> R<Sexp> {
 /// [`sorted_vector`]. The body forces `decreasing`, `partial`, `index.return` and `x` in that
 /// order, `method` inside `match.arg`, and `na.last` in its own frame except on the radix path
 /// of a vector that is not numeric without `index.return`, where `order()` forces it.
-unsafe fn do_sort_int(call: &Call<'_>) -> R<Sexp> {
+fn do_sort_int<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(decreasing) = argument_raw(frame, symbols.decreasing)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let Some(decreasing) = argument(context, frame, decreasing_symbol)? else {
+        return decline();
     };
-    let Some(decreasing) = plain_flag(decreasing) else {
-        return decline_raw();
+    let Some(decreasing) = plain_flag(decreasing.read(context)) else {
+        return decline();
     };
-    if argument_raw(frame, symbols.partial)? != Some(nil()) {
-        return decline_raw();
+    let partial = argument(context, frame, handles::symbol(|symbols| symbols.partial))?;
+    if !partial.is_some_and(|partial| partial.r_type() == SexpType::Nil) {
+        return decline();
     }
-    let Some(index_return) = argument_raw(frame, symbols.index_return)? else {
-        return decline_raw();
+    let index_return_symbol = handles::symbol(|symbols| symbols.index_return);
+    let Some(index_return) = argument(context, frame, index_return_symbol)? else {
+        return decline();
     };
-    let Some(index_return) = plain_flag(index_return) else {
-        return decline_raw();
+    let Some(index_return) = plain_flag(index_return.read(context)) else {
+        return decline();
     };
-    let Some(method) = sort_method(frame)? else {
-        return decline_raw();
+    let Some(method) = sort_method(context, frame) else {
+        return decline();
     };
     if !matches!(method, SortMethod::Auto | SortMethod::Radix) {
-        return decline_raw();
+        return decline();
     }
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
     // With `index.return` and an explicit radix method, `is.na(na.last)` comes before `x`.
     let mut na_last = None;
     if index_return && method == SortMethod::Radix {
-        na_last = argument_raw(frame, symbols.na_last)?;
+        na_last = argument(context, frame, na_last_symbol)?;
         if na_last.is_none() {
-            return decline_raw();
+            return decline();
         }
     }
-    let Some(x) = argument_raw(frame, symbols.x)? else {
-        return decline_raw();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
+        return decline();
     };
-    if x == nil() && method == SortMethod::Auto {
-        return finish_raw(frame, nil(), true);
+    if x.r_type() == SexpType::Nil && method == SortMethod::Auto {
+        return finish(context, frame, handles::null(), true);
     }
-    if !is_sortable_vector(x) {
-        return decline_raw();
+    if !is_sortable_vector(context, x) {
+        return decline();
     }
-    let numeric = matches!(x.kind(), SexpType::Integer | SexpType::Real);
+    let numeric = matches!(x.r_type(), SexpType::Integer | SexpType::Real);
     let na_last = match na_last {
-        Some(value) => Some(value),
+        Some(value) => plain_flag_or_na(value.read(context)),
         None if index_return || numeric || method_is_shell(method, x) => {
-            argument_raw(frame, symbols.na_last)?
+            match argument(context, frame, na_last_symbol)? {
+                Some(value) => plain_flag_or_na(value.read(context)),
+                None => None,
+            }
         }
-        None => quiet_formal(frame, symbols.na_last, || {
-            values::scalar_logical(NA_LOGICAL)
-        })?,
+        None => quiet_flag(context, frame, na_last_symbol, NA_LOGICAL),
     };
-    let Some(na_last) = na_last.and_then(|value| plain_flag_or_na(value)) else {
-        return decline_raw();
+    let Some(na_last) = na_last else {
+        return decline();
     };
-    match sorted_vector(frame, x, decreasing, na_last, method, index_return)? {
-        Some(value) => finish_raw(frame, value, true),
-        None => decline_raw(),
+    match sorted_vector(context, frame, x, decreasing, na_last, method, index_return)? {
+        Some(value) => finish(context, frame, value, true),
+        None => decline(),
     }
 }
 
@@ -5764,61 +5794,62 @@ unsafe fn do_sort_int(call: &Call<'_>) -> R<Sexp> {
 /// passes to `sort.int()` with its other arguments; see [`sorted_vector`]. `sort.int` forces
 /// them in its own frame, so each must be left out or read without running code, and `...`
 /// may name only `partial` (as `NULL`), `method` and `index.return`, each once and in full.
-unsafe fn do_sort_default(call: &Call<'_>) -> R<Sexp> {
+fn do_sort_default<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(x) = argument_raw(frame, symbols.x)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
+        return decline();
     };
-    if x.is_object() {
-        return decline_raw();
+    if handles::is_object(x) {
+        return decline();
     }
-    let decreasing = quiet_formal(frame, symbols.decreasing, || values::scalar_bool(false))?;
-    let Some(decreasing) = decreasing.and_then(|value| plain_flag(value)) else {
-        return decline_raw();
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let decreasing = match quiet_flag(context, frame, decreasing_symbol, 0) {
+        Some(NA_LOGICAL) | None => return decline(),
+        Some(flag) => flag != 0,
     };
-    let na_last = quiet_formal(frame, symbols.na_last, || {
-        values::scalar_logical(NA_LOGICAL)
-    })?;
-    let Some(na_last) = na_last.and_then(|value| plain_flag_or_na(value)) else {
-        return decline_raw();
-    };
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
+    let Some(na_last) = quiet_flag(context, frame, na_last_symbol, NA_LOGICAL) else {
+        return decline();
     };
     let (mut method, mut index_return, mut partial) = (None, None, false);
-    for (tag, item) in items {
-        let Some(value) = quiet_value(item)? else {
-            return decline_raw();
+    {
+        let Some(items) = dots(context, frame) else {
+            return decline();
         };
-        if tag == symbols.method && method.is_none() {
-            method = Some(method_choice(value));
-        } else if tag == symbols.index_return && index_return.is_none() {
-            index_return = Some(plain_flag(value));
-        } else if tag == symbols.partial && !partial && value == nil() {
-            partial = true;
-        } else {
-            return decline_raw();
+        let symbols = values::symbols();
+        for &(tag, item) in &items {
+            let Some(value) = quiet_value(context, item) else {
+                return decline();
+            };
+            if tag.raw() == symbols.method && method.is_none() {
+                method = Some(method_choice(value));
+            } else if tag.raw() == symbols.index_return && index_return.is_none() {
+                index_return = Some(plain_flag(value));
+            } else if tag.raw() == symbols.partial && !partial && value.r_type() == SexpType::Nil {
+                partial = true;
+            } else {
+                return decline();
+            }
         }
     }
     let Some(method) = method.unwrap_or(Some(SortMethod::Auto)) else {
-        return decline_raw();
+        return decline();
     };
     let Some(index_return) = index_return.unwrap_or(Some(false)) else {
-        return decline_raw();
+        return decline();
     };
-    if x == nil() && method == SortMethod::Auto {
-        return finish_raw(frame, nil(), true);
+    if x.r_type() == SexpType::Nil && method == SortMethod::Auto {
+        return finish(context, frame, handles::null(), true);
     }
-    if !matches!(method, SortMethod::Auto | SortMethod::Radix) || !is_sortable_vector(x) {
-        return decline_raw();
+    if !matches!(method, SortMethod::Auto | SortMethod::Radix) || !is_sortable_vector(context, x) {
+        return decline();
     }
-    match sorted_vector(frame, x, decreasing, na_last, method, index_return)? {
-        Some(value) => finish_raw(frame, value, true),
-        None => decline_raw(),
+    match sorted_vector(context, frame, x, decreasing, na_last, method, index_return)? {
+        Some(value) => finish(context, frame, value, true),
+        None => decline(),
     }
 }
 
@@ -5828,79 +5859,84 @@ unsafe fn do_sort_default(call: &Call<'_>) -> R<Sexp> {
 /// sorted by `.Internal(sort())`, or with names `x[order(x)]`, and then the NAs where `na.last`
 /// puts them. Only names survive either way. `None` where the body would report an error, and
 /// for `index.return` on the shell path.
-unsafe fn sorted_vector(
+fn sorted_vector<'s>(
+    context: &mut Cx<'s>,
     frame: ClosureFrame,
-    x: Sexp,
+    x: Local<'s>,
     decreasing: bool,
     na_last: i32,
     method: SortMethod,
     index_return: bool,
-) -> R<Option<Sexp>> {
-    let attempt = |result: R<Sexp>| match result {
+) -> R<Option<Local<'s>>> {
+    let attempt = |result: R<Local<'s>>| match result {
         Ok(value) => Ok(Some(value)),
         Err(Unwind::Error(_)) => Ok(None),
         Err(other) => Err(other),
     };
     if !method_is_shell(method, x) {
-        if x.kind() == SexpType::Complex {
+        if x.r_type() == SexpType::Complex {
             return Ok(None);
         }
         // `x[!is.na(x)]` with `na.last = TRUE`, so that `ix` indexes the vector without NAs.
         let (source, na_last) = if index_return && na_last == NA_LOGICAL {
-            let missing = na_positions(x)?;
+            let missing = na_positions(context, x)?;
             if missing.is_empty() {
                 (x, 1)
             } else {
-                (take(x, &without(length(x), &missing))?, 1)
+                let extent = handles::length(context, x);
+                (take(context, x, &without(extent, &missing))?, 1)
             }
         } else {
             (x, na_last)
         };
         let args = [
-            values::scalar_logical(na_last)?,
-            values::scalar_bool(decreasing)?,
-            values::scalar_bool(false)?,
-            values::scalar_bool(true)?,
+            handles::logical_constant(context, na_last)?,
+            handles::logical_constant(context, i32::from(decreasing))?,
+            handles::logical_constant(context, 0)?,
+            handles::logical_constant(context, 1)?,
             source,
         ];
-        let Some(order) = attempt(kernel_raw(sort::do_radixsort, &args, frame))? else {
+        let Some(order) = attempt(kernel(context, sort::do_radixsort, &args, frame))? else {
             return Ok(None);
         };
-        let positions: Vec<usize> = values::ints(order)
+        let Some(order) = handles::dense::<Integer>(context, order)? else {
+            return Ok(None);
+        };
+        let positions: Vec<usize> = order
+            .as_slice(context)
             .iter()
             .map(|&position| position as usize - 1)
             .collect();
-        let sorted = take(source, &positions)?;
+        let sorted = take(context, source, &positions)?;
         if !index_return {
             return Ok(Some(sorted));
         }
-        let result = values::list_vector(&[sorted, order])?;
-        crate::heap().root(result);
-        values::set_attr(
-            result,
-            symbols().names,
-            values::string_vector(&["x", "ix"])?,
-        )?;
-        return Ok(Some(result));
+        let result = handles::named_list(context, &[("x", sorted), ("ix", order.value())])?;
+        return Ok(Some(result.finish().value()));
     }
     if index_return {
         return Ok(None);
     }
-    let missing = na_positions(x)?;
-    let present = without(length(x), &missing);
+    let missing = na_positions(context, x)?;
+    let extent = handles::length(context, x);
+    let present = without(extent, &missing);
     let rest = if missing.is_empty() {
         x
     } else {
-        take(x, &present)?
+        take(context, x, &present)?
     };
-    let decreasing = values::scalar_bool(decreasing)?;
-    if values::names(x) != nil() {
-        let yes = values::scalar_bool(true)?;
-        let Some(order) = attempt(kernel_raw(sort::do_order, &[yes, decreasing, rest], frame))?
-        else {
+    let decreasing = handles::logical_constant(context, i32::from(decreasing))?;
+    if handles::names_attribute(context, x).r_type() != SexpType::Nil {
+        let yes = handles::logical_constant(context, 1)?;
+        let order = kernel(context, sort::do_order, &[yes, decreasing, rest], frame);
+        let Some(order) = attempt(order)? else {
             return Ok(None);
         };
-        let mut positions: Vec<usize> = values::ints(order)
+        let Some(order) = handles::dense::<Integer>(context, order)? else {
+            return Ok(None);
+        };
+        let mut positions: Vec<usize> = order
+            .as_slice(context)
             .iter()
             .map(|&position| present[position as usize - 1])
             .collect();
@@ -5911,36 +5947,28 @@ unsafe fn sorted_vector(
             }
             _ => positions.extend(missing.iter().copied()),
         }
-        return take(x, &positions).map(Some);
+        return take(context, x, &positions).map(Some);
     }
-    let Some(sorted) = attempt(kernel_raw(sort::do_sort, &[rest, decreasing], frame))? else {
+    let Some(sorted) = attempt(kernel(context, sort::do_sort, &[rest, decreasing], frame))? else {
         return Ok(None);
     };
     if missing.is_empty() || na_last == NA_LOGICAL {
         return Ok(Some(sorted));
     }
-    let missing = take(x, &missing)?;
-    let (first, second) = if na_last == 0 {
-        (missing, sorted)
+    let missing = take(context, x, &missing)?;
+    if na_last == 0 {
+        concatenated(context, missing, sorted)
     } else {
-        (sorted, missing)
-    };
-    let combined = values::alloc(x.kind(), length(first) + length(second))?;
-    for index in 0..length(first) {
-        copy_element(first, index, combined, index);
+        concatenated(context, sorted, missing)
     }
-    for index in 0..length(second) {
-        copy_element(second, index, combined, length(first) + index);
-    }
-    Ok(Some(combined))
 }
 
 /// Whether `sort.int` takes the shell path for `x` under `method`: `"auto"` for a vector that is
 /// neither numeric nor logical.
-unsafe fn method_is_shell(method: SortMethod, x: Sexp) -> bool {
+fn method_is_shell(method: SortMethod, x: Local<'_>) -> bool {
     method == SortMethod::Auto
         && !matches!(
-            x.kind(),
+            x.r_type(),
             SexpType::Logical | SexpType::Integer | SexpType::Real
         )
 }
@@ -5948,47 +5976,48 @@ unsafe fn method_is_shell(method: SortMethod, x: Sexp) -> bool {
 /// A vector `sort.int` sorts without dispatch or a step the port leaves to the body: atomic of
 /// a sortable type, no object, no attribute but names, and of a length `is.integer(length(x))`
 /// accepts.
-unsafe fn is_sortable_vector(x: Sexp) -> bool {
-    if !matches!(
-        x.kind(),
+fn is_sortable_vector(context: &mut Cx<'_>, x: Local<'_>) -> bool {
+    matches!(
+        x.r_type(),
         SexpType::Logical
             | SexpType::Integer
             | SexpType::Real
             | SexpType::String
             | SexpType::Complex
-    ) || x.is_object()
-        || length(x) > i32::MAX as usize
-    {
-        return false;
-    }
-    let attributes = x.attrib();
-    attributes == nil() || (attributes.tag() == symbols().names && attributes.cdr() == nil())
+    ) && !handles::is_object(x)
+        && handles::length(context, x) <= i32::MAX as usize
+        && handles::has_only_names(context, x)
 }
 
 /// The zero-based positions where `is.na(x)` is true, in order.
-unsafe fn na_positions(x: Sexp) -> R<Vec<usize>> {
-    let x = values::materialize(x)?;
-    let positions = match x.kind() {
-        SexpType::Logical | SexpType::Integer => values::ints(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, &value)| (value == NA_INTEGER).then_some(position))
-            .collect(),
-        SexpType::Real => values::reals(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, value)| value.is_nan().then_some(position))
-            .collect(),
-        SexpType::Complex => values::complexes(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, value)| {
-                (value.r.is_nan() || value.i.is_nan()).then_some(position)
-            })
-            .collect(),
-        SexpType::String => (0..length(x))
-            .filter(|&position| x.element(position) == values::na_string())
-            .collect(),
+fn na_positions<'s>(context: &mut Cx<'s>, x: Local<'s>) -> R<Vec<usize>> {
+    fn positions_where<T: Atomic>(
+        context: &Cx<'_>,
+        x: Local<'_>,
+        missing: impl Fn(&T::Element) -> bool,
+    ) -> Vec<usize> {
+        x.standard::<T>().map_or_else(Vec::new, |x| {
+            x.as_slice(context)
+                .iter()
+                .enumerate()
+                .filter_map(|(position, value)| missing(value).then_some(position))
+                .collect()
+        })
+    }
+    let x = handles::materialize(context, x)?;
+    let positions = match x.r_type() {
+        SexpType::Logical => positions_where::<Logical>(context, x, |&value| value == NA_LOGICAL),
+        SexpType::Integer => positions_where::<Integer>(context, x, |&value| value == NA_INTEGER),
+        SexpType::Real => positions_where::<Real>(context, x, |value| value.is_nan()),
+        SexpType::Complex => {
+            positions_where::<Complex>(context, x, |value| value.r.is_nan() || value.i.is_nan())
+        }
+        SexpType::String => x.standard::<Str>().map_or_else(Vec::new, |x| {
+            x.iter(context)
+                .enumerate()
+                .filter_map(|(position, text)| handles::is_na(text).then_some(position))
+                .collect()
+        }),
         _ => Vec::new(),
     };
     Ok(positions)
@@ -6002,56 +6031,85 @@ fn without(count: usize, excluded: &[usize]) -> Vec<usize> {
 }
 
 /// `x[positions + 1]` for in-range positions: the elements and, when `x` has them, their names.
-unsafe fn take(x: Sexp, positions: &[usize]) -> R<Sexp> {
-    let result = crate::subset::select_elements(x, positions)?;
-    crate::heap().root(result);
-    let names = values::names(x);
-    if names != nil() {
-        let selected = crate::subset::select_elements(names, positions)?;
-        values::set_attr(result, symbols().names, selected)?;
+fn take<'s>(context: &mut Cx<'s>, x: Local<'s>, positions: &[usize]) -> R<Local<'s>> {
+    let result = crate::subset::select(context, x, positions)?;
+    let names = handles::names_attribute(context, x);
+    if names.r_type() == SexpType::Nil {
+        return Ok(result);
     }
-    Ok(result)
+    let selected = crate::subset::select(context, names, positions)?;
+    let mut result = match handles::unreferenced(result) {
+        Some(result) => result,
+        None => handles::shallow_copy(context, result)?,
+    };
+    handles::set_attribute(
+        context,
+        &mut result,
+        handles::symbol(|symbols| symbols.names),
+        selected,
+    )?;
+    Ok(result.finish())
 }
 
-/// Copies element `index` of `source` into slot `slot` of `target`, a fresh vector of the same
-/// atomic type.
-unsafe fn copy_element(source: Sexp, index: usize, target: Sexp, slot: usize) {
-    match source.kind() {
-        SexpType::Logical | SexpType::Integer => {
-            values::ints_mut(target)[slot] = values::ints(source)[index];
+/// The elements of `first` and then those of `second`, two plain vectors of the same atomic
+/// type, in a new vector; `None` for a vector without element storage.
+fn concatenated<'s>(
+    context: &mut Cx<'s>,
+    first: Local<'s>,
+    second: Local<'s>,
+) -> R<Option<Local<'s>>> {
+    fn joined<'s, T: Atomic>(
+        context: &mut Cx<'s>,
+        first: Local<'s>,
+        second: Local<'s>,
+    ) -> R<Option<Local<'s>>> {
+        let (Some(first), Some(second)) = (first.standard::<T>(), second.standard::<T>()) else {
+            return Ok(None);
+        };
+        let result = context.alloc_unfilled::<T>(first.len() + second.len())?;
+        let elements = first
+            .as_slice(context)
+            .iter()
+            .chain(second.as_slice(context));
+        Ok(Some(result.fill(elements.copied()).finish().value()))
+    }
+    match first.r_type() {
+        SexpType::Logical => joined::<Logical>(context, first, second),
+        SexpType::Integer => joined::<Integer>(context, first, second),
+        SexpType::Real => joined::<Real>(context, first, second),
+        SexpType::Complex => joined::<Complex>(context, first, second),
+        SexpType::String => {
+            let (Some(first), Some(second)) = (first.standard::<Str>(), second.standard::<Str>())
+            else {
+                return Ok(None);
+            };
+            let mut result = context.alloc::<Str>(first.len() + second.len())?;
+            for (index, text) in first.iter(context).chain(second.iter(context)).enumerate() {
+                result.set(context, index, text);
+            }
+            Ok(Some(result.finish().value()))
         }
-        SexpType::Real => values::reals_mut(target)[slot] = values::reals(source)[index],
-        SexpType::Complex => {
-            values::complexes_mut(target)[slot] = values::complexes(source)[index];
-        }
-        _ => values::set_elt(target, slot, source.element(index)),
+        _ => Ok(None),
     }
 }
 
 /// The `method` formal as `match.arg` resolves it, when the call left it out or gave one of the
 /// choices in full in a value read without running code; `None` otherwise.
-unsafe fn sort_method(frame: ClosureFrame) -> R<Option<SortMethod>> {
-    let method = symbols().method;
-    match formals_raw(frame, [method]) {
-        Some([FormalRaw::Default(_)]) => Ok(Some(SortMethod::Auto)),
-        Some([FormalRaw::Given(_)]) => {
-            Ok(given_without_code_raw(frame, method)?.and_then(|value| method_choice(value)))
-        }
-        None => Ok(None),
+fn sort_method(context: &Cx<'_>, frame: ClosureFrame) -> Option<SortMethod> {
+    match formals(context, frame, [handles::symbol(|symbols| symbols.method)])? {
+        [Formal::Default(_)] => Some(SortMethod::Auto),
+        [Formal::Given(value)] => method_choice(quiet_value(context, value)?),
     }
 }
 
 /// The method a string names in full; `None` for anything `match.arg` would complete, reject
 /// or take as the whole vector of choices.
-unsafe fn method_choice(value: Sexp) -> Option<SortMethod> {
-    if value.kind() != SexpType::String
-        || value.attrib() != nil()
-        || length(value) != 1
-        || value.element(0) == values::na_string()
-    {
+fn method_choice(value: Gc<'_>) -> Option<SortMethod> {
+    let text = value.standard::<Str>()?;
+    if handles::has_attributes(value) || text.len() != 1 || handles::is_na(text.get(0)) {
         return None;
     }
-    match value.element(0).bytes() {
+    match text.get(0).bytes() {
         b"auto" => Some(SortMethod::Auto),
         b"shell" => Some(SortMethod::Shell),
         b"quick" => Some(SortMethod::Quick),
@@ -6060,43 +6118,42 @@ unsafe fn method_choice(value: Sexp) -> Option<SortMethod> {
     }
 }
 
-/// The formal `symbol` when the body forces it inside a closure it calls: `default()` when the
-/// call left it out, else its value when reading it runs no code; `None` otherwise.
-unsafe fn quiet_formal(
+/// The formal `symbol` as [`plain_flag_or_na`] reads it, when the body forces it inside a
+/// closure it calls: `default` when the call left it out, else its flag when reading it runs no
+/// code; `None` otherwise.
+fn quiet_flag(
+    context: &Cx<'_>,
     frame: ClosureFrame,
-    symbol: Sexp,
-    default: impl FnOnce() -> R<Sexp>,
-) -> R<Option<Sexp>> {
-    match formals_raw(frame, [symbol]) {
-        Some([FormalRaw::Default(_)]) => default().map(Some),
-        Some([FormalRaw::Given(_)]) => given_without_code_raw(frame, symbol),
-        None => Ok(None),
+    symbol: Gc<'_, Symbol>,
+    default: i32,
+) -> Option<i32> {
+    match formals(context, frame, [symbol])? {
+        [Formal::Default(_)] => Some(default),
+        [Formal::Given(value)] => plain_flag_or_na(quiet_value(context, value)?),
     }
 }
 
-/// The value of a `...` element when reading it runs no code.
-unsafe fn quiet_value(item: Sexp) -> R<Option<Sexp>> {
-    if item.kind() != SexpType::Promise {
-        return Ok(Some(item));
+/// The value of a formal or a `...` element when reading it runs no code: a value, a forced
+/// promise's, or that of a promise [`eval::settle_without_code`] settles.
+fn quiet_value<'c>(context: &'c Cx<'_>, item: Gc<'c>) -> Option<Gc<'c>> {
+    let Some(promise) = item.downcast::<Promise>() else {
+        return Some(item);
+    };
+    let result = promise.result();
+    if !handles::is_unbound(result) {
+        return Some(result);
     }
-    if item.car() != values::unbound() {
-        return Ok(Some(item.car()));
-    }
-    let settled = eval::settled_without_code(item)?;
-    if let Some(settled) = settled {
-        crate::heap().root(settled);
-    }
-    Ok(settled)
+    eval::settle_without_code(context, promise)
 }
 
 /// The elements of a logical vector without attributes, as `as.logical()` leaves it.
-unsafe fn plain_logicals<'a>(value: Sexp) -> Option<&'a [i32]> {
-    (value.kind() == SexpType::Logical && value.attrib() == nil() && !value.is_altrep())
-        .then(|| values::ints(value))
+fn plain_logicals(value: Gc<'_>) -> Option<&[i32]> {
+    let logicals = value.standard::<Logical>()?;
+    (!handles::has_attributes(value)).then(|| logicals.as_slice())
 }
 
 /// `TRUE` or `FALSE` as a logical vector of length one without attributes.
-unsafe fn plain_flag(value: Sexp) -> Option<bool> {
+fn plain_flag(value: Gc<'_>) -> Option<bool> {
     match plain_flag_or_na(value)? {
         NA_LOGICAL => None,
         flag => Some(flag != 0),
@@ -6104,7 +6161,7 @@ unsafe fn plain_flag(value: Sexp) -> Option<bool> {
 }
 
 /// `TRUE`, `FALSE` or `NA` as a logical vector of length one without attributes.
-unsafe fn plain_flag_or_na(value: Sexp) -> Option<i32> {
+fn plain_flag_or_na(value: Gc<'_>) -> Option<i32> {
     match plain_logicals(value)? {
         [flag] => Some(*flag),
         _ => None,

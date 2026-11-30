@@ -6763,3 +6763,45 @@ pub fn format_c_vector<'s>(
         Ok(Fresh::adopt(rooted(context, result).raw()))
     }
 }
+// Base fast paths, sorting and package fast paths.
+
+/// GNU R's `mayCallBrowser`: whether `expression` calls `browser`, outside the functions it
+/// defines, with `enclosure` deciding whether `function` is base's.
+pub fn may_call_browser(
+    _context: &Cx<'_>,
+    expression: impl Pointer<Value>,
+    enclosure: impl Pointer<Environment>,
+) -> bool {
+    // SAFETY: both are live, and the walk only reads the expression and the bindings of the
+    // enclosure's top-level environment, allocating nothing.
+    unsafe { bytecode::may_call_browser(expression.raw(), enclosure.raw()) }
+}
+
+/// A new closure over `formals`, `body` and `environment` whose body is compiled at once, as
+/// `cmpfun` makes it.
+pub fn close_compiled<'s>(
+    context: &mut Cx<'s>,
+    formals: Local<'_>,
+    body: Local<'_>,
+    environment: Local<'_, Environment>,
+) -> R<Owned<'s>> {
+    // SAFETY: the parts are rooted while the closure allocates and its body compiles, which
+    // `&mut Cx` permits. The closure is new, so only this handle reaches it, and it is rooted
+    // before anything else allocates.
+    unsafe {
+        let closure = bytecode::close_compiled(formals.raw(), body.raw(), environment.raw())?;
+        Ok(Owned::assume(rooted(context, closure)))
+    }
+}
+
+/// Whether `options()` sets the option `name` to `value` with no condition and no other effect
+/// than storing the value.
+pub fn option_sets_quietly(
+    _context: &mut Cx<'_>,
+    name: Local<'_, Chars>,
+    value: Local<'_>,
+) -> bool {
+    // SAFETY: both are rooted, so the text borrowed from the name lives through the call, and
+    // validating the value may allocate, which `&mut Cx` permits.
+    unsafe { crate::envir::option_sets_quietly(&values::char_str(name.raw()), value.raw()) }
+}
