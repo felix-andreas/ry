@@ -1359,14 +1359,9 @@ fn inherited_method<'s>(
     generic: Local<'s, Closure>,
     table: Local<'s, Environment>,
 ) -> R<Local<'s>> {
-    let raw_classes: SmallVec<[Sexp; 2]> = classes.iter().map(|class| class.raw()).collect();
-    // SAFETY: the classes, the generic and the table are rooted, and the method found is rooted
-    // before anything else allocates.
-    let found = unsafe {
-        crate::methods_core::inherited_method(&raw_classes, generic.raw(), table.raw())?
-            .map(|method| handles::adopt(context, method))
-    };
-    if let Some(method) = found {
+    if let Some(method) =
+        crate::methods_core::inherited_method(context, classes, generic.value(), table)?
+    {
         return Ok(method);
     }
     let function = methods_function(context, ".InheritForDispatch")?;

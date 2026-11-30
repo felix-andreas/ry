@@ -49,8 +49,8 @@
 5 crates/interp/src/latex.rs
 112 crates/interp/src/linalg.rs
 40 crates/interp/src/lower.rs
-9 crates/interp/src/methods.rs
-137 crates/interp/src/methods_core.rs
+8 crates/interp/src/methods.rs
+89 crates/interp/src/methods_core.rs
 30 crates/interp/src/moves.rs
 27 crates/interp/src/native.rs
 46 crates/interp/src/numbers.rs
