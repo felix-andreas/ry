@@ -125,9 +125,10 @@ pub struct InferenceTable<'db> {
     /// generic, as `Checker::fold_targets` finds them; the checker sets and restores them
     /// around each call, so a rollback leaves them alone.
     pub fold_targets: FoldTargets,
-    /// The fold targets a callback's arithmetic left generic, newest last: the call reads each
-    /// as `Promoted<A>` in its result (`Checker::promote_folded`).
-    folded: Vec<InferenceVar>,
+    /// The fold targets a callback's arithmetic left generic, newest last, with the family the
+    /// callback returns: the call reads each as `Promoted<A>` or `Subtracted<A>` in its result
+    /// (`Checker::promote_folded`).
+    folded: Vec<(InferenceVar, FamilyResult)>,
     pub level: u32,
     /// `None` (no globals at all) reads as an empty table.
     pub definitions: Option<TypeDefinitions<'db>>,
@@ -293,7 +294,7 @@ impl<'db> InferenceTable<'db> {
     }
 
     /// The fold targets folded since `mark`, which the table forgets.
-    pub fn forget_folded(&mut self, mark: usize) -> Vec<InferenceVar> {
+    pub fn forget_folded(&mut self, mark: usize) -> Vec<(InferenceVar, FamilyResult)> {
         self.folded.split_off(mark.min(self.folded.len()))
     }
 
@@ -1398,8 +1399,9 @@ impl<'db> InferenceTable<'db> {
         }
         let result = family?;
         // A fold target's accumulator stays what the init gives it under the callback's
-        // arithmetic: the call reads it as `Promoted<A>` (`Checker::promote_folded`).
-        if result == FamilyResult::Arithmetic
+        // arithmetic: the call reads it as `Promoted<A>`, or `Subtracted<A>` for a difference
+        // (`Checker::promote_folded`).
+        if matches!(result, FamilyResult::Arithmetic | FamilyResult::Difference)
             && let Some(target) = target
         {
             let settled = match open {
@@ -1427,7 +1429,7 @@ impl<'db> InferenceTable<'db> {
             };
             if let Some(settled) = settled {
                 if settled.is_ok() {
-                    self.folded.push(target);
+                    self.folded.push((target, result));
                 }
                 return Some(settled);
             }
@@ -1505,7 +1507,7 @@ impl<'db> InferenceTable<'db> {
     /// it (`integer` gives `double`), so the callback reads its accumulator as the later
     /// iterations see it. A generic or class type keeps its binding, and so does a target
     /// that shares its binding with another variable of the callee, which never folded.
-    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar) {
+    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar, result: FamilyResult) {
         let var = self.find(target);
         let Entry::Bound { ty, widening } = *self.entry(var) else {
             return;
@@ -1522,7 +1524,7 @@ impl<'db> InferenceTable<'db> {
         if contains_inference_var(db, bound) {
             return;
         }
-        let promoted = self.family(db, FamilyResult::Arithmetic, bound);
+        let promoted = self.family(db, result, bound);
         if promoted != bound && !matches!(promoted.kind(db), TyKind::Family(..)) {
             self.set(
                 var,
@@ -1871,6 +1873,15 @@ impl<'db> InferenceTable<'db> {
     ) -> bool {
         if self.widen_binding(db, actual, expected) {
             return true;
+        }
+        // Two function types pair their parts before resolving them, so a callback's return
+        // still names the fold target it is expected to give back once an earlier argument has
+        // bound it (`pair(1L, 2L, function(acc, x) acc * 2)` beside an unrelated `B`).
+        if let (TyKind::Function(actual_function), TyKind::Function(expected_function)) = (
+            self.shallow_resolve(db, actual).kind(db),
+            self.shallow_resolve(db, expected).kind(db),
+        ) {
+            return self.function_compatible(db, actual_function, expected_function, depth);
         }
         let actual = self.resolve(db, actual);
         let expected = self.resolve(db, expected);

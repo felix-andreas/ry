@@ -608,7 +608,7 @@ t3: Unknown
 # `matrix` returns it, and a fold whose init binds the accumulator first takes the callback. A
 # difference of two values of one class keeps only a class closed under arithmetic: two dates
 # subtract to a `difftime`, two `difftime`s to a `difftime`, and arithmetic on a difference stays
-# a difference. A fold whose callback subtracts two accumulators cannot keep a `Date` init.
+# a difference. A fold whose callback subtracts two accumulators gives their difference.
 shift <- function(x) x - 0.5
 twice <- function(x) x * 2
 d <- shift(Sys.Date())
@@ -637,8 +637,7 @@ half: <T: arithmetic or F64> fn(a: T, b: T) -> Subtracted<T>
 halved: double
 mixed: <T: arithmetic or F64> fn(a: T, b: T) -> Subtracted<T>
 mixed_ry: F64
-gaps: Unknown
-966..992 error[type-mismatch] this function must return `Date`, but it returns `double`
+gaps: double
 
 #---- a_comparison_refuses_an_environment
 # R compares only atomic values and lists: `globalenv() == 1` stops.
@@ -659,7 +658,8 @@ r2: Unknown
 # a ry number, a `double` or a class such as `matrix` comes back as itself, an `integer` init
 # as the `double` R's arithmetic makes of it, and a `character` one is rejected. The init itself
 # keeps its own type, so a function that also returns or computes on it sees `U`. An init
-# passed before the callback folds the same way when no other type parameter shares its type.
+# passed before the callback folds the same way when no other type parameter shares its type,
+# and a callback that subtracts two accumulators gives `Subtracted<U>`.
 doubled <- function(ys, init) List.walk(ys, init, function(acc, y) acc * 2)
 a <- doubled([1i64], 1i64)
 b <- doubled([1i64], 1L)
@@ -730,6 +730,11 @@ named <- function<A>(f: fn(acc: A, x: integer) -> A, a: A) -> A f(a, 1L)
 zz <- function(init) named(function(acc, x) acc * 2, init)
 later <- function<A, B>(f: fn(A, integer) -> A, a: A, b: B, c: B) -> B b
 zzz <- function(init) later(function(acc, x) acc * 2, init, init, 1L)
+apart <- function<A, B>(a: A, b: B, f: fn(A, integer) -> A) -> A f(a, 1L)
+ab <- apart(1L, 2L, function(acc, x) acc * 2)
+gaps <- function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)
+ga <- gaps([1i64], 1i64)
+gb <- gaps([1i64], Sys.Date())
 #++++
 doubled: <T: item, U: arithmetic or number> fn(ys: List<T>, init: U) -> Promoted<U>
 a: I64
@@ -784,10 +789,15 @@ named: <A> fn(f: fn(acc: A, x: integer) -> A, a: A) -> A
 zz: <T: arithmetic or number> fn(init: T) -> Promoted<T>
 later: <A, B> fn(f: fn(A, integer) -> A, a: A, b: B, c: B) -> B
 zzz: fn(init: integer) -> integer
-815..818 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic, found `character`
-998..1003 warning[unused] `total` is assigned but never used
-1114..1119 warning[unused] `total` is assigned but never used
-1198..1208 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic between two of its values, found `Date`
-1236..1241 warning[unused] `total` is assigned but never used
-1588..1612 error[type-mismatch] this function is passed `U`, but its parameter `acc` is used as a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic
-2953..2970 error[type-mismatch] expected `fn(U) -> U`, found `fn(v: T) -> Promoted<T>`
+apart: <A, B> fn(a: A, b: B, f: fn(A, integer) -> A) -> A
+ab: double
+gaps: <T: item, U: arithmetic or number> fn(ys: List<T>, init: U) -> Subtracted<U>
+ga: I64
+gb: double
+887..890 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic, found `character`
+1070..1075 warning[unused] `total` is assigned but never used
+1186..1191 warning[unused] `total` is assigned but never used
+1270..1280 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic between two of its values, found `Date`
+1308..1313 warning[unused] `total` is assigned but never used
+1660..1684 error[type-mismatch] this function is passed `U`, but its parameter `acc` is used as a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic
+3025..3042 error[type-mismatch] expected `fn(U) -> U`, found `fn(v: T) -> Promoted<T>`

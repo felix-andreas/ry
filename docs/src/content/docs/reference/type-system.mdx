@@ -2972,9 +2972,9 @@ the same way, and its result reads each `A` as `Promoted<A>`: for
 `give(function(acc, x) acc * 2, 1L)` is `fn(double, integer) -> double`, while a result that does
 not name `A` keeps its type. Only a callback that is itself a parameter of one signature folds
 open, and not through an overloaded function such as `purrr::reduce`. One inside a record, a list
-or a union settles its accumulator as `double`, as does a difference of two accumulators
-(`acc - acc`), so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` takes
-`init: double`. R's fold returns the init itself for an empty `xs`, which the type does not track:
+or a union settles its accumulator as `double`. A callback that subtracts two accumulators folds as
+their difference, so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` returns
+`Subtracted<U>`: an `I64` for an `I64` init and a `double` for a `Date`. R's fold returns the init itself for an empty `xs`, which the type does not track:
 `Reduce(function(acc, x) acc * 2, integer(), 1L)` types as `double` and runs as `1L`.
 
 When the other operand is a vector, the unannotated operand stays open and the result is a `double`

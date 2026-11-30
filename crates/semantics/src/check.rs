@@ -15386,7 +15386,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// The call's `result` with each accumulator its callbacks folded since `mark` read as
-    /// `Promoted<A>` wherever the result names it.
+    /// `Promoted<A>` (or `Subtracted<A>`) wherever the result names it.
     fn promote_folded(&mut self, mark: usize, result: Ty<'db>) -> Ty<'db> {
         let folded = self.table.forget_folded(mark);
         if folded.is_empty() {
@@ -15394,15 +15394,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let mut memo = FxHashMap::default();
         let promoted = self.promote_accumulators(&folded, result, &mut memo);
-        for &target in &folded {
-            self.table.settle_folded(self.db, target);
+        for &(target, family) in &folded {
+            self.table.settle_folded(self.db, target, family);
         }
         promoted
     }
 
     fn promote_accumulators(
         &self,
-        accumulators: &[InferenceVar],
+        accumulators: &[(InferenceVar, FamilyResult)],
         ty: Ty<'db>,
         memo: &mut FxHashMap<Ty<'db>, Ty<'db>>,
     ) -> Ty<'db> {
@@ -15414,9 +15414,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             return promoted;
         }
         let promoted = match *ty.kind(db) {
-            TyKind::Var(var) if accumulators.contains(&var) => {
-                self.table.family(db, FamilyResult::Arithmetic, ty)
-            }
+            TyKind::Var(var) => match accumulators.iter().find(|(target, _)| *target == var) {
+                Some(&(_, family)) => self.table.family(db, family, ty),
+                None => ty,
+            },
             _ => map_child_types(db, ty, &mut |child| {
                 self.promote_accumulators(accumulators, child, memo)
             }),
