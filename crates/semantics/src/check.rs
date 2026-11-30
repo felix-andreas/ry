@@ -1018,7 +1018,7 @@ fn check_item_in<'db>(
         frame_level: 0,
         callback_frame_level: None,
         called_formals: FxHashSet::default(),
-        discarded_if: None,
+        discarded: None,
         parameter_hints: Column::new_in(arena, expressions),
         hinted_parameters: HashSet::with_hasher_in(FxBuildHasher, Arena(arena)),
         expression_annotations: {
@@ -2142,8 +2142,9 @@ struct Checker<'db, 'a> {
     callback_frame_level: Option<u32>,
     /// The formals of the inferred function being walked that its body also calls by name.
     called_formals: FxHashSet<Symbol>,
-    /// The `if` statement about to infer whose value its block discards.
-    discarded_if: Option<ExprId>,
+    /// The `if` or block about to infer whose value nothing reads: a statement before a
+    /// block's last, a loop body, or a branch of such an `if` (`Checker::discard_value`).
+    discarded: Option<ExprId>,
     /// Parameter types an unannotated function literal takes from the function type its call
     /// argument position expects, by formal position; `None` leaves a formal to inference.
     parameter_hints: Column<'a, ExprId, Vec<Option<Ty<'db>>>>,
@@ -4169,11 +4170,25 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
+    /// Decides a literal variable that a read leaves to no use: R's type, unless a `List` item
+    /// made it a ry number.
+    fn default_read_literal(&mut self, ty: Ty<'db>) {
+        if let Some(native) = self.open_literal(ty) {
+            self.default_literal_var(ty, native);
+        }
+    }
+
     /// Whether `ty` is a literal variable that a use may still decide.
     fn open_literal_var(&mut self, ty: Ty<'db>) -> bool {
+        self.open_literal(ty) == Some(false)
+    }
+
+    /// Whether `ty` is a literal variable a use may still decide, and if so whether it defaults
+    /// to a ry type.
+    fn open_literal(&mut self, ty: Ty<'db>) -> Option<bool> {
         let resolved = self.table.shallow_resolve(self.db, ty);
         let TyKind::Var(var) = *resolved.kind(self.db) else {
-            return false;
+            return None;
         };
         let representative = self.table.find(var);
         if !matches!(
@@ -4186,11 +4201,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ..
             }
         ) {
-            return false;
+            return None;
         }
         self.table
             .literal_of(representative)
-            .is_some_and(|(_, native)| !native)
+            .map(|(_, native)| native)
     }
 
     fn unify_or_report(&mut self, range: TextRange, expected: Ty<'db>, found: Ty<'db>) {
@@ -4730,9 +4745,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     self.record(value, ty)
                                 }
                                 // An annotated binding of a variable may decide the variable's
-                                // literal, so its read stays undecided until the annotation.
+                                // literal, so its read stays undecided until the annotation, and
+                                // a copy (`a <- b`) holds the same literal, which a use of either
+                                // name decides, as R gives both one type.
                                 ExpressionKind::NameRef(_)
-                                    if self.expression_annotations.contains_key(id) =>
+                                    if self.expression_annotations.contains_key(id)
+                                        || (binds_name && !value_annotated) =>
                                 {
                                     let fresh = self.literal_reads.insert(value);
                                     let ty = self.infer_open(value);
@@ -4894,9 +4912,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 for &value in &literal_arguments {
                     self.literal_reads.remove(value);
                     let argument = self.recorded_type(value);
-                    if self.open_literal_var(argument) {
-                        self.default_literal_var(argument, false);
-                    }
+                    self.default_read_literal(argument);
                 }
                 self.check_native_arguments(range, callee, &module[arguments], first_call_error);
                 if let Some(&slot) = self.naming.extras().run_time_writes.get(&id) {
@@ -5219,7 +5235,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             } => {
                 let (condition, then_branch, else_branch) =
                     (*condition, *then_branch, *else_branch);
-                let discarded = self.discarded_if.take() == Some(id);
+                let discarded = self.discarded.take() == Some(id);
                 let defaults_before: SmallVec<[BindingId; 2]> =
                     self.missing_path_defaults.iter().collect();
                 let ty = self.infer_if(condition, then_branch, else_branch, discarded);
@@ -5265,13 +5281,12 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             ExpressionKind::Block { statements } => {
                 let statements = *statements;
+                let block_discarded = self.discarded.take() == Some(id);
                 let mut last = null(self.db);
                 let count = statements.len();
                 for (position, &statement) in module[statements].iter().enumerate() {
-                    if position + 1 < count
-                        && matches!(self.module.kind(statement), ExpressionKind::If { .. })
-                    {
-                        self.discarded_if = Some(statement);
+                    if position + 1 < count || block_discarded {
+                        self.discard_value(statement);
                     }
                     last = self.infer_open(statement);
                 }
@@ -5856,9 +5871,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             );
         }
         // Only an operand whose other operand is a ry number may still decide a variable
-        // written with a literal; every other read makes it R's type.
-        if !self.literal_reads.contains(id) && self.open_literal_var(ty) {
-            self.default_literal_var(ty, false);
+        // written with a literal; every other read gives it its default, R's type unless a
+        // `List` item made it a ry number.
+        if !self.literal_reads.contains(id) {
+            self.default_read_literal(ty);
         }
         if self.unseen_frames > 0
             && matches!(self.table.resolve(self.db, ty).kind(self.db), TyKind::Null)
@@ -7223,6 +7239,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.apply_refinements(&guard.true_edge);
         }
         let pending_before = self.pending_reads();
+        if discarded {
+            self.discard_value(then_branch);
+        }
         let then_ty = self.infer_open(then_branch);
         let then_pending = self.pending_reads() != pending_before;
         let then_diverges = self.diverges(then_branch);
@@ -7257,7 +7276,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let pending_before = self.pending_reads();
         let (else_ty, else_diverges) = match else_branch {
-            Some(else_branch) => (self.infer_open(else_branch), self.diverges(else_branch)),
+            Some(else_branch) => {
+                if discarded {
+                    self.discard_value(else_branch);
+                }
+                (self.infer_open(else_branch), self.diverges(else_branch))
+            }
             None => (null(self.db), false),
         };
         let else_pending = self.pending_reads() != pending_before;
@@ -7358,6 +7382,18 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.environment.rollback(false_mark);
                 self.join_branch_values(then_ty, else_ty)
             }
+        }
+    }
+
+    /// Marks the expression about to infer as one whose value nothing reads, so an `if` there
+    /// neither ties its branches' values nor decides a literal by them: `for (x in xs) if (x > 2) n <- n + 1` leaves `n <- 0` to a later use. Only an `if`
+    /// and a block read the mark, so nothing else may hold it.
+    fn discard_value(&mut self, expression: ExprId) {
+        if matches!(
+            self.module.kind(expression),
+            ExpressionKind::If { .. } | ExpressionKind::Block { .. }
+        ) {
+            self.discarded = Some(expression);
         }
     }
 
@@ -8014,7 +8050,19 @@ impl<'db, 'a> Checker<'db, 'a> {
             });
         }
         let element = match element {
-            Some(element) => element,
+            // An item read from a variable written with a literal kept it open beside the
+            // other items; a `List` holds ry values, so the literal stays open between the ry
+            // types and nothing decides it as R's type.
+            Some(element) => {
+                if self.open_literal_var(element) {
+                    let resolved = self.table.shallow_resolve(self.db, element);
+                    if let TyKind::Var(var) = *resolved.kind(self.db) {
+                        let representative = self.table.find(var);
+                        self.table.make_native(representative);
+                    }
+                }
+                element
+            }
             None => self.fresh(Constraint::ArrayItem),
         };
         array(self.db, element)
@@ -8024,6 +8072,18 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `if (c) 0.1 else 3.0` or `1 + 2`, is a ry value like a lone literal item, taking the ry
     /// scalar its literals are written as.
     fn infer_list_item(&mut self, item: ExprId) -> Ty<'db> {
+        let mut inner = item;
+        while let ExpressionKind::Paren(paren) = self.module.kind(inner) {
+            inner = *paren;
+        }
+        if let ExpressionKind::NameRef(_) = self.module.kind(inner) {
+            let fresh = self.literal_reads.insert(inner);
+            let ty = self.infer_open(item);
+            if fresh {
+                self.literal_reads.remove(inner);
+            }
+            return ty;
+        }
         let ty = self.infer_open(item);
         let Some(scalar) = literal_value_scalar(self.module, item) else {
             return ty;
@@ -8236,6 +8296,16 @@ impl<'db, 'a> Checker<'db, 'a> {
         while let ExpressionKind::Paren(paren) = module.kind(inner) {
             inner = *paren;
         }
+        // A variable written with a literal is as open here as the literal would be, so
+        // `(e, o)` in a function declared `-> Tuple{I64, I64}` decides both.
+        if let ExpressionKind::NameRef(_) = module.kind(inner) {
+            let fresh = self.literal_reads.insert(inner);
+            let ty = self.infer_open(value);
+            if fresh {
+                self.literal_reads.remove(inner);
+            }
+            return ty;
+        }
         let native = self.ry_components.contains(value);
         let ty = if let Some(literal) = number_literal(module, inner) {
             let constraint = if literal.is_fraction()
@@ -8251,12 +8321,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.record_literal(inner, ty);
             ty
         } else {
-            let constraint = match module.kind(inner) {
-                ExpressionKind::Literal(LiteralKind::String(_)) => Constraint::StrLiteral,
-                ExpressionKind::Literal(LiteralKind::Logical(_)) => Constraint::BoolLiteral,
+            let ty = match module.kind(inner) {
+                ExpressionKind::Literal(LiteralKind::String(_)) => {
+                    self.fresh_literal(Constraint::StrLiteral, native)
+                }
+                ExpressionKind::Literal(LiteralKind::Logical(_)) => {
+                    self.fresh_literal(Constraint::BoolLiteral, native)
+                }
                 _ => return self.infer_open(value),
             };
-            let ty = self.fresh_literal(constraint, native);
             self.record(inner, ty)
         };
         if inner != value {
@@ -8585,6 +8658,15 @@ impl<'db, 'a> Checker<'db, 'a> {
                 mark,
                 ..LoopJumps::default()
             });
+            // A `foreach` returns its body's values, so only a language loop discards them.
+            if matches!(
+                self.module.kind(loop_expression),
+                ExpressionKind::For { .. }
+                    | ExpressionKind::While { .. }
+                    | ExpressionKind::Repeat { .. }
+            ) {
+                self.discard_value(body);
+            }
             self.infer(body);
             let mut writes = self.environment.writes_since(mark);
             let jumps = self.loop_jumps.pop().unwrap_or_default();
@@ -18300,10 +18382,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                 let value = argument.value?;
                 let ty = self.infer(value);
                 // `c` is an R function, so it decides a variable written with a literal as
-                // R's type, as any other read does.
-                if self.open_literal_var(ty) {
-                    self.default_literal_var(ty, false);
-                }
+                // any other read does.
+                self.default_read_literal(ty);
                 Some((argument, value, self.structural(ty)))
             })
             .collect();

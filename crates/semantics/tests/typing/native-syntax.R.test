@@ -752,6 +752,111 @@ replace: fn(n: I64) -> F64
 plain: <T: comparable or number> fn(n: T) -> double
 mixed: <T: comparable or number> fn(n: T) -> double | character
 
+#---- a_literal_variable_rebound_in_a_loop_branch_stays_open_for_its_use
+counted <- function(xs: List<I64>) -> I64 {
+  n <- 0
+  for (x in xs) if (x > 2i64) n <- n + 1
+  n
+}
+braced <- function(xs: List<I64>) -> I64 {
+  n <- 0
+  for (x in xs) {
+    if (x > 2i64) n <- n + 1
+  }
+  n
+}
+nested <- function(k: I64) -> I64 {
+  n <- 0
+  i <- 0
+  while (i < k) {
+    i <- i + 1
+    if (i > 1) if (i > 2) n <- n + 1 else n <- n + 2
+  }
+  n
+}
+plain <- function(xs) {
+  n <- 0
+  for (x in xs) if (x > 2) n <- n + 1
+  n
+}
+#++++
+counted: fn(xs: List<I64>) -> I64
+braced: fn(xs: List<I64>) -> I64
+nested: fn(k: I64) -> I64
+plain: <T> fn(xs: T) -> double
+
+#---- a_literal_variable_copied_or_written_into_a_value_stays_open
+copied <- function() -> I64 {
+  a <- 0
+  b <- a
+  b
+}
+rotated <- function(n: I64) -> I64 {
+  a <- 0
+  b <- 1
+  for (i in List.range(1i64, n)) {
+    t <- a + b
+    a <- b
+    b <- t
+  }
+  a
+}
+paired <- function() -> Tuple{I64, F64} {
+  e <- 0
+  o <- 1
+  (e, o)
+}
+fielded <- function() -> Record{x: I64} {
+  e <- 0
+  (x = e,)
+}
+listed <- function() -> List<I64> {
+  e <- 0
+  [e, e]
+}
+mixed <- function() {
+  e <- 0
+  [e, 1.5]
+}
+single <- function() {
+  e <- 0
+  [e]
+}
+floated <- function() -> List<F64> {
+  e <- 0
+  [e]
+}
+mapped <- function() {
+  e <- 0
+  xs <- [e]
+  List.map(xs, function(x) x * 0.5)
+}
+shown <- function() {
+  e <- 0
+  xs <- [e]
+  paste(e)
+}
+plain <- function() {
+  a <- 0
+  b <- a
+  t <- (b, "x")
+  t
+}
+#++++
+copied: fn() -> I64
+rotated: fn(n: I64) -> I64
+paired: fn() -> Tuple{I64, F64}
+fielded: fn() -> Record{x: I64}
+listed: fn() -> List<I64>
+mixed: fn() -> List<F64>
+single: fn() -> List<I64>
+floated: fn() -> List<F64>
+mapped: fn() -> List<F64>
+shown: Unknown
+plain: fn() -> Tuple{double, character}
+635..637 warning[unused] `xs` is assigned but never used
+653..654 error[type-mismatch] `paste` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
+
 #---- a_literal_variable_read_as_a_list_position_is_an_i64
 leaf <- function() -> List<I64> {
   lookup <- [1i64, 2i64]

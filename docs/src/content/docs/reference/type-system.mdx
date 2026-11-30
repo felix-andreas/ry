@@ -1703,12 +1703,19 @@ A ry type asks in three places:
   :Ok(2.5)` is an `:Ok(integer | double)`. An `if` with `else` or a `match` whose
   branches are all number literals of one R type is one such literal, both bound to a variable
   (`m <- if (c) 1 else 2`, then `m + n` with `n: I64`, makes `m` an `I64`) and beside one
-  (`score + match (k) { :A => 1, :B => 2 }` with `score <- 0`). Any other read gives the variable R's type,
-  as does a function that never decides it. A literal written as a tuple item, a record field
-  or a tag payload item is decided the same way: in `pair <- ("a", 1)`, the read
-  `Str.concat(s, pair[[1]])` makes `"a"` a `Str`, and with no such use `pair` is a
+  (`score + match (k) { :A => 1, :B => 2 }` with `score <- 0`). A copy holds the same literal, so
+  after `a <- 0` and `b <- a`, a use of either decides both. A loop body's value and the branches
+  of an `if` whose value nothing reads decide nothing, so in
+  `for (x in xs) if (x > 2i64) n <- n + 1` after `n <- 0`, the use of `n` after the loop decides it.
+  Any other read gives the variable R's type, as does a function that never decides it. A literal
+  written as a tuple item, a record field or a tag payload item, or a variable written with a
+  literal there (`(e, o)` after `e <- 0`), is decided the same way: in `pair <- ("a", 1)`, the
+  read `Str.concat(s, pair[[1]])` makes `"a"` a `Str`, and with no such use `pair` is a
   `Tuple{character, double}`. In a function declared `-> Result<I64, Str>`, `found <- :Ok(1)`
-  then `found` makes the `1` an `I64`.
+  then `found` makes the `1` an `I64`. A `List` holds only ry values, so a `List` item read from
+  such a variable is a ry number that a use decides as for a lone literal item: after `e <- 0`,
+  `[e]` is a `List<I64>`, or a `List<F64>` in a function declared `-> List<F64>`, and `[e, 1.5]` is
+  a `List<F64>`.
 - **A top-level binding in a typed file.** In a strict file, a file that builds a ry value (a
   record, tuple, tag, `List` or `match`), or a file with an inline annotation that names one of ry's
   own types (a ry number, `Str`, `Bool`, `List`, `Dict`, `Set`, `Result`, a `Record{...}`, a
