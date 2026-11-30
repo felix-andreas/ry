@@ -4708,6 +4708,37 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
              for (row in rows) total <- total + List.sum(row)\n total + List.len(rows[[2]]) }",
             &["{ k <- 7i64; FUNCTION(k) }"],
         ),
+        // An item read out of a list borrows it while the list holds it, and owns a reference
+        // where the list is reassigned, returned or read for the last time before the item.
+        (
+            "function(rows: List<List<I64>>, x: I64) -> I64 { hits <- 0i64\n i <- 1i64\n \
+             while (i <= List.len(rows)) { row <- rows[[i]]\n k <- 1i64\n \
+             while (k <= List.len(row)) { if (row[[k]] == x) hits <- hits + i\n k <- k + 1i64 }\n \
+             i <- i + 1i64 }\n hits }",
+            &["{ a <- [[1i64, 2i64], [2i64, 3i64, 2i64]]; b <- 2i64; FUNCTION(a, b) }"],
+        ),
+        (
+            "function(n: I64) -> I64 { rows <- [[n], [n, n]]\n first <- rows[[1]]\n \
+             rows <- List.set(rows, 1, [0i64])\n List.sum(first) + List.sum(rows[[1]]) + List.len(rows) }",
+            &["{ k <- 5i64; FUNCTION(k) }"],
+        ),
+        (
+            "function(n: I64) -> List<I64> { rows <- [[n], [n, n]]\n row <- rows[[2]]\n row }",
+            &["{ k <- 5i64; FUNCTION(k) }"],
+        ),
+        (
+            "function(n: I64) -> List<I64> { rows <- [[n, n + 1i64], [n]]\n row <- rows[[1]]\n \
+             List.append(row, List.len(rows)) }",
+            &["{ k <- 5i64; FUNCTION(k) }"],
+        ),
+        // A copy of a record box owns a reference, so taking a field out of the box leaves the
+        // copy's field in place.
+        (
+            "function(n: I64) -> I64 { rs <- [(items = [n, n, n], label = \"ab\")]\n r <- rs[[1]]\n \
+             r2 <- r\n xs <- r$items\n k <- List.len(r2$items)\n s <- r$label\n \
+             List.len(xs) + k + Str.count_utf8_bytes(s) }",
+            &["{ k <- 5i64; FUNCTION(k) }"],
+        ),
         (
             "function(n: I64) -> Record{name: Str, values: List<I64>} (name = \"b\", values = [n, n + 1i64])",
             &["{ k <- 1i64; FUNCTION(k) }"],

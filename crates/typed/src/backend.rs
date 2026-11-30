@@ -1167,7 +1167,7 @@ impl Emitter<'_> {
             },
             Op::Copy(a) | Op::Relabel(a, _) => {
                 let values = self.get(*a)?;
-                if !inst.moves(0) {
+                if !inst.moves(0) && !inst.borrows {
                     self.dup(ty(*a), &values);
                 }
                 values
@@ -1461,7 +1461,9 @@ impl Emitter<'_> {
                 let index = self.one(*index)?;
                 let address = self.item_address(pointer, index, item, inst)?;
                 let values = self.load_item(address, item);
-                self.dup(Type::of_item(item), &values);
+                if !inst.borrows {
+                    self.dup(Type::of_item(item), &values);
+                }
                 values
             }
             Op::ItemAt(a, position) => {
@@ -1472,7 +1474,9 @@ impl Emitter<'_> {
                 let position = self.one(*position)?;
                 let address = self.item_address_unchecked(pointer, position, item);
                 let values = self.load_item(address, item);
-                self.dup(Type::of_item(item), &values);
+                if !inst.borrows {
+                    self.dup(Type::of_item(item), &values);
+                }
                 values
             }
             Op::Set(a, index, value) => {

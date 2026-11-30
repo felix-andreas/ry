@@ -644,7 +644,6 @@ An entry listed here without a status is built. `check` fails on an entry withou
 [`typed-native.md`](typed-native.md): How the typed core lowers, compiles, links and attaches typed code: registers, loops and fusion, ahead-of-time code files, nativeness findings and the boundary with R.
 
 - Typed closures run as native functions over records, tags and match
-- Typed values are native, immutable, acyclic and freed by reference counts (built, with exceptions)
 - Typed code compiles ahead of time, and `ry build --aot --exe` writes an executable
 - `ry run --aot` compiles a script's typed code before it starts
 - An installed typed package holds elaborated sources with canonical annotations
@@ -658,20 +657,13 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Typed code calls R natively
 - Typed list literals compile natively, and an empty list of boxes settles its item type at first use
 - A count of a logical list fuses with the comparisons that built it, after lowering
-- A ry list is one item word
-- Converting a record tree at the typed boundary takes one shape-table borrow and no per-node allocation
-- A typed record or tag that R holds stays a box until R reads into it
 - Nativeness is a strict-mode diagnostic
 - Typed code holds table values natively
 - A serialized typed closure carries its signature
-- A record or tag that stays in its function has no box
 - A small typed function is lowered into its caller
 - A typed loop over a held list counts a position and reads without a range check
-- A typed free calls a register-preserving entry
 - Fused list kernels are compiled per CPU feature level and clear no buffers
-- Short strings are built and hashed as two words
 - The typed log reports each compilation's own time
-- One thread-local holds every typed allocation pool
 - A branch on a comparison of two doubles compares once
 - Shapes are confirmed after lowering, and machine code is generated once
 - Parsing a number is one instruction with two results
@@ -684,7 +676,6 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `ry check --fix` applies the rewrites native findings name
 - A name set on some paths is one variable with a set flag
 - A call of a function still being compiled goes through a code cell
-- A dropped value passes down to the parts that give it (settled)
 - A loop declares a name its body reads before a later statement sets it (settled)
 - Scalar library functions give up where the library raises an error (settled)
 - `try` and an early `return` compile in every function, inlined ones too (settled)
@@ -693,12 +684,9 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A function passed to a typed function lowers into its caller (settled)
 - Standard library functions that rebuild a dictionary or split a list compile to loops (settled)
 - `Result`-callback list functions leave their loop at the first `:Err` (settled)
-- A native set is a native dictionary with a placeholder value column (settled)
-- A native dictionary's value layout comes from the checker's spelling of the value type (settled)
 - A record or tuple that R holds converts at the native entry, and its shape is its type (settled)
 - Native code stops before the stack runs out, not only after a frame count (settled)
 - An empty map result the checker typed runs natively (settled)
-- A field read moves a list out of a record no one else holds (settled)
 - A call of a typed or local function matches its arguments as R does (settled)
 - Arguments read ahead from variables are watched across R calls (settled)
 - A long `List<Str>` crosses to R as a string list over the native list (settled)
@@ -712,6 +700,24 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `xs[i]` on a ry list compiles as the interpreter reads positions (settled)
 - The UTF conversions decode through one function in every tier (settled)
 - Branches a constant decides jump to their target (settled)
+
+## Typed values in memory
+
+[`typed-values.md`](typed-values.md): How typed values live natively: list, string, dictionary and box layouts, allocation pools, reference counts and ownership.
+
+- Typed values are native, immutable, acyclic and freed by reference counts (built, with exceptions)
+- A ry list is one item word
+- Converting a record tree at the typed boundary takes one shape-table borrow and no per-node allocation
+- A typed record or tag that R holds stays a box until R reads into it
+- A record or tag that stays in its function has no box
+- A typed free calls a register-preserving entry
+- Short strings are built and hashed as two words
+- One thread-local holds every typed allocation pool
+- A dropped value passes down to the parts that give it (settled)
+- A native set is a native dictionary with a placeholder value column (settled)
+- A native dictionary's value layout comes from the checker's spelling of the value type (settled)
+- A field read moves a list out of a record no one else holds (settled)
+- A local read out of a list borrows it while the owner holds it (settled)
 
 ## DataFrame and the table engine
 

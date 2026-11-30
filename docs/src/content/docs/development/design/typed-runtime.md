@@ -11,7 +11,7 @@ checks, no tracing collector, and no allocation the program did not ask for.
 
 The contract gives `List<F64>`, `List<Bool>` and `List<Str>` R's vector layouts, so that they
 pass to C without a copy, and makes a `Str` a `CHARSXP`. That assumes typed values live on the R
-heap. This draft makes them native values freed by reference counts (`decisions/typed-native.md`, "Typed values
+heap. This draft makes them native values freed by reference counts (`decisions/typed-values.md`, "Typed values
 are native, immutable, acyclic and freed by reference counts"), so every list crosses to R by a
 copy, and the contract is amended to match.
 

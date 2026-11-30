@@ -15,15 +15,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - **Measured.** `orders` 0.50 s (GNU R) / 0.44 s (untyped ry) / 0.034 s (typed); `expr_tree` 0.33 / 0.34 / 0.008 s, checksums equal. Before, typed programs ran no faster than untyped ones.
 - **Test.** `fuzz_typed_record_natives_agree_with_tier_zero` in `crates/jit/tests/test_tiers.rs`.
 
-## Typed values are native, immutable, acyclic and freed by reference counts
-
-**Status:** built, except the per-type struct-of-arrays pools with 32-bit references, which "Typed boxes have shapes, and a tag type is a union of them" supersedes.
-
-- **Shape.** Typed ry's own values (numbers, `Str`, `List`, `Dict`, `Set`, records, tuples, tags, closures) live outside the R heap. They are immutable and acyclic (a closure never captures itself; recursion goes through a lifted definition), so compiler-inserted Perceus reference counts free them deterministically, with Lean 4-style borrow inference, field moves, drop specialization and reuse of a uniquely held block. No tracing collector sees them, so compiled frames need no stack maps.
-- **R boundary.** R values stay under the collector and meet typed code only at the boundary: an entry stub checks a guess and runs a second compiled copy that reads the R value in place, or the program converts explicitly (`List.from_r`). References go one way: a native block may preserve an R value, but every native value crossing to R is converted (a typed closure becomes an R closure over converted captures), so no cycle spans both heaps. R values in compiled locals sit on the handle stack.
-- **Why.** Exact counts make in-place update a count-of-one test, freeing deterministic and leaks checkable at the end of every test. Native layouts are the Rust-shaped data the 1.5 to 2 times Rust bar needs; R vector headers, intern tables and collector tracing would cost on every operation.
-- **Cost.** A `List<F64>` reaches C only through a copy; an ALTREP wrapper is the deferred fix. Design and test matrix: `development/design/typed-runtime.md`.
-
 ## Typed code compiles ahead of time, and `ry build --aot --exe` writes an executable
 
 **Status:** built. `ry run --aot` compiles a script's typed functions before it starts (the entry "`ry run --aot` compiles a script's typed code before it starts"), `ry install` writes an installed package's typed code file (the entry "The typed code file is position-independent code whose offset table is the per-process table"), `ry build --aot --exe` writes an executable (the entry "`ry build --aot --exe` appends the script and its code file to a copy of `ry`"), and plain `ry build` writes a source tarball.
@@ -178,38 +169,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - **Measured.** `List.count_if(time >= t & event, \(b) b)` built a list per comparison and per `&`; typed `log_rank` (four 16,000-item lists per each of 1,000 event times) dropped from 0.213 s to 0.112 s median on a release build (untyped ry 0.227 s).
 - **Pinned by** `typed-mask-counts.scenario` and `fused_counts_follow_three_valued_logic` in `crates/typed/tests/test_typed/values.rs`, a seeded model of R's three-valued logic.
 
-## A ry list is one item word
-
-**Status:** built.
-
-- **Shape.** `Item::Array(id)` is a ry list held as one counted pointer word; `id` interns the item type in `crates/typed/src/shapes.rs` (`array_of`, `array_item`), so `Item` stays `Copy` and one word at any nesting. Stores use `Type::held_item`; `Type::item` is unchanged because comparison, `rep` and vector conversion must keep refusing a list of lists. `ry_list_drop` dispatches on the header's kind, so a box releases a list field like any object word. In R, a list of ry lists is an R list of Arrays.
-- **`Bool` joins logical.** A `Bool` is a never-`NA` logical in the same word, so a branch or `return` mixing them joins as logical (`joined`, `exit` in `lower.rs`); pidigits' comparison helpers return a comparison in one branch and `Bool.false` in another.
-- **An empty `I64` sum is 0** in `ry_sum_i64` and `ry_elementwise`, as in the standard library.
-- **A copying push grows from the length** (`ry_list_push`), not the shared list's capacity, which otherwise doubled on every copy in a loop of field updates and asked for gigabytes after about 30 steps.
-- **Measured.** Typed pidigits (a big integer is a record of limbs) runs natively in about 0.03 s against about 0.45 s untyped, same checksum.
-- **Pinned by** `typed-record-list-fields.scenario` and the list-field cases of `typed_core_keeps_tier_zero_semantics_for_records_tags_and_text` (`crates/jit/tests/test_tiers.rs`), which also check for leaks.
-
-## Converting a record tree at the typed boundary takes one shape-table borrow and no per-node allocation
-
-**Status:** built.
-
-- **Shape.** `to_box` finds shapes through `by_layout`, a dense vector indexed by layout id (ids come from an append-only interner), scanning that layout's few shapes with no hashing or allocation. `shapes::with` lends the whole table to one conversion, and `Shapes::converted` interns, confirms and returns words, masks and static box in one call. Fields convert into stack buffers laid out as the box (offsets are prefix sums of `item_words`), so the box fills with one copy.
-- **`from_box` borrows briefly**: it copies out the layout and items, because allocating an R record may collect and so run R code that reaches the table.
-- **Stack** is checked every `STACK_CHECK_LEVELS` levels, so deep chains (200,000 levels) convert both ways without querying the stack per node.
-- **Measured.** Warm Ir per `expr_tree` typed iteration (a 570,000-node tree held by R, converted every iteration) fell from about 429M to about 226M; the rest was per-node work the R representation forces, which lazy records remove (next entry).
-
-## A typed record or tag that R holds stays a box until R reads into it
-
-**Status:** built.
-
-- **Shape.** `from_box` returns a lazy record: an R record of the right layout whose layout word carries `heap::object::LAZY_RECORD`, slot 0 holds the box, all slots marked raw (the collector traces nothing), refcount `REFCOUNT_MAX` (no in-place update writes to it). `interp::records::slot_value` and `with_slots` fill it one level on first read (children become lazy records), and every other slot reader goes through them; `identical()` fills through `settle_uncollected`, which holds off collection, and compares two lazy records over one box without filling. `to_box` of a lazy record takes another reference to its box. `Interp::lazy_records` owns one reference per lazy record and releases it at the collection that finds it dead or filled, safe because the heap never moves objects.
-- **Compiled code** never reads into one: it fails the JIT's exact layout compare for `$` and the native field load (`jit::native::field` checks the layout word's sign), so the interpreter path fills it; the layout branch masks the bit off; `argument_word` does not pass one natively.
-- **Native memory.** Boxes are malloc'd and invisible to the collector, so `from_box` runs a minor collection once the typed core's live object count passes a threshold (at least 2^20), then doubles the threshold past what survived.
-- **Filling roots the record first**, because the reader may hold it only in a register and a collection mid-fill would release the box being read.
-- **Measured.** The convert-down-and-back round trip was about 227M of 230M warm instructions per `expr_tree` typed iteration; with lazy records it is about 24M, same checksum.
-- **Not done:** a record R built itself still converts deeply per call, and a filled record keeps no link to its box.
-- **Pinned by** `typed-lazy-records.scenario`, also under collection stress with the JIT forced on.
-
 ## Nativeness is a strict-mode diagnostic
 
 **Status:** built.
@@ -243,19 +202,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - **Unloaded siblings.** `typed::lower::resolve_function` forces a lazy-load promise of any package (`serialize::lazy_record_header`), because such a promise only reads the package database; otherwise a typed function whose first call found a sibling unloaded was refused for good.
 - **Pinned by** `install-typed-package.scenario`.
 
-## A record or tag that stays in its function has no box
-
-**Status:** built.
-
-- **Shape.** `typed::unbox` (`crates/typed/src/unbox.rs`) runs after lowering and before fusion and ownership. A local holding a record or tag becomes one `Int` local for the shape plus one local per field some instruction reads. Constructions assign the shape constant and copy read fields, a payload-less tag (`shapes::constant_shape`) assigns its shape, `Op::ShapeOf` and `Op::Field` read the variables. Every assignment of the old local assigns the new ones at the same place, so a read sees the same value on every path. Running before ownership means no count operation ever exists for a removed box.
-- **Rejected: a dominance rule** (a single dominating construction). It treated locals as SSA values and missed boxes built on both arms of an `if` or rebuilt per loop iteration. Locals are variables, and a variable holding a box can simply become several variables. So `match (Str.to_i64(text)) { :Ok(n) => ...; :Err(_) => ... }` no longer builds `:Ok(n)` on one branch only to take it apart after the join, and no dominator tree is needed.
-- **Groups.** Locals copied into each other form a group (union-find over `Op::Copy`), replaced whole or not at all. A group keeps its boxes when a member is a parameter's box, is assigned by anything but a construction, in-group copy or static tag, or is used other than as a shape read, field read or in-group copy (an argument, a list item, a field of a kept box, the result); or when reads of one field differ in type, or constructions store types the field type does not cover (`fits` allows equal types, a `Bool` stored as its logical, and a tag of a known union stored as a tag of any union).
-- **Payload-less tag variables** are replaced too when some instruction builds for the group, so a `match` compares a register instead of loading from the static box, which `orders` pays per item for its region tag. A group nothing builds for (a box a call returned, or an earlier round's variables) is left alone.
-- **A field only one shape has** may be dead-but-live after a join (liveness is not path-sensitive). Sound because locals start at zero, a zero string, list or box counts as nothing (`backend::dup`/`drop` test it), and a live local holds zero or a value it owns.
-- **Nested boxes** go in later rounds (`MAX_ROUNDS` is 4): once the outer box is gone, the inner one's only uses are copies and reads. A field nobody reads gets no variable, so a box only stored in such a field goes too.
-- **Measured.** With this and inlining, `orders` went from about 19 to about 2.3 times its Rust twin's time (iterate build), and the group rule halved `team_scores` (two of its four boxes per row are parse results matched at once). Compile cost is three linear walks and one rewrite per round.
-- **Pinned by** `crates/typed/tests/test_typed/unbox.rs` (hand-built IR per rule), `typed-records-unboxed.scenario`, and the loop case of `typed_core_keeps_tier_zero_semantics_for_records_tags_and_text` in `crates/jit/tests/test_tiers.rs` (tags with string payloads built on different branches, read after the join).
-
 ## A small typed function is lowered into its caller
 
 **Status:** built.
@@ -274,12 +220,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 
 - `positions` and `count_up` in `lower.rs` run an `I64` counter from 1 to a length read once; `next_position` leaves when the counter equals the end before stepping, so the step cannot overflow. The body reads with `Op::ItemAt`, an unchecked load, which is sound because the loop reads a lowerer-made local holding its own reference for the whole loop, so the length cannot change. `List.walk` over `List.range` builds no list. The array kernels' loops are a compare, a load and an add per item.
 
-## A typed free calls a register-preserving entry
-
-**Status:** built.
-
-- The backend compiles one thunk per free routine in Cranelift's preserve-all convention (`CallConv::Preserving` in `crates/ssa`) and calls that, so values live across a drop stay in registers. The spills came from the host call's convention (the allocator assumes it clobbers every caller-saved register), not from its frequency, so inlining only the count test did not help.
-
 ## Fused list kernels are compiled per CPU feature level and clear no buffers
 
 **Status:** built.
@@ -290,26 +230,12 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - **Measured** (iterate build): `log_rank` runs at about 3.5 times its Rust twin's time (from about 8) and `vector_arith` at about 1.9 (from about 2.6). The remaining cost is in `backlog.md` ("Typed ry against Rust").
 - **Pinned by** `fused_counts_follow_three_valued_logic` and `fused_arithmetic_agrees_with_one_item_at_a_time` in `crates/typed/tests/test_typed/values.rs`, and `typed-mask-counts.scenario`.
 
-## Short strings are built and hashed as two words
-
-**Status:** built.
-
-- A string of at most 15 bytes is two words with inline bytes. `values::str_from_bytes` builds them from overlapping fixed-size reads (two 8-byte reads for 8 to 15 bytes, two 4-byte reads for 4 to 7, byte reads below) with no `memcpy`, and `values::key_hash` mixes the two words. Equal inline strings have equal words because bytes past the length are zero. The crate is little-endian only (`compile_error!`), which the layout relies on.
-- `typed::usable_string` skips UTF-8 validation for a CHARSXP with `VALID_UTF8` set (interning sets it).
-- **Pinned by** `test_values::strings_switch_to_heap_past_fifteen_bytes`, which checks the exact words for every length from 0 to 15.
-
 ## The typed log reports each compilation's own time
 
 **Status:** built.
 
 - **Why.** Compile time is part of typed ry's performance bar (single-pass, far below `rustc`), so it must be visible to weigh optimizations.
 - With `RY_TYPED_LOG=1`, `typed: compiled for [...] -> ... in N us` excludes nested callee compiles (`typed::NESTED_COMPILE`), and refusals log `typed: refused [...] after N us`, so a run's lines sum to its total. No clock is read without the log. The typed suite sums them into `compile_seconds` beside `rustc`'s time (`tools/bench/bench.py`, `typed_log`, `RustRunner.compile_seconds`), and the benchmarks page shows them as the suite's "Compile time" table.
-
-## One thread-local holds every typed allocation pool
-
-**Status:** built.
-
-- `values::Pools` holds the free stacks, large classes and `live` counter in one thread-local, resolved once per `object_alloc`/`object_free` and passed down (`block_alloc_in`, `block_free_in`), because in `libR.so` each thread-local read is a `__tls_get_addr` call. Its cost still shows in `team_scores` (`ry_box_new` is about 84 instructions). Next step: backlog, "Typed ry against Rust".
 
 ## A branch on a comparison of two doubles compares once
 
@@ -441,14 +367,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - Alternatives rejected: compiling a strongly connected group as one unit needs the call graph before lowering, which typed lowering only discovers as it links; a cell costs one load per call.
 - A code file's mutually recursive versions do not attach (a callee still attaching misses) and compile in the session (backlog, "Mutually recursive functions in the file").
 
-## A dropped value passes down to the parts that give it
-
-**Status:** settled.
-
-- An R call compiles natively where the program drops its value (`RUse::Unused`), because no conversion of the result is needed. The rule follows the value: a `{` block, a parenthesis, the branches of an `if` and the arms of a `match` drop their value when the construct's own value is dropped, and a loop body always drops its value (`Lowering::part`).
-- The checker's `native` rule accepts the same positions (the last statement of a loop body, a bare loop body, a branch in statement position): `tests/native/clean-r-statement-tails.R` pins them, and `blocked-r-call-read-branch.R` pins that a branch whose value is assigned refuses.
-- A dropped `match` also changes how its arms may disagree (`lower::Expected::Dropped`, `decisions/typed-stdlib.md`, "Stray shapes").
-
 ## A loop declares a name its body reads before a later statement sets it
 
 **Status:** settled (`lower::Lowering::looped` and `trial_part`; `native::Judge::in_loop`; `typing-strict/native.R.test` case `a_loop_reads_a_name_a_later_statement_sets`; `tests/native/clean-loop-forward-read.R`).
@@ -527,26 +445,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - `Num.to_i64_checked` of an `F64` tests `NaN` first (`Op::IsNan`), because a comparison with `NaN` gives `NA`, which fails the call; then wholeness and the range from -2^63 up to 2^63.
 - `Str.split_first`, `split_last`, `replace_first` and `replace_last` are `Op::Find` (`str::find` or `rfind`, -1 when absent) and `Op::Substring` (`ry_str_piece` on the offsets `Find` gave), so an empty pattern splits at the start or the end and replaces nothing, as the interpreter does.
 
-## A native set is a native dictionary with a placeholder value column
-
-**Status:** settled.
-
-- `Type::Set(item)` is laid out as the native dictionary (`ry_dict_new`) whose value column holds one logical `TRUE` per element, so `Set.contains`, `insert` and `remove` are hashed (`Op::DictContains`, `DictInsert`, `DictRemove`) and the elements keep first-insertion order, as the interpreter's set does. The type stays distinct from `Dict<T, Bool>` so a set never meets a dictionary function; `Type::entry_items` gives the key and value items of both.
-- Every rebuilt set is a loop of the dictionary's: `union` is `Dict.insert_all`'s, `intersection` and `difference` are `keep_shared`'s and `remove_all`'s without the value compare, and `map`, `join_map`, `keep_if`, `drop_if`, `walk` and `walk_until` pass the callback the element alone. `Set.map` inserts each result, so equal results merge.
-- `Set.empty()` takes its element type from the checker (`CheckedType::Set`, `.ry_items(Set.empty(), "Set<Str>")`) or from a walk step's state annotation, as `Dict.empty()` does. Elements are `I64` or `Str`; `Set.with_capacity` compiles as `Dict.with_capacity` does, and `Set.capacity` is not compiled.
-- A change to a type's layout bumps `file::VERSION`, so a typed file written for the old layout is rejected rather than misread.
-
-## A native dictionary's value layout comes from the checker's spelling of the value type
-
-**Status:** settled.
-
-- `Dict` values may be any layout a `List` holds: `Bool`, records, tuples, lists and tags, besides `I64`, `F64` and `Str`. Keys stay `INT`, `I64`, `DBL` or `STR`. Object values are counted pointers, and every owned slot (a `STR` or `OBJECT` key or value) goes through `dup_items` and `drop_items`, so a removed entry's value is reset (`Str::EMPTY`, null) and `dict_free` drops every slot below the entry count.
-- The checker spells the value type for the runtime (`CheckedType::Dict { key, value }`, `check::stored_spelling`), as in `.ry_items(Dict.empty(), "Dict<I64, Record{x: I64, y: I64}>")`, in the `TypeRenderer`'s canonical grammar, and `lower::spelled_item` interns the shape. So a dictionary is laid out before its first insert, and a read of an empty one needs no pending layout. `types::stored_spelling` is the one source of truth: the checker spells through its inference table (`check::stored_view`), and the native check's `DictEntries` blocker calls it through the item's type definitions (`peel`), so a value type with no spelling (a field name outside ASCII letters, digits, `_` and `.`, an open or empty record, an R vector, a set inside a list) is an `interpreted` finding exactly when the lowering would refuse it.
-- Every tag value is `Item::Tag(shapes::ANY)` and spells as `:`: every tag shares one boxed layout, so the union never needs to reach the runtime. An empty dictionary in a slot annotated with a tag union has a value type that is a variable bounded by the union, and the bound alone settles the spelling.
-- Dictionaries, sets and functions as values stay interpreted (`Uncompiled::DictEntries`), because a stored item (`ir::Item`) has no dictionary, set or function kind, so a `List` cannot hold them natively either.
-- `Dict.keep_shared` compares two list values whole (`Op::Compare` on `Item::Array`, the runtime's structural `object_equal`), and two empty lists are equal whatever storage kind the tier that built them chose.
-- `key_hash` and `key_equal` read an `I64` key as its whole word; reading it as an `INT` merged keys that share their low 32 bits.
-
 ## A record or tuple that R holds converts at the native entry, and its shape is its type
 
 **Status:** settled.
@@ -573,14 +471,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - The checker wraps a `List.map` family call whose items come only from its callback in `.ry_items(call, hint)` (`builds_fresh_items`, `crates/semantics/src/check.rs`), and the interpreter's `.ry_items` gives an empty list the hint's storage. Native code builds the empty list from the same item type, so the two tiers agree without the stop that sent an empty result to the interpreter.
 - The lowering of `.ry_items` sets `settled_empty` for its operand when the operand is one of `SETTLED_EMPTY` (`crates/typed/src/lower.rs`), and `map`, `join_map` and `map_many` drop their empty-result stop only then. An unwrapped call keeps the stop, because the interpreter would give `logical(0)`. `List.map_try`'s hint names the items of the list inside `:Ok` (`ok_payload`), and `.ry_items` settles that payload. `List.chunks_of` needs no hint: its items are lists, so the interpreter gives an empty result list storage (`arrays::empty_of`) and native code has no stop for it.
 
-## A field read moves a list out of a record no one else holds
-
-**Status:** settled.
-
-- **Problem.** `(..acc, values = List.append(acc$values, x), label = acc$label)` reads `values` with a dup and reads `acc` again afterwards, so the old box still holds the list at `Op::Push`, which copies it: a loop of such updates whose record escapes to a call (and so is not unboxed) was quadratic (20,000, 40,000 and 80,000 appends: 0.056, 0.18 and 0.71 s in a debug build; with the fix 0.013, 0.009 and 0.017 s, `typed-record-list-updates.scenario`).
-- **Mechanism.** `ownership::take_unread_fields` turns `Op::Field` of a counted pointer into `Op::Take` when the rest of the block reads the box only for other fields until it overwrites the box, or ends with the box dead. At run time a box with a count of one gives the field up and keeps a null in its slot, which `box_free` and the drop already skip; a shared box counts the field again as `Field` does. The list then has a count of one and the append reuses it.
-- **Scope.** Counted pointers only (vectors, lists, dicts, sets, boxes), not strings, and one block, which covers updates without control flow in their values. Parameters are never counted locals, so a record parameter keeps copying (backlog).
-
 ## A call of a typed or local function matches its arguments as R does
 
 **Status:** settled.
@@ -594,7 +484,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - **The checker** (`semantics::native`) drops its named-argument and argument-count findings for top-level typed callees, whose type check already matches the call, and checks a local function's call with the same rule (`matches_formals`). It judges each default at its definition, since the call of a top-level callee cannot see the callee's code, and a call of a function parameter with named arguments is a finding.
 - **A function called by position fills its defaults the same way.** The standard library calls a passed function with positional arguments, and so does a local function that calls its function parameter. The formals past them take their defaults under the same rule (`Lowering::positional_arguments`), in the scope the function sees (its captured names for a passed function), and each default's parameter reads count where the body reads its formal, as a direct call's do.
 - **Open:** a function passed to a parameter is called with positional arguments only.
-
 
 ## Arguments read ahead from variables are watched across R calls
 
@@ -618,7 +507,6 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - The collector sees only the small ALTREP header, so libr counts the bytes string lists hold (each list once, through `List::wrappers`, however many vectors share it) and collects whenever those bytes double from a 64 MiB floor: a minor collection, then a major one when the minor freed less than half. Minor alone missed promoted dead vectors and let the peak reach 313 MB. Measured on thirty million-string results: 559 MB peak with no release, 177 MB with it.
 - typed defines the boundary (`typed::StringLists`, `install_string_lists`) and libr installs the class, because ALTREP lives in libr and typed must not depend on it. `List.from_r` reaches typed through the interpreter hook `Hooks::share_strings`.
 - The serialized form is a plain character vector (the default `serialized_state`), and `identical` compares elements; only `.Internal(inspect())` names the class.
-
 
 ## `print` writes a closure's annotations; `deparse` writes the erasure
 
@@ -714,4 +602,3 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - The IR's locals are mutable slots and Cranelift builds SSA, so a copied block needs no renaming. A known value is dropped where liveness says nothing reads it, which ends most explorations within a block or two.
 - Limits: only reachable blocks start an exploration; no copy of a loop header, of the starting block or of a block that calls R or a typed function; at most 96 weighted instructions per known value (copies of a local are free, each block costs one more for its jump) and the function's own weight in all; at most 64 visited blocks per start. Blocks left unreachable become `Fail` blocks so block numbers stay stable.
 - Accepted cost: `ranges.rs` narrows a branch only for a local assigned once, so a local assigned in a copied block loses that narrowing. No typed benchmark slowed. The pass adds about 5% to the typed suite's compile time (debug build).
-
