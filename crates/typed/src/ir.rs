@@ -9,7 +9,7 @@
 //! value must be shared and a `Drop` where a local dies, and lists what a failing instruction
 //! must drop before it gives up.
 
-use {interp::standard_library::UnicodeEncoding, smallvec::SmallVec, std::fmt};
+use {crate::lower::SELF, interp::standard_library::UnicodeEncoding, smallvec::SmallVec, std::fmt};
 
 /// A local's index into [`Function::locals`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -183,9 +183,11 @@ pub struct Function {
     pub params: usize,
     pub blocks: Vec<Block>,
     pub result: Type,
-    /// Whether the parameters own their references, because a self tail call assigns them
-    /// (`typed::loop_tail_calls`); otherwise they borrow the caller's.
-    pub owned_params: bool,
+    /// The parameters, one bit each, that own their references instead of borrowing the
+    /// caller's: those a self tail call assigns (`typed::loop_tail_calls`), and those the body
+    /// consumes when it calls itself (`ownership::insert`). Self calls hand these arguments
+    /// over, and the compiled function takes a reference to each for any other caller.
+    pub owned: u64,
     /// The results of the self calls in tail position of the closure's body, the only ones a
     /// loop may replace (`interp::eval::in_tail_position`).
     pub tail_calls: SmallVec<[Local; 2]>,
@@ -198,6 +200,20 @@ impl Function {
 
     pub fn is_param(&self, local: Local) -> bool {
         (local.0 as usize) < self.params
+    }
+
+    /// Whether the function has a call of itself, which is a tail call only until
+    /// `loop_tail_calls` turns it into a jump.
+    pub fn calls_itself(&self) -> bool {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .any(|inst| matches!(inst.op, Op::CallTyped(SELF, ..)))
+    }
+
+    /// Whether `local` is a parameter that owns its reference ([`Function::owned`]).
+    pub fn owns(&self, local: Local) -> bool {
+        self.is_param(local) && local.0 < 64 && self.owned >> local.0 & 1 == 1
     }
 }
 
@@ -264,7 +280,7 @@ impl Inst {
     }
 
     pub fn moves(&self, position: usize) -> bool {
-        self.moves & (1 << position) != 0
+        position < 8 && self.moves & (1 << position) != 0
     }
 
     /// The locals the instruction assigns.
@@ -915,7 +931,7 @@ impl Builder {
                 name,
                 locals: params.to_vec(),
                 params: params.len(),
-                owned_params: false,
+                owned: 0,
                 tail_calls: SmallVec::new(),
                 blocks: vec![Block {
                     insts: Vec::new(),

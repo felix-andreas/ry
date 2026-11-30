@@ -717,6 +717,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A native set is a native dictionary with a placeholder value column (settled)
 - A native dictionary's value layout comes from the checker's spelling of the value type (settled)
 - A field read moves a list out of a record no one else holds (settled)
+- A self call hands its owned arguments over (settled)
 - A local read out of a list borrows it while the owner holds it (settled)
 
 ## DataFrame and the table engine

@@ -4486,6 +4486,15 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
         "tier_person <- function(row: Str) -> Result<Record{team: Str, score: F64}, :Bad | :Low> { \
          parts <- Str.split_on(row, \",\")\n match (Str.to_f64(parts[[2]])) { :Err(_) => :Err(:Bad)\n \
          :Ok(score) => if (score < 0) :Err(:Low) else :Ok((team = parts[[1]], score = score)) } }",
+        "tier_grow <- function(acc: Record{n: I64, values: List<F64>}, i: I64, count: I64) -> \
+         Record{n: I64, values: List<F64>} { if (i > count) return(acc)\n grown <- tier_grow((..acc, \
+         values = List.append(acc$values, Num.to_f64(i))), i + 1i64, count)\n grown }",
+        "tier_keep <- function(xs: List<I64>, n: I64) -> I64 if (n == 0i64) List.len(xs) else { \
+         ys <- List.append(xs, n)\n tier_keep(ys, n - 1i64) + List.len(ys) }",
+        "tier_unread <- function(xs: List<I64>, n: I64) -> I64 if (n == 0i64) 0i64 else if \
+         (n > 3i64) tier_unread([n], n - 1i64) else 1i64 + tier_unread([n], n - 1i64)",
+        "tier_bottom <- function(xs: List<I64>, n: I64) -> I64 if (n == 0i64) xs[[100i64]] else { \
+         ys <- List.append(xs, n)\n tier_bottom(ys, n - 1i64) + 1i64 }",
     ];
     let cases: &[(&str, &[&str])] = &[
         // A record's fields sit in name order, whatever order the literal gives them in, and a
@@ -4885,6 +4894,34 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
                 "{ x <- [1.5, 2, 4]; FUNCTION(x) }",
                 "{ x <- [1e300, 1e300]; FUNCTION(x) }",
             ],
+        ),
+        // A recursion that is not a tail call hands its owned arguments down: the list grows in
+        // place through every level, an argument read again after the call is shared, an owned
+        // parameter no one reads is dropped on entry, and a call that gives up at the bottom
+        // drops what every level owns.
+        (
+            "function(count: I64) -> F64 List.sum(tier_grow((n = 0i64, values = [0.5]), 1i64, \
+             count)$values)",
+            &["{ x <- 50i64; FUNCTION(x) }"],
+        ),
+        (
+            "function(n: I64) -> I64 tier_keep([1i64, 2i64], n)",
+            &["{ x <- 6i64; FUNCTION(x) }"],
+        ),
+        (
+            "function(n: I64) -> I64 tier_unread([0i64], n)",
+            &["{ x <- 6i64; FUNCTION(x) }"],
+        ),
+        (
+            "function(n: I64) -> I64 tier_bottom([1i64], n)",
+            &["{ x <- 5i64; FUNCTION(x) }"],
+        ),
+        // A record with more fields than an instruction has move bits copies the later ones.
+        (
+            "function(n: I64) -> Record{a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, \
+             h: I64, i: List<I64>} { xs <- [n, n]\n (a = n, b = n, c = n, d = n, e = n, f = n, \
+             g = n, h = n, i = xs) }",
+            &["{ x <- 3i64; FUNCTION(x) }"],
         ),
         // A walk that assigns what the loop before it reads is not moved into it.
         (

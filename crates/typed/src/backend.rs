@@ -346,25 +346,45 @@ pub fn compile(
 ) -> Result<Code, Refusal> {
     let frees = frees()?;
     ssa::with_module(Allocator::Backtracking, |module| -> Result<Code, Refusal> {
-        let ids = declare(module, &function.locals[..function.params], function.result)?;
+        let ids = declare(module, function)?;
         define(module, None, frees, function, callees, r_calls, ids)?;
         module.finalize()?;
         Ok(Code {
-            address: module.address(ids.0),
-            trampoline: module.address(ids.1),
+            address: module.address(ids.entry),
+            trampoline: module.address(ids.trampoline),
         })
     })
 }
 
-/// Declares a function of these types and its trampoline in `module`.
-pub fn declare(
-    module: &mut impl Target,
-    params: &[Type],
-    result: Type,
-) -> Result<(FuncId, FuncId), Refusal> {
-    let body = module.declare(&signature(params, result))?;
+/// The ids [`declare`] gives a function's code in a module.
+#[derive(Clone, Copy, Debug)]
+pub struct Ids {
+    /// The function every other caller reaches.
+    pub entry: FuncId,
+    pub trampoline: FuncId,
+    /// The body of a function that calls itself and owns parameters (`Function::owned`): its
+    /// self calls hand their arguments over, and `entry` takes a reference to each owned
+    /// argument for every other caller before calling it.
+    body: Option<FuncId>,
+}
+
+/// Declares `function` and its trampoline in `module`.
+pub fn declare(module: &mut impl Target, function: &Function) -> Result<Ids, Refusal> {
+    let signature = signature(&function.locals[..function.params], function.result);
+    let entry = module.declare(&signature)?;
+    // A code file hashes each function's code from its entry to the end of its trampoline, so
+    // the body is declared, and placed, between them.
+    let body = if function.owned != 0 && function.calls_itself() {
+        Some(module.declare(&signature)?)
+    } else {
+        None
+    };
     let trampoline = module.declare(&trampoline_signature())?;
-    Ok((body, trampoline))
+    Ok(Ids {
+        entry,
+        trampoline,
+        body,
+    })
 }
 
 /// Emits `function` and its trampoline into the code file `object`, at the ids [`declare`]
@@ -377,22 +397,88 @@ pub fn compile_into(
     function: &Function,
     callees: &[Callee],
     sites: &[usize],
-    ids: (FuncId, FuncId),
+    ids: Ids,
 ) -> Result<(), Refusal> {
     define(object, Some(slots), frees, function, callees, sites, ids)
 }
 
 fn define(
     module: &mut impl Target,
+    mut table: Option<&mut Slots>,
+    frees: Frees,
+    function: &Function,
+    callees: &[Callee],
+    r_calls: &[usize],
+    ids: Ids,
+) -> Result<(), Refusal> {
+    let params = &function.locals[..function.params];
+    match ids.body {
+        Some(body) => {
+            let (wrapper, callee) = wrapper(function, body);
+            let wrapped = [callee];
+            emit(
+                module,
+                table.as_deref_mut(),
+                frees,
+                &wrapper,
+                &wrapped,
+                &[],
+                ids.entry,
+            )?;
+            emit(module, table, frees, function, callees, r_calls, body)?;
+        }
+        None => emit(module, table, frees, function, callees, r_calls, ids.entry)?,
+    }
+    trampoline(module, ids.trampoline, ids.entry, params, function.result)
+}
+
+/// The entry of a function whose body [`Ids::body`] is: it takes a reference to each owned
+/// argument and calls the body, which hands its references down to itself.
+fn wrapper(function: &Function, body: FuncId) -> (Function, Callee) {
+    let params = &function.locals[..function.params];
+    let mut insts: Vec<Inst> = (0..function.params)
+        .map(|param| Local(param as u32))
+        .filter(|&param| function.owns(param))
+        .map(|param| Inst::new(None, Op::Dup(param)))
+        .collect();
+    let result = Local(function.params as u32);
+    let arguments = (0..function.params)
+        .map(|param| Local(param as u32))
+        .collect();
+    insts.push(Inst::new(Some(result), Op::CallTyped(0, 0, arguments)));
+    let mut locals = params.to_vec();
+    locals.push(function.result);
+    let wrapper = Function {
+        name: function.name.clone(),
+        locals,
+        params: function.params,
+        blocks: vec![IrBlock {
+            insts,
+            terminator: Terminator::Return(result),
+        }],
+        result: function.result,
+        owned: 0,
+        tail_calls: SmallVec::new(),
+    };
+    let callee = Callee {
+        entry: Entry::Function(body),
+        params: params.iter().copied().collect(),
+        result: function.result,
+    };
+    (wrapper, callee)
+}
+
+/// Defines `id` as the code of `function`.
+fn emit(
+    module: &mut impl Target,
     table: Option<&mut Slots>,
     frees: Frees,
     function: &Function,
     callees: &[Callee],
     r_calls: &[usize],
-    (id, trampoline_id): (FuncId, FuncId),
+    id: FuncId,
 ) -> Result<(), Refusal> {
-    let params = &function.locals[..function.params];
-    let own_signature = signature(params, function.result);
+    let own_signature = signature(&function.locals[..function.params], function.result);
     let mut builder = Builder::new(own_signature.clone());
     let own = builder.import_function(id, own_signature);
     let mut emitter = Emitter {
@@ -419,7 +505,7 @@ fn define(
         eprintln!("{compiled}");
     }
     module.define(id, &compiled)?;
-    trampoline(module, trampoline_id, id, params, function.result)
+    Ok(())
 }
 
 fn trampoline_signature() -> Signature {
@@ -664,8 +750,27 @@ impl Emitter<'_> {
         self.builder
             .ins()
             .store(MemFlagsData::trusted(), sentinel, address, 0);
+        // Owned parameters hold references: a body behind a wrapper received them and drops
+        // them when it gives up, and any other function takes them only once it runs.
+        let owned: SmallVec<[Local; 4]> = (0..self.function.params)
+            .map(|param| Local(param as u32))
+            .filter(|&param| self.function.owns(param))
+            .collect();
+        let wrapped = self.function.calls_itself();
+        if wrapped {
+            for &param in &owned {
+                let values = self.get(param)?;
+                self.drop(self.function.ty(param), &values);
+            }
+        }
         self.give_up();
         self.builder.switch_to_block(go);
+        if !wrapped {
+            for &param in &owned {
+                let values = self.get(param)?;
+                self.dup(self.function.ty(param), &values);
+            }
+        }
         let first = *self
             .blocks
             .first()
@@ -765,7 +870,7 @@ impl Emitter<'_> {
                     return Err(Refusal::new("a `return` of another type than the result"));
                 }
                 let values = self.get(local)?;
-                if self.function.is_param(local) && !self.function.owned_params && ty.is_counted() {
+                if self.function.is_param(local) && !self.function.owns(local) && ty.is_counted() {
                     self.dup(ty, &values);
                 }
                 let status = self.builder.ins().iconst(I64, 0);
@@ -2961,8 +3066,15 @@ impl Emitter<'_> {
         let budget = self.builder.use_var(budget);
         let budget = self.builder.ins().iadd_imm_s(budget, -i64::from(frames));
         let mut words: SmallVec<[Value; 8]> = SmallVec::from_slice(&[budget]);
-        for &argument in arguments {
-            words.extend(self.get(argument)?);
+        for (position, &argument) in arguments.iter().enumerate() {
+            let values = self.get(argument)?;
+            // A self call hands over the arguments of owned parameters, so one the call does
+            // not move gets a reference of its own.
+            let owned = Local(position as u32);
+            if index == SELF && self.function.owns(owned) && !inst.moves(position) {
+                self.dup(self.function.ty(argument), &values);
+            }
+            words.extend(values);
         }
         let call = if index == SELF {
             self.builder.ins().call(self.own, &words)

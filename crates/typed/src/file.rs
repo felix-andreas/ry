@@ -19,8 +19,8 @@ use {
     crate::{
         COMPILED, Compiled, Key, Linker, Proof, Refusal, acts,
         backend::{
-            self, Callee, Code, Entry, Helper, Slot, Slots, declare, file_frees, helper_address,
-            libcall_helper,
+            self, Callee, Code, Entry, Helper, Ids, Slot, Slots, declare, file_frees,
+            helper_address, libcall_helper,
         },
         compiled_or_refusal, earliest,
         ir::{Item, Type},
@@ -499,10 +499,9 @@ unsafe fn emit(
     }
     let mut object = Relocatable::new().map_err(|error| error.0.to_owned())?;
     let target = object.target();
-    let mut ids: Vec<(FuncId, FuncId)> = Vec::with_capacity(included.len());
+    let mut ids: Vec<Ids> = Vec::with_capacity(included.len());
     for &position in &included {
-        let ir = &versions[position].ir;
-        ids.push(declare(&mut object, &ir.locals[..ir.params], ir.result).map_err(refused)?);
+        ids.push(declare(&mut object, &versions[position].ir).map_err(refused)?);
     }
     let mut slots = Slots::default();
     let frees = file_frees(&mut object, &mut slots).map_err(refused)?;
@@ -517,7 +516,7 @@ unsafe fn emit(
                 // The session-side types of the callees, which the emitter needs, not the file's.
                 Callee {
                     entry: match entry.target {
-                        Target::Direct(target) => Entry::Function(ids[target as usize].0),
+                        Target::Direct(target) => Entry::Function(ids[target as usize].entry),
                         Target::Slot => Entry::Callee(callee),
                     },
                     params: session.params.clone(),
@@ -559,8 +558,8 @@ unsafe fn emit(
         shared_start = shared_start.min(offset);
     }
     let mut placed: Vec<(u64, u64)> = Vec::with_capacity(ids.len());
-    for (number, &(body, trampoline)) in ids.iter().enumerate() {
-        match (offset_of(body), offset_of(trampoline)) {
+    for (number, id) in ids.iter().enumerate() {
+        match (offset_of(id.entry), offset_of(id.trampoline)) {
             (Some(body), Some(trampoline)) => placed.push((body, trampoline)),
             _ => failed.push((included[number], "does not link")),
         }
