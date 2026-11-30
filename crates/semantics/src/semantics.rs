@@ -4855,9 +4855,7 @@ fn stub_class_arithmetic(db: &dyn Db) -> StubClassArithmetic {
         let difference = both_sides(&["-."])
             .into_iter()
             .find_map(|ret| match ret.kind(db) {
-                types::TyKind::Named(name, arguments) if arguments.is_empty() => {
-                    Some(name.symbol())
-                }
+                types::TyKind::Named(name, []) => Some(name.symbol()),
                 _ => None,
             });
         if let Some(difference) = difference {
