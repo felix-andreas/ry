@@ -39,8 +39,18 @@ struct Body {
     reads_shared: bool,
     /// The body adds one to that variable.
     writes_shared: bool,
+    /// The value passes through a variable every loop of the function sets before reading it.
+    through_temporary: bool,
     /// The body calls a function.
     calls: bool,
+}
+
+/// The variables every loop of the function may use: one the loops share across their
+/// iterations, and one each body sets before it reads it.
+#[derive(Clone, Copy)]
+struct Shared {
+    variable: Local,
+    temporary: Local,
 }
 
 /// How a filter makes its empty list.
@@ -103,7 +113,10 @@ struct Pipeline {
 
 fn build(pipeline: &Pipeline) -> Function {
     let mut builder = Builder::new(String::from("test"), &[WHOLES, Type::I64]);
-    let shared = builder.emit(Type::I64, Op::Copy(LIMIT));
+    let shared = Shared {
+        variable: builder.emit(Type::I64, Op::Copy(LIMIT)),
+        temporary: builder.emit(Type::I64, Op::Copy(LIMIT)),
+    };
     let tally = whole(&mut builder, 0);
     let mut lists = vec![ROWS];
     for &stage in &pipeline.stages {
@@ -235,7 +248,7 @@ fn build(pipeline: &Pipeline) -> Function {
             add_to(&mut builder, tally, length);
         }
     }
-    add_to(&mut builder, tally, shared);
+    add_to(&mut builder, tally, shared.variable);
     let result = match pipeline.returns {
         Some(list) => lists[list],
         None => tally,
@@ -267,7 +280,7 @@ fn map(
     list: Local,
     sized_by: Option<Local>,
     body: Body,
-    shared: Local,
+    shared: Shared,
 ) -> Local {
     let held = builder.emit(WHOLES, Op::Copy(list));
     let count = builder.emit(Type::Int, Op::Length(sized_by.unwrap_or(held)));
@@ -292,7 +305,7 @@ fn lower_body(
     body: Body,
     element: Local,
     counter: Local,
-    shared: Local,
+    shared: Shared,
 ) -> Local {
     if let Some(bad) = body.fails_at {
         let bad = whole(builder, bad);
@@ -311,11 +324,17 @@ fn lower_body(
         value = builder.emit(Type::I64, Op::Arith(Arith::Add, Item::I64, value, counter));
     }
     if body.reads_shared {
-        value = builder.emit(Type::I64, Op::Arith(Arith::Add, Item::I64, value, shared));
+        let read = Op::Arith(Arith::Add, Item::I64, value, shared.variable);
+        value = builder.emit(Type::I64, read);
     }
     if body.writes_shared {
         let one = whole(builder, 1);
-        add_to(builder, shared, one);
+        add_to(builder, shared.variable, one);
+    }
+    if body.through_temporary {
+        builder.push(Some(shared.temporary), Op::Copy(value));
+        let doubled = Op::Arith(Arith::Add, Item::I64, shared.temporary, shared.temporary);
+        value = builder.emit(Type::I64, doubled);
     }
     value
 }
@@ -827,6 +846,43 @@ fn loops_that_share_a_variable_one_of_them_assigns_stay_apart() {
 }
 
 #[test]
+fn loops_that_set_a_shared_variable_before_reading_it_fuse() {
+    let through = Body {
+        through_temporary: true,
+        ..Body::default()
+    };
+    let walk = |body| Stage::Walk {
+        input: 1,
+        body,
+        leaves_at: None,
+        starts_at_length: false,
+    };
+    let map = |body| Stage::Map {
+        input: 0,
+        body,
+        sized_by: None,
+    };
+    assert_fuses_all(&Pipeline {
+        stages: vec![map(through), walk(through)],
+        ..Pipeline::default()
+    });
+    let reads = Body {
+        through_temporary: true,
+        reads_shared: true,
+        ..Body::default()
+    };
+    let carries = Body {
+        through_temporary: true,
+        writes_shared: true,
+        ..Body::default()
+    };
+    assert_keeps_all(&Pipeline {
+        stages: vec![map(reads), walk(carries)],
+        ..Pipeline::default()
+    });
+}
+
+#[test]
 fn a_list_as_long_as_another_list_stays() {
     // The map over the filtered list fills a list as long as the first one, which gives up
     // the call unless the two are equally long.
@@ -993,6 +1049,7 @@ fn random_body(rng: &mut Rng) -> Body {
         fails_at: rng.once_in(4).then(|| rng.below(10) as i64),
         reads_shared: rng.once_in(5),
         writes_shared: rng.once_in(8),
+        through_temporary: rng.once_in(3),
         calls: false,
     }
 }
