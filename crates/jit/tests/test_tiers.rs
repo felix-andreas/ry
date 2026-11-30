@@ -4776,19 +4776,19 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
         // Two loops that each set `t` before reading it fuse; they stay apart where the producer
         // reads `t` after its store or carries it into its next iteration.
         (
-            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n \
+            "function(xs: List<I64>) -> I64 { ys <- .ry_items(List.with_capacity(List.len(xs)), \"I64\")\n \
              for (x in xs) { t <- x * 2i64\n ys <- List.append(ys, t + 1i64) }\n total <- 0i64\n \
              for (y in ys) { t <- y * 3i64\n total <- total + t }\n total }",
             &["{ a <- [1i64, 2i64, 3i64, 4i64, 5i64]; FUNCTION(a) }"],
         ),
         (
-            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n acc <- 0i64\n \
+            "function(xs: List<I64>) -> I64 { ys <- .ry_items(List.with_capacity(List.len(xs)), \"I64\")\n acc <- 0i64\n \
              for (x in xs) { t <- x * 2i64\n ys <- List.append(ys, x)\n acc <- acc + t }\n \
              total <- 0i64\n for (y in ys) { t <- y * 100i64\n total <- total + t }\n total + acc }",
             &["{ a <- [1i64, 2i64, 3i64, 4i64, 5i64]; FUNCTION(a) }"],
         ),
         (
-            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n t <- 0i64\n \
+            "function(xs: List<I64>) -> I64 { ys <- .ry_items(List.with_capacity(List.len(xs)), \"I64\")\n t <- 0i64\n \
              for (x in xs) { ys <- List.append(ys, x + t)\n t <- x }\n total <- 0i64\n \
              for (y in ys) { t <- y * 100i64\n total <- total + t }\n total }",
             &["{ a <- [1i64, 2i64, 3i64, 4i64, 5i64]; FUNCTION(a) }"],
