@@ -14573,7 +14573,22 @@ impl<'db, 'a> Checker<'db, 'a> {
             .find(|(_, parameter)| self.table.resolve(self.db, parameter.ty) == side)?;
         let default = formal.default?;
         if let Some((constraint, _)) = self.literal_leaves(default, false) {
-            return Some(constraint);
+            // A body that mixes the parameter with a fraction (`lo <- lo + 0.5`) leaves it only
+            // `F64` on ry's side, so its whole default adapts as a fraction would.
+            let fractional = match side.kind(self.db) {
+                TyKind::Var(var) => matches!(
+                    *self.table.entry(self.table.find(*var)),
+                    Entry::Unbound {
+                        constraint: Constraint::ArithmeticOrF64 | Constraint::NumericOrF64,
+                        ..
+                    }
+                ),
+                _ => false,
+            };
+            return Some(match constraint {
+                Constraint::WholeLiteral { .. } if fractional => Constraint::FracLiteral,
+                constraint => constraint,
+            });
         }
         if string_operand(self.module, default) {
             return Some(Constraint::StrLiteral);
