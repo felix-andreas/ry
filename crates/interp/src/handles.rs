@@ -6741,3 +6741,25 @@ pub fn advance_counter(
     unsafe { counter.raw().slice_mut::<i32>()[0] = value };
     true
 }
+// Base fast paths, environment and format.
+
+/// `formatC()`'s strings for the integer or double `vector` as `mode`
+/// (`format::format_c_vector`).
+pub fn format_c_vector<'s>(
+    context: &mut Cx<'s>,
+    vector: Local<'_>,
+    mode: &str,
+    width: i32,
+    digits: i32,
+    format: &str,
+    flag: &str,
+) -> R<Fresh<'s, Str>> {
+    // SAFETY: the vector is rooted, formatting allocates, which `&mut Cx` permits, and the
+    // result is a new standard character vector that only this handle reaches, rooted before
+    // anything else allocates.
+    unsafe {
+        let result =
+            crate::format::format_c_vector(vector.raw(), mode, width, digits, format, flag)?;
+        Ok(Fresh::adopt(rooted(context, result).raw()))
+    }
+}
