@@ -68,7 +68,7 @@
 70 crates/interp/src/serialize.rs
 26 crates/interp/src/session.rs
 48 crates/interp/src/sort.rs
-385 crates/interp/src/standard_library.rs
+383 crates/interp/src/standard_library.rs
 4 crates/interp/src/strings.rs
 43 crates/interp/src/subset.rs
 148 crates/interp/src/system.rs
