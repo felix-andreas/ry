@@ -33,6 +33,7 @@ pub mod lower;
 pub mod ownership;
 pub mod ranges;
 pub mod shapes;
+pub mod threading;
 pub mod unbox;
 pub mod values;
 
@@ -1087,8 +1088,8 @@ unsafe fn generate(params: &[Type], lowered: Lowered, linker: Linker) -> Result<
     }
     let through_callee = lowered.function.blocks.iter().any(|block| {
         block.insts.iter().any(|inst| match inst.op {
-            ir::Op::CallTyped(lower::SELF, _) => reads.calls_r,
-            ir::Op::CallTyped(index, _) => callee_calls_r(index),
+            ir::Op::CallTyped(lower::SELF, ..) => reads.calls_r,
+            ir::Op::CallTyped(index, ..) => callee_calls_r(index),
             _ => false,
         })
     });
@@ -1101,7 +1102,7 @@ unsafe fn generate(params: &[Type], lowered: Lowered, linker: Linker) -> Result<
         block
             .insts
             .iter()
-            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, _)))
+            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, ..)))
     });
     let own_sites = if calls_itself {
         (0, 0)
@@ -1182,8 +1183,8 @@ pub(crate) unsafe fn reads_before_calling_r(
 ) -> CallingR {
     let runs_r = |op: &ir::Op, itself: bool| match *op {
         ir::Op::CallR(site, _) => lowered.r_calls.get(site).is_none_or(|site| acts(site)),
-        ir::Op::CallTyped(lower::SELF, _) => itself,
-        ir::Op::CallTyped(index, _) => callee_calls_r(index),
+        ir::Op::CallTyped(lower::SELF, ..) => itself,
+        ir::Op::CallTyped(index, ..) => callee_calls_r(index),
         _ => false,
     };
     let calls_r = lowered
@@ -1205,6 +1206,7 @@ fn optimize(ir: &mut ir::Function) {
     unbox::remove_unread(ir);
     fusion::fuse(ir);
     loop_tail_calls(ir);
+    threading::thread(ir);
     ownership::insert(ir);
     if std::env::var_os("RY_TYPED_DUMP").is_some() {
         eprintln!("{ir}");
@@ -1221,7 +1223,8 @@ fn loop_tail_calls(function: &mut ir::Function) {
     let mut sites: SmallVec<[(usize, usize); 2]> = SmallVec::new();
     for (block, body) in function.blocks.iter().enumerate() {
         for (position, inst) in body.insts.iter().enumerate() {
-            if let (ir::Op::CallTyped(lower::SELF, arguments), Some(dest)) = (&inst.op, inst.dest)
+            if let (ir::Op::CallTyped(lower::SELF, _, arguments), Some(dest)) =
+                (&inst.op, inst.dest)
                 && arguments.len() == function.params
                 && arguments
                     .iter()
@@ -1266,7 +1269,7 @@ fn loop_tail_calls(function: &mut ir::Function) {
             (block, position)
         };
         let insts = &mut function.blocks[block].insts;
-        let ir::Op::CallTyped(_, arguments) = insts[position].op.clone() else {
+        let ir::Op::CallTyped(_, _, arguments) = insts[position].op.clone() else {
             continue;
         };
         insts.truncate(position);
@@ -1345,7 +1348,7 @@ fn calls_itself(function: &ir::Function) -> bool {
         block
             .insts
             .iter()
-            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, _)))
+            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, ..)))
     })
 }
 
