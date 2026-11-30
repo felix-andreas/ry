@@ -399,6 +399,8 @@ pub enum TypeErrorKind<'db> {
         first: Ty<'db>,
         second: Ty<'db>,
     },
+    /// `from:to` with an `I64` endpoint: `:` builds an R vector from R numbers.
+    RangeOfI64,
     /// A record, tuple or tag passed to an R function that refuses one at run time.
     NativeValueToR {
         function: String,
@@ -12898,10 +12900,34 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// gives `double[]`. Endpoints must be scalar: R only warns about and truncates vectors.
     fn infer_colon(&mut self, lhs: ExprId, rhs: ExprId) -> Ty<'db> {
         let mut result_atomic = Atomic::Integer;
-        for operand in [lhs, rhs] {
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        let mut operands = [(lhs, i64), (rhs, i64)];
+        for (operand, ty) in &mut operands {
+            *ty = self.infer(*operand);
+        }
+        // An `I64` endpoint is one error that names `List.range`, and the sequence types as the
+        // `List<I64>` that call gives, so the loop it drives reports nothing more.
+        if let Some(&(operand, _)) = operands
+            .iter()
+            .find(|&&(_, ty)| self.table.resolve(self.db, ty) == i64)
+        {
+            // The other endpoint is an `I64` too where it can be, as a literal `1` would be in
+            // `List.range(1i64, n)`; anything else keeps its own type.
+            for (other, ty) in operands {
+                let snapshot = self.table.snapshot();
+                if other != operand && self.table.unify(self.db, ty, i64).is_err() {
+                    self.table.rollback(snapshot);
+                }
+            }
+            self.errors.push(TypeError {
+                range: self.blame_range(operand),
+                kind: TypeErrorKind::RangeOfI64,
+            });
+            return array(self.db, i64);
+        }
+        for (operand, inferred) in operands {
             let operand_range = self.blame_range(operand);
             let whole_literal = self.is_whole_double(operand);
-            let inferred = self.infer(operand);
             let resolved = self.structural(inferred);
             // R takes a logical endpoint as a number and a vector endpoint by its first element; a
             // vector type carries no length, so only a literal `c()` of several elements is known

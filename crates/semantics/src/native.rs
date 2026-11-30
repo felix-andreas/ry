@@ -1607,7 +1607,15 @@ impl<'a, 'db> Judge<'a, 'db> {
                     );
                 }
                 BinaryOperator::Sequence => {
-                    self.block(id, NativeBlockerKind::Range);
+                    // An `I64` endpoint is already a type error that names `List.range`.
+                    let db = self.judged.db;
+                    if ![lhs, rhs].iter().any(|&operand| {
+                        (self.judged.types)(operand).is_some_and(|ty| {
+                            matches!(ty.kind(db), TyKind::Native(NativeScalar::I64))
+                        })
+                    }) {
+                        self.block(id, NativeBlockerKind::Range);
+                    }
                     self.walk(lhs, Use::Value);
                     self.walk(rhs, Use::Value);
                 }

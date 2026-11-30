@@ -729,6 +729,19 @@ counted: fn(n: I64) -> F64
 NULL
 81..84 error[native] `:` builds an R vector, and a native function holds only ry values. Write `List.range(from, to)`
 
+#---- colon_range_to_an_i64
+#~~~~ script.R
+total_to <- function(n: I64) -> I64 {
+  total <- 0
+  for (i in 1:n) total <- total + i
+  total
+}
+#++++
+== script.R
+total_to: fn(n: I64) -> I64
+0..8 warning[unused] `total_to` is assigned but never used
+65..66 error[type-mismatch] `:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`
+
 #---- boundary_function_is_not_judged
 #~~~~ script.R
 # boundary: load_scores, report

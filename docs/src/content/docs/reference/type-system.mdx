@@ -3140,6 +3140,14 @@ may be `double`, so `1:TRUE` is `integer[]` and `1:n` on `n` of type `integer | 
 counts as `integer` here, matching what R does at run time, so `1:10` is `integer[]` and `1.5:3L` is
 `double[]`.
 
+An `I64` endpoint is an error, because `:` builds an R vector from R numbers. ry reports it once and
+types the sequence as the `List<I64>` that `List.range(from, to)` gives, so a loop over `1:n` with
+`n: I64` reports nothing beyond that error:
+
+```text
+error[type-mismatch] `:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`
+```
+
 R rejects a `NULL` endpoint, and so does the checker, except for an endpoint read through a `$`
 field of a value the body computed (`b$off[i]`, with `b` returned by a call). Such a field is
 typically filled under a flag, as in mgcv's `off`, and read only by callers that set the flag, so

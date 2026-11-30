@@ -1257,3 +1257,10 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - A variable read as a tuple item, record field or tag payload item is as open as a literal written there, so `(e, o)` under `-> Tuple{I64, F64}` decides both.
 - A `List` holds ry values only, so an item read from a literal variable turns the literal to a ry default (`InferenceTable::make_native`, undone by a rollback) and leaves it open: `[e]` is `List<I64>` unless a use asks for `F64`, as for a lone literal item.
 - Consequence: `a <- 0; xs <- [a]; paste(a)` reports passing an `I64` to R at `paste(a)` instead of "List cannot hold double" at `[a]`; the error sits where R first sees the value.
+
+## An `I64` endpoint of `:` is one error, and the sequence types as `List<I64>`
+
+**Status:** built (`Checker::infer_colon`, `TypeErrorKind::RangeOfI64`; case `native__colon_range_to_an_i64`).
+
+- `for (i in 1:n)` with `n: I64` reported three findings: the native check's `:` blocker, "expected a scalar numeric value, found `I64`", and the accumulator `total` as `double` downstream, because the sequence typed as `Unknown` and the loop's literal defaulted to R's type.
+- The checker reports one error at the `I64` endpoint that names `List.range(from, to)`, and types the sequence as `List<I64>` (the other endpoint unifies with `I64` where it can), so the loop checks as the suggested rewrite would. The native pass skips its `Range` blocker for an `I64` endpoint, since the type error already says the same.
