@@ -711,6 +711,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A typed entry proves its lookups by the heap's stamps, not by walking them (settled)
 - `xs[i]` on a ry list compiles as the interpreter reads positions (settled)
 - The UTF conversions decode through one function in every tier (settled)
+- Branches a constant decides jump to their target (settled)
 
 ## DataFrame and the table engine
 
