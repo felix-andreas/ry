@@ -117,7 +117,14 @@ other to the R half of its constraint (`comparable` under an order), so a ry-onl
 reports. A declared binder counts as open, so an annotated `<T: ordered, U: ordered>` keeps its pair. The call finds an argument by
 its parameter's type identity, never by type equality, so another parameter of that type is never
 blamed. A left-out default adapts only when it is a number, string or logical literal (`ComparedPair::left_literal`), and an
-annotated function keeps its pairs too. An overload set or a third binder spelling
+annotated function keeps its pairs too. A whole-number default on a side the body admits only as
+`F64` among ry's numbers (`lo <- lo + 0.5`) adapts as a fraction, so `function(x, lo = 0) { lo <-
+lo + 0.5; x < lo }` refuses an `I64` `x`, which fails at run time (`0.5 does not fit I64`). A ry
+number never compares with an R number, although the runtime compares an `I64` with an `integer`
+scalar: R values meet ry's types only at an explicit boundary (`Num.from_r()`), and the R side may
+be a vector, which the runtime refuses. The result follows the left operand alone (`Compared<T>`),
+so `cmp(1L, 1:3)` types as `logical`, not `logical[]`; `Compared<T | U>` would leave a ry pair's
+result open and break a fold's `Compared<T> = T` fixed point, and a two-operand family is not built. An overload set or a third binder spelling
 the relation was rejected as heavier than a side fact the annotation syntax need not express.
 
 A variable bound under a comparison constraint (`Widening::Compared`, `infer.rs`) widens over R's

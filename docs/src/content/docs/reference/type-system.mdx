@@ -2933,18 +2933,19 @@ the same way, because a condition reads R's truth of a number, which a ry number
   q`), and through a function passed where a function type is declared, although the signature
   does not show it, and through a function with a declared return type. A literal default adapts
   as a passed literal does, so `function(a, lo = 0) a < lo` takes an `I64`, while `lo = 2.5` or
-  `lo = sqrt(2)` keeps its `double` and refuses one. An operand compared with an R value admits
-  only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`. Two records are a
-  type error.
+  `lo = sqrt(2)` keeps its `double` and refuses one. A default the body adds a fraction to
+  (`lo <- lo + 0.5`) adapts as a fraction, so it refuses an `I64` too. An operand compared with
+  an R value admits only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`.
+  Two records are a type error.
 
 A ry `List` meets a comparison's constraint through its items, as it compares item by item, and a
 ry nominal through its representation. A declared binder widens over R's types, so
 `Bool.is_eq(1L, "one")` is a `Bool`, while `Bool.is_eq(1i64, "one")` is a type error. A
 `complex` value passes `function(x) x == 0` but not `function(x) x > 0`, because R tests it for
-equality and has no order for it. Two gaps remain: the result of two different open operands
-follows the left one alone, so `cmp(1L, 1:3)` is a `logical` rather than a `logical[]`, and an
-`I64` beside an R `integer` scalar (`cmp(1i64, x)` for `x: integer`) is a type error, although the
-runtime compares them.
+equality and has no order for it. An `I64` beside an R `integer` (`cmp(1i64, x)` for `x:
+integer`) is a type error, because an R number meets a ry number only through `Num.from_r()`. One
+gap remains: the result of two different open operands follows the left one alone, so `cmp(1L,
+1:3)` is a `logical` rather than a `logical[]`.
 
 A callback whose family result must have its operand's type, as a fold's accumulator must, takes
 a type the family keeps. A comparison settles the accumulator as R's `logical` when it fits, else as
