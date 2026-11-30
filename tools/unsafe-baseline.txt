@@ -16,7 +16,7 @@
 181 crates/interp/src/arith.rs
 37 crates/interp/src/arrays.rs
 1 crates/interp/src/attribute_access.rs
-99 crates/interp/src/base_fast_paths.rs
+85 crates/interp/src/base_fast_paths.rs
 17 crates/interp/src/builtin_libraries.rs
 17 crates/interp/src/builtins.rs
 427 crates/interp/src/bytecode.rs
