@@ -875,8 +875,8 @@ floated: fn() -> List<F64>
 mapped: fn() -> List<F64>
 shown: Unknown
 plain: fn() -> Tuple{double, character}
-698..700 warning[unused] `xs` is assigned but never used
-716..717 error[type-mismatch] `paste` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
+700..702 warning[unused] `xs` is assigned but never used
+718..719 error[type-mismatch] `paste` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
 
 #---- a_literal_variable_read_as_a_list_position_is_an_i64
 leaf <- function() -> List<I64> {
