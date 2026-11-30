@@ -718,11 +718,16 @@ fn do_valid<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         };
         positions.push(i32::try_from(position + 1).unwrap_or(i32::MAX));
     }
-    let fixed = handles::text_vector(context, &[".Data", ".S3Class"])?;
     let attribute_count = handles::attribute_cells(context, object).count();
     let mut attribute_names = context.alloc::<Str>(FIXED.len() + attribute_count)?;
-    for index in 0..FIXED.len() {
-        attribute_names.set(context, index, fixed.get(context, index));
+    for (index, name) in [
+        handles::symbol(|symbols| symbols.dot_data),
+        handles::symbol(|symbols| symbols.dot_s3_class),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        attribute_names.set(context, index, name.name());
     }
     for (index, (tag, _)) in handles::attribute_cells(context, object).enumerate() {
         if let Some(tag) = tag.downcast::<Symbol>() {
