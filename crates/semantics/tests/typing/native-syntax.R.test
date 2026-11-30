@@ -774,6 +774,19 @@ nested <- function(k: I64) -> I64 {
   }
   n
 }
+matched <- function(xs: List<:A | :B>) -> I64 {
+  n <- 0
+  for (x in xs) match (x) {
+    :A => n <- n + 1,
+    _ => NULL
+  }
+  n
+}
+switched <- function(xs: List<Str>) -> I64 {
+  n <- 0
+  for (x in xs) switch(x, a = n <- n + 1, NULL)
+  n
+}
 plain <- function(xs) {
   n <- 0
   for (x in xs) if (x > 2) n <- n + 1
@@ -783,12 +796,19 @@ plain <- function(xs) {
 counted: fn(xs: List<I64>) -> I64
 braced: fn(xs: List<I64>) -> I64
 nested: fn(k: I64) -> I64
+matched: fn(xs: List<:A | :B>) -> I64
+switched: fn(xs: List<Str>) -> I64
 plain: <T> fn(xs: T) -> double
 
 #---- a_literal_variable_copied_or_written_into_a_value_stays_open
 copied <- function() -> I64 {
   a <- 0
   b <- a
+  b
+}
+parenthesised <- function() -> I64 {
+  a <- 0
+  b <- ((a))
   b
 }
 rotated <- function(n: I64) -> I64 {
@@ -844,6 +864,7 @@ plain <- function() {
 }
 #++++
 copied: fn() -> I64
+parenthesised: fn() -> I64
 rotated: fn(n: I64) -> I64
 paired: fn() -> Tuple{I64, F64}
 fielded: fn() -> Record{x: I64}
@@ -854,8 +875,8 @@ floated: fn() -> List<F64>
 mapped: fn() -> List<F64>
 shown: Unknown
 plain: fn() -> Tuple{double, character}
-635..637 warning[unused] `xs` is assigned but never used
-653..654 error[type-mismatch] `paste` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
+700..702 warning[unused] `xs` is assigned but never used
+718..719 error[type-mismatch] `paste` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
 
 #---- a_literal_variable_read_as_a_list_position_is_an_i64
 leaf <- function() -> List<I64> {

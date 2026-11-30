@@ -4315,6 +4315,7 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
             }
             message
         }
+        TypeErrorKind::RangeOfI64 => "`:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`".to_owned(),
         TypeErrorKind::NativeValueToR { function, kind } => {
             let (kind, conversion) = match kind {
                 NativeValueKind::Record => ("record", "as.list"),

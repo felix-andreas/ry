@@ -1252,8 +1252,15 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 
 **Status:** built (`Checker::discard_value`, `literal_reads` at copies, `component` and `infer_list_item`; cases `conversions__a_literal_variable_rebound_in_a_loop_branch_stays_open_for_its_use` and `conversions__a_literal_variable_copied_or_written_into_a_value_stays_open`).
 
-- Strict code wrote `n <- 0` and then `for (x in xs) if (x > 2i64) n <- n + 1`, and `n` became a `double` because the `if` without `else` joined its branch value with `NULL`, a read that defaults the literal. A value nothing reads decides nothing, so a loop body, a statement before a block's last, and the branches of such an `if` are marked discarded, and such an `if` neither ties its branches' values nor decides a literal by them. A `foreach` body's value is read, so it is not marked.
-- A copy (`b <- a`) holds the same literal, as R gives both one type, so the Fibonacci rotation `t <- a + b; a <- b; b <- t` types as `I64` under a declared `-> I64`.
+- Strict code wrote `n <- 0` and then `for (x in xs) if (x > 2i64) n <- n + 1`, and `n` became a `double` because the `if` without `else` joined its branch value with `NULL`, a read that defaults the literal. A value nothing reads decides nothing, so a loop body, a statement before a block's last, and the branches of such an `if` or `match` are marked discarded, and such an `if` or `match` neither ties its branches' values nor decides a literal by them. A `foreach` body's value is read, so it is not marked.
+- A copy (`b <- a`, also `b <- (a)`) holds the same literal, as R gives both one type, so the Fibonacci rotation `t <- a + b; a <- b; b <- t` types as `I64` under a declared `-> I64`.
 - A variable read as a tuple item, record field or tag payload item is as open as a literal written there, so `(e, o)` under `-> Tuple{I64, F64}` decides both.
 - A `List` holds ry values only, so an item read from a literal variable turns the literal to a ry default (`InferenceTable::make_native`, undone by a rollback) and leaves it open: `[e]` is `List<I64>` unless a use asks for `F64`, as for a lone literal item.
 - Consequence: `a <- 0; xs <- [a]; paste(a)` reports passing an `I64` to R at `paste(a)` instead of "List cannot hold double" at `[a]`; the error sits where R first sees the value.
+
+## An `I64` endpoint of `:` is one error, and a loop over it counts in `I64`
+
+**Status:** built (`Checker::infer_colon`, `Checker::infer_for`, `TypeErrorKind::RangeOfI64`; case `native__colon_range_to_an_i64`).
+
+- `for (i in 1:n)` with `n: I64` reported three findings: the native check's `:` blocker, "expected a scalar numeric value, found `I64`", and the accumulator `total` as `double` downstream, because the sequence typed as `Unknown` and the loop's literal defaulted to R's type.
+- The checker reports one error at the `I64` endpoint that names `List.range(from, to)`, and the other endpoint unifies with `I64` where it can. The sequence is `Unknown`, so an R call over it (`sum(1:n)`) adds nothing, and a `for` loop directly over it counts in `I64`, so the loop checks as the suggested rewrite would. Typing the sequence as `List<I64>` everywhere was rejected: `sum(1:n)` then reports a ry list passed to R as a second error. The native pass skips its `Range` blocker for an `I64` endpoint, since the type error already says the same.

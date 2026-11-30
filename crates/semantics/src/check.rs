@@ -399,6 +399,8 @@ pub enum TypeErrorKind<'db> {
         first: Ty<'db>,
         second: Ty<'db>,
     },
+    /// `from:to` with an `I64` endpoint: `:` builds an R vector from R numbers.
+    RangeOfI64,
     /// A record, tuple or tag passed to an R function that refuses one at run time.
     NativeValueToR {
         function: String,
@@ -3753,23 +3755,24 @@ fn literal_meets(literal: &NumberLiteral, constraint: Constraint) -> bool {
     }
 }
 
-/// The number literal an operand is, through parentheses.
-fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+/// The expression inside any number of parentheses.
+fn strip_parens(module: &Module, id: ExprId) -> ExprId {
     let mut id = id;
     while let ExpressionKind::Paren(inner) = module.kind(id) {
         id = *inner;
     }
-    number_literal(module, id)
+    id
+}
+
+/// The number literal an operand is, through parentheses.
+fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+    number_literal(module, strip_parens(module, id))
 }
 
 /// Whether `id` is a string literal, in parentheses or not.
 fn string_operand(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
     matches!(
-        module.kind(id),
+        module.kind(strip_parens(module, id)),
         ExpressionKind::Literal(LiteralKind::String(_))
     )
 }
@@ -3794,10 +3797,7 @@ fn number_literal(module: &Module, id: ExprId) -> Option<NumberLiteral> {
 /// which adapts to a ry number type as a lone literal does. An operand may be an `if` of number
 /// literals too.
 fn is_literal_arithmetic(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
+    let id = strip_parens(module, id);
     matches!(module.kind(id), ExpressionKind::Binary { operator, .. } if is_arithmetic(*operator))
         && is_number_value(module, id)
 }
@@ -4759,6 +4759,23 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     }
                                     ty
                                 }
+                                // A parenthesised copy (`b <- (a)`) is a copy too.
+                                ExpressionKind::Paren(_)
+                                    if binds_name
+                                        && !value_annotated
+                                        && matches!(
+                                            self.module.kind(strip_parens(self.module, value)),
+                                            ExpressionKind::NameRef(_)
+                                        ) =>
+                                {
+                                    let copied = strip_parens(self.module, value);
+                                    let fresh = self.literal_reads.insert(copied);
+                                    let ty = self.infer_open(value);
+                                    if fresh {
+                                        self.literal_reads.remove(copied);
+                                    }
+                                    ty
+                                }
                                 // A write into a ry list's item or a ry record's field may
                                 // decide the variable's literal (`lookup[[i]] <- j`,
                                 // `r$x <- j`), which the write itself does.
@@ -5335,7 +5352,8 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             ExpressionKind::Match { scrutinee, arms } => {
                 let (scrutinee, arms) = (*scrutinee, *arms);
-                self.infer_match(range, scrutinee, &module[arms])
+                let discarded = self.discarded.take() == Some(id);
+                self.infer_match(range, scrutinee, &module[arms], discarded)
             }
             ExpressionKind::RecordUpdate { base, fields } => {
                 let (base, fields) = (*base, *fields);
@@ -7385,13 +7403,14 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
-    /// Marks the expression about to infer as one whose value nothing reads, so an `if` there
-    /// neither ties its branches' values nor decides a literal by them: `for (x in xs) if (x > 2) n <- n + 1` leaves `n <- 0` to a later use. Only an `if`
-    /// and a block read the mark, so nothing else may hold it.
+    /// Marks the expression about to infer as one whose value nothing reads, so an `if` or a
+    /// `match` there neither ties its branches' values nor decides a literal by them:
+    /// `for (x in xs) if (x > 2) n <- n + 1` leaves `n <- 0` to a later use. Only an `if`, a
+    /// `match` and a block read the mark, so nothing else may hold it.
     fn discard_value(&mut self, expression: ExprId) {
         if matches!(
             self.module.kind(expression),
-            ExpressionKind::If { .. } | ExpressionKind::Block { .. }
+            ExpressionKind::If { .. } | ExpressionKind::Match { .. } | ExpressionKind::Block { .. }
         ) {
             self.discarded = Some(expression);
         }
@@ -7428,7 +7447,13 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// Each arm checks from the state before the `match`, and the arms that complete join
     /// like the branches of an `if`. Pattern bindings are ordinary writes to the frame.
-    fn infer_match(&mut self, range: TextRange, scrutinee: ExprId, arms: &[MatchArm]) -> Ty<'db> {
+    fn infer_match(
+        &mut self,
+        range: TextRange,
+        scrutinee: ExprId,
+        arms: &[MatchArm],
+        discarded: bool,
+    ) -> Ty<'db> {
         let mut scrutinee_ty = self.infer(scrutinee);
         // A pattern with a shape reads the representation; a name or `_` does not.
         let destructures = arms.iter().any(|arm| {
@@ -7462,6 +7487,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             if let Some(guard) = arm.guard {
                 self.expect_scalar_logical(guard, ConditionSite::Operand);
+            }
+            if discarded {
+                self.discard_value(arm.body);
             }
             let value = self.infer_open(arm.body);
             all_values.push((arm.body, value));
@@ -7504,6 +7532,14 @@ impl<'db, 'a> Checker<'db, 'a> {
             } else {
                 self.join_writes(&complete, JoinEdge::Branch);
             }
+        }
+        // A value nobody reads relates no arms, as a discarded `if` relates no branches.
+        if discarded {
+            let values = all_values
+                .into_iter()
+                .map(|(_, value)| self.table.resolve(self.db, value))
+                .collect::<Vec<_>>();
+            return union_of(self.db, values);
         }
         let mut joined_values = if values.is_empty() {
             all_values
@@ -8504,7 +8540,25 @@ impl<'db, 'a> Checker<'db, 'a> {
         let sequence_range = self.blame_range(sequence);
         let inferred = self.infer(sequence);
         let resolved = self.structural(inferred);
-        let element = if self.refuse_hidden_representation(sequence, inferred) {
+        let range = strip_parens(self.module, sequence);
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        // `from:to` with an `I64` endpoint is a type error (`infer_colon`) that asks for
+        // `List.range`, so the loop counts in `I64` as it would over that call.
+        let range_of_i64 = match *self.module.kind(range) {
+            ExpressionKind::Binary {
+                operator: BinaryOperator::Sequence,
+                lhs,
+                rhs,
+                ..
+            } => [lhs, rhs].into_iter().any(|operand| {
+                let ty = self.recorded_type(operand);
+                self.table.shallow_resolve(self.db, ty) == i64
+            }),
+            _ => false,
+        };
+        let element = if range_of_i64 {
+            i64
+        } else if self.refuse_hidden_representation(sequence, inferred) {
             unknown(self.db)
         } else {
             match self.iteration_element(resolved) {
@@ -8539,10 +8593,6 @@ impl<'db, 'a> Checker<'db, 'a> {
         // is empty, whatever it held before the loop. A `from:to` range always has an element.
         // A body that assigns the variable leaves its state at the end of the body instead.
         if let Some(slot) = loop_slot {
-            let mut range = sequence;
-            while let ExpressionKind::Paren(inner) = self.module.kind(range) {
-                range = *inner;
-            }
             let never_empty = matches!(
                 self.module.kind(range),
                 ExpressionKind::Binary {
@@ -12898,10 +12948,31 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// gives `double[]`. Endpoints must be scalar: R only warns about and truncates vectors.
     fn infer_colon(&mut self, lhs: ExprId, rhs: ExprId) -> Ty<'db> {
         let mut result_atomic = Atomic::Integer;
-        for operand in [lhs, rhs] {
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        let operands = [lhs, rhs].map(|operand| (operand, self.infer(operand)));
+        // An `I64` endpoint is one error that names `List.range`. The sequence is `Unknown`, so
+        // nothing downstream reports it again; a `for` loop over it still counts in `I64`
+        // (`infer_for`), as it would over `List.range`.
+        if let Some(&(operand, _)) = operands
+            .iter()
+            .find(|&&(_, ty)| self.table.shallow_resolve(self.db, ty) == i64)
+        {
+            // An unannotated other endpoint is an `I64` too, as `List.range` would make it.
+            for (other, ty) in operands {
+                let snapshot = self.table.snapshot();
+                if other != operand && self.table.unify(self.db, ty, i64).is_err() {
+                    self.table.rollback(snapshot);
+                }
+            }
+            self.errors.push(TypeError {
+                range: self.blame_range(operand),
+                kind: TypeErrorKind::RangeOfI64,
+            });
+            return unknown(self.db);
+        }
+        for (operand, inferred) in operands {
             let operand_range = self.blame_range(operand);
             let whole_literal = self.is_whole_double(operand);
-            let inferred = self.infer(operand);
             let resolved = self.structural(inferred);
             // R takes a logical endpoint as a number and a vector endpoint by its first element; a
             // vector type carries no length, so only a literal `c()` of several elements is known
