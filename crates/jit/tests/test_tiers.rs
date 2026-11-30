@@ -4916,6 +4916,13 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
             "function(n: I64) -> I64 tier_bottom([1i64], n)",
             &["{ x <- 5i64; FUNCTION(x) }"],
         ),
+        // A record with more fields than an instruction has move bits copies the later ones.
+        (
+            "function(n: I64) -> Record{a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, \
+             h: I64, i: List<I64>} { xs <- [n, n]\n (a = n, b = n, c = n, d = n, e = n, f = n, \
+             g = n, h = n, i = xs) }",
+            &["{ x <- 3i64; FUNCTION(x) }"],
+        ),
         // A walk that assigns what the loop before it reads is not moved into it.
         (
             "function(xs: List<I64>) -> I64 { seen <- 0i64\n a <- List.map(xs, \\(x) x + seen)\n \

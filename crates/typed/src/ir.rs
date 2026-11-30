@@ -9,7 +9,7 @@
 //! value must be shared and a `Drop` where a local dies, and lists what a failing instruction
 //! must drop before it gives up.
 
-use {interp::standard_library::UnicodeEncoding, smallvec::SmallVec, std::fmt};
+use {crate::lower::SELF, interp::standard_library::UnicodeEncoding, smallvec::SmallVec, std::fmt};
 
 /// A local's index into [`Function::locals`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -202,15 +202,16 @@ impl Function {
         (local.0 as usize) < self.params
     }
 
-    /// Whether `local` is a parameter that owns its reference ([`Function::owned`]).
-    /// Whether the function calls itself other than in tail position.
+    /// Whether the function has a call of itself, which is a tail call only until
+    /// `loop_tail_calls` turns it into a jump.
     pub fn calls_itself(&self) -> bool {
         self.blocks
             .iter()
             .flat_map(|block| &block.insts)
-            .any(|inst| matches!(inst.op, Op::CallTyped(crate::lower::SELF, ..)))
+            .any(|inst| matches!(inst.op, Op::CallTyped(SELF, ..)))
     }
 
+    /// Whether `local` is a parameter that owns its reference ([`Function::owned`]).
     pub fn owns(&self, local: Local) -> bool {
         self.is_param(local) && local.0 < 64 && self.owned >> local.0 & 1 == 1
     }
@@ -279,7 +280,7 @@ impl Inst {
     }
 
     pub fn moves(&self, position: usize) -> bool {
-        self.moves & (1 << position) != 0
+        position < 8 && self.moves & (1 << position) != 0
     }
 
     /// The locals the instruction assigns.

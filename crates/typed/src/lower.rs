@@ -2780,6 +2780,11 @@ impl Lowering<'_> {
             }
             return value;
         }
+        // A self tail call loops on parameters that own their references, one bit each
+        // (`Function::owned`), and native code must loop where the interpreter does.
+        if tail && function == self.closure && values.len() > 64 {
+            return Err(Refusal::new("a self tail call with more than 64 arguments"));
+        }
         let value = self.typed_call(function, values)?;
         if tail {
             self.builder.function.tail_calls.push(value);

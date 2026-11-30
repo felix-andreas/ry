@@ -137,11 +137,12 @@ pub fn insert(function: &mut Function) {
 /// Whether `op` takes ownership of its operand at `position` when that operand dies there: a
 /// self call takes the arguments of the parameters in `owned`.
 fn consumes(owned: u64, op: &Op, position: usize) -> bool {
-    match op {
-        // `Inst::moves` has a bit for each of the first eight operands.
-        Op::CallTyped(SELF, ..) => position < 8 && owned >> position & 1 == 1,
-        _ => op.can_consume(position),
-    }
+    // `Inst::moves` has a bit for each of the first eight operands, so a later one is copied.
+    position < 8
+        && match op {
+            Op::CallTyped(SELF, ..) => owned >> position & 1 == 1,
+            _ => op.can_consume(position),
+        }
 }
 
 /// Adds to [`Function::owned`] each counted parameter that a function calling itself consumes:
@@ -309,7 +310,12 @@ fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
     }
     let mut candidates = Bits::new(locals);
     for index in counted.iter() {
-        if defs[index] == 1 && sources[index].is_some() && !returned.contains(index) {
+        // An owned parameter also holds the reference its caller handed over on entry.
+        if defs[index] == 1
+            && sources[index].is_some()
+            && !returned.contains(index)
+            && !function.is_param(Local(index as u32))
+        {
             candidates.insert(index);
         }
     }

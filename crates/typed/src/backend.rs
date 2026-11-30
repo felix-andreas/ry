@@ -372,12 +372,14 @@ pub struct Ids {
 pub fn declare(module: &mut impl Target, function: &Function) -> Result<Ids, Refusal> {
     let signature = signature(&function.locals[..function.params], function.result);
     let entry = module.declare(&signature)?;
-    let trampoline = module.declare(&trampoline_signature())?;
+    // A code file hashes each function's code from its entry to the end of its trampoline, so
+    // the body is declared, and placed, between them.
     let body = if function.owned != 0 && function.calls_itself() {
         Some(module.declare(&signature)?)
     } else {
         None
     };
+    let trampoline = module.declare(&trampoline_signature())?;
     Ok(Ids {
         entry,
         trampoline,
@@ -3069,8 +3071,7 @@ impl Emitter<'_> {
             // A self call hands over the arguments of owned parameters, so one the call does
             // not move gets a reference of its own.
             let owned = Local(position as u32);
-            if index == SELF && self.function.owns(owned) && !(position < 8 && inst.moves(position))
-            {
+            if index == SELF && self.function.owns(owned) && !inst.moves(position) {
                 self.dup(self.function.ty(argument), &values);
             }
             words.extend(values);

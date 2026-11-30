@@ -1230,12 +1230,7 @@ fn loop_tail_calls(function: &mut ir::Function) {
             }
         }
     }
-    // Ownership is a bit per parameter, so a counted parameter past the 64th keeps the call.
-    let counted_beyond = function.locals[..function.params]
-        .iter()
-        .skip(64)
-        .any(|ty| ty.is_counted());
-    if sites.is_empty() || counted_beyond {
+    if sites.is_empty() {
         return;
     }
     let header = ir::BlockId(function.blocks.len() as u32);
