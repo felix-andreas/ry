@@ -22,16 +22,18 @@
 //! a branch it decides, never of a loop header (so a loop is never unrolled) or of a block that
 //! calls a function, and only up to [`MAX_COPIED`] instructions per constant and as many as
 //! the function has in all. A known value is forgotten where nothing reads it any more, which
-//! ends most explorations within a block or two, and [`MAX_VISITED`] bounds the rest. Blocks no path reaches any longer are emptied, so later
-//! passes neither compile them nor count their assignments.
+//! ends most explorations within a block or two, and [`MAX_VISITED`] bounds the rest. Blocks no
+//! path reaches any longer are emptied, so later passes neither compile them nor count their
+//! assignments.
 
 use {
     crate::{
         ir::{Block, BlockId, Compare, Constant, Function, Inst, Item, Local, Op, Terminator},
         ownership::{Bits, liveness},
     },
+    rustc_hash::FxHashMap,
     smallvec::SmallVec,
-    std::collections::HashMap,
+    std::collections::hash_map::Entry,
 };
 
 /// The most instructions copied for one constant, not counting copies between variables
@@ -58,21 +60,42 @@ pub fn thread(function: &mut Function) {
     // Threading at most doubles the code the backend compiles.
     let mut budget = size;
     let original = function.blocks.clone();
+    let reached = reachable(function);
     let mut changed = false;
-    for seed in 0..original.len() {
+    for seed in reached.iter() {
         let mut known = Known::new();
         for inst in &original[seed].insts {
             known.run(inst, &relevant);
         }
+        if let Terminator::Branch {
+            condition,
+            then,
+            otherwise,
+        } = original[seed].terminator
+            && let Some(value) = known.get(condition)
+        {
+            function.blocks[seed].terminator =
+                Terminator::Jump(if value != 0 { then } else { otherwise });
+            changed = true;
+        }
+        let successors = function.blocks[seed].terminator.successors();
         let mut live = Bits::new(function.locals.len());
-        for successor in original[seed].terminator.successors() {
+        for successor in &successors {
             live.union(&live_in[successor.0 as usize]);
         }
         known.keep_live(&live);
         if known.values.is_empty() {
             continue;
         }
-        let Some(plan) = explore(&original, &headers, &relevant, &live_in, &known, seed) else {
+        let Some(plan) = explore(
+            &original,
+            &headers,
+            &relevant,
+            &live_in,
+            &known,
+            seed,
+            &successors,
+        ) else {
             continue;
         };
         if plan.copied > budget {
@@ -87,44 +110,26 @@ pub fn thread(function: &mut Function) {
     }
 }
 
-/// The locals a branch decision can follow from: the branch conditions, and the operands of
-/// the copies, tests and comparisons that assign one of them.
-fn relevant_locals(function: &Function) -> Bits {
-    let mut locals = Bits::new(function.locals.len());
-    for block in &function.blocks {
-        if let Terminator::Branch { condition, .. } = block.terminator {
-            locals.insert(condition.0 as usize);
-        }
-    }
-    loop {
-        let mut grew = false;
-        for block in &function.blocks {
-            for inst in &block.insts {
-                let Some(dest) = inst.dest else { continue };
-                if !locals.contains(dest.0 as usize) {
-                    continue;
-                }
-                let operands: SmallVec<[Local; 2]> = match inst.op {
-                    Op::Copy(a) | Op::Not(a) | Op::Truth(a) => SmallVec::from_slice(&[a]),
-                    Op::Same(a, b) => SmallVec::from_slice(&[a, b]),
-                    Op::Compare(_, Item::I64 | Item::Int | Item::Lgl, a, b) => {
-                        SmallVec::from_slice(&[a, b])
-                    }
-                    _ => SmallVec::new(),
-                };
-                for operand in operands {
-                    if !locals.contains(operand.0 as usize) {
-                        locals.insert(operand.0 as usize);
-                        grew = true;
-                    }
-                }
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
-    locals
+/// The copies one constant needs: each node is a block entered with known values, and
+/// `targets` says where each copy's terminator goes.
+struct Plan {
+    nodes: Vec<Node>,
+    /// The successors of the seed block, as nodes or original blocks.
+    seed_targets: SmallVec<[Target; 2]>,
+    copied: usize,
+}
+
+struct Node {
+    block: usize,
+    /// The copy's successors: the side a decided branch takes, or both sides.
+    targets: SmallVec<[Target; 2]>,
+    decided: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Original(usize),
+    Copy(usize),
 }
 
 /// The values of relevant locals known at a point, sorted by local.
@@ -189,48 +194,68 @@ impl Known {
             Op::Const(Constant::I64(value)) => Some(value),
             Op::Const(Constant::Int(value) | Constant::Lgl(value)) => not_na(i64::from(value)),
             Op::Const(Constant::Shape(shape)) => Some(i64::from(shape)),
-            Op::Copy(a) => self.get(a),
-            Op::Same(a, b) => Some(i64::from(self.get(a)? == self.get(b)?)),
-            Op::Compare(compare, Item::I64 | Item::Int | Item::Lgl, a, b) => {
-                let (x, y) = (self.get(a)?, self.get(b)?);
+            Op::Copy(source) => self.get(source),
+            Op::Same(left, right) => Some(i64::from(self.get(left)? == self.get(right)?)),
+            Op::Compare(compare, Item::I64 | Item::Int | Item::Lgl, left, right) => {
+                let (left, right) = (self.get(left)?, self.get(right)?);
                 Some(i64::from(match compare {
-                    Compare::Eq => x == y,
-                    Compare::Ne => x != y,
-                    Compare::Lt => x < y,
-                    Compare::Le => x <= y,
-                    Compare::Gt => x > y,
-                    Compare::Ge => x >= y,
+                    Compare::Eq => left == right,
+                    Compare::Ne => left != right,
+                    Compare::Lt => left < right,
+                    Compare::Le => left <= right,
+                    Compare::Gt => left > right,
+                    Compare::Ge => left >= right,
                 }))
             }
             // Known logicals are never `NA`, so negation flips the low bit as the backend
             // does, and the truth test passes without failing.
-            Op::Not(a) => Some(self.get(a)? ^ 1),
-            Op::Truth(a) => Some(i64::from(self.get(a)? != 0)),
+            Op::Not(source) => Some(self.get(source)? ^ 1),
+            Op::Truth(source) => Some(i64::from(self.get(source)? != 0)),
             _ => None,
         }
     }
 }
 
-/// The copies one constant needs: each node is a block entered with known values, and
-/// `targets` says where each copy's terminator goes.
-struct Plan {
-    nodes: Vec<Node>,
-    /// The successors of the seed block, as nodes or original blocks.
-    seed_targets: SmallVec<[Target; 2]>,
-    copied: usize,
-}
-
-struct Node {
-    block: usize,
-    /// The copy's successors: the side a decided branch takes, or both sides.
-    targets: SmallVec<[Target; 2]>,
-    decided: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
-    Original(usize),
-    Copy(usize),
+/// The locals a branch decision can follow from: the branch conditions, and the operands of
+/// the copies, tests and comparisons that assign one of them.
+fn relevant_locals(function: &Function) -> Bits {
+    let mut locals = Bits::new(function.locals.len());
+    for block in &function.blocks {
+        if let Terminator::Branch { condition, .. } = block.terminator {
+            locals.insert(condition.0 as usize);
+        }
+    }
+    loop {
+        let mut grew = false;
+        for block in &function.blocks {
+            for inst in &block.insts {
+                let Some(dest) = inst.dest else { continue };
+                if !locals.contains(dest.0 as usize) {
+                    continue;
+                }
+                let operands: SmallVec<[Local; 2]> = match inst.op {
+                    Op::Copy(source) | Op::Not(source) | Op::Truth(source) => {
+                        SmallVec::from_slice(&[source])
+                    }
+                    Op::Same(left, right)
+                    | Op::Compare(_, Item::I64 | Item::Int | Item::Lgl, left, right) => {
+                        SmallVec::from_slice(&[left, right])
+                    }
+                    _ => SmallVec::new(),
+                };
+                for operand in operands {
+                    if !locals.contains(operand.0 as usize) {
+                        locals.insert(operand.0 as usize);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    locals
 }
 
 /// Follows the values `known` at the end of `seed` forward, and plans copies of the blocks on
@@ -242,10 +267,11 @@ fn explore(
     live_in: &[Bits],
     known: &Known,
     seed: usize,
+    successors: &[BlockId],
 ) -> Option<Plan> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut states: Vec<Known> = Vec::new();
-    let mut index: HashMap<(usize, Known), usize> = HashMap::new();
+    let mut index: FxHashMap<(usize, Known), usize> = FxHashMap::default();
     let mut pending: Vec<usize> = Vec::new();
     let mut enter = |block: usize,
                      state: &Known,
@@ -262,25 +288,23 @@ fn explore(
         {
             return Target::Original(block);
         }
-        let key = (block, state.clone());
-        if let Some(&node) = index.get(&key) {
-            return Target::Copy(node);
-        }
+        let entry = match index.entry((block, state)) {
+            Entry::Occupied(entry) => return Target::Copy(*entry.get()),
+            Entry::Vacant(entry) => entry,
+        };
         let node = nodes.len();
         nodes.push(Node {
             block,
             targets: SmallVec::new(),
             decided: false,
         });
-        states.push(state);
-        index.insert(key, node);
+        states.push(entry.key().1.clone());
+        entry.insert(node);
         pending.push(node);
         Target::Copy(node)
     };
 
-    let seed_targets: SmallVec<[Target; 2]> = blocks[seed]
-        .terminator
-        .successors()
+    let seed_targets: SmallVec<[Target; 2]> = successors
         .iter()
         .map(|successor| {
             enter(
@@ -389,9 +413,10 @@ fn explore(
 }
 
 /// The instructions of `block` that become machine code: a copy between variables becomes
-/// none once Cranelift builds the SSA form.
+/// none once Cranelift builds the SSA form, and the jump counts as one, so a block of copies
+/// is never free.
 fn weight(block: &Block) -> usize {
-    block
+    1 + block
         .insts
         .iter()
         .filter(|inst| !matches!(inst.op, Op::Copy(_)))
@@ -449,24 +474,22 @@ fn apply(function: &mut Function, original: &[Block], seed: usize, plan: &Plan) 
 fn loop_headers(function: &Function) -> Bits {
     let count = function.blocks.len();
     let mut headers = Bits::new(count);
-    let mut state = vec![0u8; count];
+    let (mut entered, mut finished) = (Bits::new(count), Bits::new(count));
     let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
-    state[0] = 1;
+    entered.insert(0);
     while let Some(&mut (block, ref mut next)) = stack.last_mut() {
         let successors = function.blocks[block].terminator.successors();
         if let Some(&successor) = successors.get(*next) {
             *next += 1;
             let successor = successor.0 as usize;
-            match state[successor] {
-                0 => {
-                    state[successor] = 1;
-                    stack.push((successor, 0));
-                }
-                1 => headers.insert(successor),
-                _ => {}
+            if !entered.contains(successor) {
+                entered.insert(successor);
+                stack.push((successor, 0));
+            } else if !finished.contains(successor) {
+                headers.insert(successor);
             }
         } else {
-            state[block] = 2;
+            finished.insert(block);
             stack.pop();
         }
     }
@@ -475,6 +498,16 @@ fn loop_headers(function: &Function) -> Bits {
 
 /// Empties every block no path from the entry reaches, keeping the numbering.
 fn empty_unreachable(function: &mut Function) {
+    let reached = reachable(function);
+    for (number, block) in function.blocks.iter_mut().enumerate() {
+        if !reached.contains(number) {
+            block.insts.clear();
+            block.terminator = Terminator::Fail;
+        }
+    }
+}
+
+fn reachable(function: &Function) -> Bits {
     let mut reached = Bits::new(function.blocks.len());
     let mut stack = vec![0usize];
     reached.insert(0);
@@ -487,10 +520,5 @@ fn empty_unreachable(function: &mut Function) {
             }
         }
     }
-    for (number, block) in function.blocks.iter_mut().enumerate() {
-        if !reached.contains(number) {
-            block.insts.clear();
-            block.terminator = Terminator::Fail;
-        }
-    }
+    reached
 }

@@ -237,7 +237,7 @@ The bar is twice the Rust twin's time (`tools/bench/typed/`, `just bench typed` 
 
 | Program | Ratio | Top cost | Next step |
 | --- | --- | --- | --- |
-| `orders` | about 1.8 before the tag match was threaded, not measured since | Three divisions by a constant (as multiplications), the interrupt poll, and `i %% 7 + 1` computed twice (`decisions/typed-native.md`, "Whole-number ranges decide which checks typed code needs"). The region tag's `if` chain jumps straight to its `match` arms (`decisions/typed-native.md`, "Branches a constant decides jump to their target"). | Keep a value that several branches read in the block that assigns it. Not profiled since the tag match was threaded. |
+| `orders` | not measured | Three divisions by a constant (as multiplications), the interrupt poll, and `i %% 7 + 1` computed twice (`decisions/typed-native.md`, "Whole-number ranges decide which checks typed code needs"). The region tag's `if` chain jumps straight to its `match` arms (`decisions/typed-native.md`, "Branches a constant decides jump to their target"). | Keep a value that several branches read in the block that assigns it. Not profiled since the tag match was threaded. |
 | `fib` | about 1.7 | Four calls per body after one level of inlining, each with a frame, a depth count and a status test, plus the overflow test on the sum of two call results. LLVM turns one of the two recursive calls into a loop and does not test for overflow. | A second level of inlining would halve the calls again at the price of a larger function to compile. Neither side is measured. |
 | `log_rank` | about 1.5 | The counts over the 16,000-item lists, once per event time. Not profiled since the counts were fused into one pass. | Profile first. |
 
