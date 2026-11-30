@@ -1927,12 +1927,6 @@ pub(crate) fn formals<'c, const N: usize>(
     }
 }
 
-/// The value of a formal the call gave, forced as evaluating its name would ([`handles::force`]
-/// on the handle types).
-#[allow(
-    dead_code,
-    reason = "a raw prologue of another region of this file may call it until it is ported"
-)]
 /// Whether the formal `symbol` holds its own default, untouched: no value at all, or the default
 /// the call bound because the argument was left out. An argument the caller passed on from its
 /// own missing formal is not a default, because forcing it raises an error.
@@ -4458,11 +4452,11 @@ fn do_assign_native_routines<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R
 }
 
 /// The element of `list` named `name`, or `NULL` when it has none, as `list$name` reads a list
-/// without a class; `None` when its names cannot be read without expanding them.
+/// without a class; `None` when the list or its names cannot be read without expanding them.
 fn list_entry<'a>(context: &'a Cx<'_>, list: Gc<'a>, name: &[u8]) -> Option<Gc<'a>> {
     let null = handles::null().read(context);
     let Some(list) = list.standard::<List>() else {
-        return Some(null);
+        return (list.r_type() != SexpType::List).then_some(null);
     };
     match handles::names(context, list) {
         handles::Names::Standard(names) => Some(
@@ -5274,13 +5268,14 @@ fn call_exiting_handler<'s>(
     // The R statements take every shape this code does not: a message in place of the
     // condition, and a frame with an environment, which may bind its own `simpleError`.
     let parts = caught.standard::<List>().filter(|parts| {
-        let first = parts.get(context, 0);
-        parts.len() == 3
-            && first.r_type() != SexpType::String
-            && (!first.is(handles::null())
-                || handles::live_frame(context, index)
-                    .recorded_environment()
-                    .is(handles::null()))
+        parts.len() == 3 && {
+            let first = parts.get(context, 0);
+            first.r_type() != SexpType::String
+                && (!first.is(handles::null())
+                    || handles::live_frame(context, index)
+                        .recorded_environment()
+                        .is(handles::null()))
+        }
     });
     let Some(parts) = parts else {
         run_statement(context, index, chain.one_statements, 2)?;
