@@ -217,7 +217,8 @@ impl fmt::Display for Function {
                 } else {
                     format!(" moves {:#b}", inst.moves)
                 };
-                writeln!(formatter, "  = {:?}{moves}", inst.op)?;
+                let borrows = if inst.borrows { " borrows" } else { "" };
+                writeln!(formatter, "  = {:?}{moves}{borrows}", inst.op)?;
             }
             writeln!(formatter, "  {:?}", block.terminator)?;
         }
@@ -242,6 +243,10 @@ pub struct Inst {
     /// The operands this instruction takes ownership of, by position in [`Op::operands`]. The
     /// ownership pass sets it, only where [`Op::can_consume`] allows.
     pub moves: u8,
+    /// Whether the destination borrows the value the instruction reads, a copy of a local or an
+    /// item of a list, instead of owning a reference to it, so the instruction counts nothing.
+    /// The ownership pass sets it.
+    pub borrows: bool,
     /// The counted locals a failure of this instruction must drop: those live across it and the
     /// operands it borrows that die at it. The ownership pass sets it.
     pub fail_drops: SmallVec<[Local; 4]>,
@@ -253,6 +258,7 @@ impl Inst {
             dest,
             op,
             moves: 0,
+            borrows: false,
             fail_drops: SmallVec::new(),
         }
     }
