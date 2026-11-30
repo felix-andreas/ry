@@ -219,6 +219,8 @@ symbol_table! {
     fun = "FUN",
     right = "right",
     accumulate = "accumulate",
+    out = "out",
+    simplify = "simplify",
     justify = "justify",
     big_mark = "big.mark",
     big_interval = "big.interval",
