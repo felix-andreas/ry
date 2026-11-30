@@ -4731,6 +4731,14 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
              List.append(row, List.len(rows)) }",
             &["{ k <- 5i64; FUNCTION(k) }"],
         ),
+        // A copy of a record box owns a reference, so taking a field out of the box leaves the
+        // copy's field in place.
+        (
+            "function(n: I64) -> I64 { rs <- [(items = [n, n, n], label = \"ab\")]\n r <- rs[[1]]\n \
+             r2 <- r\n xs <- r$items\n k <- List.len(r2$items)\n s <- r$label\n \
+             List.len(xs) + k + Str.count_utf8_bytes(s) }",
+            &["{ k <- 5i64; FUNCTION(k) }"],
+        ),
         (
             "function(n: I64) -> Record{name: Str, values: List<I64>} (name = \"b\", values = [n, n + 1i64])",
             &["{ k <- 1i64; FUNCTION(k) }"],

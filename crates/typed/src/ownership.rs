@@ -18,7 +18,7 @@
 //! nested list in a loop counts nothing.
 
 use {
-    crate::ir::{Block, BlockId, Function, Inst, Local, Op, Terminator},
+    crate::ir::{Block, BlockId, Function, Inst, Local, Op, Terminator, Type},
     smallvec::SmallVec,
 };
 
@@ -88,7 +88,8 @@ pub fn insert(function: &mut Function) {
                     continue;
                 }
                 let once = operands.iter().filter(|&&other| other == operand).count() == 1;
-                if once && inst.op.can_consume(position) {
+                // A borrowing destination owns nothing, so its source is dropped, not moved.
+                if once && inst.op.can_consume(position) && !inst.borrows {
                     inst.moves |= 1 << position;
                     // An inline instruction that fails after taking an operand drops it on its
                     // failure path; a runtime function consumes it either way.
@@ -157,9 +158,10 @@ fn retarget_self_updates(function: &mut Function) {
 /// chain (a counted local or a borrowed parameter) holds the value, live and not assigned,
 /// wherever the local is live or read. The owner then keeps the value alive and unchanged, since
 /// only an instruction that takes the owner, which it cannot while the owner is live, changes a
-/// value in place. A borrowed local is never dropped, and an instruction that would take it
-/// copies it, as for a parameter. A returned local stays counted, because a return hands over a
-/// reference.
+/// value in place. `Op::Take` is the exception, as it empties a field of a live box whose count is
+/// one, so an owner that is a box lends nothing. A borrowed local is never dropped, and an
+/// instruction that would take it copies it, as for a parameter. A returned local stays counted,
+/// because a return hands over a reference.
 fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
     let locals = function.locals.len();
     let mut defs = vec![0u8; locals];
@@ -190,7 +192,8 @@ fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
     let borrowing_param =
         |local: usize| function.is_param(Local(local as u32)) && !counted.contains(local);
     loop {
-        // The owner at the root of each candidate's chain; `None` for a chain that loops.
+        // The owner at the root of each candidate's chain, or `None` when the chain loops or its
+        // root cannot lend.
         let anchors: Vec<Option<usize>> = (0..locals)
             .map(|index| {
                 if !candidates.contains(index) {
@@ -200,8 +203,10 @@ fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
                 for _ in 0..locals {
                     local = sources[local]?.0 as usize;
                     if !candidates.contains(local) {
-                        return (counted.contains(local) || borrowing_param(local))
-                            .then_some(local);
+                        let boxed = counted.contains(local)
+                            && matches!(function.locals[local], Type::Record(_) | Type::Tag(_));
+                        let lends = (counted.contains(local) && !boxed) || borrowing_param(local);
+                        return lends.then_some(local);
                     }
                 }
                 None
@@ -219,11 +224,9 @@ fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
             for inst in block.insts.iter().rev() {
                 let operands = inst.op.operands();
                 let assigned = inst.assigned();
-                let mut reading = live.clone();
-                for operand in &operands {
-                    reading.insert(operand.0 as usize);
-                }
-                for candidate in candidates.iter().filter(|&local| reading.contains(local)) {
+                let reading =
+                    |local: usize| live.contains(local) || operands.contains(&Local(local as u32));
+                for candidate in candidates.iter().filter(|&local| reading(local)) {
                     let Some(anchor) = anchors[candidate] else {
                         continue;
                     };
