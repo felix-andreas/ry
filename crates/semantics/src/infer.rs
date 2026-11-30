@@ -125,9 +125,10 @@ pub struct InferenceTable<'db> {
     /// generic, as `Checker::fold_targets` finds them; the checker sets and restores them
     /// around each call, so a rollback leaves them alone.
     pub fold_targets: FoldTargets,
-    /// The fold targets a callback's arithmetic left generic, newest last: the call reads each
-    /// as `Promoted<A>` in its result (`Checker::promote_folded`).
-    folded: Vec<InferenceVar>,
+    /// The fold targets a callback's arithmetic left generic, newest last, with the family the
+    /// callback returns: the call reads each as `Promoted<A>` or `Subtracted<A>` in its result
+    /// (`Checker::promote_folded`).
+    folded: Vec<(InferenceVar, FamilyResult)>,
     pub level: u32,
     /// `None` (no globals at all) reads as an empty table.
     pub definitions: Option<TypeDefinitions<'db>>,
@@ -293,7 +294,7 @@ impl<'db> InferenceTable<'db> {
     }
 
     /// The fold targets folded since `mark`, which the table forgets.
-    pub fn forget_folded(&mut self, mark: usize) -> Vec<InferenceVar> {
+    pub fn forget_folded(&mut self, mark: usize) -> Vec<(InferenceVar, FamilyResult)> {
         self.folded.split_off(mark.min(self.folded.len()))
     }
 
@@ -412,6 +413,14 @@ impl<'db> InferenceTable<'db> {
                     // A class's arithmetic methods give the class (`Sys.Date() - 0.5` is a
                     // `Date`, a `matrix` times 2 a `matrix`), as a fold's accumulator does.
                     _ if self.keeps_class(result, *name) => operand,
+                    // Two dates subtract to the `difftime` the stubs' `-.Date` gives.
+                    _ if let FamilyResult::Difference = result
+                        && let Some(difference) = self
+                            .arithmetic_classes
+                            .and_then(|classes| classes.difference(name.symbol())) =>
+                    {
+                        Ty::new(db, TyKind::Named(Name::new(db, difference), &[]))
+                    }
                     _ => result.r_outcome(db),
                 };
             }
@@ -446,7 +455,7 @@ impl<'db> InferenceTable<'db> {
 
     /// Whether a family over the class `name` gives the class back: arithmetic does for a
     /// class with any arithmetic method, a difference of two of it only for one closed under
-    /// arithmetic (two dates subtract to a `difftime`).
+    /// arithmetic (two dates subtract to a `difftime`, [`crate::ArithmeticClasses::difference`]).
     fn keeps_class(&self, result: FamilyResult, name: Name<'db>) -> bool {
         self.arithmetic_classes.is_some_and(|classes| match result {
             FamilyResult::Arithmetic => classes.contains(name.symbol()),
@@ -1398,8 +1407,9 @@ impl<'db> InferenceTable<'db> {
         }
         let result = family?;
         // A fold target's accumulator stays what the init gives it under the callback's
-        // arithmetic: the call reads it as `Promoted<A>` (`Checker::promote_folded`).
-        if result == FamilyResult::Arithmetic
+        // arithmetic: the call reads it as `Promoted<A>`, or `Subtracted<A>` for a difference
+        // (`Checker::promote_folded`).
+        if matches!(result, FamilyResult::Arithmetic | FamilyResult::Difference)
             && let Some(target) = target
         {
             let settled = match open {
@@ -1427,7 +1437,7 @@ impl<'db> InferenceTable<'db> {
             };
             if let Some(settled) = settled {
                 if settled.is_ok() {
-                    self.folded.push(target);
+                    self.folded.push((target, result));
                 }
                 return Some(settled);
             }
@@ -1505,7 +1515,7 @@ impl<'db> InferenceTable<'db> {
     /// it (`integer` gives `double`), so the callback reads its accumulator as the later
     /// iterations see it. A generic or class type keeps its binding, and so does a target
     /// that shares its binding with another variable of the callee, which never folded.
-    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar) {
+    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar, result: FamilyResult) {
         let var = self.find(target);
         let Entry::Bound { ty, widening } = *self.entry(var) else {
             return;
@@ -1522,7 +1532,7 @@ impl<'db> InferenceTable<'db> {
         if contains_inference_var(db, bound) {
             return;
         }
-        let promoted = self.family(db, FamilyResult::Arithmetic, bound);
+        let promoted = self.family(db, result, bound);
         if promoted != bound && !matches!(promoted.kind(db), TyKind::Family(..)) {
             self.set(
                 var,
@@ -1871,6 +1881,21 @@ impl<'db> InferenceTable<'db> {
     ) -> bool {
         if self.widen_binding(db, actual, expected) {
             return true;
+        }
+        // Two function types pair their parts before resolving them, so a callback's return
+        // still names the fold target it is expected to give back once an earlier argument has
+        // bound it (`apart(1L, 2L, function(acc, x) acc * 2)` beside an unrelated `B`).
+        let (actual_head, expected_head) = (
+            self.resolve_vars_only(db, actual),
+            self.resolve_vars_only(db, expected),
+        );
+        if actual_head == expected_head {
+            return true;
+        }
+        if let (TyKind::Function(actual_function), TyKind::Function(expected_function)) =
+            (actual_head.kind(db), expected_head.kind(db))
+        {
+            return self.function_compatible(db, actual_function, expected_function, depth);
         }
         let actual = self.resolve(db, actual);
         let expected = self.resolve(db, expected);
@@ -2536,7 +2561,8 @@ impl<'db> InferenceTable<'db> {
         expected: &FunctionType<'db>,
         depth: usize,
     ) -> bool {
-        let Some(pairing) = pair_parameters(db, actual, expected) else {
+        let forwards_anything = self.forwards_anything(db, expected);
+        let Some(pairing) = pair_parameters(actual, expected, forwards_anything) else {
             return false;
         };
         for (expected_element, actual_element) in pairing.rest {
@@ -2563,6 +2589,17 @@ impl<'db> InferenceTable<'db> {
             .compared
             .iter()
             .all(|&pair| self.compared_pair_fits(db, pair, depth + 1))
+    }
+
+    /// Whether `function`'s `...` takes `Any`, as its element resolves: a function type paired
+    /// before it is resolved can hold a variable bound to `Any` there.
+    fn forwards_anything(&self, db: &'db dyn Db, function: &FunctionType<'db>) -> bool {
+        function.variadic.as_ref().is_some_and(|rest| {
+            matches!(
+                self.resolve_vars_only(db, rest.element).kind(db),
+                TyKind::Any
+            )
+        })
     }
 
     /// Whether the two sides of a compared pair may meet as they resolve: a ry value on one
@@ -2593,7 +2630,8 @@ impl<'db> InferenceTable<'db> {
         actual: &FunctionType<'db>,
         expected: &FunctionType<'db>,
     ) -> Option<FunctionMismatch<'db>> {
-        let pairing = pair_parameters(db, actual, expected)?;
+        let forwards_anything = self.forwards_anything(db, expected);
+        let pairing = pair_parameters(actual, expected, forwards_anything)?;
         for pair in pairing.parameters {
             if self.compatible(db, pair.passed, pair.accepts) {
                 continue;
@@ -2831,15 +2869,13 @@ struct ParameterPair<'db> {
 /// A variadic interface pairs only with a variadic at the same formal position, unless its
 /// `...` takes `Any`: a callback called with forwarded dots (`function(f, ...) f(...)`) may
 /// receive any arguments, so any function serves it.
+/// `forwards_anything` says the expected function's `...` takes `Any`
+/// ([`InferenceTable::forwards_anything`]).
 fn pair_parameters<'db>(
-    db: &'db dyn Db,
     actual: &FunctionType<'db>,
     expected: &FunctionType<'db>,
+    forwards_anything: bool,
 ) -> Option<Pairing<'db>> {
-    let forwards_anything = expected
-        .variadic
-        .as_ref()
-        .is_some_and(|rest| matches!(rest.element.kind(db), TyKind::Any));
     let mut rest = Vec::new();
     match (&actual.variadic, &expected.variadic) {
         (Some(actual_variadic), Some(expected_variadic)) => {

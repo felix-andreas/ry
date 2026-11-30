@@ -89,3 +89,28 @@ signature: fn(x: Str, ...: Any, [digits]: Any, [quote]: logical | character, [ri
 parameters: [x: Str] | ...: Any | [digits]: Any | [quote]: logical | character | [right]: logical | [max]: Any | [width]: Any | [n]: Any | [na.print]: Any | [row.names]: Any
 completion (1): item
 hint @9: Str
+
+#---- hover_on_an_empty_list_settled_by_use
+f <- function() {
+  z$0s <- []
+  List.append(zs, 1L)
+}
+#++++
+hover 20..22: zs: List<I64>
+hover-definition: local 20..22
+definition 20..22
+references: 20..22*, 43..45
+rename: 2 edit(s)
+type-definition: stub source std at `List`
+signature: none
+action: Add inferred type annotation for `zs`
+  edit 22..22 -> ": List<I64>"
+action: Add inferred type annotation for `f`
+  edit 15..15 -> " -> List<I64>"
+action: Add inferred type annotations for the whole file
+  edit 15..15 -> " -> List<I64>"
+completion (5): zs, zapsmall, zip, zip.unpack, zstdfile
+hint @15 -> List<I64>
+hint @22: List<I64>
+hint @43list =
+hint @47value =

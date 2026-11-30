@@ -167,9 +167,9 @@ blamed: Unknown
 # A side the body settles to a ry value takes the other side's open type, whatever the
 # statement order; a side settled to an R value admits only R values. The argument that
 # passed a side is found by its parameter, so another parameter of the same type is never
-# blamed. A literal default adapts as a passed literal does, and any other default keeps
-# its type. An annotated function keeps the check, a declared binder is as open as an
-# inferred one, and an R pair stays R.
+# blamed. A literal default adapts as a passed literal does (as a fraction once the body
+# adds a fraction to it), and any other default keeps its type. An annotated function
+# keeps the check, a declared binder is as open as an inferred one, and an R pair stays R.
 cmp <- function(a, b) a < b
 same <- function(a, b) a == b
 need_i <- function(v: I64) -> I64 v
@@ -219,6 +219,12 @@ bb: Bool <- TRUE
 dfl <- function(a, flag = TRUE) a == flag
 w1 <- dfl(bb)
 w2 <- dfl(1L)
+d4 <- function(a, lo = 0) { lo <- lo + 0.5; a < lo }
+fk: F64 <- 1.5
+x4 <- d4(k)
+x5 <- d4(fk)
+x6 <- d4(2)
+xi <- function(x: integer) cmp(k, x)
 #++++
 cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T>
 same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T>
@@ -266,19 +272,27 @@ bb: Bool
 dfl: <T: eq, U: eq> fn(a: T, [flag]: U) -> Compared<T>
 w1: Bool
 w2: logical
-869..870 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
-889..890 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
-1059..1061 error[type-mismatch] this call compares `double` with `I64`, and a ry value compares only with its own type. Convert the R value with `Num.from_r()`
-1071..1073 error[type-mismatch] this call compares `double` with `I64`, and a ry value compares only with its own type. Convert the R value with `Num.from_r()`
-1137..1140 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
-1193..1196 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
-1240..1241 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
-1298..1299 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
-1329..1335 error[type-mismatch] `==` is not defined between `Str` and `character`. A ry value meets an R value only through a conversion: convert the R side with `Str.from_r()`
-1391..1396 error[type-mismatch] `<` is not defined between `I64` and `Str`
-1584..1587 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
-1664..1675 error[type-mismatch] `<` is not defined between `T` and `double`. A ry value meets an R value only through a conversion such as `Num.from_r()`
-1783..1786 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+d4: <T: comparable or ordered, U: arithmetic or F64> fn(a: T, [lo]: U) -> Compared<T>
+fk: F64
+x4: Unknown
+x5: Bool
+x6: logical
+xi: fn(x: integer) -> Bool
+921..922 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
+941..942 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
+1111..1113 error[type-mismatch] this call leaves `lo` to its default, a `double` that the called function compares with `I64`, and a ry value compares only with its own type
+1123..1125 error[type-mismatch] this call leaves `lo` to its default, a `double` that the called function compares with `I64`, and a ry value compares only with its own type
+1189..1192 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+1245..1248 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+1292..1293 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
+1350..1351 error[type-mismatch] expected a comparable R value (a numeric, `character` or `logical` value, or a class), found `I64`
+1381..1387 error[type-mismatch] `==` is not defined between `Str` and `character`. A ry value meets an R value only through a conversion: convert the R side with `Str.from_r()`
+1443..1448 error[type-mismatch] `<` is not defined between `I64` and `Str`
+1636..1639 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+1716..1727 error[type-mismatch] `<` is not defined between `T` and `double`. A ry value meets an R value only through a conversion such as `Num.from_r()`
+1835..1838 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+2018..2020 error[type-mismatch] this call leaves `lo` to its default, a `double` that the called function compares with `I64`, and a ry value compares only with its own type
+2083..2084 error[type-mismatch] the called function compares this `integer` with `I64`, and a ry value compares only with its own type. Convert the R value with `Num.from_r()`
 
 #---- an_open_value_tested_for_equality_admits_complex
 # R tests `complex` values for equality but has no order for them.
@@ -597,7 +611,7 @@ t3: Unknown
 # `matrix` returns it, and a fold whose init binds the accumulator first takes the callback. A
 # difference of two values of one class keeps only a class closed under arithmetic: two dates
 # subtract to a `difftime`, two `difftime`s to a `difftime`, and arithmetic on a difference stays
-# a difference. A fold whose callback subtracts two accumulators cannot keep a `Date` init.
+# a difference. A fold whose callback subtracts two accumulators gives their difference.
 shift <- function(x) x - 0.5
 twice <- function(x) x * 2
 d <- shift(Sys.Date())
@@ -619,15 +633,14 @@ d: Date
 m: matrix
 w: Date
 span: <T: arithmetic or number> fn(from: T, to: T) -> Subtracted<T>
-days: double
+days: difftime
 lag: difftime
 lags: difftime
 half: <T: arithmetic or F64> fn(a: T, b: T) -> Subtracted<T>
-halved: double
+halved: difftime
 mixed: <T: arithmetic or F64> fn(a: T, b: T) -> Subtracted<T>
 mixed_ry: F64
-gaps: Unknown
-966..992 error[type-mismatch] this function must return `Date`, but it returns `double`
+gaps: difftime
 
 #---- a_comparison_refuses_an_environment
 # R compares only atomic values and lists: `globalenv() == 1` stops.
@@ -648,7 +661,8 @@ r2: Unknown
 # a ry number, a `double` or a class such as `matrix` comes back as itself, an `integer` init
 # as the `double` R's arithmetic makes of it, and a `character` one is rejected. The init itself
 # keeps its own type, so a function that also returns or computes on it sees `U`. An init
-# passed before the callback folds the same way when no other type parameter shares its type.
+# passed before the callback folds the same way when no other type parameter shares its type,
+# and a callback that subtracts two accumulators gives `Subtracted<U>`.
 doubled <- function(ys, init) List.walk(ys, init, function(acc, y) acc * 2)
 a <- doubled([1i64], 1i64)
 b <- doubled([1i64], 1L)
@@ -719,6 +733,11 @@ named <- function<A>(f: fn(acc: A, x: integer) -> A, a: A) -> A f(a, 1L)
 zz <- function(init) named(function(acc, x) acc * 2, init)
 later <- function<A, B>(f: fn(A, integer) -> A, a: A, b: B, c: B) -> B b
 zzz <- function(init) later(function(acc, x) acc * 2, init, init, 1L)
+apart <- function<A, B>(a: A, b: B, f: fn(A, integer) -> A) -> A f(a, 1L)
+ab <- apart(1L, 2L, function(acc, x) acc * 2)
+gaps <- function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)
+ga <- gaps([1i64], 1i64)
+gb <- gaps([1i64], Sys.Date())
 #++++
 doubled: <T: item, U: arithmetic or number> fn(ys: List<T>, init: U) -> Promoted<U>
 a: I64
@@ -773,10 +792,15 @@ named: <A> fn(f: fn(acc: A, x: integer) -> A, a: A) -> A
 zz: <T: arithmetic or number> fn(init: T) -> Promoted<T>
 later: <A, B> fn(f: fn(A, integer) -> A, a: A, b: B, c: B) -> B
 zzz: fn(init: integer) -> integer
-815..818 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic, found `character`
-998..1003 warning[unused] `total` is assigned but never used
-1114..1119 warning[unused] `total` is assigned but never used
-1198..1208 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic between two of its values, found `Date`
-1236..1241 warning[unused] `total` is assigned but never used
-1588..1612 error[type-mismatch] this function is passed `U`, but its parameter `acc` is used as a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic
-2953..2970 error[type-mismatch] expected `fn(U) -> U`, found `fn(v: T) -> Promoted<T>`
+apart: <A, B> fn(a: A, b: B, f: fn(A, integer) -> A) -> A
+ab: double
+gaps: <T: item, U: arithmetic or number> fn(ys: List<T>, init: U) -> Subtracted<U>
+ga: I64
+gb: difftime
+887..890 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic, found `character`
+1070..1075 warning[unused] `total` is assigned but never used
+1186..1191 warning[unused] `total` is assigned but never used
+1270..1280 error[type-mismatch] expected a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic between two of its values, found `Date`
+1308..1313 warning[unused] `total` is assigned but never used
+1660..1684 error[type-mismatch] this function is passed `U`, but its parameter `acc` is used as a number (`integer`, `double`, `I64` or `F64`) or a class with arithmetic
+3025..3042 error[type-mismatch] expected `fn(U) -> U`, found `fn(v: T) -> Promoted<T>`

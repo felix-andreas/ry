@@ -833,14 +833,14 @@ written `Promoted<T>`, `Subtracted<T>` or `Compared<T>` when R and ry give diffe
 | Type | `T` a ry value | `T` a class | `T` another R value |
 | --- | --- | --- | --- |
 | `Promoted<T>` | `T` | `T`, for a class with arithmetic | `double` |
-| `Subtracted<T>` | `T` | `T`, for a class with arithmetic between two of its values | `double` |
+| `Subtracted<T>` | `T` | `T` for a class with arithmetic between two of its values, else the class its `-` method gives for two of it | `double` |
 | `Compared<T>` | `Bool`, or `List<Bool>` for a `List` | `logical` | `logical` |
 
 So `function(x) x * 2` is `<T: arithmetic or number> fn(x: T) -> Promoted<T>`: it gives an `I64`
 for an `I64`, as `x * 2` on an `I64` does in ry, a `double` for an `integer`, as R does, and a
 `matrix` for a `matrix`, because R keeps the class through its arithmetic methods.
-`Subtracted<T>` is the difference of two values of one type, so it gives a `double` for two dates,
-whose difference R makes a `difftime`. The three may be written in an annotation too.
+`Subtracted<T>` is the difference of two values of one type, so it gives a `difftime` for two
+dates, as the stubs' `-.Date` does. The three may be written in an annotation too.
 
 A class keeps its type under `Promoted<T>` when it declares any arithmetic method, whichever
 operator the method covers. This is a known gap: R refuses some of these operations (`x * 2` on a
@@ -2897,9 +2897,9 @@ A whole literal is one with no fractional part, so `2.0` counts as whole and `2.
 class such as `Date` adds a number but not another value of its own, so two operands of one type
 take `num` under `+`. A difference `a - b` is the exception, because R subtracts two dates or two
 times: it asks only `arithmetic` on the R side, and the difference of two dates is a `difftime`,
-so its result is `Subtracted<T>`: a `double`, the representation every arithmetic class shares,
-unless the class has arithmetic between two of its values (two `difftime`s subtract to a
-`difftime`). Beside a number, a class with arithmetic keeps its class: `Sys.Date() - 0.5` is a
+so its result is `Subtracted<T>`: the class itself when it has arithmetic between two of its
+values (two `difftime`s subtract to a `difftime`), the class its `-` method declares for two of it
+(two dates or two `POSIXct` times give a `difftime`), and a `double` for any other class. Beside a number, a class with arithmetic keeps its class: `Sys.Date() - 0.5` is a
 `Date`.
 
 A family result keeps both outcomes while it is bound, returned, passed to a function, or used as
@@ -2916,7 +2916,7 @@ the same way, because a condition reads R's truth of a number, which a ry number
 - `function(a, b) a + b` is `<T: num> fn(a: T, b: T) -> T`, and calling it with two dates is a
   type error. Calling it with two `I64`s is an `I64`.
 - `function(a, b) a - b` is `<T: arithmetic or number> fn(a: T, b: T) -> Subtracted<T>`, and gives
-  a `double` for two dates and an `I64` for two `I64`s.
+  a `difftime` for two dates and an `I64` for two `I64`s.
 - `function(x) x > 0` is `<T: comparable or number> fn(x: T) -> Compared<T>`, a `Bool` for an
   `I64` and a `logical` for a `double` or a `character`. Calling it with a `Str` is a type error,
   because ry compares a `Str` only with a `Str`.
@@ -2933,18 +2933,19 @@ the same way, because a condition reads R's truth of a number, which a ry number
   q`), and through a function passed where a function type is declared, although the signature
   does not show it, and through a function with a declared return type. A literal default adapts
   as a passed literal does, so `function(a, lo = 0) a < lo` takes an `I64`, while `lo = 2.5` or
-  `lo = sqrt(2)` keeps its `double` and refuses one. An operand compared with an R value admits
-  only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`. Two records are a
-  type error.
+  `lo = sqrt(2)` keeps its `double` and refuses one. A default the body adds a fraction to
+  (`lo <- lo + 0.5`) adapts as a fraction, so it refuses an `I64` too. An operand compared with
+  an R value admits only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`.
+  Two records are a type error.
 
 A ry `List` meets a comparison's constraint through its items, as it compares item by item, and a
 ry nominal through its representation. A declared binder widens over R's types, so
 `Bool.is_eq(1L, "one")` is a `Bool`, while `Bool.is_eq(1i64, "one")` is a type error. A
 `complex` value passes `function(x) x == 0` but not `function(x) x > 0`, because R tests it for
-equality and has no order for it. Two gaps remain: the result of two different open operands
-follows the left one alone, so `cmp(1L, 1:3)` is a `logical` rather than a `logical[]`, and an
-`I64` beside an R `integer` scalar (`cmp(1i64, x)` for `x: integer`) is a type error, although the
-runtime compares them.
+equality and has no order for it. An `I64` beside an R `integer` (`cmp(1i64, x)` for `x:
+integer`) is a type error, because an R number meets a ry number only through `Num.from_r()`. One
+gap remains: the result of two different open operands follows the left one alone, so `cmp(1L,
+1:3)` is a `logical` rather than a `logical[]`.
 
 A callback whose family result must have its operand's type, as a fold's accumulator must, takes
 a type the family keeps. A comparison settles the accumulator as R's `logical` when it fits, else as
@@ -2971,9 +2972,9 @@ the same way, and its result reads each `A` as `Promoted<A>`: for
 `give(function(acc, x) acc * 2, 1L)` is `fn(double, integer) -> double`, while a result that does
 not name `A` keeps its type. Only a callback that is itself a parameter of one signature folds
 open, and not through an overloaded function such as `purrr::reduce`. One inside a record, a list
-or a union settles its accumulator as `double`, as does a difference of two accumulators
-(`acc - acc`), so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` takes
-`init: double`. R's fold returns the init itself for an empty `xs`, which the type does not track:
+or a union settles its accumulator as `double`. A callback that subtracts two accumulators folds as
+their difference, so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` returns
+`Subtracted<U>`: an `I64` for an `I64` init and a `difftime` for a `Date`. R's fold returns the init itself for an empty `xs`, which the type does not track:
 `Reduce(function(acc, x) acc * 2, integer(), 1L)` types as `double` and runs as `1L`.
 
 When the other operand is a vector, the unannotated operand stays open and the result is a `double`

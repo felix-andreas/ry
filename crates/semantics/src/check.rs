@@ -440,12 +440,11 @@ pub enum TypeErrorKind<'db> {
         r_side: Option<Ty<'db>>,
     },
     /// A function compares two operands that stay separate types, and a call gives one side a
-    /// ry value and the other a value of another type. `argument` says whether the finding
-    /// underlines the argument that passed `found` or the whole call.
+    /// ry value and the other a value of another type. `source` says where `found` came from.
     ComparedOperands {
         expected: Ty<'db>,
         found: Ty<'db>,
-        argument: bool,
+        source: ComparedFound<'db>,
     },
     /// `/` on a ry integer type, which has no exact quotient.
     IntegerDivision {
@@ -3692,11 +3691,22 @@ fn holds_ry_scalar(db: &dyn Db, ty: Ty<'_>) -> bool {
 }
 
 /// Where a call's value for one side of a compared pair comes from.
+/// Where the other side of a [`TypeErrorKind::ComparedOperands`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub enum ComparedFound<'db> {
+    /// The argument the finding underlines.
+    Argument,
+    /// The default of the named parameter, which the call leaves out.
+    Default(Name<'db>),
+    /// The comparison itself, or a value the call does not pass.
+    Call,
+}
+
 enum ComparedSource<'call, 'db> {
     /// The arguments matched to the parameter typed by the side.
     Passed(SmallVec<[&'call CallArgument<'db>; 1]>),
     /// The parameter typed by the side has a default, and no argument passed it.
-    Default(Ty<'db>),
+    Default { name: Name<'db>, default: Ty<'db> },
     /// No parameter is typed by the side, or one without a default went unpassed.
     Unpassed,
 }
@@ -3730,12 +3740,12 @@ fn compared_source<'call, 'db>(
     if !passed.is_empty() {
         return ComparedSource::Passed(passed);
     }
-    match named
-        .and_then(|index| function.named.get(index))
-        .and_then(|parameter| parameter.default)
-    {
-        Some(default) => ComparedSource::Default(default),
-        None => ComparedSource::Unpassed,
+    match named.and_then(|index| function.named.get(index)) {
+        Some(parameter) if let Some(default) = parameter.default => ComparedSource::Default {
+            name: parameter.name,
+            default,
+        },
+        _ => ComparedSource::Unpassed,
     }
 }
 
@@ -14573,7 +14583,24 @@ impl<'db, 'a> Checker<'db, 'a> {
             .find(|(_, parameter)| self.table.resolve(self.db, parameter.ty) == side)?;
         let default = formal.default?;
         if let Some((constraint, _)) = self.literal_leaves(default, false) {
-            return Some(constraint);
+            // A body that mixes the parameter with a fraction (`lo <- lo + 0.5`) leaves it only
+            // `F64` on ry's side, so its whole default adapts as a fraction would.
+            let fractional = match side.kind(self.db) {
+                TyKind::Var(var) => matches!(
+                    *self.table.entry(self.table.find(*var)),
+                    Entry::Unbound {
+                        constraint: Constraint::ArithmeticOrF64
+                            | Constraint::NumericOrF64
+                            | Constraint::Frac,
+                        ..
+                    }
+                ),
+                _ => false,
+            };
+            return Some(match constraint {
+                Constraint::WholeLiteral { .. } if fractional => Constraint::FracLiteral,
+                constraint => constraint,
+            });
         }
         if string_operand(self.module, default) {
             return Some(Constraint::StrLiteral);
@@ -14720,7 +14747,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 TypeErrorKind::ComparedOperands {
                     expected,
                     found,
-                    argument: false,
+                    source: ComparedFound::Call,
                 }
             }
         };
@@ -15371,7 +15398,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// The call's `result` with each accumulator its callbacks folded since `mark` read as
-    /// `Promoted<A>` wherever the result names it.
+    /// `Promoted<A>` (or `Subtracted<A>`) wherever the result names it.
     fn promote_folded(&mut self, mark: usize, result: Ty<'db>) -> Ty<'db> {
         let folded = self.table.forget_folded(mark);
         if folded.is_empty() {
@@ -15379,15 +15406,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let mut memo = FxHashMap::default();
         let promoted = self.promote_accumulators(&folded, result, &mut memo);
-        for &target in &folded {
-            self.table.settle_folded(self.db, target);
+        for &(target, family) in &folded {
+            self.table.settle_folded(self.db, target, family);
         }
         promoted
     }
 
     fn promote_accumulators(
         &self,
-        accumulators: &[InferenceVar],
+        accumulators: &[(InferenceVar, FamilyResult)],
         ty: Ty<'db>,
         memo: &mut FxHashMap<Ty<'db>, Ty<'db>>,
     ) -> Ty<'db> {
@@ -15399,9 +15426,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             return promoted;
         }
         let promoted = match *ty.kind(db) {
-            TyKind::Var(var) if accumulators.contains(&var) => {
-                self.table.family(db, FamilyResult::Arithmetic, ty)
-            }
+            TyKind::Var(var) => match accumulators.iter().find(|(target, _)| *target == var) {
+                Some(&(_, family)) => self.table.family(db, family, ty),
+                None => ty,
+            },
             _ => map_child_types(db, ty, &mut |child| {
                 self.promote_accumulators(accumulators, child, memo)
             }),
@@ -21360,7 +21388,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 error.kind = TypeErrorKind::ComparedOperands {
                                     expected,
                                     found,
-                                    argument: true,
+                                    source: ComparedFound::Argument,
                                 };
                             }
                             findings.push(error);
@@ -21369,7 +21397,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 // The parameter's default is what the body compares, and a literal default
                 // adapts as a passed literal does.
-                ComparedSource::Default(default) => {
+                ComparedSource::Default { name, default } => {
                     let literal = if found_side == pair.left {
                         pair.left_literal
                     } else {
@@ -21387,7 +21415,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             kind: TypeErrorKind::ComparedOperands {
                                 expected,
                                 found: self.table.resolve(self.db, default),
-                                argument: false,
+                                source: ComparedFound::Default(name),
                             },
                         });
                     }
@@ -21410,7 +21438,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         kind: TypeErrorKind::ComparedOperands {
                             expected,
                             found,
-                            argument: false,
+                            source: ComparedFound::Call,
                         },
                     });
                 }

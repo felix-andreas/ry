@@ -1017,7 +1017,7 @@ d <- gap(Sys.Date(), Sys.Date())
 #++++
 gap: <T: arithmetic or number> fn(a: T, b: T) -> Subtracted<T>
 g: I64
-d: double
+d: difftime
 
 #---- a_family_result_takes_r_outcome_where_only_r_values_fit
 tested <- function(x) if (x * 2) 1L else 2L
