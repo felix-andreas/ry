@@ -9,7 +9,9 @@
 
 use {
     crate::{
-        base_fast_paths::{ClosureFrame, argument, decline, finish, install_prologue, kernel},
+        base_fast_paths::{
+            ClosureFrame, argument_raw, decline_raw, finish_raw, install_prologue, kernel_raw,
+        },
         builtins::{BuiltinDef, Call, internal},
         bytecode,
         envir::{self, frame_of, get_option, sys_parent_number, top_env},
@@ -142,7 +144,10 @@ unsafe fn do_package_fast_paths(call: &Call<'_>) -> R<Sexp> {
             continue;
         }
         let function = eval::value_of(binding)?;
-        install_prologue(function, name, internal_name, expected, print)?;
+        handles::with(|context| {
+            let function = handles::adopt(context, function);
+            install_prologue(context, function, name, internal_name, expected, print)
+        })?;
     }
     Ok(nil())
 }
@@ -155,17 +160,17 @@ unsafe fn do_package_fast_paths(call: &Call<'_>) -> R<Sexp> {
 /// or prints the compiler's notes.
 unsafe fn do_compiler_compile(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let env = argument(frame, install("env")?)?;
+    let env = argument_raw(frame, install("env")?)?;
     if env.is_none_or(|env| env.kind() != SexpType::Environment) || compiler_options_set(frame)? {
-        return decline();
+        return decline_raw();
     }
-    let Some(expression) = argument(frame, install("e")?)? else {
-        return decline();
+    let Some(expression) = argument_raw(frame, install("e")?)? else {
+        return decline_raw();
     };
-    if argument(frame, install("srcref")?)?.is_some_and(|srcref| srcref != nil()) {
-        return decline();
+    if argument_raw(frame, install("srcref")?)?.is_some_and(|srcref| srcref != nil()) {
+        return decline_raw();
     }
-    finish(frame, expression, true)
+    finish_raw(frame, expression, true)
 }
 
 /// compiler's `cmpfun(f, options = NULL)`: a builtin or special unchanged, and a closure as a new
@@ -175,32 +180,32 @@ unsafe fn do_compiler_compile(call: &Call<'_>) -> R<Sexp> {
 /// a call with `options` set, keeps the R body, which raises its error or prints its notes.
 unsafe fn do_compiler_cmpfun(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(function) = argument(frame, install("f")?)? else {
-        return decline();
+    let Some(function) = argument_raw(frame, install("f")?)? else {
+        return decline_raw();
     };
     if compiler_options_set(frame)? {
-        return decline();
+        return decline_raw();
     }
     match function.kind() {
-        SexpType::Builtin | SexpType::Special => finish(frame, function, true),
+        SexpType::Builtin | SexpType::Special => finish_raw(frame, function, true),
         SexpType::Closure => {
             let body = bytecode::closure_body(function);
             let env = function.tag();
             if bytecode::may_call_browser(body, env) {
-                return finish(frame, function, true);
+                return finish_raw(frame, function, true);
             }
             let compiled = bytecode::close_compiled(function.car(), body, env)?;
             values::copy_attributes(function, compiled)?;
-            finish(frame, compiled, true)
+            finish_raw(frame, compiled, true)
         }
-        _ => decline(),
+        _ => decline_raw(),
     }
 }
 
 /// Whether the compiler call's `options` argument is anything but `NULL`. Options such as
 /// `suppressAll = FALSE` make GNU R's compiler print notes about the code.
 unsafe fn compiler_options_set(frame: ClosureFrame) -> R<bool> {
-    Ok(argument(frame, install("options")?)?.is_some_and(|options| options != nil()))
+    Ok(argument_raw(frame, install("options")?)?.is_some_and(|options| options != nil()))
 }
 
 /// rlang 1.3.0's `trace_back(top = NULL, bottom = NULL)`: the backtrace of the calls that led to
@@ -217,15 +222,15 @@ unsafe fn do_trace_back(call: &Call<'_>) -> R<Sexp> {
     let frame = call.env()?;
     let namespace = frame.enclosure();
     if get_option("rlang:::visible_bottom") != nil() {
-        return decline();
+        return decline_raw();
     }
     let Some(own) = frame_of(frame) else {
-        return decline();
+        return decline_raw();
     };
     let depth = own + 1;
     let caller = sys_parent_number(1, Some(own)).max(0) as usize;
-    let Some(bottom) = argument(ClosureFrame::Env(frame), symbols().bottom)? else {
-        return decline();
+    let Some(bottom) = argument_raw(ClosureFrame::env_raw(frame), symbols().bottom)? else {
+        return decline_raw();
     };
     let count = if bottom == nil() {
         caller
@@ -236,18 +241,18 @@ unsafe fn do_trace_back(call: &Call<'_>) -> R<Sexp> {
         {
             Some(index) => index + 1,
             None if bottom == global_env() => 0,
-            None => return decline(),
+            None => return decline_raw(),
         }
     } else {
-        return decline();
+        return decline_raw();
     };
     if get_option("rlang:::error_frame") != nil() {
-        return decline();
+        return decline_raw();
     }
     for index in 0..count {
         let head = interp().frames[index].call.raw().car();
         if head.kind() == SexpType::Promise && head.car() == values::unbound() {
-            return decline();
+            return decline_raw();
         }
     }
 
@@ -259,28 +264,28 @@ unsafe fn do_trace_back(call: &Call<'_>) -> R<Sexp> {
         let copy =
             handles::with_result(|context| Ok(envir::call_with_srcref(context, index)?.raw()))?;
         if copy.is_object() {
-            return decline();
+            return decline_raw();
         }
         let head = copy.car();
         if head.kind() == SexpType::Promise {
             crate::heap().set_car(copy, head.car());
         }
         let Some(zapped) = zap_call(copy, namespace, true)? else {
-            return decline();
+            return decline_raw();
         };
         let Some(context) = trace_context(zapped, function)? else {
-            return decline();
+            return decline_raw();
         };
         calls.push(zapped);
         contexts.push(context);
     }
 
-    let top = match argument(ClosureFrame::Env(frame), symbols().top)? {
+    let top = match argument_raw(ClosureFrame::env_raw(frame), symbols().top)? {
         Some(value) if value != nil() => value,
         _ => get_option("rlang_trace_top_env"),
     };
     if top == nil() && is_true(get_option("knitr.in.progress")) {
-        return decline();
+        return decline_raw();
     }
     let start = if top == nil() {
         0
@@ -351,7 +356,7 @@ unsafe fn do_trace_back(call: &Call<'_>) -> R<Sexp> {
     values::set_attr(trace, symbols().version, values::scalar_integer(2)?)?;
     let class = values::string_vector(&["rlang_trace", "rlib_trace", "tbl", "data.frame"])?;
     values::set_attr(trace, symbols().class, class)?;
-    finish(ClosureFrame::Env(frame), trace, true)
+    finish_raw(ClosureFrame::env_raw(frame), trace, true)
 }
 
 /// A frame's entry in the `namespace` and `scope` columns; `None` is `NA`. The namespace is a
@@ -692,17 +697,17 @@ unsafe fn type_sum(value: Sexp, namespace: Sexp) -> R<Sexp> {
 unsafe fn do_withr_list_combine(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
     let (Some(rhs), Some(lhs)) = (
-        argument(frame, symbols().rhs)?,
-        argument(frame, symbols().lhs)?,
+        argument_raw(frame, symbols().rhs)?,
+        argument_raw(frame, symbols().lhs)?,
     ) else {
-        return decline();
+        return decline_raw();
     };
     if !is_plain_list(rhs) || !is_plain_list(lhs) {
-        return decline();
+        return decline_raw();
     }
     let lhs_names = values::names(lhs);
     if lhs_names == nil() {
-        return finish(frame, rhs, true);
+        return finish_raw(frame, rhs, true);
     }
     let rhs_names = values::names(rhs);
     let blank = values::blank_string();
@@ -718,17 +723,17 @@ unsafe fn do_withr_list_combine(call: &Call<'_>) -> R<Sexp> {
         .collect();
     let named = |names: Sexp| (0..length(names)).all(|index| names.element(index) != na_string());
     if (rhs_names != nil() && !named(rhs_names)) || !named(lhs_names) {
-        return decline();
+        return decline_raw();
     }
     for index in 0..length(lhs_names) {
         let name = lhs_names.element(index);
         if name.bytes().is_empty() {
-            return decline();
+            return decline_raw();
         }
         let Some(first) =
             (0..length(lhs)).find(|&other| lhs_names.element(other).bytes() == name.bytes())
         else {
-            return decline();
+            return decline_raw();
         };
         let value = lhs.element(first);
         match entries
@@ -748,19 +753,19 @@ unsafe fn do_withr_list_combine(call: &Call<'_>) -> R<Sexp> {
         values::set_elt(names, index, name);
     }
     values::set_attr(result, symbols().names, names)?;
-    finish(frame, result, true)
+    finish_raw(frame, result, true)
 }
 
 /// withr's `as_envvars(envs)` of a named character vector or plain list: `NULL` elements become
 /// `NA` and, of elements with the same name, only the last is kept.
 unsafe fn do_withr_as_envvars(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(envs) = argument(frame, symbols().envs)? else {
-        return decline();
+    let Some(envs) = argument_raw(frame, symbols().envs)? else {
+        return decline_raw();
     };
     match envvars(envs)? {
-        Some(envs) => finish(frame, envs, true),
-        None => decline(),
+        Some(envs) => finish_raw(frame, envs, true),
+        None => decline_raw(),
     }
 }
 
@@ -768,18 +773,18 @@ unsafe fn do_withr_as_envvars(call: &Call<'_>) -> R<Sexp> {
 /// for those unset, named by the variables.
 unsafe fn do_withr_get_envvar(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(envs) = argument(frame, symbols().envs)? else {
-        return decline();
+    let Some(envs) = argument_raw(frame, symbols().envs)? else {
+        return decline_raw();
     };
     // `Sys.getenv(NULL)` lists the whole environment instead.
     if length(envs) == 0 {
-        return decline();
+        return decline_raw();
     }
     let Some(envs) = envvars(envs)? else {
-        return decline();
+        return decline_raw();
     };
     let old = current_envvars(values::names(envs), frame)?;
-    finish(frame, old, true)
+    finish_raw(frame, old, true)
 }
 
 /// withr's `set_envvar(envs, action = "replace")`: sets each variable `envs` gives a string and
@@ -787,25 +792,25 @@ unsafe fn do_withr_get_envvar(call: &Call<'_>) -> R<Sexp> {
 /// prefix and suffix actions, and values other than single strings, keep the R body.
 unsafe fn do_withr_set_envvar(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(envs) = argument(frame, symbols().envs)? else {
-        return decline();
+    let Some(envs) = argument_raw(frame, symbols().envs)? else {
+        return decline_raw();
     };
     let Some(envs) = envvars(envs)? else {
-        return decline();
+        return decline_raw();
     };
-    let Some(action) = argument(frame, symbols().action)? else {
-        return decline();
+    let Some(action) = argument_raw(frame, symbols().action)? else {
+        return decline_raw();
     };
     if action.kind() != SexpType::String
         || length(action) != 1
         || action.attrib() != nil()
         || action.element(0).bytes() != b"replace"
     {
-        return decline();
+        return decline_raw();
     }
     let count = length(envs);
     if count == 0 {
-        return finish(frame, nil(), true);
+        return finish_raw(frame, nil(), true);
     }
     // `is.na()` of each element decides between setting and unsetting.
     let mut set: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
@@ -818,12 +823,12 @@ unsafe fn do_withr_set_envvar(call: &Call<'_>) -> R<Sexp> {
         } else {
             let element = envs.element(index);
             match element.kind() {
-                _ if length(element) != 1 => return decline(),
+                _ if length(element) != 1 => return decline_raw(),
                 SexpType::String if element.attrib() == nil() => element.element(0),
                 SexpType::Logical if values::ints(element)[0] == NA_LOGICAL => na_string(),
                 SexpType::Integer if values::ints(element)[0] == NA_INTEGER => na_string(),
                 SexpType::Real if crate::arith::real_at(element, 0).is_nan() => na_string(),
-                _ => return decline(),
+                _ => return decline_raw(),
             }
         };
         if value == na_string() {
@@ -842,7 +847,7 @@ unsafe fn do_withr_set_envvar(call: &Call<'_>) -> R<Sexp> {
             values::set_elt(set_names, index, name);
             values::set_elt(set_values, index, value);
         }
-        kernel(
+        kernel_raw(
             crate::system::do_sys_setenv,
             &[set_names, set_values],
             frame,
@@ -854,17 +859,17 @@ unsafe fn do_withr_set_envvar(call: &Call<'_>) -> R<Sexp> {
         for (index, &name) in unset.iter().enumerate() {
             values::set_elt(unset_names, index, name);
         }
-        kernel(crate::system::do_sys_unsetenv, &[unset_names], frame)?;
+        kernel_raw(crate::system::do_sys_unsetenv, &[unset_names], frame)?;
     }
-    finish(frame, old, false)
+    finish_raw(frame, old, false)
 }
 
 /// withr's `get_options(new_options)`: `options()` of the names of `new_options`, which gives the
 /// current value of each.
 unsafe fn do_withr_get_options(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(new_options) = argument(frame, symbols().new_options)? else {
-        return decline();
+    let Some(new_options) = argument_raw(frame, symbols().new_options)? else {
+        return decline_raw();
     };
     let vector = matches!(
         new_options.kind(),
@@ -879,7 +884,7 @@ unsafe fn do_withr_get_options(call: &Call<'_>) -> R<Sexp> {
     let names = values::names(new_options);
     // Without names, `options()` lists every option instead.
     if !vector || new_options.is_object() || names == nil() || length(names) == 0 {
-        return decline();
+        return decline_raw();
     }
     // `do.call(options, as.list(names))` passes each name as its own argument; one character
     // vector would make `options()` read only its first name.
@@ -889,36 +894,36 @@ unsafe fn do_withr_get_options(call: &Call<'_>) -> R<Sexp> {
             names, index,
         ))?);
     }
-    let old = kernel(envir::OPTIONS, &arguments, frame)?;
-    finish(frame, old, interp().visible)
+    let old = kernel_raw(envir::OPTIONS, &arguments, frame)?;
+    finish_raw(frame, old, interp().visible)
 }
 
 /// withr's `set_options(new_options)` of a plain list whose elements are all named and set
 /// without a condition: `options()` with each element as a named argument.
 unsafe fn do_withr_set_options(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(new_options) = argument(frame, symbols().new_options)? else {
-        return decline();
+    let Some(new_options) = argument_raw(frame, symbols().new_options)? else {
+        return decline_raw();
     };
     if !settable_options(new_options) || length(new_options) == 0 {
-        return decline();
+        return decline_raw();
     }
-    let old = kernel(envir::OPTIONS, &[new_options], frame)?;
-    finish(frame, old, interp().visible)
+    let old = kernel_raw(envir::OPTIONS, &[new_options], frame)?;
+    finish_raw(frame, old, interp().visible)
 }
 
 /// withr's `reset_options(old_options)`, which is `options(old_options)`, for the same lists
 /// `set_options()` takes natively.
 unsafe fn do_withr_reset_options(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
-    let Some(old_options) = argument(frame, symbols().old_options)? else {
-        return decline();
+    let Some(old_options) = argument_raw(frame, symbols().old_options)? else {
+        return decline_raw();
     };
     if !settable_options(old_options) {
-        return decline();
+        return decline_raw();
     }
-    let old = kernel(envir::OPTIONS, &[old_options], frame)?;
-    finish(frame, old, interp().visible)
+    let old = kernel_raw(envir::OPTIONS, &[old_options], frame)?;
+    finish_raw(frame, old, interp().visible)
 }
 
 /// withr's `reset_gettext_cache()`, which is `bindtextdomain("reset", local_tempdir())`: binding
@@ -930,10 +935,10 @@ unsafe fn do_withr_reset_options(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_withr_reset_gettext_cache(call: &Call<'_>) -> R<Sexp> {
     let frame = ClosureFrame::of(call);
     let Ok(temp) = crate::system::session_temp_dir() else {
-        return decline();
+        return decline_raw();
     };
     if !std::path::Path::new(temp).is_dir() {
-        return decline();
+        return decline_raw();
     }
     let pattern = values::scalar_string("file")?;
     crate::heap().root(pattern);
@@ -941,15 +946,15 @@ unsafe fn do_withr_reset_gettext_cache(call: &Call<'_>) -> R<Sexp> {
     crate::heap().root(directory);
     let extension = values::scalar_string("")?;
     crate::heap().root(extension);
-    let path = kernel(
+    let path = kernel_raw(
         crate::system::do_tempfile,
         &[pattern, directory, extension],
         frame,
     )?;
     let domain = values::scalar_string("reset")?;
     crate::heap().root(domain);
-    let value = kernel(crate::system::do_bindtextdomain, &[domain, path], frame)?;
-    finish(frame, value, true)
+    let value = kernel_raw(crate::system::do_bindtextdomain, &[domain, path], frame)?;
+    finish_raw(frame, value, true)
 }
 
 /// A list with no attribute but its names, which `[` and `[<-` treat without dispatch.
@@ -1025,7 +1030,7 @@ unsafe fn envvars(envs: Sexp) -> R<Option<Sexp>> {
 unsafe fn current_envvars(names: Sexp, frame: ClosureFrame) -> R<Sexp> {
     let unset = values::scalar_string_charsxp(na_string())?;
     crate::heap().root(unset);
-    let old = kernel(crate::system::do_sys_getenv, &[names, unset], frame)?;
+    let old = kernel_raw(crate::system::do_sys_getenv, &[names, unset], frame)?;
     values::set_attr(old, symbols().names, names)?;
     Ok(old)
 }

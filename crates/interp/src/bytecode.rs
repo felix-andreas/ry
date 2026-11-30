@@ -2822,7 +2822,7 @@ unsafe fn compile_unreported(
             formal = formal.cdr();
         }
         if formals.len() <= MAX_SLOT_FORMALS
-            && !crate::base_fast_paths::prologue_needs_environment(body)
+            && !crate::base_fast_paths::prologue_needs_environment(Gc::adopt(body))
         {
             compiler.slot_formals = Some(formals);
         }

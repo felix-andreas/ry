@@ -1600,7 +1600,7 @@ pub unsafe fn shallow_duplicate_attr(object: Sexp) -> R<Sexp> {
 pub unsafe fn replacement_copy(object: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let object = handles::held(context, object);
-        Ok(handles::replacement_copy(context, object)?.raw())
+        Ok(handles::replacement_copy(context, object)?.finish().raw())
     })
 }
 

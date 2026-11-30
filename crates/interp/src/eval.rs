@@ -3578,7 +3578,7 @@ fn prepare_closure_call<'s>(
     let closure = function.read(context);
     if closure.has_flag(gp::NATIVE_ENTRY)
         && supplied.is_none()
-        && let Some(value) = handles::native_entry(context, function, args)?
+        && let Some(value) = crate::base_fast_paths::native_entry(context, function, args)?
     {
         return Ok(Prepared::Done(value));
     }

@@ -61,7 +61,7 @@
 pub use crate::random::Deviates;
 use {
     crate::{
-        base_fast_paths::NativeEntry,
+        base_fast_paths::RoutineEntry,
         builtin_libraries::NativeFn,
         builtins::{Arg, BuiltinDef, internal},
         coerce::coerce_vector,
@@ -128,7 +128,7 @@ macro_rules! distributions {
         /// returns `None` instead of signalling a condition, so the caller runs the closure,
         /// whose frame the condition reports (`base_fast_paths::register_routine_entries`).
         #[rustfmt::skip]
-        pub const DIRECT_ROUTINES: &[(&str, usize, NativeEntry)] = &[
+        pub const DIRECT_ROUTINES: &[(&str, usize, RoutineEntry)] = &[
             $(($name, $arity, |args| unsafe {
                 if !plain_numbers(args) {
                     return Ok(None);

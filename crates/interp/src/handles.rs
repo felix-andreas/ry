@@ -16,8 +16,9 @@ pub use heap::handle::{
 use {
     crate::{
         PooledReference, TaskCallbackRoutine,
+        base_fast_paths::{ClosureFrame, RoutineEntry},
         builtin_libraries::NativeCall,
-        builtins::{Arg, Call},
+        builtins::{Arg, BuiltinFn, Call},
         bytecode,
         coerce::coerce_vector,
         conditions, connections,
@@ -423,9 +424,9 @@ pub fn deep_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
 /// it into ordinary storage, which means GNU R's in-place change of an unshared instance's
 /// attributes is a copy here; a copy into ordinary storage would drop the class, and with it
 /// methods such as `Serialized_state`.
-pub fn replacement_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Local<'s>> {
+pub fn replacement_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
     let Some(instance) = value.downcast::<Alt>() else {
-        return Ok(attribute_copy(context, value)?.finish());
+        return attribute_copy(context, value);
     };
     // SAFETY: the instance is rooted, so its class and data, which the new instance shares,
     // stay alive while it allocates, as `&mut Cx` permits, and it is rooted before anything
@@ -443,13 +444,14 @@ pub fn replacement_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Local<'
         // SAFETY: the instance is new, so only this handle reaches it, and the list is rooted.
         unsafe { crate::heap().set_attrib(twin.raw(), copied.raw()) };
     }
-    // SAFETY: as above, and setting header bits allocates nothing.
+    // SAFETY: as above, setting header bits allocates nothing, and the instance is new, so only
+    // this handle reaches it.
     unsafe {
         let raw = instance.raw();
         twin.raw().set_object(raw.is_object());
         twin.raw().set_gp(raw.gp() & gp::S4_OBJECT);
+        Ok(Owned::assume(twin))
     }
-    Ok(twin)
 }
 
 /// The copy GNU R's `duplicate` (`deep`) or `shallow_duplicate` makes of `value`, or `None` for
@@ -1719,6 +1721,13 @@ impl<'s> Args<'_, 's> {
     /// GNU R's error for a call with other than `count` arguments.
     pub fn check_arity(&self, count: usize) -> R<()> {
         self.call.check_arity(count)
+    }
+
+    /// The frame of the closure whose prologue made the call.
+    #[inline]
+    pub fn closure_frame(&self) -> ClosureFrame {
+        // SAFETY: the evaluator calls a builtin from a running frame or a permanent environment.
+        unsafe { ClosureFrame::of(self.call) }
     }
 
     /// The arguments matched to `formals` as a closure matches them, `None` where an argument
@@ -3465,7 +3474,7 @@ pub fn count_frame_exit(_context: &Cx<'_>, index: usize) {
 }
 
 /// The `return` of `value` from the closure whose frame is `environment`.
-pub fn return_jump(environment: Local<'_, Environment>, value: Local<'_>) -> Unwind {
+pub fn return_jump(environment: impl Pointer<Environment>, value: Local<'_>) -> Unwind {
     crate::unwind::jump(crate::unwind::Jump::Return {
         env: environment.raw(),
         value: value.raw(),
@@ -5019,7 +5028,7 @@ pub fn assignment_copy<'s>(
     let copy = match how {
         AssignmentCopy::Storage => shallow_copy(context, value)?.finish(),
         AssignmentCopy::Wrapper => attribute_copy(context, value)?.finish(),
-        AssignmentCopy::Replacement => replacement_copy(context, value)?,
+        AssignmentCopy::Replacement => replacement_copy(context, value)?.finish(),
     };
     // SAFETY: the copy is new, or an object that is never copied, whose Array bit is its own,
     // and setting a header bit allocates nothing.
@@ -5950,21 +5959,131 @@ pub fn apply_closure_tagged<'s>(
     crate::eval::apply_closure_in(context, &closure_call)
 }
 
-/// The value of a call of `function`, which has a native entry, on `args` when the native code
-/// takes them (`base_fast_paths::native_entry`).
-#[inline(always)]
-pub fn native_entry<'s>(
+/// The environment of the closure frame `frame`, or the position of its slot frame while it has
+/// none ([`ClosureFrame::resolve`]).
+#[inline]
+pub fn closure_frame_environment<'s>(
+    _context: &Cx<'s>,
+    frame: ClosureFrame,
+) -> Result<usize, Local<'s>> {
+    // SAFETY: a closure frame names a running frame, which holds its environment for longer than
+    // the prologue's scope, or a permanent environment.
+    frame
+        .resolve()
+        .map_err(|environment| unsafe { Local::adopt(environment) })
+}
+
+/// The value of the builtin `function` called with `args` from `frame`, for a kernel that reads
+/// only its arguments.
+#[inline]
+pub fn call_kernel<'s>(
     context: &mut Cx<'s>,
-    function: Local<'_, Closure>,
-    args: &[Tagged<'_>],
-) -> R<Option<Local<'s>>> {
-    // SAFETY: everything is rooted, and the native code may allocate, which `&mut Cx` permits.
-    // `Tagged` has `Arg`'s layout.
+    function: BuiltinFn,
+    args: &[Tagged<'s>],
+    frame: ClosureFrame,
+) -> R<Local<'s>> {
+    let (rho, frame) = frame.call_site();
+    let call = Call {
+        call: values::nil(),
+        op: values::nil(),
+        args: raw_arguments(args),
+        rho,
+        frame,
+        reusable: None,
+    };
+    // SAFETY: the handles keep the arguments alive and `call_site` names a running frame or a
+    // permanent environment. The kernel may allocate, which `&mut Cx` permits, and its result is
+    // rooted before anything else allocates.
     unsafe {
-        let args = std::slice::from_raw_parts(args.as_ptr().cast::<Arg>(), args.len());
-        let value = crate::base_fast_paths::native_entry(function.raw(), args)?;
-        Ok(value.map(|value| rooted(context, value)))
+        let value = function(&call)?;
+        Ok(rooted(context, value))
     }
+}
+
+/// The value of the direct routine `code` on `args`, or `None` when it declines.
+#[inline]
+pub fn call_routine<'s>(
+    context: &mut Cx<'s>,
+    code: RoutineEntry,
+    args: &[Tagged<'s>],
+) -> R<Option<Local<'s>>> {
+    // SAFETY: the handles keep the arguments alive, the routine may allocate, which `&mut Cx`
+    // permits, and its result is rooted before anything else allocates.
+    unsafe { Ok(code(raw_arguments(args))?.map(|value| rooted(context, value))) }
+}
+
+/// The value `argument` stands for when reading it runs no R code: a value, a forced promise's
+/// value, or what [`crate::eval::settle_without_code`] settles an unforced promise to; `None`
+/// for an empty argument or a promise whose reading would run code.
+#[inline]
+pub fn settled_value<'s>(context: &Cx<'s>, argument: Local<'s>) -> Option<Local<'s>> {
+    let Some(promise) = argument.downcast::<Promise>() else {
+        return (!is_missing_argument(argument)).then_some(argument);
+    };
+    let promise = promise.read(context);
+    let result = promise.result();
+    let value = if is_unbound(result) {
+        crate::eval::settle_without_code(context, promise)?
+    } else {
+        result
+    };
+    // SAFETY: the promise holds the value it was forced or settled to, and `argument` holds the
+    // promise for the scope.
+    Some(unsafe { Local::adopt(value.raw()) })
+}
+
+/// `typeof(value)`, built from the interned type name.
+#[inline]
+pub fn type_of<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Local<'s>> {
+    // SAFETY: the value is rooted, the name's vector allocates, which `&mut Cx` permits, and it
+    // is rooted before anything else allocates.
+    unsafe {
+        let name = crate::coerce::type_of(value.raw())?;
+        Ok(rooted(context, name))
+    }
+}
+
+/// The value serialized in `stream`, as `unserialize()` reads it from memory.
+pub fn unserialize<'s>(context: &mut Cx<'s>, stream: &[u8]) -> R<Local<'s>> {
+    // SAFETY: the stream is plain bytes, reading it allocates, which `&mut Cx` permits, and the
+    // value is rooted before anything else allocates.
+    unsafe {
+        let value = crate::serialize::unserialize(stream, values::nil())?;
+        Ok(rooted(context, value))
+    }
+}
+
+/// Records the call of `function` with `args` that a native entry finished, for a profile.
+#[cold]
+pub fn count_native_call(_context: &mut Cx<'_>, function: Local<'_, Closure>, args: &[Tagged<'_>]) {
+    // SAFETY: the closure and the arguments are rooted, and the profile only records them.
+    unsafe { crate::eval::count_package_call(function.raw(), None, raw_arguments(args)) }
+}
+
+/// Sets or clears the [`gp::NATIVE_ENTRY`] mark of `function`, and keeps a marked closure alive
+/// for the rest of the session.
+pub fn mark_native_entry(_context: &mut Cx<'_>, function: Local<'_, Closure>, marked: bool) {
+    // SAFETY: the closure is rooted, the mark is a header bit, and preserving it changes the
+    // heap's roots, which `&mut Cx` permits.
+    unsafe {
+        function.raw().set_gp_bits(gp::NATIVE_ENTRY, marked);
+        if marked {
+            crate::heap().preserve(function.raw());
+        }
+    }
+}
+
+/// Replaces the function `call` calls.
+pub fn set_call_head(_context: &mut Cx<'_>, call: Local<'_, Language>, value: Local<'_>) {
+    // SAFETY: as for `set_head`.
+    unsafe { crate::heap().set_car(call.raw(), value.raw()) }
+}
+
+/// Whether `value` has any attribute.
+#[inline]
+pub fn has_attributes(value: impl Pointer<Value>) -> bool {
+    // SAFETY: the handle is a live object, and the test reads its attribute field.
+    unsafe { value.raw().attrib() != values::nil() }
 }
 
 /// Reports, while typed code is logged, that the call `call` of a typed closure runs in the
