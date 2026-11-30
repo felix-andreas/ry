@@ -9,33 +9,42 @@
 
 use {
     crate::{
-        base_fast_paths::{
-            ClosureFrame, argument_raw, decline_raw, finish_raw, install_prologue, kernel_raw,
-        },
-        builtins::{BuiltinDef, Call, internal},
-        bytecode,
-        envir::{self, frame_of, get_option, sys_parent_number, top_env},
-        eval, handles, interp,
+        base_fast_paths::{ClosureFrame, argument, decline, finish, install_prologue, kernel},
+        builtins::{BuiltinDef, internal},
+        envir::{self, frame_of, sys_parent_number},
+        eval,
+        handles::{self, Args, safe},
+        interp,
         unwind::R,
-        values::{self, global_env, install, length, na_string, nil, symbols},
     },
-    heap::object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType},
+    heap::{
+        handle::{
+            Chars, Closure, Cx, Environment, Gc, Integer, Language, List, Local, Logical, Owned,
+            Pairlist, Promise, Str, Symbol,
+        },
+        object::{NA_INTEGER, NA_LOGICAL, SexpType},
+    },
     smallvec::SmallVec,
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    internal("ryPackageFastPaths", 2, do_package_fast_paths).invisible(),
-    internal("ryCompilerCompile", 0, do_compiler_compile).prologue(),
-    internal("ryCompilerCmpfun", 0, do_compiler_cmpfun).prologue(),
-    internal("ryTraceBack", 0, do_trace_back).prologue(),
-    internal("ryWithrListCombine", 0, do_withr_list_combine).prologue(),
-    internal("ryWithrAsEnvvars", 0, do_withr_as_envvars).prologue(),
-    internal("ryWithrGetEnvvar", 0, do_withr_get_envvar).prologue(),
-    internal("ryWithrSetEnvvar", 0, do_withr_set_envvar).prologue(),
-    internal("ryWithrGetOptions", 0, do_withr_get_options).prologue(),
-    internal("ryWithrSetOptions", 0, do_withr_set_options).prologue(),
-    internal("ryWithrResetOptions", 0, do_withr_reset_options).prologue(),
-    internal("ryWithrResetGettextCache", 0, do_withr_reset_gettext_cache).prologue(),
+    internal("ryPackageFastPaths", 2, safe!(do_package_fast_paths)).invisible(),
+    internal("ryCompilerCompile", 0, safe!(do_compiler_compile)).prologue(),
+    internal("ryCompilerCmpfun", 0, safe!(do_compiler_cmpfun)).prologue(),
+    internal("ryTraceBack", 0, safe!(do_trace_back)).prologue(),
+    internal("ryWithrListCombine", 0, safe!(do_withr_list_combine)).prologue(),
+    internal("ryWithrAsEnvvars", 0, safe!(do_withr_as_envvars)).prologue(),
+    internal("ryWithrGetEnvvar", 0, safe!(do_withr_get_envvar)).prologue(),
+    internal("ryWithrSetEnvvar", 0, safe!(do_withr_set_envvar)).prologue(),
+    internal("ryWithrGetOptions", 0, safe!(do_withr_get_options)).prologue(),
+    internal("ryWithrSetOptions", 0, safe!(do_withr_set_options)).prologue(),
+    internal("ryWithrResetOptions", 0, safe!(do_withr_reset_options)).prologue(),
+    internal(
+        "ryWithrResetGettextCache",
+        0,
+        safe!(do_withr_reset_gettext_cache),
+    )
+    .prologue(),
 ];
 
 /// The package functions that get a fast path: package, the one release whose code the native
@@ -126,30 +135,29 @@ const FAST_PATHS: &[(&str, &str, &str, &str, u64)] = &[
 ];
 
 /// `ryPackageFastPaths(package, env)`: installs the fast paths of `package` into its namespace.
-unsafe fn do_package_fast_paths(call: &Call<'_>) -> R<Sexp> {
-    let Some(package) = values::first_string(call.arg(0)) else {
-        return Ok(nil());
+fn do_package_fast_paths<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let Some(package) = handles::first_string(context, args.value(0))
+        .and_then(|package| FAST_PATHS.iter().find(|entry| entry.0 == package))
+        .map(|entry| entry.0)
+    else {
+        return Ok(handles::null());
     };
-    let namespace = call.arg(1);
-    if namespace.kind() != SexpType::Environment {
-        return Ok(nil());
-    }
+    let Some(namespace) = args.value(1).downcast::<Environment>() else {
+        return Ok(handles::null());
+    };
     let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     for &(owner, _release, name, internal_name, expected) in FAST_PATHS {
         if owner != package {
             continue;
         }
-        let binding = eval::find_var_in_frame(install(name)?, namespace)?;
-        if binding == values::unbound() {
+        let symbol = handles::install_bytes(context, name.as_bytes())?;
+        let Some(function) = eval::frame_content(context, namespace, symbol)? else {
             continue;
-        }
-        let function = eval::value_of(binding)?;
-        handles::with(|context| {
-            let function = handles::adopt(context, function);
-            install_prologue(context, function, name, internal_name, expected, print)
-        })?;
+        };
+        let function = handles::force(context, function)?;
+        install_prologue(context, function, name, internal_name, expected, print)?;
     }
-    Ok(nil())
+    Ok(handles::null())
 }
 
 /// compiler's `compile(e, env = .GlobalEnv, options = NULL, srcref = NULL)`: `e` itself. ry
@@ -158,19 +166,26 @@ unsafe fn do_package_fast_paths(call: &Call<'_>) -> R<Sexp> {
 /// forced in the R body's order (`env`, `options`, `e`, then `srcref`), and it declines when `env` is
 /// not an environment or `options` or `srcref` is set, because then the R body raises an error
 /// or prints the compiler's notes.
-unsafe fn do_compiler_compile(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let env = argument_raw(frame, install("env")?)?;
-    if env.is_none_or(|env| env.kind() != SexpType::Environment) || compiler_options_set(frame)? {
-        return decline_raw();
+fn do_compiler_compile<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let env_symbol = handles::install_bytes(context, b"env")?;
+    let environment = argument(context, frame, env_symbol)?;
+    if environment.is_none_or(|environment| environment.r_type() != SexpType::Environment)
+        || compiler_options_set(context, frame)?
+    {
+        return decline();
     }
-    let Some(expression) = argument_raw(frame, install("e")?)? else {
-        return decline_raw();
+    let expression_symbol = handles::install_bytes(context, b"e")?;
+    let Some(expression) = argument(context, frame, expression_symbol)? else {
+        return decline();
     };
-    if argument_raw(frame, install("srcref")?)?.is_some_and(|srcref| srcref != nil()) {
-        return decline_raw();
+    let srcref_symbol = handles::symbol(|symbols| symbols.srcref);
+    if argument(context, frame, srcref_symbol)?
+        .is_some_and(|srcref| srcref.r_type() != SexpType::Nil)
+    {
+        return decline();
     }
-    finish_raw(frame, expression, true)
+    finish(context, frame, expression, true)
 }
 
 /// compiler's `cmpfun(f, options = NULL)`: a builtin or special unchanged, and a closure as a new
@@ -178,34 +193,46 @@ unsafe fn do_compiler_compile(call: &Call<'_>) -> R<Sexp> {
 /// carrying `f`'s attributes, as the R body's `bcClose` call makes it. A body that may call
 /// `browser()` leaves `f` as it is, as `mayCallBrowser` does in the R body. Anything else, and
 /// a call with `options` set, keeps the R body, which raises its error or prints its notes.
-unsafe fn do_compiler_cmpfun(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(function) = argument_raw(frame, install("f")?)? else {
-        return decline_raw();
+fn do_compiler_cmpfun<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(function) = argument(context, frame, handles::symbol(|symbols| symbols.f))? else {
+        return decline();
     };
-    if compiler_options_set(frame)? {
-        return decline_raw();
+    if compiler_options_set(context, frame)? {
+        return decline();
     }
-    match function.kind() {
-        SexpType::Builtin | SexpType::Special => finish_raw(frame, function, true),
+    match function.r_type() {
+        SexpType::Builtin | SexpType::Special => finish(context, frame, function, true),
         SexpType::Closure => {
-            let body = bytecode::closure_body(function);
-            let env = function.tag();
-            if bytecode::may_call_browser(body, env) {
-                return finish_raw(frame, function, true);
+            let Some(closure) = function.downcast::<Closure>() else {
+                return decline();
+            };
+            let closure = closure.read(context);
+            let Some(body) = handles::closure_source(closure) else {
+                return decline();
+            };
+            let (formals, body, environment) = (
+                context.root(closure.formals()),
+                context.root(body),
+                context.root(closure.environment()),
+            );
+            if handles::may_call_browser(context, body, environment) {
+                return finish(context, frame, function, true);
             }
-            let compiled = bytecode::close_compiled(function.car(), body, env)?;
-            values::copy_attributes(function, compiled)?;
-            finish_raw(frame, compiled, true)
+            let mut compiled = handles::close_compiled(context, formals, body, environment)?;
+            handles::copy_most_attributes(context, function, &mut compiled, true)?;
+            finish(context, frame, compiled.finish(), true)
         }
-        _ => decline_raw(),
+        _ => decline(),
     }
 }
 
 /// Whether the compiler call's `options` argument is anything but `NULL`. Options such as
 /// `suppressAll = FALSE` make GNU R's compiler print notes about the code.
-unsafe fn compiler_options_set(frame: ClosureFrame) -> R<bool> {
-    Ok(argument_raw(frame, install("options")?)?.is_some_and(|options| options != nil()))
+fn compiler_options_set(context: &mut Cx<'_>, frame: ClosureFrame) -> R<bool> {
+    let options_symbol = handles::install_bytes(context, b"options")?;
+    Ok(argument(context, frame, options_symbol)?
+        .is_some_and(|options| options.r_type() != SexpType::Nil))
 }
 
 /// rlang 1.3.0's `trace_back(top = NULL, bottom = NULL)`: the backtrace of the calls that led to
@@ -218,152 +245,183 @@ unsafe fn compiler_options_set(frame: ClosureFrame) -> R<bool> {
 /// frame on the stack, or when a frame's call is one the R body treats specially (a quosure, a
 /// call whose function is an unforced promise, or one the R body would fail on), so that the R
 /// body runs and does what it does.
-unsafe fn do_trace_back(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.env()?;
-    let namespace = frame.enclosure();
-    if get_option("rlang:::visible_bottom") != nil() {
-        return decline_raw();
+fn do_trace_back<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let environment = args.environment(context)?;
+    let Some(namespace) = environment.read(context).enclosure() else {
+        return decline();
+    };
+    let namespace = context.root(namespace);
+    if envir::option_named(context, "rlang:::visible_bottom").r_type() != SexpType::Nil {
+        return decline();
     }
-    let Some(own) = frame_of(frame) else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let Some(own) = frame_of(environment.raw()) else {
+        return decline();
     };
     let depth = own + 1;
     let caller = sys_parent_number(1, Some(own)).max(0) as usize;
-    let Some(bottom) = argument_raw(ClosureFrame::env_raw(frame), symbols().bottom)? else {
-        return decline_raw();
+    let Some(bottom) = argument(context, frame, handles::symbol(|symbols| symbols.bottom))? else {
+        return decline();
     };
-    let count = if bottom == nil() {
+    let count = if bottom.r_type() == SexpType::Nil {
         caller
-    } else if bottom.kind() == SexpType::Environment {
+    } else if bottom.r_type() == SexpType::Environment {
         match interp().frames[..depth]
             .iter()
-            .position(|entry| entry.owns(bottom))
+            .position(|entry| entry.owns(bottom.raw()))
         {
             Some(index) => index + 1,
-            None if bottom == global_env() => 0,
-            None => return decline_raw(),
+            None if bottom.is(handles::global_environment()) => 0,
+            None => return decline(),
         }
     } else {
-        return decline_raw();
+        return decline();
     };
-    if get_option("rlang:::error_frame") != nil() {
-        return decline_raw();
+    if envir::option_named(context, "rlang:::error_frame").r_type() != SexpType::Nil {
+        return decline();
     }
     for index in 0..count {
-        let head = interp().frames[index].call.raw().car();
-        if head.kind() == SexpType::Promise && head.car() == values::unbound() {
-            return decline_raw();
+        let call = interp().frames[index].call.get(context);
+        let unforced = handles::cell_fields(call)
+            .and_then(|(head, _, _)| head.downcast::<Promise>())
+            .is_some_and(|promise| handles::is_unbound(promise.result()));
+        if unforced {
+            return decline();
         }
     }
 
     let mut calls = Vec::with_capacity(count);
     let mut contexts = Vec::with_capacity(count);
     for index in 0..count {
-        let entry = &interp().frames[index];
-        let function = entry.function.raw();
-        let copy =
-            handles::with_result(|context| Ok(envir::call_with_srcref(context, index)?.raw()))?;
-        if copy.is_object() {
-            return decline_raw();
+        let function = context.root(interp().frames[index].function.get(context));
+        let copy = envir::call_with_srcref(context, index)?;
+        if handles::is_object(copy) {
+            return decline();
         }
-        let head = copy.car();
-        if head.kind() == SexpType::Promise {
-            crate::heap().set_car(copy, head.car());
-        }
-        let Some(zapped) = zap_call(copy, namespace, true)? else {
-            return decline_raw();
+        let Some(copy) = copy.downcast::<Language>() else {
+            return decline();
         };
-        let Some(context) = trace_context(zapped, function)? else {
-            return decline_raw();
+        let head = copy.read(context).head();
+        if let Some(promise) = head.downcast::<Promise>() {
+            let value = context.root(promise.result());
+            handles::set_call_head(context, copy, value);
+        }
+        let Some(zapped) = zap_call(context, copy.value(), namespace, true)? else {
+            return decline();
+        };
+        let Some(trace) = trace_context(context, zapped, function)? else {
+            return decline();
         };
         calls.push(zapped);
-        contexts.push(context);
+        contexts.push(trace);
     }
 
-    let top = match argument_raw(ClosureFrame::env_raw(frame), symbols().top)? {
-        Some(value) if value != nil() => value,
-        _ => get_option("rlang_trace_top_env"),
+    let top = match argument(context, frame, handles::symbol(|symbols| symbols.top))? {
+        Some(value) if value.r_type() != SexpType::Nil => value,
+        _ => handles::option(context, "rlang_trace_top_env"),
     };
-    if top == nil() && is_true(get_option("knitr.in.progress")) {
-        return decline_raw();
+    if top.r_type() == SexpType::Nil {
+        let knitting = handles::option(context, "knitr.in.progress");
+        if is_true(context, knitting)? {
+            return decline();
+        }
     }
-    let start = if top == nil() {
+    let start = if top.r_type() == SexpType::Nil {
         0
     } else {
         interp().frames[..count]
             .iter()
-            .rposition(|entry| entry.owns(top))
+            .rposition(|entry| entry.owns(top.raw()))
             .map_or(0, |index| index + 1)
     };
 
     let kept = count - start;
     let visible_through = caller.min(count);
-    let call_column = values::alloc(SexpType::List, kept)?;
-    let parent_column = values::alloc(SexpType::Integer, kept)?;
-    let visible_column = values::alloc(SexpType::Logical, kept)?;
-    // `do.call(c, ...)` over the per-frame values gives a logical column when every one is `NA`,
-    // and trimming keeps the column's type. Without frames the columns are `character(0)`.
-    let any_namespace = contexts.iter().any(|context| context.namespace.is_some());
-    let any_scope = contexts.iter().any(|context| context.scope.is_some());
-    let namespace_kind = if any_namespace || count == 0 {
-        SexpType::String
-    } else {
-        SexpType::Logical
-    };
-    let scope_kind = if any_scope || count == 0 {
-        SexpType::String
-    } else {
-        SexpType::Logical
-    };
-    let namespace_column = values::alloc(namespace_kind, kept)?;
-    let scope_column = values::alloc(scope_kind, kept)?;
-    for position in 0..kept {
-        let index = start + position;
-        crate::heap().set_element(call_column, position, calls[index]);
+    let mut call_column = context.alloc::<List>(kept)?;
+    for (position, &call) in calls[start..].iter().enumerate() {
+        call_column.set(context, position, call);
+    }
+    let parents = (start..count).map(|index| {
         let parent = sys_parent_number((depth - index) as i64, Some(own));
         let parent = if parent == index as i64 + 1 {
             0
         } else {
             parent
         };
-        let parent = if parent > start as i64 {
+        if parent > start as i64 {
             (parent - start as i64) as i32
         } else {
             0
-        };
-        values::ints_mut(parent_column)[position] = parent;
-        values::ints_mut(visible_column)[position] = i32::from(index < visible_through);
-        let context = &contexts[index];
-        set_text(namespace_column, position, context.namespace)?;
-        set_text(scope_column, position, context.scope.map(Scope::text))?;
-    }
+        }
+    });
+    let parent_column = context.alloc_unfilled::<Integer>(kept)?.fill(parents);
+    let visible = (start..count).map(|index| i32::from(index < visible_through));
+    let visible_column = context.alloc_unfilled::<Logical>(kept)?.fill(visible);
+    // `do.call(c, ...)` over the per-frame values gives a logical column when every one is `NA`,
+    // and trimming keeps the column's type. Without frames the columns are `character(0)`.
+    let any_namespace = contexts.iter().any(|context| context.namespace.is_some());
+    let any_scope = contexts.iter().any(|context| context.scope.is_some());
+    let namespaces = contexts[start..].iter().map(|context| context.namespace);
+    let namespace_column = text_column(context, namespaces, kept, any_namespace || count == 0)?;
+    let scopes = contexts[start..]
+        .iter()
+        .map(|context| context.scope.map(|scope| Text::Static(scope.text())));
+    let scope_column = text_column(context, scopes, kept, any_scope || count == 0)?;
 
-    let trace = values::list_vector(&[
-        call_column,
-        parent_column,
-        visible_column,
-        namespace_column,
-        scope_column,
-    ])?;
-    let names = values::string_vector(&["call", "parent", "visible", "namespace", "scope"])?;
-    values::set_attr(trace, symbols().names, names)?;
-    let row_names = if kept == 0 {
-        values::integer_vector(&[])?
+    let mut trace = handles::named_list(
+        context,
+        &[
+            ("call", call_column.finish().value()),
+            ("parent", parent_column.finish().value()),
+            ("visible", visible_column.finish().value()),
+            ("namespace", namespace_column),
+            ("scope", scope_column),
+        ],
+    )?;
+    let row_names: &[i32] = if kept == 0 {
+        &[]
     } else {
-        values::integer_vector(&[NA_INTEGER, -(kept as i32)])?
+        &[NA_INTEGER, -(kept as i32)]
     };
-    values::set_attr(trace, symbols().row_names, row_names)?;
-    values::set_attr(trace, symbols().version, values::scalar_integer(2)?)?;
-    let class = values::string_vector(&["rlang_trace", "rlib_trace", "tbl", "data.frame"])?;
-    values::set_attr(trace, symbols().class, class)?;
-    finish_raw(ClosureFrame::env_raw(frame), trace, true)
+    let row_names = context
+        .alloc_unfilled::<Integer>(row_names.len())?
+        .fill(row_names.iter().copied())
+        .finish();
+    handles::set_attribute(
+        context,
+        &mut trace,
+        handles::symbol(|symbols| symbols.row_names),
+        row_names.value(),
+    )?;
+    let version = handles::integer(context, 2)?;
+    handles::set_attribute(
+        context,
+        &mut trace,
+        handles::symbol(|symbols| symbols.version),
+        version,
+    )?;
+    let class = handles::text_vector(context, &["rlang_trace", "rlib_trace", "tbl", "data.frame"])?;
+    handles::set_attribute(
+        context,
+        &mut trace,
+        handles::symbol(|symbols| symbols.class),
+        class.value(),
+    )?;
+    finish(context, frame, trace.finish().value(), true)
 }
 
-/// A frame's entry in the `namespace` and `scope` columns; `None` is `NA`. The namespace is a
-/// CHARSXP.
-struct TraceContext {
-    namespace: Option<Sexp>,
+/// A frame's entry in the `namespace` and `scope` columns; `None` is `NA`.
+#[derive(Clone, Copy)]
+struct TraceContext<'s> {
+    namespace: Option<Text<'s>>,
     scope: Option<Scope>,
+}
+
+/// The text of a column entry: a string of the stack, or one the fast path spells.
+#[derive(Clone, Copy)]
+enum Text<'s> {
+    Chars(Local<'s, Chars>),
+    Static(&'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -385,97 +443,110 @@ impl Scope {
     }
 }
 
-const NO_CONTEXT: TraceContext = TraceContext {
-    namespace: None,
-    scope: None,
-};
-
-unsafe fn set_text<T: Into<TextValue>>(column: Sexp, position: usize, value: Option<T>) -> R<()> {
-    if column.kind() == SexpType::Logical {
-        values::ints_mut(column)[position] = NA_LOGICAL;
-        return Ok(());
-    }
-    let charsxp = match value.map(Into::into) {
-        None => na_string(),
-        Some(TextValue::Char(charsxp)) => charsxp,
-        Some(TextValue::Static(text)) => values::mkchar(text)?,
-    };
-    crate::heap().set_element(column, position, charsxp);
-    Ok(())
-}
-
-enum TextValue {
-    Char(Sexp),
-    Static(&'static str),
-}
-
-impl From<Sexp> for TextValue {
-    fn from(charsxp: Sexp) -> Self {
-        TextValue::Char(charsxp)
+fn no_context<'s>() -> TraceContext<'s> {
+    TraceContext {
+        namespace: None,
+        scope: None,
     }
 }
 
-impl From<&'static str> for TextValue {
-    fn from(text: &'static str) -> Self {
-        TextValue::Static(text)
+/// The `namespace` or `scope` column: a character vector of `texts`, or, when `as_text` is
+/// false, a logical one of `NA`.
+fn text_column<'s, 't>(
+    context: &mut Cx<'s>,
+    texts: impl Iterator<Item = Option<Text<'t>>>,
+    count: usize,
+    as_text: bool,
+) -> R<Local<'s>> {
+    if !as_text {
+        let column = context.alloc_unfilled::<Logical>(count)?;
+        return Ok(column
+            .fill(std::iter::repeat_n(NA_LOGICAL, count))
+            .finish()
+            .value());
     }
+    let mut column = context.alloc::<Str>(count)?;
+    for (position, text) in texts.enumerate() {
+        match text {
+            None => column.set(context, position, handles::na()),
+            Some(Text::Chars(chars)) => column.set(context, position, chars),
+            Some(Text::Static(text)) => handles::set_text(context, &mut column, position, text)?,
+        }
+    }
+    Ok(column.finish().value())
 }
 
 /// rlang's `call_trace_context(call, fn)` for the call of a frame whose function is `function`;
 /// `None` when the R body would raise an error.
-unsafe fn trace_context(call: Sexp, function: Sexp) -> R<Option<TraceContext>> {
-    match fine_type(call) {
+fn trace_context<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    function: Local<'s>,
+) -> R<Option<TraceContext<'s>>> {
+    match fine_type(call.read(context)) {
         FineType::Call => {}
-        FineType::Other => return Ok(Some(NO_CONTEXT)),
+        FineType::Other => return Ok(Some(no_context())),
         FineType::Unknown => return Ok(None),
     }
-    let head = call.car();
-    if head.kind() == SexpType::Language && is_namespace_operator(head) {
-        let rest = head.cdr();
-        if rest == nil() {
-            return Ok(None);
-        }
-        let Some(namespace) = string_of(rest.car()) else {
-            return Ok(None);
-        };
-        let scope = if head.car() == symbols().double_colon {
+    let Some((head, _, _)) = handles::cell_fields(call.read(context)) else {
+        return Ok(None);
+    };
+    if let Some(operator) = head
+        .downcast::<Language>()
+        .filter(|&operator| is_namespace_operator(operator))
+    {
+        let scope = if operator
+            .head()
+            .is(handles::symbol(|symbols| symbols.double_colon))
+        {
             Scope::Exported
         } else {
             Scope::Internal
         };
+        let Some((first, _, _)) = handles::cell_fields(operator.rest()) else {
+            return Ok(None);
+        };
+        let first = context.root(first);
+        let Some(namespace) = string_of(context, first)? else {
+            return Ok(None);
+        };
         return Ok(Some(TraceContext {
-            namespace: Some(namespace),
+            namespace: Some(Text::Chars(namespace)),
             scope: Some(scope),
         }));
     }
-    let name = match head.kind() {
-        SexpType::Symbol => head,
-        SexpType::Language | SexpType::Closure | SexpType::Builtin | SexpType::Special => {
-            return Ok(Some(NO_CONTEXT));
+    let name = match head.downcast::<Symbol>() {
+        Some(name) => context.root(name),
+        None if matches!(
+            head.r_type(),
+            SexpType::Language | SexpType::Closure | SexpType::Builtin | SexpType::Special
+        ) =>
+        {
+            return Ok(Some(no_context()));
         }
-        _ => return Ok(None),
+        None => return Ok(None),
     };
-    let env = if function.kind() == SexpType::Closure {
-        function.tag()
-    } else {
-        values::base_namespace()
+    let environment = match function.downcast::<Closure>() {
+        Some(function) => context.root(function.read(context).environment()),
+        None => handles::base_namespace(),
     };
-    if env == global_env() {
+    if environment.is(handles::global_environment()) {
         return Ok(Some(TraceContext {
             namespace: None,
             scope: Some(Scope::Global),
         }));
     }
-    let top = top_env(env, get_option("topLevelEnvironment"))?;
-    if !envir::is_namespace(top) {
-        return Ok(Some(NO_CONTEXT));
+    let target = handles::option(context, "topLevelEnvironment");
+    let top = envir::top_environment(context, environment, target);
+    if !envir::is_namespace_environment(context, top.read(context).value()) {
+        return Ok(Some(no_context()));
     }
-    let Some(namespace) = namespace_charsxp(top)? else {
+    let Some(namespace) = namespace_name(context, top)? else {
         return Ok(None);
     };
-    let scope = if is_exported(top, name)? {
+    let scope = if is_exported(context, top, name)? {
         Scope::Exported
-    } else if eval::find_var_in_frame(name, top)? != values::unbound() {
+    } else if eval::frame_content(context, top, name)?.is_some() {
         Scope::Internal
     } else {
         Scope::Local
@@ -487,72 +558,95 @@ unsafe fn trace_context(call: Sexp, function: Sexp) -> R<Option<TraceContext>> {
 }
 
 /// Whether `call` is a call to `::` or `:::`.
-unsafe fn is_namespace_operator(call: Sexp) -> bool {
-    let head = call.car();
-    head.kind() == SexpType::Symbol && matches!(head.car().bytes(), b"::" | b":::")
+fn is_namespace_operator(call: Gc<'_, Language>) -> bool {
+    call.head()
+        .downcast::<Symbol>()
+        .is_some_and(|head| matches!(head.name().bytes(), b"::" | b":::"))
 }
 
 /// rlang's `is_true(x)`: `identical(x, TRUE)`.
-unsafe fn is_true(value: Sexp) -> bool {
-    value.kind() == SexpType::Logical
-        && length(value) == 1
-        && value.attrib() == nil()
-        && values::ints(value)[0] == 1
+fn is_true<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<bool> {
+    if handles::has_attributes(value) {
+        return Ok(false);
+    }
+    Ok(handles::dense::<Logical>(context, value)?
+        .is_some_and(|value| value.as_slice(context) == [1]))
 }
 
-/// rlang's `as_string()` of a symbol or a single non-`NA` string, as its CHARSXP.
-unsafe fn string_of(value: Sexp) -> Option<Sexp> {
-    match value.kind() {
-        SexpType::Symbol => Some(value.car()),
-        SexpType::String if length(value) == 1 && value.attrib() == nil() => {
-            let text = values::string_elt(value, 0);
-            (text != na_string()).then_some(text)
-        }
-        _ => None,
+/// rlang's `as_string()` of a symbol or a single non-`NA` string.
+fn string_of<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Chars>>> {
+    if let Some(symbol) = value.downcast::<Symbol>() {
+        return Ok(Some(context.root(symbol.read(context).name())));
     }
-}
-
-/// `unname(getNamespaceName(top))` as a CHARSXP.
-unsafe fn namespace_charsxp(top: Sexp) -> R<Option<Sexp>> {
-    if top == values::base_namespace() {
-        return Ok(Some(values::mkchar("base")?));
+    if handles::has_attributes(value) {
+        return Ok(None);
     }
-    let Some(cell) = crate::heap().frame_cell(top, symbols().dot_namespace) else {
+    let Some(text) = handles::dense::<Str>(context, value)? else {
         return Ok(None);
     };
-    let info = eval::value_of(cell.cdr())?;
-    if info.kind() != SexpType::Environment {
+    if text.len() != 1 || handles::is_na(text.get(context, 0)) {
         return Ok(None);
     }
-    let spec = eval::value_of(eval::find_var_in_frame(symbols().spec, info)?)?;
-    if spec.kind() != SexpType::String || length(spec) == 0 {
+    Ok(Some(context.root(text.get(context, 0))))
+}
+
+/// `unname(getNamespaceName(top))`.
+fn namespace_name<'s>(context: &mut Cx<'s>, top: Local<'s, Environment>) -> R<Option<Text<'s>>> {
+    if top.is(handles::base_namespace()) {
+        return Ok(Some(Text::Static("base")));
+    }
+    let Some(info) = namespace_info(context, top)? else {
+        return Ok(None);
+    };
+    let spec_symbol = handles::symbol(|symbols| symbols.spec);
+    let Some(spec) = eval::frame_content(context, info, spec_symbol)? else {
+        return Ok(None);
+    };
+    let spec = handles::force(context, spec)?;
+    let Some(spec) = handles::dense::<Str>(context, spec)? else {
+        return Ok(None);
+    };
+    if spec.is_empty() {
         return Ok(None);
     }
-    Ok(Some(values::string_elt(spec, 0)))
+    Ok(Some(Text::Chars(context.root(spec.get(context, 0)))))
+}
+
+/// The information environment `.__NAMESPACE__.` of the namespace `namespace`, forced.
+fn namespace_info<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<Option<Local<'s, Environment>>> {
+    let info_symbol = handles::symbol(|symbols| symbols.dot_namespace);
+    let Some(binding) = handles::frame_binding(context, namespace, info_symbol) else {
+        return Ok(None);
+    };
+    let info = context.root(binding.content());
+    Ok(handles::force(context, info)?.downcast::<Environment>())
 }
 
 /// rlang's `ns_exports_has(ns, name)`.
-unsafe fn is_exported(namespace: Sexp, name: Sexp) -> R<bool> {
-    let exports = if namespace == values::base_namespace() {
-        values::base_env()
+fn is_exported<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+    name: Local<'s, Symbol>,
+) -> R<bool> {
+    let exports = if namespace.is(handles::base_namespace()) {
+        handles::base_environment().value()
     } else {
-        let Some(cell) = crate::heap().frame_cell(namespace, symbols().dot_namespace) else {
+        let Some(info) = namespace_info(context, namespace)? else {
             return Ok(false);
         };
-        let info = eval::value_of(cell.cdr())?;
-        if info.kind() != SexpType::Environment {
+        let exports_symbol = handles::symbol(|symbols| symbols.exports);
+        let Some(exports) = eval::frame_content(context, info, exports_symbol)? else {
             return Ok(false);
-        }
-        let exports = eval::find_var_in_frame(symbols().exports, info)?;
-        if exports == values::unbound() {
-            return Ok(false);
-        }
-        eval::value_of(exports)?
+        };
+        handles::force(context, exports)?
     };
-    if exports.kind() != SexpType::Environment {
+    let Some(exports) = exports.downcast::<Environment>() else {
         return Ok(false);
-    }
-    Ok(eval::find_var_in_frame(name, exports)? != values::unbound())
+    };
+    Ok(eval::frame_content(context, exports, name)?.is_some())
 }
 
 enum FineType {
@@ -566,13 +660,19 @@ enum FineType {
 
 /// Whether rlang's `call_print_fine_type(call)` is `"call"`, following `r_which_operator()` in
 /// rlang's `parse.c` and the switch in `call.R`.
-unsafe fn fine_type(call: Sexp) -> FineType {
-    let head = call.car();
-    if head.kind() != SexpType::Symbol {
+fn fine_type(call: Gc<'_>) -> FineType {
+    let Some((head, _, mut cell)) = handles::cell_fields(call) else {
         return FineType::Call;
+    };
+    let Some(head) = head.downcast::<Symbol>() else {
+        return FineType::Call;
+    };
+    let name = head.name().bytes();
+    let mut arguments = 0;
+    while let Some((_, _, rest)) = handles::cell_fields(cell) {
+        arguments += 1;
+        cell = rest;
     }
-    let name = head.car().bytes();
-    let arguments = values::pairlist_length(call.cdr());
     let unary = arguments < 2;
     // Operators that print in infix form with exactly two arguments and as a call otherwise.
     let binary = || {
@@ -608,82 +708,117 @@ unsafe fn fine_type(call: Sexp) -> FineType {
 /// srcref is dropped. Nested calls and pairlists are copied first, as `r_call_clone()` does, so
 /// the frame's own call is left as it was. `fresh` says `call` is already a copy. `None` stands
 /// for a `function` expression without the srcref slot, which rlang's C code fails on.
-unsafe fn zap_call(call: Sexp, namespace: Sexp, fresh: bool) -> R<Option<Sexp>> {
+fn zap_call<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    namespace: Local<'s, Environment>,
+    fresh: bool,
+) -> R<Option<Local<'s>>> {
     let call = if fresh {
         call
     } else {
-        values::shallow_duplicate(call)?
+        handles::shallow_copy(context, call)?.finish()
     };
-    crate::heap().root(call);
-    if call.car() != symbols().function {
-        return Ok(zap_cells(call, namespace)?.then_some(call));
+    let (head, formals_cell) = match handles::cell_fields(call.read(context)) {
+        Some((head, _, rest)) => (head, rest),
+        None => return Ok(None),
+    };
+    if !head.is(handles::symbol(|symbols| symbols.function)) {
+        return Ok(zap_cells(context, call, namespace)?.then_some(call));
     }
-    let formals_cell = call.cdr();
-    if formals_cell == nil() {
+    let Some((formals, _, body_cell)) = handles::cell_fields(formals_cell) else {
         return Ok(None);
-    }
-    let formals = formals_cell.car();
-    if formals.kind() == SexpType::Pairlist {
-        let copy = values::shallow_duplicate(formals)?;
-        crate::heap().root(copy);
-        crate::heap().set_car(formals_cell, copy);
-        if !zap_cells(copy, namespace)? {
+    };
+    let (formals_cell, formals, body_cell) = (
+        context.root(formals_cell),
+        context.root(formals),
+        context.root(body_cell),
+    );
+    if formals.r_type() == SexpType::Pairlist {
+        let copy = handles::shallow_copy(context, formals)?.finish();
+        set_cell_head(context, formals_cell, copy);
+        if !zap_cells(context, copy, namespace)? {
             return Ok(None);
         }
     }
-    let body_cell = formals_cell.cdr();
-    if body_cell == nil() {
-        return Ok(None);
-    }
-    let Some(body) = zap_one(body_cell.car(), namespace)? else {
+    let Some((body, _, srcref_cell)) = handles::cell_fields(body_cell.read(context)) else {
         return Ok(None);
     };
-    crate::heap().set_car(body_cell, body);
-    let srcref_cell = body_cell.cdr();
-    if srcref_cell == nil() {
+    let (body, srcref_cell) = (context.root(body), context.root(srcref_cell));
+    let Some(body) = zap_one(context, body, namespace)? else {
+        return Ok(None);
+    };
+    set_cell_head(context, body_cell, body);
+    if handles::cell_fields(srcref_cell.read(context)).is_none() {
         return Ok(None);
     }
-    crate::heap().set_car(srcref_cell, nil());
+    set_cell_head(context, srcref_cell, handles::null());
     Ok(Some(call))
 }
 
-unsafe fn zap_cells(mut cell: Sexp, namespace: Sexp) -> R<bool> {
-    while matches!(cell.kind(), SexpType::Pairlist | SexpType::Language) {
-        let Some(value) = zap_one(cell.car(), namespace)? else {
+fn zap_cells<'s>(
+    context: &mut Cx<'s>,
+    mut cell: Local<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<bool> {
+    while matches!(cell.r_type(), SexpType::Pairlist | SexpType::Language) {
+        let Some((value, _, rest)) = handles::cell_fields(cell.read(context)) else {
+            break;
+        };
+        let (value, rest) = (context.root(value), context.root(rest));
+        let Some(value) = zap_one(context, value, namespace)? else {
             return Ok(false);
         };
-        crate::heap().set_car(cell, value);
-        cell = cell.cdr();
+        set_cell_head(context, cell, value);
+        cell = rest;
     }
     Ok(true)
 }
 
-unsafe fn zap_one(value: Sexp, namespace: Sexp) -> R<Option<Sexp>> {
-    match value.kind() {
-        SexpType::Language => zap_call(value, namespace, false),
+fn zap_one<'s>(
+    context: &mut Cx<'s>,
+    value: Local<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<Option<Local<'s>>> {
+    match value.r_type() {
+        SexpType::Language => zap_call(context, value, namespace, false),
         SexpType::Nil | SexpType::Symbol => Ok(Some(value)),
         SexpType::Logical
         | SexpType::Integer
         | SexpType::Real
         | SexpType::String
         | SexpType::Complex
-            if value.attrib() == nil() && length(value) == 1 =>
+            if !handles::has_attributes(value) && handles::length(context, value) == 1 =>
         {
             Ok(Some(value))
         }
-        _ => type_sum(value, namespace).map(Some),
+        _ => type_sum(context, value, namespace).map(Some),
+    }
+}
+
+/// Stores `value` as the head of the pairlist or call cell `cell`.
+fn set_cell_head(context: &mut Cx<'_>, cell: Local<'_>, value: Local<'_>) {
+    if let Some(call) = cell.downcast::<Language>() {
+        handles::set_call_head(context, call, value);
+    } else if let Some(list) = cell.downcast::<Pairlist>() {
+        handles::set_head(context, list, value);
     }
 }
 
 /// `call_type_sum(x)` evaluated in rlang's namespace, as rlang's C code does.
-unsafe fn type_sum(value: Sexp, namespace: Sexp) -> R<Sexp> {
-    let env = values::new_env(namespace)?;
-    let x = symbols().x;
-    crate::heap().define(env, x, value)?;
-    let call = values::lcons(install("call_type_sum")?, values::cons(x, nil())?)?;
-    let result = eval::eval(call, env)?;
-    crate::heap().root(result);
-    Ok(result)
+fn type_sum<'s>(
+    context: &mut Cx<'s>,
+    value: Local<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<Local<'s>> {
+    let environment = handles::new_environment(context, namespace)?;
+    let x = handles::permanent_symbol(|symbols| symbols.x);
+    handles::define_binding(context, environment, x, value)?;
+    let function = handles::install_bytes(context, b"call_type_sum")?;
+    let function = handles::interned_symbol(function);
+    let arguments = handles::cons(context, handles::null(), x.value(), handles::null())?;
+    let call = handles::language(context, function.value(), arguments)?;
+    handles::evaluate(context, call.value(), environment)
 }
 
 // withr 3.0.3 runs every `local_envvar()`, `local_options()` and `local_language()` through the
@@ -694,185 +829,251 @@ unsafe fn type_sum(value: Sexp, namespace: Sexp) -> R<Sexp> {
 /// withr's `list_combine(rhs, lhs)` of two plain lists: `rhs[nme] <- lhs[nme]` for each name of
 /// `lhs`, which replaces the first element of `rhs` with that name by the first element of `lhs`
 /// with it, or appends it.
-unsafe fn do_withr_list_combine(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let (Some(rhs), Some(lhs)) = (
-        argument_raw(frame, symbols().rhs)?,
-        argument_raw(frame, symbols().lhs)?,
-    ) else {
-        return decline_raw();
+fn do_withr_list_combine<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let rhs = argument(context, frame, handles::symbol(|symbols| symbols.rhs))?;
+    let lhs = argument(context, frame, handles::symbol(|symbols| symbols.lhs))?;
+    let (Some(rhs), Some(lhs)) = (rhs, lhs) else {
+        return decline();
     };
-    if !is_plain_list(rhs) || !is_plain_list(lhs) {
-        return decline_raw();
+    if !is_plain_list(context, rhs) || !is_plain_list(context, lhs) {
+        return decline();
     }
-    let lhs_names = values::names(lhs);
-    if lhs_names == nil() {
-        return finish_raw(frame, rhs, true);
+    let lhs_names = handles::names_attribute(context, lhs);
+    if lhs_names.r_type() == SexpType::Nil {
+        return finish(context, frame, rhs, true);
     }
-    let rhs_names = values::names(rhs);
-    let blank = values::blank_string();
-    let mut entries: Vec<(Sexp, Sexp)> = (0..length(rhs))
+    let rhs_names = handles::names_attribute(context, rhs);
+    let rhs_names = if rhs_names.r_type() == SexpType::Nil {
+        None
+    } else {
+        match handles::dense::<Str>(context, rhs_names)? {
+            Some(names) => Some(names),
+            None => return decline(),
+        }
+    };
+    let (Some(lhs_names), Some(rhs_values), Some(lhs_values)) = (
+        handles::dense::<Str>(context, lhs_names)?,
+        handles::dense::<List>(context, rhs)?,
+        handles::dense::<List>(context, lhs)?,
+    ) else {
+        return decline();
+    };
+    let named = |names: Local<'s, Str>| names.iter(context).all(|name| !handles::is_na(name));
+    if rhs_names.is_some_and(|names| !named(names)) || !named(lhs_names) {
+        return decline();
+    }
+    // Each entry is the position of its name and of its value: in `rhs` until `lhs` gives the
+    // value, and a name `None` is the blank name of an unnamed `rhs`.
+    let mut entries: Vec<(Option<(Side, usize)>, (Side, usize))> = (0..rhs_values.len())
         .map(|index| {
-            let name = if rhs_names == nil() {
-                blank
-            } else {
-                rhs_names.element(index)
-            };
-            (name, rhs.element(index))
+            let name = rhs_names.map(|_| (Side::Rhs, index));
+            (name, (Side::Rhs, index))
         })
         .collect();
-    let named = |names: Sexp| (0..length(names)).all(|index| names.element(index) != na_string());
-    if (rhs_names != nil() && !named(rhs_names)) || !named(lhs_names) {
-        return decline_raw();
-    }
-    for index in 0..length(lhs_names) {
-        let name = lhs_names.element(index);
-        if name.bytes().is_empty() {
-            return decline_raw();
+    let name_of = |name: Option<(Side, usize)>| -> &[u8] {
+        match name {
+            None => b"",
+            Some((Side::Rhs, index)) => {
+                rhs_names.map_or(&[], |names| names.get(context, index).bytes())
+            }
+            Some((Side::Lhs, index)) => lhs_names.get(context, index).bytes(),
+        }
+    };
+    for index in 0..lhs_names.len() {
+        let name = lhs_names.get(context, index).bytes();
+        if name.is_empty() {
+            return decline();
         }
         let Some(first) =
-            (0..length(lhs)).find(|&other| lhs_names.element(other).bytes() == name.bytes())
+            (0..lhs_values.len()).find(|&other| lhs_names.get(context, other).bytes() == name)
         else {
-            return decline_raw();
+            return decline();
         };
-        let value = lhs.element(first);
         match entries
             .iter_mut()
-            .find(|(existing, _)| existing.bytes() == name.bytes())
+            .find(|(existing, _)| name_of(*existing) == name)
         {
-            Some(entry) => entry.1 = value,
-            None => entries.push((name, value)),
+            Some(entry) => entry.1 = (Side::Lhs, first),
+            None => entries.push((Some((Side::Lhs, index)), (Side::Lhs, first))),
         }
     }
-    let result = values::alloc(SexpType::List, entries.len())?;
-    crate::heap().root(result);
-    let names = values::alloc(SexpType::String, entries.len())?;
-    crate::heap().root(names);
-    for (index, &(name, value)) in entries.iter().enumerate() {
-        values::set_elt(result, index, value);
-        values::set_elt(names, index, name);
+    let mut result = context.alloc::<List>(entries.len())?;
+    let mut names = context.alloc::<Str>(entries.len())?;
+    for (position, &(name, (side, index))) in entries.iter().enumerate() {
+        let value = match side {
+            Side::Rhs => rhs_values.get(context, index),
+            Side::Lhs => lhs_values.get(context, index),
+        };
+        result.set(context, position, value);
+        let name = match name {
+            None => handles::blank(),
+            Some((Side::Rhs, index)) => match rhs_names {
+                Some(rhs_names) => rhs_names.get(context, index),
+                None => handles::blank(),
+            },
+            Some((Side::Lhs, index)) => lhs_names.get(context, index),
+        };
+        names.set(context, position, name);
     }
-    values::set_attr(result, symbols().names, names)?;
-    finish_raw(frame, result, true)
+    let mut result = result.owned();
+    handles::set_attribute(
+        context,
+        &mut result,
+        handles::symbol(|symbols| symbols.names),
+        names.finish().value(),
+    )?;
+    finish(context, frame, result.finish().value(), true)
+}
+
+/// Which argument of `list_combine` an entry of the result comes from.
+#[derive(Clone, Copy)]
+enum Side {
+    Rhs,
+    Lhs,
 }
 
 /// withr's `as_envvars(envs)` of a named character vector or plain list: `NULL` elements become
 /// `NA` and, of elements with the same name, only the last is kept.
-unsafe fn do_withr_as_envvars(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(envs) = argument_raw(frame, symbols().envs)? else {
-        return decline_raw();
+fn do_withr_as_envvars<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(envs) = argument(context, frame, handles::symbol(|symbols| symbols.envs))? else {
+        return decline();
     };
-    match envvars(envs)? {
-        Some(envs) => finish_raw(frame, envs, true),
-        None => decline_raw(),
+    match envvars(context, envs)? {
+        Some(envs) => finish(context, frame, envs, true),
+        None => decline(),
     }
 }
 
 /// withr's `get_envvar(envs, action)`: the current values of the variables `envs` names, `NA`
 /// for those unset, named by the variables.
-unsafe fn do_withr_get_envvar(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(envs) = argument_raw(frame, symbols().envs)? else {
-        return decline_raw();
+fn do_withr_get_envvar<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(envs) = argument(context, frame, handles::symbol(|symbols| symbols.envs))? else {
+        return decline();
     };
     // `Sys.getenv(NULL)` lists the whole environment instead.
-    if length(envs) == 0 {
-        return decline_raw();
+    if handles::length(context, envs) == 0 {
+        return decline();
     }
-    let Some(envs) = envvars(envs)? else {
-        return decline_raw();
+    let Some(envs) = envvars(context, envs)? else {
+        return decline();
     };
-    let old = current_envvars(values::names(envs), frame)?;
-    finish_raw(frame, old, true)
+    let names = handles::names_attribute(context, envs);
+    let old = current_envvars(context, names, frame)?;
+    finish(context, frame, old, true)
 }
 
 /// withr's `set_envvar(envs, action = "replace")`: sets each variable `envs` gives a string and
 /// unsets each it gives `NA`, returning the old values invisibly as `get_envvar()` does. The
 /// prefix and suffix actions, and values other than single strings, keep the R body.
-unsafe fn do_withr_set_envvar(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(envs) = argument_raw(frame, symbols().envs)? else {
-        return decline_raw();
+fn do_withr_set_envvar<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(envs) = argument(context, frame, handles::symbol(|symbols| symbols.envs))? else {
+        return decline();
     };
-    let Some(envs) = envvars(envs)? else {
-        return decline_raw();
+    let Some(envs) = envvars(context, envs)? else {
+        return decline();
     };
-    let Some(action) = argument_raw(frame, symbols().action)? else {
-        return decline_raw();
+    let Some(action) = argument(context, frame, handles::symbol(|symbols| symbols.action))? else {
+        return decline();
     };
-    if action.kind() != SexpType::String
-        || length(action) != 1
-        || action.attrib() != nil()
-        || action.element(0).bytes() != b"replace"
-    {
-        return decline_raw();
+    if handles::has_attributes(action) {
+        return decline();
     }
-    let count = length(envs);
+    let replace = handles::dense::<Str>(context, action)?
+        .is_some_and(|action| action.len() == 1 && action.get(context, 0).bytes() == b"replace");
+    if !replace {
+        return decline();
+    }
+    let count = handles::length(context, envs);
     if count == 0 {
-        return finish_raw(frame, nil(), true);
+        return finish(context, frame, handles::null(), true);
     }
-    // `is.na()` of each element decides between setting and unsetting.
-    let mut set: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    let mut unset: SmallVec<[Sexp; 8]> = SmallVec::new();
-    let names = values::names(envs);
+    let names = handles::names_attribute(context, envs);
+    let Some(name_texts) = handles::dense::<Str>(context, names)? else {
+        return decline();
+    };
+    // `is.na()` of each element decides between setting and unsetting; an entry is the
+    // position of its name and the value to set.
+    let mut set: SmallVec<[(usize, Local<'s, Chars>); 8]> = SmallVec::new();
+    let mut unset: SmallVec<[usize; 8]> = SmallVec::new();
+    let texts = handles::dense::<Str>(context, envs)?;
+    let elements = handles::dense::<List>(context, envs)?;
     for index in 0..count {
-        let name = names.element(index);
-        let value = if envs.kind() == SexpType::String {
-            envs.element(index)
-        } else {
-            let element = envs.element(index);
-            match element.kind() {
-                _ if length(element) != 1 => return decline_raw(),
-                SexpType::String if element.attrib() == nil() => element.element(0),
-                SexpType::Logical if values::ints(element)[0] == NA_LOGICAL => na_string(),
-                SexpType::Integer if values::ints(element)[0] == NA_INTEGER => na_string(),
-                SexpType::Real if crate::arith::real_at(element, 0).is_nan() => na_string(),
-                _ => return decline_raw(),
+        let value = match (texts, elements) {
+            (Some(texts), _) => Some(context.root(texts.get(context, index))),
+            (None, Some(elements)) => {
+                let element = context.root(elements.get(context, index));
+                match envvar_value(context, element)? {
+                    Some(value) => value,
+                    None => return decline(),
+                }
             }
+            (None, None) => return decline(),
         };
-        if value == na_string() {
-            unset.push(name);
-        } else {
-            set.push((name, value));
+        match value {
+            Some(value) if !handles::is_na(value.read(context)) => set.push((index, value)),
+            _ => unset.push(index),
         }
     }
-    let old = current_envvars(names, frame)?;
+    let old = current_envvars(context, names, frame)?;
     if !set.is_empty() {
-        let set_names = values::alloc(SexpType::String, set.len())?;
-        crate::heap().root(set_names);
-        let set_values = values::alloc(SexpType::String, set.len())?;
-        crate::heap().root(set_values);
-        for (index, &(name, value)) in set.iter().enumerate() {
-            values::set_elt(set_names, index, name);
-            values::set_elt(set_values, index, value);
+        let mut set_names = context.alloc::<Str>(set.len())?;
+        let mut set_values = context.alloc::<Str>(set.len())?;
+        for (position, &(index, value)) in set.iter().enumerate() {
+            set_names.set(context, position, name_texts.get(context, index));
+            set_values.set(context, position, value);
         }
-        kernel_raw(
-            crate::system::do_sys_setenv,
-            &[set_names, set_values],
-            frame,
-        )?;
+        let arguments = [set_names.finish().value(), set_values.finish().value()];
+        kernel(context, crate::system::do_sys_setenv, &arguments, frame)?;
     }
     if !unset.is_empty() {
-        let unset_names = values::alloc(SexpType::String, unset.len())?;
-        crate::heap().root(unset_names);
-        for (index, &name) in unset.iter().enumerate() {
-            values::set_elt(unset_names, index, name);
+        let mut unset_names = context.alloc::<Str>(unset.len())?;
+        for (position, &index) in unset.iter().enumerate() {
+            unset_names.set(context, position, name_texts.get(context, index));
         }
-        kernel_raw(crate::system::do_sys_unsetenv, &[unset_names], frame)?;
+        let arguments = [unset_names.finish().value()];
+        kernel(context, crate::system::do_sys_unsetenv, &arguments, frame)?;
     }
-    finish_raw(frame, old, false)
+    finish(context, frame, old, false)
+}
+
+/// The value `set_envvar()` sets for a list element: `Some(Some(string))` for a single string,
+/// `Some(None)` for a single `NA`, and `None` for anything else, which keeps the R body.
+fn envvar_value<'s>(
+    context: &mut Cx<'s>,
+    element: Local<'s>,
+) -> R<Option<Option<Local<'s, Chars>>>> {
+    if handles::length(context, element) != 1 {
+        return Ok(None);
+    }
+    let missing = match element.r_type() {
+        SexpType::String if !handles::has_attributes(element) => {
+            let Some(text) = handles::dense::<Str>(context, element)? else {
+                return Ok(None);
+            };
+            return Ok(Some(Some(context.root(text.get(context, 0)))));
+        }
+        SexpType::Logical => handles::int_element(context, element, 0)? == NA_LOGICAL,
+        SexpType::Integer => handles::int_element(context, element, 0)? == NA_INTEGER,
+        SexpType::Real => handles::real_element(context, element, 0)?.is_nan(),
+        _ => false,
+    };
+    Ok(missing.then_some(None))
 }
 
 /// withr's `get_options(new_options)`: `options()` of the names of `new_options`, which gives the
 /// current value of each.
-unsafe fn do_withr_get_options(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(new_options) = argument_raw(frame, symbols().new_options)? else {
-        return decline_raw();
+fn do_withr_get_options<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let new_options_symbol = handles::symbol(|symbols| symbols.new_options);
+    let Some(new_options) = argument(context, frame, new_options_symbol)? else {
+        return decline();
     };
     let vector = matches!(
-        new_options.kind(),
+        new_options.r_type(),
         SexpType::List
             | SexpType::Logical
             | SexpType::Integer
@@ -881,49 +1082,57 @@ unsafe fn do_withr_get_options(call: &Call<'_>) -> R<Sexp> {
             | SexpType::String
             | SexpType::Raw
     );
-    let names = values::names(new_options);
+    if !vector || handles::is_object(new_options) {
+        return decline();
+    }
     // Without names, `options()` lists every option instead.
-    if !vector || new_options.is_object() || names == nil() || length(names) == 0 {
-        return decline_raw();
+    let names = handles::names_of(context, new_options)?;
+    let Some(names) = handles::dense::<Str>(context, names)? else {
+        return decline();
+    };
+    if names.is_empty() {
+        return decline();
     }
     // `do.call(options, as.list(names))` passes each name as its own argument; one character
     // vector would make `options()` read only its first name.
-    let mut arguments = Vec::with_capacity(length(names));
-    for index in 0..length(names) {
-        arguments.push(values::scalar_string_charsxp(values::string_elt(
-            names, index,
-        ))?);
+    let mut arguments = Vec::with_capacity(names.len());
+    for index in 0..names.len() {
+        let mut name = context.alloc::<Str>(1)?;
+        name.set(context, 0, names.get(context, index));
+        arguments.push(name.finish().value());
     }
-    let old = kernel_raw(envir::OPTIONS, &arguments, frame)?;
-    finish_raw(frame, old, interp().visible)
+    let old = kernel(context, envir::OPTIONS, &arguments, frame)?;
+    finish(context, frame, old, interp().visible)
 }
 
 /// withr's `set_options(new_options)` of a plain list whose elements are all named and set
 /// without a condition: `options()` with each element as a named argument.
-unsafe fn do_withr_set_options(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(new_options) = argument_raw(frame, symbols().new_options)? else {
-        return decline_raw();
+fn do_withr_set_options<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let new_options_symbol = handles::symbol(|symbols| symbols.new_options);
+    let Some(new_options) = argument(context, frame, new_options_symbol)? else {
+        return decline();
     };
-    if !settable_options(new_options) || length(new_options) == 0 {
-        return decline_raw();
+    if !settable_options(context, new_options)? || handles::length(context, new_options) == 0 {
+        return decline();
     }
-    let old = kernel_raw(envir::OPTIONS, &[new_options], frame)?;
-    finish_raw(frame, old, interp().visible)
+    let old = kernel(context, envir::OPTIONS, &[new_options], frame)?;
+    finish(context, frame, old, interp().visible)
 }
 
 /// withr's `reset_options(old_options)`, which is `options(old_options)`, for the same lists
 /// `set_options()` takes natively.
-unsafe fn do_withr_reset_options(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(old_options) = argument_raw(frame, symbols().old_options)? else {
-        return decline_raw();
+fn do_withr_reset_options<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let old_options_symbol = handles::symbol(|symbols| symbols.old_options);
+    let Some(old_options) = argument(context, frame, old_options_symbol)? else {
+        return decline();
     };
-    if !settable_options(old_options) {
-        return decline_raw();
+    if !settable_options(context, old_options)? {
+        return decline();
     }
-    let old = kernel_raw(envir::OPTIONS, &[old_options], frame)?;
-    finish_raw(frame, old, interp().visible)
+    let old = kernel(context, envir::OPTIONS, &[old_options], frame)?;
+    finish(context, frame, old, interp().visible)
 }
 
 /// withr's `reset_gettext_cache()`, which is `bindtextdomain("reset", local_tempdir())`: binding
@@ -932,129 +1141,183 @@ unsafe fn do_withr_reset_options(call: &Call<'_>) -> R<Sexp> {
 /// binding the domain to the fresh path without creating the directory gives the same result.
 /// When the session's temporary directory is missing, the R body's `dir.create(recursive =
 /// TRUE)` would create it again, so the R body runs.
-unsafe fn do_withr_reset_gettext_cache(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
+fn do_withr_reset_gettext_cache<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     let Ok(temp) = crate::system::session_temp_dir() else {
-        return decline_raw();
+        return decline();
     };
     if !std::path::Path::new(temp).is_dir() {
-        return decline_raw();
+        return decline();
     }
-    let pattern = values::scalar_string("file")?;
-    crate::heap().root(pattern);
-    let directory = values::scalar_string(temp)?;
-    crate::heap().root(directory);
-    let extension = values::scalar_string("")?;
-    crate::heap().root(extension);
-    let path = kernel_raw(
+    let pattern = handles::text_vector(context, &["file"])?.value();
+    let directory = handles::text_vector(context, &[temp])?.value();
+    let extension = handles::text_vector(context, &[""])?.value();
+    let path = kernel(
+        context,
         crate::system::do_tempfile,
         &[pattern, directory, extension],
         frame,
     )?;
-    let domain = values::scalar_string("reset")?;
-    crate::heap().root(domain);
-    let value = kernel_raw(crate::system::do_bindtextdomain, &[domain, path], frame)?;
-    finish_raw(frame, value, true)
+    let domain = handles::text_vector(context, &["reset"])?.value();
+    let value = kernel(
+        context,
+        crate::system::do_bindtextdomain,
+        &[domain, path],
+        frame,
+    )?;
+    finish(context, frame, value, true)
 }
 
 /// A list with no attribute but its names, which `[` and `[<-` treat without dispatch.
-unsafe fn is_plain_list(value: Sexp) -> bool {
-    value.kind() == SexpType::List && !value.is_object() && only_names(value)
-}
-
-unsafe fn only_names(value: Sexp) -> bool {
-    let attributes = value.attrib();
-    attributes == nil() || (attributes.cdr() == nil() && attributes.tag() == symbols().names)
+fn is_plain_list(context: &Cx<'_>, value: Local<'_>) -> bool {
+    value.r_type() == SexpType::List
+        && !handles::is_object(value)
+        && handles::has_only_names(context, value)
 }
 
 /// withr's `as_envvars(envs)` for a character vector or plain list whose elements all have a
 /// name, or an empty one; `None` when the R body is to run.
-unsafe fn envvars(envs: Sexp) -> R<Option<Sexp>> {
-    if length(envs) == 0 {
+fn envvars<'s>(context: &mut Cx<'s>, envs: Local<'s>) -> R<Option<Local<'s>>> {
+    if handles::length(context, envs) == 0 {
         return Ok(Some(envs));
     }
-    if !matches!(envs.kind(), SexpType::String | SexpType::List)
-        || envs.is_object()
-        || !only_names(envs)
+    if !matches!(envs.r_type(), SexpType::String | SexpType::List)
+        || handles::is_object(envs)
+        || !handles::has_only_names(context, envs)
     {
         return Ok(None);
     }
-    let names = values::names(envs);
     // `stopifnot(is.named(envs))` fails on a missing, empty or `NA` name.
-    if names == nil()
-        || (0..length(names)).any(|index| {
-            let name = names.element(index);
-            name == na_string() || name.bytes().is_empty()
-        })
+    let names = handles::names_attribute(context, envs);
+    let Some(names) = handles::dense::<Str>(context, names)? else {
+        return Ok(None);
+    };
+    if names
+        .iter(context)
+        .any(|name| handles::is_na(name) || name.bytes().is_empty())
     {
         return Ok(None);
     }
-    let count = length(envs);
+    let count = names.len();
     let kept: Vec<usize> = (0..count)
         .filter(|&index| {
-            let name = names.element(index).bytes();
-            !(index + 1..count).any(|later| names.element(later).bytes() == name)
+            let name = names.get(context, index).bytes();
+            !(index + 1..count).any(|later| names.get(context, later).bytes() == name)
         })
         .collect();
-    let nulls =
-        envs.kind() == SexpType::List && kept.iter().any(|&index| envs.element(index) == nil());
+    if let Some(texts) = handles::dense::<Str>(context, envs)? {
+        if kept.len() == count {
+            return Ok(Some(envs));
+        }
+        let mut result = context.alloc::<Str>(kept.len())?;
+        for (position, &index) in kept.iter().enumerate() {
+            result.set(context, position, texts.get(context, index));
+        }
+        return named_result(context, result.owned().value(), names, &kept).map(Some);
+    }
+    let Some(elements) = handles::dense::<List>(context, envs)? else {
+        return Ok(None);
+    };
+    let is_null = |index: usize| elements.get(context, index).r_type() == SexpType::Nil;
+    let nulls = kept.iter().any(|&index| is_null(index));
     if kept.len() == count && !nulls {
         return Ok(Some(envs));
     }
-    let result = values::alloc(envs.kind(), kept.len())?;
-    crate::heap().root(result);
-    let result_names = values::alloc(SexpType::String, kept.len())?;
-    crate::heap().root(result_names);
     let na = if nulls {
-        let na = values::scalar_logical(NA_LOGICAL)?;
-        crate::heap().root(na);
-        na
+        handles::logical_constant(context, NA_LOGICAL)?
     } else {
-        nil()
+        handles::null()
     };
+    let mut result = context.alloc::<List>(kept.len())?;
     for (position, &index) in kept.iter().enumerate() {
-        let element = envs.element(index);
-        let element = if envs.kind() == SexpType::List && element == nil() {
-            na
+        let element = elements.get(context, index);
+        if element.r_type() == SexpType::Nil {
+            result.set(context, position, na);
         } else {
-            element
-        };
-        values::set_elt(result, position, element);
-        values::set_elt(result_names, position, names.element(index));
+            result.set(context, position, element);
+        }
     }
-    values::set_attr(result, symbols().names, result_names)?;
-    Ok(Some(result))
+    named_result(context, result.owned().value(), names, &kept).map(Some)
+}
+
+/// `result` with the names `names` has at the positions `kept`.
+fn named_result<'s>(
+    context: &mut Cx<'s>,
+    mut result: Owned<'s>,
+    names: Local<'s, Str>,
+    kept: &[usize],
+) -> R<Local<'s>> {
+    let mut result_names = context.alloc::<Str>(kept.len())?;
+    for (position, &index) in kept.iter().enumerate() {
+        result_names.set(context, position, names.get(context, index));
+    }
+    handles::set_attribute(
+        context,
+        &mut result,
+        handles::symbol(|symbols| symbols.names),
+        result_names.finish().value(),
+    )?;
+    Ok(result.finish())
 }
 
 /// `Sys.getenv(names, names = TRUE, unset = NA)` for a non-empty character vector `names`.
-unsafe fn current_envvars(names: Sexp, frame: ClosureFrame) -> R<Sexp> {
-    let unset = values::scalar_string_charsxp(na_string())?;
-    crate::heap().root(unset);
-    let old = kernel_raw(crate::system::do_sys_getenv, &[names, unset], frame)?;
-    values::set_attr(old, symbols().names, names)?;
-    Ok(old)
+fn current_envvars<'s>(
+    context: &mut Cx<'s>,
+    names: Local<'s>,
+    frame: ClosureFrame,
+) -> R<Local<'s>> {
+    let mut unset = context.alloc::<Str>(1)?;
+    unset.set(context, 0, handles::na());
+    let unset = unset.finish().value();
+    let old = kernel(
+        context,
+        crate::system::do_sys_getenv,
+        &[names, unset],
+        frame,
+    )?;
+    let mut old = match handles::unreferenced(old) {
+        Some(old) => old,
+        None => handles::shallow_copy(context, old)?,
+    };
+    handles::set_attribute(
+        context,
+        &mut old,
+        handles::symbol(|symbols| symbols.names),
+        names,
+    )?;
+    Ok(old.finish())
 }
 
 /// A plain list that `options()` sets element by element, under its names, with no condition:
 /// the call `do.call(options, as.list(x))` would make and `options(x)` gives the same result.
-unsafe fn settable_options(options: Sexp) -> bool {
-    if !is_plain_list(options) {
-        return false;
+fn settable_options<'s>(context: &mut Cx<'s>, options: Local<'s>) -> R<bool> {
+    if !is_plain_list(context, options) {
+        return Ok(false);
     }
-    let names = values::names(options);
-    if names == nil() && length(options) > 0 {
-        return false;
+    let Some(elements) = handles::dense::<List>(context, options)? else {
+        return Ok(false);
+    };
+    let names = handles::names_attribute(context, options);
+    if names.r_type() == SexpType::Nil {
+        return Ok(elements.is_empty());
     }
-    (0..length(options)).all(|index| {
-        let name = names.element(index);
-        let value = options.element(index);
+    let Some(names) = handles::dense::<Str>(context, names)? else {
+        return Ok(false);
+    };
+    for index in 0..elements.len() {
+        let name = context.root(names.get(context, index));
+        let value = context.root(elements.get(context, index));
         // `do.call()` evaluates a symbol or a call it is given as an argument.
-        name != na_string()
-            && !name.bytes().is_empty()
+        let settable = !handles::is_na(name.read(context))
+            && !name.bytes(context).is_empty()
             && !matches!(
-                value.kind(),
+                value.r_type(),
                 SexpType::Symbol | SexpType::Language | SexpType::Promise | SexpType::Bytecode
             )
-            && envir::option_sets_quietly(&values::char_str(name), value)
-    })
+            && handles::option_sets_quietly(context, name, value);
+        if !settable {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
