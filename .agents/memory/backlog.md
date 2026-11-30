@@ -247,7 +247,7 @@ Removing instructions is not the same as removing time here: the range analysis 
 
 Loop fusion (`crates/typed/src/loops.rs`) leaves these lists in place:
 
-- **Loops that share an assigned variable** (a consumer that assigns what the producer reads) stay apart, also where an order of the two bodies exists that keeps every value.
+- **Loops that share a carried variable** stay apart: a variable one loop carries across iterations (or reads after the producer's store) and the other also uses. A per-iteration temporary both bodies set before reading fuses. Renaming one loop's copy of the variable would lift the rest.
 - **A loop with a call** of R, or of a typed function that does not inline (a recursive one, or a body too large for `small_body`), never fuses, because the call could observe the order of the two loops.
 
 The committed results of the kernels and applications suites (`tools/bench/kernels/results.json`, `tools/bench/applications/results.json`) were measured before `array_filter.typed.R`, `sales.typed.R` and `bond_book.typed.R` changed, so their typed columns, and the `typed_refused` flag on `sales`, describe the earlier sources at the commit each file names. The next release record (`just bench kernels applications typed --release ARCHIVE --write`) refreshes them and writes the first `tools/bench/typed/results.json`; only the recorder writes those files.

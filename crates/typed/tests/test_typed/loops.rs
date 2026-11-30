@@ -39,8 +39,31 @@ struct Body {
     reads_shared: bool,
     /// The body adds one to that variable.
     writes_shared: bool,
+    /// How the value passes through a temporary variable every loop of the function uses.
+    temporary: Temporary,
     /// The body calls a function.
     calls: bool,
+}
+
+/// The variables every loop of the function may use: one the loops share across their
+/// iterations, and one each body sets before it reads it.
+#[derive(Clone, Copy)]
+struct Shared {
+    variable: Local,
+    temporary: Local,
+}
+
+/// How a body uses the temporary variable all loops share.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Temporary {
+    #[default]
+    Unused,
+    /// The body sets it to the value, then doubles it.
+    SetFirst,
+    /// As `SetFirst`, and a map also adds it to the shared variable after its store.
+    ReadAfterStore,
+    /// The body adds the value the previous iteration left in it, then sets it.
+    Carried,
 }
 
 /// How a filter makes its empty list.
@@ -103,7 +126,10 @@ struct Pipeline {
 
 fn build(pipeline: &Pipeline) -> Function {
     let mut builder = Builder::new(String::from("test"), &[WHOLES, Type::I64]);
-    let shared = builder.emit(Type::I64, Op::Copy(LIMIT));
+    let shared = Shared {
+        variable: builder.emit(Type::I64, Op::Copy(LIMIT)),
+        temporary: builder.emit(Type::I64, Op::Copy(LIMIT)),
+    };
     let tally = whole(&mut builder, 0);
     let mut lists = vec![ROWS];
     for &stage in &pipeline.stages {
@@ -235,7 +261,7 @@ fn build(pipeline: &Pipeline) -> Function {
             add_to(&mut builder, tally, length);
         }
     }
-    add_to(&mut builder, tally, shared);
+    add_to(&mut builder, tally, shared.variable);
     let result = match pipeline.returns {
         Some(list) => lists[list],
         None => tally,
@@ -267,7 +293,7 @@ fn map(
     list: Local,
     sized_by: Option<Local>,
     body: Body,
-    shared: Local,
+    shared: Shared,
 ) -> Local {
     let held = builder.emit(WHOLES, Op::Copy(list));
     let count = builder.emit(Type::Int, Op::Length(sized_by.unwrap_or(held)));
@@ -278,6 +304,9 @@ fn map(
     let value = lower_body(builder, body, element, positions.counter, shared);
     let updated = builder.emit(WHOLES, Op::Set(output, positions.counter, value));
     builder.push(Some(output), Op::Copy(updated));
+    if body.temporary == Temporary::ReadAfterStore {
+        add_to(builder, shared.variable, shared.temporary);
+    }
     next_position(builder, &positions);
     builder.switch_to(preheader);
     let fresh = builder.emit(Type::vector(Item::I64), Op::NewVector(Item::I64, count));
@@ -292,7 +321,7 @@ fn lower_body(
     body: Body,
     element: Local,
     counter: Local,
-    shared: Local,
+    shared: Shared,
 ) -> Local {
     if let Some(bad) = body.fails_at {
         let bad = whole(builder, bad);
@@ -311,11 +340,26 @@ fn lower_body(
         value = builder.emit(Type::I64, Op::Arith(Arith::Add, Item::I64, value, counter));
     }
     if body.reads_shared {
-        value = builder.emit(Type::I64, Op::Arith(Arith::Add, Item::I64, value, shared));
+        let read = Op::Arith(Arith::Add, Item::I64, value, shared.variable);
+        value = builder.emit(Type::I64, read);
     }
     if body.writes_shared {
         let one = whole(builder, 1);
-        add_to(builder, shared, one);
+        add_to(builder, shared.variable, one);
+    }
+    match body.temporary {
+        Temporary::Unused => {}
+        Temporary::SetFirst | Temporary::ReadAfterStore => {
+            builder.push(Some(shared.temporary), Op::Copy(value));
+            let doubled = Op::Arith(Arith::Add, Item::I64, shared.temporary, shared.temporary);
+            value = builder.emit(Type::I64, doubled);
+        }
+        Temporary::Carried => {
+            let previous = Op::Arith(Arith::Add, Item::I64, value, shared.temporary);
+            let previous = builder.emit(Type::I64, previous);
+            builder.push(Some(shared.temporary), Op::Copy(value));
+            value = previous;
+        }
     }
     value
 }
@@ -827,6 +871,47 @@ fn loops_that_share_a_variable_one_of_them_assigns_stay_apart() {
 }
 
 #[test]
+fn loops_that_set_a_shared_variable_before_reading_it_fuse() {
+    let with = |temporary| Body {
+        temporary,
+        ..Body::default()
+    };
+    let walk = |temporary| Stage::Walk {
+        input: 1,
+        body: with(temporary),
+        leaves_at: None,
+        starts_at_length: false,
+    };
+    let map = |temporary| Stage::Map {
+        input: 0,
+        body: with(temporary),
+        sized_by: None,
+    };
+    let pipeline = |stages| Pipeline {
+        stages,
+        ..Pipeline::default()
+    };
+    assert_fuses_all(&pipeline(vec![
+        map(Temporary::SetFirst),
+        walk(Temporary::SetFirst),
+    ]));
+    // The map reads the variable after its store, where the walk's body would run between.
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::ReadAfterStore),
+        walk(Temporary::SetFirst),
+    ]));
+    // One loop reads the value its previous iteration left.
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::SetFirst),
+        walk(Temporary::Carried),
+    ]));
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::Carried),
+        walk(Temporary::SetFirst),
+    ]));
+}
+
+#[test]
 fn a_list_as_long_as_another_list_stays() {
     // The map over the filtered list fills a list as long as the first one, which gives up
     // the call unless the two are equally long.
@@ -993,6 +1078,12 @@ fn random_body(rng: &mut Rng) -> Body {
         fails_at: rng.once_in(4).then(|| rng.below(10) as i64),
         reads_shared: rng.once_in(5),
         writes_shared: rng.once_in(8),
+        temporary: match rng.below(6) {
+            0 | 1 => Temporary::SetFirst,
+            2 => Temporary::ReadAfterStore,
+            3 => Temporary::Carried,
+            _ => Temporary::Unused,
+        },
         calls: false,
     }
 }
