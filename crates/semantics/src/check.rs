@@ -3755,23 +3755,24 @@ fn literal_meets(literal: &NumberLiteral, constraint: Constraint) -> bool {
     }
 }
 
-/// The number literal an operand is, through parentheses.
-fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+/// The expression inside any number of parentheses.
+fn strip_parens(module: &Module, id: ExprId) -> ExprId {
     let mut id = id;
     while let ExpressionKind::Paren(inner) = module.kind(id) {
         id = *inner;
     }
-    number_literal(module, id)
+    id
+}
+
+/// The number literal an operand is, through parentheses.
+fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+    number_literal(module, strip_parens(module, id))
 }
 
 /// Whether `id` is a string literal, in parentheses or not.
 fn string_operand(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
     matches!(
-        module.kind(id),
+        module.kind(strip_parens(module, id)),
         ExpressionKind::Literal(LiteralKind::String(_))
     )
 }
@@ -3796,10 +3797,7 @@ fn number_literal(module: &Module, id: ExprId) -> Option<NumberLiteral> {
 /// which adapts to a ry number type as a lone literal does. An operand may be an `if` of number
 /// literals too.
 fn is_literal_arithmetic(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
+    let id = strip_parens(module, id);
     matches!(module.kind(id), ExpressionKind::Binary { operator, .. } if is_arithmetic(*operator))
         && is_number_value(module, id)
 }
@@ -4762,18 +4760,19 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     ty
                                 }
                                 // A parenthesised copy (`b <- (a)`) is a copy too.
-                                ExpressionKind::Paren(inner)
+                                ExpressionKind::Paren(_)
                                     if binds_name
                                         && !value_annotated
                                         && matches!(
-                                            self.module.kind(*inner),
+                                            self.module.kind(strip_parens(self.module, value)),
                                             ExpressionKind::NameRef(_)
                                         ) =>
                                 {
-                                    let fresh = self.literal_reads.insert(*inner);
+                                    let copied = strip_parens(self.module, value);
+                                    let fresh = self.literal_reads.insert(copied);
                                     let ty = self.infer_open(value);
                                     if fresh {
-                                        self.literal_reads.remove(*inner);
+                                        self.literal_reads.remove(copied);
                                     }
                                     ty
                                 }
@@ -8541,7 +8540,25 @@ impl<'db, 'a> Checker<'db, 'a> {
         let sequence_range = self.blame_range(sequence);
         let inferred = self.infer(sequence);
         let resolved = self.structural(inferred);
-        let element = if self.refuse_hidden_representation(sequence, inferred) {
+        let range = strip_parens(self.module, sequence);
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        // `from:to` with an `I64` endpoint is a type error (`infer_colon`) that asks for
+        // `List.range`, so the loop counts in `I64` as it would over that call.
+        let range_of_i64 = match *self.module.kind(range) {
+            ExpressionKind::Binary {
+                operator: BinaryOperator::Sequence,
+                lhs,
+                rhs,
+                ..
+            } => [lhs, rhs].into_iter().any(|operand| {
+                let ty = self.recorded_type(operand);
+                self.table.shallow_resolve(self.db, ty) == i64
+            }),
+            _ => false,
+        };
+        let element = if range_of_i64 {
+            i64
+        } else if self.refuse_hidden_representation(sequence, inferred) {
             unknown(self.db)
         } else {
             match self.iteration_element(resolved) {
@@ -8576,10 +8593,6 @@ impl<'db, 'a> Checker<'db, 'a> {
         // is empty, whatever it held before the loop. A `from:to` range always has an element.
         // A body that assigns the variable leaves its state at the end of the body instead.
         if let Some(slot) = loop_slot {
-            let mut range = sequence;
-            while let ExpressionKind::Paren(inner) = self.module.kind(range) {
-                range = *inner;
-            }
             let never_empty = matches!(
                 self.module.kind(range),
                 ExpressionKind::Binary {
@@ -12936,18 +12949,15 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn infer_colon(&mut self, lhs: ExprId, rhs: ExprId) -> Ty<'db> {
         let mut result_atomic = Atomic::Integer;
         let i64 = native_scalar(self.db, NativeScalar::I64);
-        let mut operands = [(lhs, i64), (rhs, i64)];
-        for (operand, ty) in &mut operands {
-            *ty = self.infer(*operand);
-        }
-        // An `I64` endpoint is one error that names `List.range`, and the sequence types as the
-        // `List<I64>` that call gives, so the loop it drives reports nothing more.
+        let operands = [lhs, rhs].map(|operand| (operand, self.infer(operand)));
+        // An `I64` endpoint is one error that names `List.range`. The sequence is `Unknown`, so
+        // nothing downstream reports it again; a `for` loop over it still counts in `I64`
+        // (`infer_for`), as it would over `List.range`.
         if let Some(&(operand, _)) = operands
             .iter()
-            .find(|&&(_, ty)| self.table.resolve(self.db, ty) == i64)
+            .find(|&&(_, ty)| self.table.shallow_resolve(self.db, ty) == i64)
         {
-            // The other endpoint is an `I64` too where it can be, as a literal `1` would be in
-            // `List.range(1i64, n)`; anything else keeps its own type.
+            // An unannotated other endpoint is an `I64` too, as `List.range` would make it.
             for (other, ty) in operands {
                 let snapshot = self.table.snapshot();
                 if other != operand && self.table.unify(self.db, ty, i64).is_err() {
@@ -12958,7 +12968,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 range: self.blame_range(operand),
                 kind: TypeErrorKind::RangeOfI64,
             });
-            return array(self.db, i64);
+            return unknown(self.db);
         }
         for (operand, inferred) in operands {
             let operand_range = self.blame_range(operand);

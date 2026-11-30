@@ -1610,7 +1610,7 @@ impl<'a, 'db> Judge<'a, 'db> {
                     // An `I64` endpoint is already a type error that names `List.range`.
                     let db = self.judged.db;
                     if ![lhs, rhs].iter().any(|&operand| {
-                        (self.judged.types)(operand).is_some_and(|ty| {
+                        self.ty(operand).is_some_and(|ty| {
                             matches!(ty.kind(db), TyKind::Native(NativeScalar::I64))
                         })
                     }) {

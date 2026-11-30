@@ -3140,9 +3140,10 @@ may be `double`, so `1:TRUE` is `integer[]` and `1:n` on `n` of type `integer | 
 counts as `integer` here, matching what R does at run time, so `1:10` is `integer[]` and `1.5:3L` is
 `double[]`.
 
-An `I64` endpoint is an error, because `:` builds an R vector from R numbers. ry reports it once and
-types the sequence as the `List<I64>` that `List.range(from, to)` gives, so a loop over `1:n` with
-`n: I64` reports nothing beyond that error:
+An `I64` endpoint is an error, because `:` builds an R vector from R numbers. ry reports it once:
+the sequence is `Unknown`, so `sum(1:n)` reports nothing more, and a `for` loop over it counts in
+`I64` as it would over `List.range(from, to)`. An unannotated other endpoint is an `I64` too, so
+`function(m, n: I64) for (i in m:n) ...` infers `m: I64`.
 
 ```text
 error[type-mismatch] `:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`
@@ -3162,7 +3163,7 @@ Base R's `seq(from, to)` without `by` or `length.out` returns `from:to`, so it f
 rule: `seq(1, 10)` is `integer[]`, and so is `seq(n)` with one argument, while `seq(0.5, 3)` and
 `seq(1, 10, by = 2)` are `double[]`. A project that defines its own `seq` gets its own typing.
 
-An unannotated operand, as in `1:n`, is required to be a scalar `integer` or `double`, and the
+Beside an R number, an unannotated operand, as in `1:n`, is required to be a scalar `integer` or `double`, and the
 result is `double[]`, because the endpoint may turn out to be a `double`. Like any
 [inferred scalar](#argument-compatibility), that requirement records a use, not a length, so a
 caller may pass a numeric vector such as the `integer[]` of `which()`, whose first element R takes.
