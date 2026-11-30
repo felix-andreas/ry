@@ -4773,6 +4773,26 @@ fn typed_core_keeps_tier_zero_semantics_for_records_tags_and_text() {
             "function(xs: List<Str>, s: Str) -> List<Bool> xs <= s",
             &["{ a <- List.from_r(c(\"B\", \"a\", \"b\", \"\")); b <- \"b\"; FUNCTION(a, b) }"],
         ),
+        // Two loops that each set `t` before reading it fuse; they stay apart where the producer
+        // reads `t` after its store or carries it into its next iteration.
+        (
+            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n \
+             for (x in xs) { t <- x * 2i64\n ys <- List.append(ys, t + 1i64) }\n total <- 0i64\n \
+             for (y in ys) { t <- y * 3i64\n total <- total + t }\n total }",
+            &["{ a <- List.from_r(1:5); FUNCTION(a) }"],
+        ),
+        (
+            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n acc <- 0i64\n \
+             for (x in xs) { t <- x * 2i64\n ys <- List.append(ys, x)\n acc <- acc + t }\n \
+             total <- 0i64\n for (y in ys) { t <- y * 100i64\n total <- total + t }\n total + acc }",
+            &["{ a <- List.from_r(1:5); FUNCTION(a) }"],
+        ),
+        (
+            "function(xs: List<I64>) -> I64 { ys <- List.with_capacity(List.len(xs))\n t <- 0i64\n \
+             for (x in xs) { ys <- List.append(ys, x + t)\n t <- x }\n total <- 0i64\n \
+             for (y in ys) { t <- y * 100i64\n total <- total + t }\n total }",
+            &["{ a <- List.from_r(1:5); FUNCTION(a) }"],
+        ),
         // A map, a filter and a walk in a row run as one loop that builds neither list, and the
         // lists' lengths are still known after it. The call is left to tier 0 where a row lacks
         // a piece and where no row is kept, as it is with the lists built.

@@ -17,8 +17,9 @@
 //! - Another counted loop, the consumer, reads it from first to last without leaving early.
 //!   Nothing else reads the list but its length.
 //! - The consumer follows the producer on one straight path whose only branches give up the call.
-//! - Neither loop assigns a variable the other reads or assigns, and neither they nor that path
-//!   call a function, so running the consumer's body earlier can only change which of two
+//! - Neither loop assigns a variable the other reads or assigns, unless both use it within one
+//!   iteration only (a temporary each body writes before reading), and neither they nor that
+//!   path call a function, so running the consumer's body earlier can only change which of two
 //!   failures gives up the call, and every failure gives it up the same way.
 //!
 //! A `List.sum` of an `I64` or `F64` list is a consumer too: the pass tries it as a loop that adds
@@ -34,7 +35,7 @@ use {
             Arith, Block, BlockId, Compare, Constant, Function, Inst, Item, Local, Op, Reduce,
             Terminator, Type,
         },
-        ownership::Bits,
+        ownership::{Bits, liveness},
     },
     smallvec::SmallVec,
 };
@@ -1053,11 +1054,60 @@ fn rewrite(original: &Function, fusion: &Fusion) -> Option<Function> {
     // reading them is no reading of the producer's variables.
     consumer_reads.remove(item.0 as usize);
     consumer_reads.remove(consumer.counter.0 as usize);
-    if consumer_writes.intersects(&producer_reads)
-        || consumer_writes.intersects(&producer_writes)
-        || consumer_reads.intersects(&producer_writes)
+    let mut shared = Bits::new(locals);
+    for local in consumer_writes.iter() {
+        if producer_reads.contains(local) || producer_writes.contains(local) {
+            shared.insert(local);
+        }
+    }
+    for local in consumer_reads
+        .iter()
+        .filter(|&local| producer_writes.contains(local))
     {
-        return None;
+        shared.insert(local);
+    }
+    if shared.iter().next().is_some() {
+        // A fused iteration runs the producer up to its store, the consumer's body, then the
+        // rest of the producer. A variable both loops use holds each loop's value in turn
+        // without either noticing when every read of it follows a write in the same iteration
+        // of the same loop: it is not live where either loop's iteration starts or where
+        // either loop ends, nor after the producer's store.
+        let mut all = Bits::new(locals);
+        for local in 0..locals {
+            all.insert(local);
+        }
+        let live_in = liveness(&function, &all);
+        let fill_block = &function.blocks[fusion.fill.0 as usize];
+        let mut after_store = Bits::new(locals);
+        for successor in fill_block.terminator.successors() {
+            after_store.union(&live_in[successor.0 as usize]);
+        }
+        if let Terminator::Branch { condition, .. } = fill_block.terminator {
+            after_store.insert(condition.0 as usize);
+        }
+        for inst in fill_block.insts[split..].iter().rev() {
+            for written in inst.assigned() {
+                after_store.remove(written.0 as usize);
+            }
+            for read in inst.op.operands() {
+                after_store.insert(read.0 as usize);
+            }
+        }
+        let boundaries = [
+            producer.header,
+            producer.exit,
+            consumer.header,
+            consumer.exit,
+        ];
+        let per_iteration = |local: usize| {
+            !after_store.contains(local)
+                && boundaries
+                    .iter()
+                    .all(|&block| !live_in[block as usize].contains(local))
+        };
+        if !shared.iter().all(per_iteration) {
+            return None;
+        }
     }
 
     // The instructions between the loops that assign what the consumer reads or assigns move
