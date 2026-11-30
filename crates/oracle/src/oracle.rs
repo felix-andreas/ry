@@ -47,6 +47,12 @@ fn driver_text() -> String {
 pub trait Engine: Sync {
     fn name(&self) -> String;
     fn run(&self, script: &Path) -> Result<Outcome, EngineError>;
+
+    /// Whether the engine runs under collection stress, where a case that reads or sets the
+    /// stress itself ([`sets_collection_stress`]) prints a different setting by design.
+    fn stresses_collection(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -545,6 +551,12 @@ pub fn ry_runtime_available() -> bool {
 impl Engine for ProcessEngine {
     fn name(&self) -> String {
         self.name.clone()
+    }
+
+    fn stresses_collection(&self) -> bool {
+        self.environment
+            .iter()
+            .any(|(name, _)| name == "RY_GC_STRESS")
     }
 
     fn run(&self, script: &Path) -> Result<Outcome, EngineError> {

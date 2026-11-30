@@ -13,7 +13,7 @@ use {
         metamorphic::{api_functions, called_function, called_names},
         packages, parse, read_build,
         reduce::{Effort, Signature, reduce_divergence},
-        render, runnable_cases, verdict, write_build,
+        render, runnable_cases, sets_collection_stress, verdict, write_build,
     },
     packages::{PackageOutcome, Runtime, Settings},
     std::{
@@ -793,9 +793,16 @@ fn compare(
                 1 => case.display().to_string(),
                 _ => format!("{} [{name}]", case.display()),
             };
-            let Some((run, failure)) = run else {
-                tally.unavailable += 1;
-                continue;
+            let (run, failure) = match run {
+                Ok(run) => run,
+                Err(Skip::Unavailable) => {
+                    tally.unavailable += 1;
+                    continue;
+                }
+                Err(Skip::SetsStress) => {
+                    tally.sets_stress += 1;
+                    continue;
+                }
             };
             let failure = failure.map(|(label, detail)| format!("{label} {shown}{detail}"));
             let entry = known_failure(&known, case, &name);
@@ -850,14 +857,14 @@ fn compare(
         ""
     };
     for (engine, tally) in engines.iter().zip(&tallies) {
-        if cases.len() == crashed.len() + tally.unavailable {
+        if cases.len() == crashed.len() + tally.unavailable + tally.sets_stress {
             if tally.unavailable > 0 {
                 println!("{}: unavailable, so every case was skipped", engine.name());
             }
             continue;
         }
         ran = true;
-        let skipped = selection.missing + crashed.len() + tally.unavailable;
+        let skipped = selection.missing + crashed.len() + tally.unavailable + tally.sets_stress;
         let mut line = format!(
             "{partial}{}: {} passed, {} failed ({} known, {} new), {skipped} skipped",
             engine.name(),
@@ -876,6 +883,12 @@ fn compare(
             }
             if tally.unavailable > 0 {
                 reasons.push(format!("{} with the engine unavailable", tally.unavailable));
+            }
+            if tally.sets_stress > 0 {
+                reasons.push(format!(
+                    "{} that set collection stress themselves",
+                    tally.sets_stress
+                ));
             }
             line.push_str(&format!(" ({})", reasons.join(", ")));
         }
@@ -906,16 +919,23 @@ fn compare(
     }
 }
 
-/// What one case gave: the reference outcome's failure, or each engine's run (`None` when the
-/// engine is unavailable) with a label and detail to print when it fails.
+/// What one case gave: the reference outcome's failure, or each engine's run with a label and
+/// detail to print when it fails, or why the engine did not run it.
 enum CaseRuns {
-    Compared(Vec<Option<EngineRun>>),
+    Compared(Vec<Result<EngineRun, Skip>>),
     GnuRCrashed(String),
     NoExpectation(String),
 }
 
 /// One engine's run of a case, and the label and detail printed when it fails.
 type EngineRun = (CaseRun, Option<(&'static str, String)>);
+
+/// Why an engine left a case out.
+enum Skip {
+    Unavailable,
+    /// The case reads or sets the collection stress the engine runs under.
+    SetsStress,
+}
 
 /// Runs one case under GNU R (or reads its recorded outcome) and under every engine.
 fn run_case(gnu_r: Option<&ProcessEngine>, engines: &[Box<dyn Engine>], case: &Path) -> CaseRuns {
@@ -931,21 +951,27 @@ fn run_case(gnu_r: Option<&ProcessEngine>, engines: &[Box<dyn Engine>], case: &P
         Err(EngineError::Crashed(error)) => return CaseRuns::GnuRCrashed(error),
         Err(error) => return CaseRuns::NoExpectation(error.to_string()),
     };
+    let sets_stress = sets_collection_stress(case);
     let runs = engines
         .iter()
-        .map(|engine| match engine.run(case) {
-            Ok(actual) => Some(match diff("GNU R", &expected, &engine.name(), &actual) {
-                Some(difference) => (
-                    CaseRun::Failed,
-                    Some(("DIFFERS", format!("\n{difference}"))),
-                ),
-                None => (CaseRun::Passed, None),
-            }),
-            Err(EngineError::Unavailable(_)) => None,
-            Err(EngineError::Crashed(error)) => {
-                Some((CaseRun::Crashed, Some(("CRASHED", format!(": {error}")))))
+        .map(|engine| {
+            if sets_stress && engine.stresses_collection() {
+                return Err(Skip::SetsStress);
             }
-            Err(error) => Some((CaseRun::Failed, Some(("ERROR  ", format!(": {error}"))))),
+            match engine.run(case) {
+                Ok(actual) => Ok(match diff("GNU R", &expected, &engine.name(), &actual) {
+                    Some(difference) => (
+                        CaseRun::Failed,
+                        Some(("DIFFERS", format!("\n{difference}"))),
+                    ),
+                    None => (CaseRun::Passed, None),
+                }),
+                Err(EngineError::Unavailable(_)) => Err(Skip::Unavailable),
+                Err(EngineError::Crashed(error)) => {
+                    Ok((CaseRun::Crashed, Some(("CRASHED", format!(": {error}")))))
+                }
+                Err(error) => Ok((CaseRun::Failed, Some(("ERROR  ", format!(": {error}"))))),
+            }
         })
         .collect();
     CaseRuns::Compared(runs)
@@ -959,6 +985,7 @@ struct Tally {
     new: usize,
     listed_but_passing: usize,
     unavailable: usize,
+    sets_stress: usize,
     /// Whether any case's [`Verdict`] fails the run.
     fails: bool,
 }

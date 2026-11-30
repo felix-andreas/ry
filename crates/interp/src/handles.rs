@@ -57,6 +57,25 @@ macro_rules! safe {
         entry
     }};
 }
+/// The methods package's templates list, once the package has cached it.
+pub fn methods_templates<'s>(context: &Cx<'s>) -> Local<'s> {
+    // SAFETY: the interpreter's globals are traced, so the list they name is live, and the root
+    // keeps it alive if they change.
+    context.root(unsafe { Gc::<Value>::adopt(crate::interp().globals.methods_templates) })
+}
+
+/// Whether `x` and `y` are `identical()` under `flags`.
+pub fn identical_with(
+    _context: &mut Cx<'_>,
+    x: Local<'_>,
+    y: Local<'_>,
+    flags: &crate::sort::IdenticalFlags,
+) -> bool {
+    // SAFETY: both are rooted, and comparing may expand an ALTREP object, which `&mut Cx`
+    // permits.
+    unsafe { crate::sort::identical(x.raw(), y.raw(), flags) }
+}
+
 pub use safe;
 
 /// The arguments of the foreign call a safe native routine runs for.
@@ -1596,6 +1615,28 @@ pub unsafe fn adopt<'s>(context: &Cx<'s>, raw: Sexp) -> Local<'s> {
 pub unsafe fn held<'s>(_context: &Cx<'s>, raw: Sexp) -> Local<'s> {
     // SAFETY: the caller's contract.
     unsafe { Local::adopt(raw) }
+}
+
+/// A closure of `formals` and `body` over `environment`, with no attributes, built directly as
+/// `formals<-` and the methods package's method rematching build one, without the bookkeeping of
+/// evaluating a `function` expression ([`closure`]).
+pub fn plain_closure<'s>(
+    context: &mut Cx<'s>,
+    formals: Local<'_>,
+    body: Local<'_>,
+    environment: Local<'_, Environment>,
+) -> R<Local<'s, Closure>> {
+    // SAFETY: the three are rooted, and the closure allocates, which `&mut Cx` permits, and is
+    // rooted at once.
+    unsafe {
+        let closure = values::triple(
+            SexpType::Closure,
+            formals.raw(),
+            body.raw(),
+            environment.raw(),
+        )?;
+        Ok(context.root(Gc::<Closure>::adopt(closure)))
+    }
 }
 
 /// The raw unary entry (`builtins::UnaryFn`) of `$function`, a safe fast path that answers for
@@ -6470,4 +6511,33 @@ pub fn uncaught_error(_context: &mut Cx<'_>, text: &str) -> R<()> {
     // SAFETY: the debugger may evaluate R code while it holds the program, which `&mut Cx`
     // permits.
     unsafe { crate::debugger::uncaught_error(text) }
+}
+
+/// The value of the last expression of `text`, parsed and evaluated in `environment`
+/// (`session::eval_text`).
+pub fn eval_text<'s>(
+    context: &mut Cx<'s>,
+    text: &str,
+    environment: Local<'_, Environment>,
+) -> R<Local<'s>> {
+    // SAFETY: the environment is rooted, evaluation runs R code, which `&mut Cx` permits, and
+    // the result is rooted before anything allocates.
+    unsafe {
+        let value = crate::session::eval_text(text, environment.raw())?;
+        Ok(rooted(context, value))
+    }
+}
+
+/// Adds the `session::stable_hash` of `value` to `hash`.
+pub fn stable_hash(_context: &mut Cx<'_>, value: Local<'_>, hash: &mut u64) {
+    // SAFETY: the value is rooted, and hashing reads it, expanding an ALTREP vector at most,
+    // which `&mut Cx` permits.
+    unsafe { crate::session::stable_hash(value.raw(), hash) }
+}
+
+/// Replaces the body of `function`, which every reference to the closure shares.
+pub fn set_closure_body(_context: &mut Cx<'_>, function: Local<'_, Closure>, body: Local<'_>) {
+    // SAFETY: both are rooted, and the store runs the write barrier, a change to the heap that
+    // `&mut Cx` permits.
+    unsafe { crate::heap().set_cdr(function.raw(), body.raw()) }
 }

@@ -1359,14 +1359,9 @@ fn inherited_method<'s>(
     generic: Local<'s, Closure>,
     table: Local<'s, Environment>,
 ) -> R<Local<'s>> {
-    let raw_classes: SmallVec<[Sexp; 2]> = classes.iter().map(|class| class.raw()).collect();
-    // SAFETY: the classes, the generic and the table are rooted, and the method found is rooted
-    // before anything else allocates.
-    let found = unsafe {
-        crate::methods_core::inherited_method(&raw_classes, generic.raw(), table.raw())?
-            .map(|method| handles::adopt(context, method))
-    };
-    if let Some(method) = found {
+    if let Some(method) =
+        crate::methods_core::inherited_method(context, classes, generic.value(), table)?
+    {
         return Ok(method);
     }
     let function = methods_function(context, ".InheritForDispatch")?;
@@ -1880,7 +1875,7 @@ fn identical_strings<'s>(context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -
 }
 
 /// Turns S4 dispatch on, with `where` as the methods namespace.
-fn init_method_dispatch<'s>(_context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -> R<Local<'s>> {
+fn init_method_dispatch<'s>(context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's>) -> R<Local<'s>> {
     let namespace = arguments.value(0);
     let globals = &mut interp().globals;
     let environment = namespace.downcast::<Environment>();
@@ -1889,8 +1884,7 @@ fn init_method_dispatch<'s>(_context: &mut Cx<'s>, arguments: &NativeArgs<'_, 's
     }
     globals.methods_dispatch = true;
     if let Some(environment) = environment {
-        // SAFETY: the call's arguments hold the namespace, and the globals hold it from here on.
-        unsafe { crate::methods_core::install_fast_paths(environment.raw())? };
+        crate::methods_core::install_fast_paths(context, environment)?;
     }
     Ok(namespace)
 }
@@ -2190,7 +2184,7 @@ fn slot_value<'s>(
 /// The value `symbol` has in the frame of `env` itself, its promise forced, or `None` when the
 /// frame does not bind it.
 #[inline]
-fn frame_forced<'s>(
+pub(crate) fn frame_forced<'s>(
     context: &mut Cx<'s>,
     env: Local<'_, Environment>,
     symbol: impl Pointer<Symbol>,
@@ -2248,7 +2242,7 @@ fn named_element<'s>(context: &mut Cx<'s>, list: Local<'s>, name: &str) -> R<Loc
 }
 
 /// `value` as a character vector, when it is one.
-fn strings<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
+pub(crate) fn strings<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
     if value.r_type() != SexpType::String {
         return Ok(None);
     }
@@ -2262,7 +2256,7 @@ fn first_text(context: &mut Cx<'_>, value: Local<'_>) -> String {
         .into_owned()
 }
 
-fn is_function(value: Local<'_>) -> bool {
+pub(crate) fn is_function(value: Local<'_>) -> bool {
     matches!(
         value.r_type(),
         SexpType::Closure | SexpType::Builtin | SexpType::Special

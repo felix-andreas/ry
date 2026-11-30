@@ -644,7 +644,10 @@ fields that the heap traces and that safe code reads through `handles::handler_e
 `handles::restart_entries`; and the methods package's routines and S4 dispatch (`methods.rs`:
 `standardGeneric`'s selection from the generic's frame or slots, `R_execMethod`, the quick method
 check of a primitive, deferred definitions, slots, class and generic lookups), whose inline cache
-holds what it names in `Held<T>` fields that the heap traces. A dispatched
+holds what it names in `Held<T>` fields that the heap traces; and the S4 core's native ports
+(`methods_core.rs`: `new`, `initialize`, `validObject`, `is`, `extends`, the class, generic and
+method definitions and the metadata caches), which keep no raw entry but `is_lazy_load_promise`
+for the typed core and the ahead-of-time compiler. A dispatched
 call's method variables cross into handles as `handles::MethodVariables`, a view over the
 dispatcher's pairs that every layer down to the frame push takes, so they are never copied.
 Entering and leaving a frame (`eval::enter`, `eval::leave`) stay `unsafe fn` by design: a frame's lifetime is not lexical, because `leave` truncates the handle stack to the mark
@@ -701,7 +704,7 @@ The order:
    last, because a leaf rarely holds a value across a safepoint. The frame machinery writes a
    slot frame's registers through `LiveFrame` (`store_slot`, `move_slots_to_cells`), which borrows the
    context. The bytecode loop's call and return handlers stay raw (above), so the leaf builtins
-   come next, the S4 core first.
+   come next, the base-closure fast paths first.
 2. `stats`, `graphics`, `frames`.
 3. `libr`, `jit`, `typed`: entry points make a `Cx`; raw access leaves their bodies.
 4. `heap` stops exporting the raw accessors outside a `raw` module that only the boundary imports,

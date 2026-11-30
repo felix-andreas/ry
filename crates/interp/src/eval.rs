@@ -2321,7 +2321,11 @@ pub unsafe fn settle_promise(promise: Sexp, value: Sexp) -> R<Sexp> {
 
 /// Stores `value` as the value of the unforced `promise`, after checking it against the
 /// annotation a checked promise carries, whose conversion is what the promise stores.
-fn settle<'s>(context: &mut Cx<'s>, promise: Local<'s, Promise>, value: Local<'s>) -> R<Local<'s>> {
+pub(crate) fn settle<'s>(
+    context: &mut Cx<'s>,
+    promise: Local<'s, Promise>,
+    value: Local<'s>,
+) -> R<Local<'s>> {
     let value = if promise.read(context).has_flag(gp::CHECKED_PROMISE) {
         handles::check_forced(context, promise, value)?
     } else {
