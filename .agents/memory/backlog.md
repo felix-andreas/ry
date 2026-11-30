@@ -684,9 +684,8 @@ Rule and order: `development/design/memory-safety.md`, "Migration".
   with the migrated specials (`as_condition`, `plain_flag`, `logical_operand_of`,
   `switch_alternative`, `reachable_loop`, `make_closure`, `run_loop`, `statement_srcref`) keep
   their wrappers in `handles.rs`.
-- **Raw, in order.** The leaf builtins, by risk: the S4 core's native ports (`methods_core.rs`,
-  which reaches `methods.rs` through inline `handles::with_result` entries until it moves), the
-  base-closure fast paths (`base_fast_paths.rs`), connections, sorting, `utils.rs`, `arith.rs`,
+- **Raw, in order.** The leaf builtins, by risk: the base-closure fast paths
+  (`base_fast_paths.rs`), connections, sorting, `utils.rs`, `arith.rs`,
   `system.rs` and the rest; then `stats`, `graphics`, `frames`.
 - **Not built**: a register accessor for the bytecode loop as a whole, which would open one `Cx`
   per activation; the replacement forms' `RunningFrame` and the binders' `Window` are its narrow
