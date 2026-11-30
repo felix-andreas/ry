@@ -84,6 +84,7 @@ pub struct Snapshot {
     undo: usize,
     comparisons: usize,
     folded: usize,
+    made_native: usize,
 }
 
 /// A comparison of two operands that stay separate types, waiting for the function that
@@ -114,6 +115,9 @@ pub struct InferenceTable<'db> {
     /// a literal). The table owns them so that a rollback drops a discarded variable together
     /// with its entry: a stale record would default whichever variable reuses its id.
     literals: Vec<(InferenceVar, bool)>,
+    /// The positions in `literals` that `make_native` turned to a ry default, so a rollback
+    /// turns them back.
+    made_native: Vec<usize>,
     /// Owned by the table, like `literals`, so that a rollback drops the comparisons of the
     /// discarded inference together with the variables they name.
     pub comparisons: Vec<PendingComparison<'db>>,
@@ -224,6 +228,18 @@ impl<'db> InferenceTable<'db> {
             .copied()
     }
 
+    /// Gives every literal variable that `representative` stands for a ry default, leaving it
+    /// open for a use to decide between the ry types.
+    pub fn make_native(&mut self, representative: InferenceVar) {
+        for index in 0..self.literals.len() {
+            let (literal, native) = self.literals[index];
+            if !native && self.find(literal) == representative {
+                self.literals[index].1 = true;
+                self.made_native.push(index);
+            }
+        }
+    }
+
     /// The id the next fresh variable gets, so a caller can tell the variables it creates
     /// from here on.
     pub fn next_var(&self) -> InferenceVar {
@@ -236,6 +252,7 @@ impl<'db> InferenceTable<'db> {
             undo: self.undo.len(),
             comparisons: self.comparisons.len(),
             folded: self.folded.len(),
+            made_native: self.made_native.len(),
         }
     }
 
@@ -249,6 +266,12 @@ impl<'db> InferenceTable<'db> {
         self.entries.truncate(snapshot.entries);
         self.comparisons.truncate(snapshot.comparisons);
         self.folded.truncate(snapshot.folded);
+        while self.made_native.len() > snapshot.made_native {
+            let index = self.made_native.pop().expect("length checked");
+            if let Some(literal) = self.literals.get_mut(index) {
+                literal.1 = false;
+            }
+        }
         // Ids grow with creation, so the discarded literals are the newest.
         while self
             .literals
