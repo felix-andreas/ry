@@ -752,6 +752,39 @@ replace: fn(n: I64) -> F64
 plain: <T: comparable or number> fn(n: T) -> double
 mixed: <T: comparable or number> fn(n: T) -> double | character
 
+#---- a_literal_variable_rebound_in_a_loop_branch_stays_open_for_its_use
+counted <- function(xs: List<I64>) -> I64 {
+  n <- 0
+  for (x in xs) if (x > 2i64) n <- n + 1
+  n
+}
+braced <- function(xs: List<I64>) -> I64 {
+  n <- 0
+  for (x in xs) {
+    if (x > 2i64) n <- n + 1
+  }
+  n
+}
+nested <- function(k: I64) -> I64 {
+  n <- 0
+  i <- 0
+  while (i < k) {
+    i <- i + 1
+    if (i > 1) if (i > 2) n <- n + 1 else n <- n + 2
+  }
+  n
+}
+plain <- function(xs) {
+  n <- 0
+  for (x in xs) if (x > 2) n <- n + 1
+  n
+}
+#++++
+counted: fn(xs: List<I64>) -> I64
+braced: fn(xs: List<I64>) -> I64
+nested: fn(k: I64) -> I64
+plain: <T> fn(xs: T) -> double
+
 #---- a_literal_variable_read_as_a_list_position_is_an_i64
 leaf <- function() -> List<I64> {
   lookup <- [1i64, 2i64]
