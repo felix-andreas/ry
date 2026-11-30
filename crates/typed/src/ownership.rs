@@ -174,8 +174,8 @@ fn take_unread_fields(function: &mut Function, live_in: &[Bits], counted: &Bits)
     }
 }
 
-/// The counted locals live into each block.
-fn liveness(function: &Function, counted: &Bits) -> Vec<Bits> {
+/// The locals of `counted` live into each block.
+pub(crate) fn liveness(function: &Function, counted: &Bits) -> Vec<Bits> {
     let locals = function.locals.len();
     let blocks = function.blocks.len();
     let mut uses = vec![Bits::new(locals); blocks];
@@ -189,11 +189,15 @@ fn liveness(function: &Function, counted: &Bits) -> Vec<Bits> {
                     block_uses.insert(local);
                 }
             }
-            if let Some(dest) = inst.dest {
+            for dest in inst.assigned() {
                 block_defs.insert(dest.0 as usize);
             }
         }
-        if let Terminator::Return(value) = block.terminator {
+        if let Terminator::Return(value)
+        | Terminator::Branch {
+            condition: value, ..
+        } = block.terminator
+        {
             let local = value.0 as usize;
             if counted.contains(local) && !block_defs.contains(local) {
                 block_uses.insert(local);

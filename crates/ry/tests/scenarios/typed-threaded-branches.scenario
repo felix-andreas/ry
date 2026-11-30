@@ -1,0 +1,51 @@
+# A branch whose condition follows from a constant an earlier block assigns jumps straight to the
+# side it takes: the `match` on a tag that an `if` chain built, and the test of a flag that each
+# branch sets, both after branches the constant does not decide. The blocks in between are copied
+# once per constant, and the copies must compute what the interpreter computes.
+
+requires ry-runtime
+
+file ry.toml
+| [check]
+| typing = true
+| strict = true
+
+file threaded.R
+| alias Size = :Small | :Medium | :Large
+| size_of <- function(i: I64) -> Size {
+|   k <- i %% 3
+|   if (k == 0) :Small else if (k == 1) :Medium else :Large
+| }
+| price <- function(i: I64, rush: Bool) -> F64 {
+|   size <- size_of(i)
+|   base <- Num.to_f64(i)
+|   if (rush) base <- base * 2
+|   if (i > 4) base <- base - 1
+|   factor <- match (size) {
+|     :Small => 1
+|     :Medium => 1.5
+|     :Large => 3
+|   }
+|   base * factor
+| }
+| flagged <- function(n: I64) -> I64 {
+|   count <- Num.to_i64(0)
+|   for (i in List.range(1, n)) {
+|     seen <- FALSE
+|     if (i %% 5 == 0) seen <- TRUE
+|     else if (i %% 7 == 0) seen <- TRUE
+|     if (i > 10) count <- count + Num.to_i64(1)
+|     if (seen) count <- count + Num.to_i64(100)
+|   }
+|   count
+| }
+| total <- function(n: I64) -> F64 List.walk(List.range(1, n), 0, \(acc, i) acc + price(i, i %% 2 == 0))
+| print(total(12))
+| print(Num.to_f64(flagged(40)))
+
+env RY_TYPED_LOG 1
+run ry run --runtime ry threaded.R
+expect exit 0
+expect stdout "[1] 195"
+expect stdout "[1] 1230"
+expect stderr lacks "runs in the interpreter"

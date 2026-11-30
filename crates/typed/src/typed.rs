@@ -33,6 +33,7 @@ pub mod lower;
 pub mod ownership;
 pub mod ranges;
 pub mod shapes;
+pub mod threading;
 pub mod unbox;
 pub mod values;
 
@@ -1205,6 +1206,7 @@ fn optimize(ir: &mut ir::Function) {
     unbox::remove_unread(ir);
     fusion::fuse(ir);
     loop_tail_calls(ir);
+    threading::thread(ir);
     ownership::insert(ir);
     if std::env::var_os("RY_TYPED_DUMP").is_some() {
         eprintln!("{ir}");

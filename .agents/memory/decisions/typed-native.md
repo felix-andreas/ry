@@ -704,3 +704,13 @@ How the typed core lowers, compiles, links and attaches typed code: registers, l
 - `interp::standard_library::decode` is the one definition of `Str.from_utf8`, `from_utf16`, `from_utf32` and their lossy forms: which units are out of range, which are invalid, and that a NUL is invalid because an R string cannot hold it. The interpreter's builtins and the typed core's `ry_list_decode` both call it, so the tiers cannot disagree on an edge case.
 - The typed IR has two ops, `Op::Encode(UnicodeEncoding, _)` and `Op::Decode { encoding, units, valid }`, instead of one per function. A strict decoding assigns `valid` and builds its `Result` with the same branch as `Str.to_i64` (`checked_result` in `crates/typed/src/lower.rs`); a unit out of range fails, and the interpreter runs the call again to raise its error. UTF-32 has no range error, so its decoding cannot fail.
 - `Str.walk_utf8` lowers as `List.walk` over the encoded bytes, and `List.concat_utf8` as `List.concat` with them, so both reuse those loops (`typed-str-unicode.scenario`, `crates/ry/tests/native/clean-std-utf.R`).
+
+## Branches a constant decides jump to their target
+
+**Status:** settled.
+
+- `threading::thread` runs after the loop passes and before `ownership::insert`. From a block that ends with a whole number, logical or tag shape known (`region <- :North` in one arm of an `if` chain), it copies the blocks up to the branch that value decides and retargets the copy's branch as a jump, so the `if` chain's arms reach the `match` arms without the shape test (`orders`, debug build at 200 million lines: 0.74 to 0.83 s before, about 0.63 s after).
+- The IR's locals are mutable slots and Cranelift builds SSA, so a copied block needs no renaming. A known value is dropped where liveness says nothing reads it, which ends most explorations within a block or two.
+- Limits: no copy of a loop header, of the starting block or of a block that calls R or a typed function; at most 96 copied instructions (copies of a local are free) per known value and the function's own size in all; at most 64 visited blocks per start. Blocks left unreachable become `Fail` blocks so block numbers stay stable.
+- Accepted cost: `ranges.rs` narrows a branch only for a local assigned once, so a local assigned in a copied block loses that narrowing. No typed benchmark slowed. Compile time over the seventeen typed programs rose from about 109 to about 115 ms (debug build).
+
