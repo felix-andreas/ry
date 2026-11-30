@@ -1704,8 +1704,8 @@ A ry type asks in three places:
   branches are all number literals of one R type is one such literal, both bound to a variable
   (`m <- if (c) 1 else 2`, then `m + n` with `n: I64`, makes `m` an `I64`) and beside one
   (`score + match (k) { :A => 1, :B => 2 }` with `score <- 0`). A copy holds the same literal, so
-  after `a <- 0` and `b <- a`, a use of either decides both. A loop body's value and the branches
-  of an `if` whose value nothing reads decide nothing, so in
+  after `a <- 0` and `b <- a` (or `b <- (a)`), a use of either decides both. A loop body's value
+  and the branches of an `if` or a `match` whose value nothing reads decide nothing, so in
   `for (x in xs) if (x > 2i64) n <- n + 1` after `n <- 0`, the use of `n` after the loop decides it.
   Any other read gives the variable R's type, as does a function that never decides it. A literal
   written as a tuple item, a record field or a tag payload item, or a variable written with a
@@ -3686,8 +3686,8 @@ join does not merge or coerce branch types beyond unification; it records the al
 - An `Unknown` branch makes the whole conditional `Unknown`, so `if (flag) 1L else df$count` is
   `Unknown`. The exception is a branch whose `Unknown` comes from a recursive call the checker is
   still working out: it joins as the other branch, which is how `fact` converges.
-- An `if` whose value is discarded, such as a statement in the middle of a block, does not join its
-  branches at all, so a branch that only has a side effect never ties its types to the other
+- An `if` or a `match` whose value is discarded, such as a statement in the middle of a block, does
+  not join its branches at all, so a branch that only has a side effect never ties its types to the other
   branch's.
 
 #### Diverging branches
