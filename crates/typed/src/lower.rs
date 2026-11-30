@@ -808,6 +808,9 @@ struct Inlined {
     /// Whether the function is annotated, which makes its calls of annotated functions strict
     /// ([`Lowering::attribute_reads`]).
     typed: bool,
+    /// Whether R gives the call a frame, which counts against its `expressions` limit: not for
+    /// a self call in tail position or a standard library function called by name.
+    frame: bool,
 }
 
 /// The parameter reads computing one argument of a local function made: those of
@@ -2681,7 +2684,7 @@ impl Lowering<'_> {
                 && !self.called.contains(&function)
             {
                 self.inlining.push(function);
-                let value = self.inline(function.car(), body, 0, arguments, crate::storage);
+                let value = self.inline(function.car(), body, 0, arguments, crate::storage, true);
                 self.inlining.pop();
                 // A refusal that widens a variable's tags lowers again inlined; any other goes
                 // to the callee's specialization.
@@ -2769,7 +2772,7 @@ impl Lowering<'_> {
             self.self_inlines += own as usize;
             self.inlining.push(function);
             let chain = std::mem::replace(&mut self.tail_chain, tail);
-            let value = self.inline(function.car(), body, 0, arguments, crate::storage);
+            let value = self.inline(function.car(), body, 0, arguments, crate::storage, !tail);
             self.tail_chain = chain;
             self.inlining.pop();
             if value.is_err() {
@@ -2794,8 +2797,9 @@ impl Lowering<'_> {
             self.callees.callee(function, &types)?
         };
         // R counts a level of its `expressions` limit for the call and for each function
-        // inlined around it, so a function lowered into itself gives up as deep as R would.
-        let frames = 1 + self.inlined.len() as u32;
+        // inlined around it that R gives a frame, so a function lowered into itself gives up
+        // about as deep as R would.
+        let frames = 1 + self.inlined.iter().filter(|inlined| inlined.frame).count() as u32;
         Ok(self.builder.emit(
             result,
             Op::CallTyped(index, frames, SmallVec::from_slice(values)),
@@ -4152,6 +4156,7 @@ impl Lowering<'_> {
         visible: usize,
         arguments: &[Argument],
         storage: fn(Type) -> Option<(SexpType, bool)>,
+        frame: bool,
     ) -> Result<Option<Local>, Refusal> {
         let formal_reads = std::mem::take(&mut self.formal_reads);
         if self.inlined.len() >= MAX_INLINE_DEPTH {
@@ -4220,6 +4225,7 @@ impl Lowering<'_> {
             returns_i64,
             early: SmallVec::new(),
             typed: typed_definition(definition, body),
+            frame,
         });
         let value = match self.expression(body) {
             Ok(Some(value)) => self.usable(value).and_then(|()| {
@@ -8114,7 +8120,7 @@ impl Lowering<'_> {
         match callable {
             Callable::Inline(formals, body, scope) => {
                 let arguments = self.positional_arguments(formals, body, scope + 1, arguments)?;
-                self.inline(formals, body, scope + 1, &arguments, inline_storage)
+                self.inline(formals, body, scope + 1, &arguments, inline_storage, true)
             }
             Callable::Captured(formals, body, capture) => {
                 // The function sees its captured names and its own, so it lowers with the scopes
@@ -8125,7 +8131,7 @@ impl Lowering<'_> {
                 let value = self
                     .positional_arguments(formals, body, 1, arguments)
                     .and_then(|arguments| {
-                        self.inline(formals, body, 1, &arguments, inline_storage)
+                        self.inline(formals, body, 1, &arguments, inline_storage, true)
                     });
                 self.scopes = held;
                 value
@@ -8135,7 +8141,7 @@ impl Lowering<'_> {
             }
             Callable::Library(name) => {
                 let (formals, body) = eta(name, arguments.len())?;
-                self.inline(formals, body, 0, arguments, inline_storage)
+                self.inline(formals, body, 0, arguments, inline_storage, false)
             }
         }
     }

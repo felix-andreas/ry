@@ -599,9 +599,9 @@ pub enum Op {
         inputs: SmallVec<[Local; 4]>,
         counts: SmallVec<[(u32, Local); 4]>,
     },
-    /// A call of a compiled typed function with borrowed arguments, which stands for as many R
-    /// calls as its count says: itself and the calls of the functions inlined around it, each of
-    /// which takes one level of R's `expressions` limit.
+    /// A call of a compiled typed function with borrowed arguments, which stands for as many
+    /// levels of R's `expressions` limit as its count says: itself and the calls inlined around
+    /// it that R gives a frame.
     CallTyped(usize, u32, SmallVec<[Local; 4]>),
     /// A call of an R function ([`crate::lower::RCall`]) with borrowed arguments, whose result,
     /// if the destination exists, is converted to a native value. It fails when the R function
