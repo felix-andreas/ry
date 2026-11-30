@@ -6660,3 +6660,103 @@ pub fn set_closure_body(_context: &mut Cx<'_>, function: Local<'_, Closure>, bod
     // `&mut Cx` permits.
     unsafe { crate::heap().set_cdr(function.raw(), body.raw()) }
 }
+
+// Base fast paths, conditions.
+
+/// Pushes the slot frame of `call`, a call of `function` made from the frame at `caller` with
+/// `arguments`, without running the function's body, then runs `body` with the frame's position
+/// on the frame stack and leaves the frame with `body`'s result, as the call would return it.
+/// The `tryCatch` fast path builds GNU R's chain of frames this way.
+pub fn in_slot_frame<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    function: Local<'s, Closure>,
+    caller: usize,
+    arguments: [Local<'s>; 4],
+    body: impl for<'inner> FnOnce(&mut Cx<'inner>, Enclosing<'s, 'inner>, usize) -> R<Local<'inner>>,
+) -> R<Local<'s>> {
+    context.scope_enclosed(|context, enclosing| {
+        let args = arguments.map(|value| Arg {
+            tag: values::nil(),
+            value: value.raw(),
+        });
+        // SAFETY: the call, the closure and the arguments are rooted in the enclosing scope,
+        // which outlives the frame, and the frame at `caller` is live. Binding the slots and
+        // pushing the frame allocate, which `&mut Cx` permits.
+        let depth = unsafe {
+            let Some(frame) = crate::eval::bind_slots(call.raw(), function.raw(), &args)? else {
+                return Err(error("internal error: a frame of tryCatch got no slots"));
+            };
+            let (header, missing, promised) = frame.parts();
+            let state = crate::interp();
+            let sys_parent = state.frames[caller].env.raw();
+            if sys_parent == values::nil() {
+                state.slot_owner = caller as u32;
+            }
+            let entered = crate::eval::enter(
+                call.raw(),
+                function.raw(),
+                sys_parent,
+                &args,
+                &[],
+                header,
+                missing,
+                promised,
+                crate::eval::Entering::Start,
+            )?;
+            if entered.header == crate::NO_SLOTS {
+                return Err(error("internal error: a frame of tryCatch ran its body"));
+            }
+            entered.depth as usize
+        };
+        let result = body(context, enclosing, depth - 1);
+        // SAFETY: the frame at `depth` is the one pushed above, which `body` left in place.
+        // Leaving it releases the handles rooted since it was pushed, which no handle of this
+        // scope outlives, and roots the value it returns or the unwind.
+        unsafe {
+            let value = crate::eval::leave(depth, result.map(Local::raw))?;
+            Ok(Local::adopt(value))
+        }
+    })
+}
+
+/// The closure of the expression `function(formals, body, srcref)`, as the body of the closure
+/// running in the frame at `index` makes it there: it shares the compiled code the outer
+/// closure holds for the expression (`bytecode::inner_closure`).
+pub fn inner_closure<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    definition: Local<'_>,
+) -> R<Local<'s, Closure>> {
+    // SAFETY: the definition is rooted and holds its parts, the frame at `index` is live, and
+    // making the closure allocates, which `&mut Cx` permits. The closure is rooted at once.
+    let closure = unsafe {
+        let rest = definition.raw().cdr();
+        let srcref = match rest.cdr().cdr() {
+            tail if tail.kind() == SexpType::Pairlist => tail.car(),
+            _ => values::nil(),
+        };
+        let closure = bytecode::inner_closure(index, rest.car(), rest.cdr().car(), srcref)?;
+        rooted(context, closure)
+    };
+    closure
+        .downcast::<Closure>()
+        .ok_or_else(|| error("internal error: a function expression made no closure"))
+}
+
+/// Whether the compiled code `outer` holds compiled code for the `function` expression with
+/// `body` that keeps its variables in slots.
+pub fn has_shared_slot_code(_context: &Cx<'_>, outer: Gc<'_>, body: Gc<'_>) -> bool {
+    // SAFETY: both are live while the context is borrowed, and the test only reads them.
+    unsafe { bytecode::shared_slot_code(outer.raw(), body.raw()).is_some() }
+}
+
+/// Writes `text` to `stderr()`, as `cat(text, file = stderr())` does.
+pub fn write_stderr(context: &mut Cx<'_>, text: &[u8]) -> R<()> {
+    // SAFETY: the connection object allocates, which `&mut Cx` permits, and it is rooted
+    // before the write, which may allocate too.
+    unsafe {
+        let file = rooted(context, connections::stderr_connection()?);
+        connections::cat_text(file.raw(), text)
+    }
+}
