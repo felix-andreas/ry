@@ -1619,6 +1619,17 @@ pub unsafe fn held<'s>(_context: &Cx<'s>, raw: Sexp) -> Local<'s> {
     unsafe { Local::adopt(raw) }
 }
 
+/// [`held`] for a closure, without the type test, for a caller that knows `raw` is one.
+///
+/// # Safety
+///
+/// As for [`held`], and `raw` is a closure.
+#[inline]
+pub unsafe fn held_closure<'s>(_context: &Cx<'s>, raw: Sexp) -> Local<'s, Closure> {
+    // SAFETY: the caller's contract.
+    unsafe { Local::adopt(raw) }
+}
+
 /// A closure of `formals` and `body` over `environment`, with no attributes, built directly as
 /// `formals<-` and the methods package's method rematching build one, without the bookkeeping of
 /// evaluating a `function` expression ([`closure`]).

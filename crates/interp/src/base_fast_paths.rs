@@ -573,8 +573,11 @@ pub type NativeEntry = for<'s> fn(&mut Cx<'s>, &[Tagged<'s>]) -> R<Option<Local<
 /// arguments: the result, or `None` when the closure is to run as usual.
 pub type RoutineEntry = unsafe fn(&[Arg]) -> R<Option<Sexp>>;
 
-/// How a registered closure's native code reads the call's arguments.
+/// How a registered closure's native code reads the call's arguments. The explicit tag keeps
+/// each variant's fields contiguous, so a lookup copies an entry in a few wide moves rather than
+/// field by field around a niche.
 #[derive(Clone, Copy)]
+#[repr(u8)]
 pub enum Entry {
     /// As the closure would receive them, untagged. `inlined` marks a closure GNU R's
     /// compiler inlines (see [`NATIVE_ENTRIES`]).
@@ -1042,11 +1045,9 @@ pub unsafe fn native_entry_by_value(
     // The caller holds the closure, and the bindings and the call hold the arguments, until it
     // releases the handle stack after the call.
     handles::in_caller_scope(|context| {
-        let Some(function) = handles::held(context, function).downcast::<Closure>() else {
-            return Ok(None);
-        };
+        let function = handles::held_closure(context, function);
         let args = handles::tagged(context, &args);
-        Ok(enter(context, function, entry, args)?.map(Local::raw))
+        enter(context, function, entry, args).map(|value| value.map(Local::raw))
     })
 }
 
