@@ -183,9 +183,11 @@ pub struct Function {
     pub params: usize,
     pub blocks: Vec<Block>,
     pub result: Type,
-    /// Whether the parameters own their references, because a self tail call assigns them
-    /// (`typed::loop_tail_calls`); otherwise they borrow the caller's.
-    pub owned_params: bool,
+    /// The parameters, one bit each, that own their references instead of borrowing the
+    /// caller's: those a self tail call assigns (`typed::loop_tail_calls`), and those the body
+    /// consumes when it calls itself (`ownership::insert`). Self calls hand these arguments
+    /// over, and the compiled function takes a reference to each for any other caller.
+    pub owned: u64,
     /// The results of the self calls in tail position of the closure's body, the only ones a
     /// loop may replace (`interp::eval::in_tail_position`).
     pub tail_calls: SmallVec<[Local; 2]>,
@@ -198,6 +200,19 @@ impl Function {
 
     pub fn is_param(&self, local: Local) -> bool {
         (local.0 as usize) < self.params
+    }
+
+    /// Whether `local` is a parameter that owns its reference ([`Function::owned`]).
+    /// Whether the function calls itself other than in tail position.
+    pub fn calls_itself(&self) -> bool {
+        self.blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .any(|inst| matches!(inst.op, Op::CallTyped(crate::lower::SELF, ..)))
+    }
+
+    pub fn owns(&self, local: Local) -> bool {
+        self.is_param(local) && local.0 < 64 && self.owned >> local.0 & 1 == 1
     }
 }
 
@@ -915,7 +930,7 @@ impl Builder {
                 name,
                 locals: params.to_vec(),
                 params: params.len(),
-                owned_params: false,
+                owned: 0,
                 tail_calls: SmallVec::new(),
                 blocks: vec![Block {
                     insts: Vec::new(),

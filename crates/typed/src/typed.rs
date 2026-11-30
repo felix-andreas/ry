@@ -1060,7 +1060,7 @@ unsafe fn lower_guessing(
             // A function compiled meanwhile that calls this one back through a cell assumed the
             // guess too.
             let called_back = linker.cells.iter().any(|(callee, _)| callee == key);
-            if result == guess || !(calls_itself(&lowered.function) || called_back) {
+            if result == guess || !(lowered.function.calls_itself() || called_back) {
                 return Ok((lowered, linker));
             }
             guess = result;
@@ -1098,13 +1098,7 @@ unsafe fn generate(params: &[Type], lowered: Lowered, linker: Linker) -> Result<
     } else {
         !reads.before.ambiguous
     };
-    let calls_itself = lowered.function.blocks.iter().any(|block| {
-        block
-            .insts
-            .iter()
-            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, ..)))
-    });
-    let own_sites = if calls_itself {
+    let own_sites = if lowered.function.calls_itself() {
         (0, 0)
     } else {
         let range = lowered.r_calls.as_ptr_range();
@@ -1216,9 +1210,8 @@ fn optimize(ir: &mut ir::Function) {
 /// Turns each self call whose value the function returns into a jump back to its start, with
 /// the arguments as the new parameters, so a loop written as recursion runs in one activation,
 /// as the interpreter runs it in one frame. The parameters then hold values the loop assigns,
-/// so they own their references ([`ir::Function::owned_params`]): a new entry block takes one
-/// of each counted argument, and the old one, which the loop jumps back to, polls for an
-/// interrupt first, as a loop header does.
+/// so they own their references ([`ir::Function::owned`]). The old entry block, which the loop
+/// jumps back to, polls for an interrupt first, as a loop header does.
 fn loop_tail_calls(function: &mut ir::Function) {
     let mut sites: SmallVec<[(usize, usize); 2]> = SmallVec::new();
     for (block, body) in function.blocks.iter().enumerate() {
@@ -1237,7 +1230,12 @@ fn loop_tail_calls(function: &mut ir::Function) {
             }
         }
     }
-    if sites.is_empty() {
+    // Ownership is a bit per parameter, so a counted parameter past the 64th keeps the call.
+    let counted_beyond = function.locals[..function.params]
+        .iter()
+        .skip(64)
+        .any(|ty| ty.is_counted());
+    if sites.is_empty() || counted_beyond {
         return;
     }
     let header = ir::BlockId(function.blocks.len() as u32);
@@ -1253,14 +1251,11 @@ fn loop_tail_calls(function: &mut ir::Function) {
     for body in &mut function.blocks[1..] {
         retarget(&mut body.terminator, header);
     }
-    for param in 0..function.params {
-        if function.locals[param].is_counted() {
-            function.blocks[0]
-                .insts
-                .push(ir::Inst::new(None, ir::Op::Dup(ir::Local(param as u32))));
+    for (param, ty) in function.locals[..function.params].iter().enumerate() {
+        if ty.is_counted() {
+            function.owned |= 1 << param;
         }
     }
-    function.owned_params = true;
     for (block, position) in sites {
         // The entry block moved to the header, behind the `Poll` put in front of it.
         let (block, position) = if block == 0 {
@@ -1340,16 +1335,6 @@ fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
-}
-
-/// Whether the function calls itself, so its result type is an assumption until confirmed.
-fn calls_itself(function: &ir::Function) -> bool {
-    function.blocks.iter().any(|block| {
-        block
-            .insts
-            .iter()
-            .any(|inst| matches!(inst.op, ir::Op::CallTyped(lower::SELF, ..)))
-    })
 }
 
 /// The compiled typed closures a function calls, in the order its calls index them.

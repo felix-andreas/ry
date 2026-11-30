@@ -110,7 +110,16 @@ How typed values live natively: list, string, dictionary and box layouts, alloca
 
 - **Problem.** `(..acc, values = List.append(acc$values, x), label = acc$label)` reads `values` with a dup and reads `acc` again afterwards, so the old box still holds the list at `Op::Push`, which copies it: a loop of such updates whose record escapes to a call (and so is not unboxed) was quadratic (20,000, 40,000 and 80,000 appends: 0.056, 0.18 and 0.71 s in a debug build; with the fix 0.013, 0.009 and 0.017 s, `typed-record-list-updates.scenario`).
 - **Mechanism.** `ownership::take_unread_fields` turns `Op::Field` of a counted pointer into `Op::Take` when the rest of the block reads the box only for other fields until it overwrites the box, or ends with the box dead. At run time a box with a count of one gives the field up and keeps a null in its slot, which `box_free` and the drop already skip; a shared box counts the field again as `Field` does. The list then has a count of one and the append reuses it.
-- **Scope.** Counted pointers only (vectors, lists, dicts, sets, boxes), not strings, and one block, which covers updates without control flow in their values. Parameters are never counted locals, so a record parameter keeps copying (backlog).
+- **Scope.** Counted pointers only (vectors, lists, dicts, sets, boxes), not strings, and one block, which covers updates without control flow in their values. A parameter is a counted local only when it owns its reference (next to the entry below).
+
+## A self call hands its owned arguments over
+
+**Status:** settled.
+
+- **Problem.** A parameter borrows its caller's reference, so `grown <- step((..acc, values = List.append(acc$values, x)), ...)` in a recursion that is not a tail call read the field from a box the caller still held, and `Op::Push` copied the list at every level: 2,000, 4,000, 8,000 and 16,000 levels took 0.011, 0.01, 0.036 and 0.163 s in a debug build; owned, 16,000 and 64,000 levels take 0.003 and 0.009 s.
+- **Inference** (`ownership::own_consumed_params`, as in Lean 4's borrow inference). In a function that calls itself, a counted parameter owns its reference (`Function::owned`, one bit per parameter, the first 64) when it, a copy of it, or an object field read out of it reaches an operand an instruction takes, or an argument of an owned parameter of a self call. The rule runs to a fixed point, so a parameter passed down unchanged owns as the one it is passed to does. `loop_tail_calls` marks every counted parameter a self tail call assigns.
+- **Calls.** A self call moves an owned argument that dies there and gives the callee a new reference to one read again (only the first eight operands have a move bit, so later ones always get the new reference). Every other caller borrows, so a function with owned parameters that calls itself compiles to two functions: the entry, built as IR (`backend::wrapper`), takes a reference to each owned argument and calls the body, which the self calls reach directly (`backend::Ids`). Without self calls left, the body takes the references after its stack check.
+- **Failure.** A callee that gives up drops what it owns, its owned parameters included, and the body's stack check drops them before giving up, so a caller never drops an argument it handed over. An owned parameter no instruction reads is dropped in a new entry block.
 
 ## A local read out of a list borrows it while the owner holds it
 
