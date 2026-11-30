@@ -13,23 +13,22 @@
 
 use {
     crate::{
-        Jump,
         builtins::{Arg, BuiltinDef, BuiltinFn, Call, internal},
-        conditions::{Handler, calling_established, make_condition, new_handler},
-        eval::{self, Entering, Reify, Site},
-        handles::{self, Args, Held, Tagged, safe},
+        conditions,
+        eval::{self, Reify, Site},
+        handles::{self, Args, Tagged, safe},
         interp,
         session::FNV_OFFSET,
         sort,
         system::{DateFromText, date_from_text},
         unwind::{R, Unwind, error},
-        values::{self, install, length, missing_arg, nil, symbols},
+        values::{self, missing_arg, nil, symbols},
     },
     heap::{
         activity::{self, Counter},
         handle::{
-            Atomic, Chars, Closure, Complex, Cx, Environment, Gc, Integer, Language, List, Local,
-            Logical, Pairlist, Promise, Real, Step, Str, Symbol,
+            Atomic, Chars, Closure, Complex, Cx, Enclosing, Environment, Gc, Integer, Language,
+            List, Local, Logical, Pairlist, Promise, Real, Step, Str, Symbol,
         },
         object::{NA_INTEGER, NA_LOGICAL, NA_REAL, Sexp, SexpType, gp},
     },
@@ -60,21 +59,21 @@ pub const BUILTINS: &[BuiltinDef] = &[
         safe!(do_assign_native_routines),
     )
     .prologue(),
-    internal("ryMessage", 0, do_message).prologue(),
-    internal("ryWarning", 0, do_warning).prologue(),
-    internal("rySignalCondition", 0, do_signal_condition).prologue(),
-    internal("ryTryCatch", 0, do_try_catch).prologue(),
-    internal("ryWithCallingHandlers", 0, do_with_calling_handlers).prologue(),
-    internal("ryWithRestarts", 0, do_with_restarts).prologue(),
-    internal("ryWithOneRestart", 0, do_with_one_restart).prologue(),
-    internal("ryDoWithOneRestart", 0, do_do_with_one_restart).prologue(),
-    internal("ryTryInvokeRestart", 0, do_try_invoke_restart).prologue(),
-    internal("ryInvokeRestart", 0, do_invoke_restart_named).prologue(),
+    internal("ryMessage", 0, safe!(do_message)).prologue(),
+    internal("ryWarning", 0, safe!(do_warning)).prologue(),
+    internal("rySignalCondition", 0, safe!(do_signal_condition)).prologue(),
+    internal("ryTryCatch", 0, safe!(do_try_catch)).prologue(),
+    internal("ryWithCallingHandlers", 0, safe!(do_with_calling_handlers)).prologue(),
+    internal("ryWithRestarts", 0, safe!(do_with_restarts)).prologue(),
+    internal("ryWithOneRestart", 0, safe!(do_with_one_restart)).prologue(),
+    internal("ryDoWithOneRestart", 0, safe!(do_do_with_one_restart)).prologue(),
+    internal("ryTryInvokeRestart", 0, safe!(do_try_invoke_restart)).prologue(),
+    internal("ryInvokeRestart", 0, safe!(do_invoke_restart_named)).prologue(),
     internal("ryIfelse", 0, safe!(do_ifelse)).prologue(),
     internal("ryIsTrue", 0, safe!(do_is_true)).prologue(),
     internal("ryIsFalse", 0, safe!(do_is_false)).prologue(),
-    internal("ryUnname", 0, do_unname).prologue(),
-    internal("ryIn", 0, do_in).prologue(),
+    internal("ryUnname", 0, safe!(do_unname)).prologue(),
+    internal("ryIn", 0, safe!(do_in)).prologue(),
     internal("ryUnlist", 0, safe!(do_unlist)).prologue(),
     internal("ryOrder", 0, safe!(do_order_prologue)).prologue(),
     internal("rySortInt", 0, safe!(do_sort_int)).prologue(),
@@ -1222,13 +1221,6 @@ fn resolved<'s>(context: &Cx<'s>, argument: Local<'s>) -> Option<Local<'s>> {
     handles::settled_value(context, argument)
 }
 
-/// [`resolved`] for the raw prologues.
-unsafe fn resolved_raw(argument: Sexp) -> R<Option<Sexp>> {
-    Ok(handles::reading(|context| {
-        resolved(context, handles::held(context, argument)).map(Local::raw)
-    }))
-}
-
 /// The values of exactly `N` arguments, all [`resolved`].
 #[inline]
 fn resolved_all<'s, const N: usize>(
@@ -1753,12 +1745,6 @@ pub(crate) fn decline<'s>() -> R<Local<'s>> {
     Ok(handles::null())
 }
 
-/// [`decline`] for the raw prologues.
-#[inline]
-pub(crate) fn decline_raw() -> R<Sexp> {
-    Ok(nil())
-}
-
 /// The frame of the closure whose prologue is running: its environment, or a slot frame that
 /// has none, whose formals the helpers below read from its slots so the frame stays without one.
 /// It names a running frame or a permanent environment, which outlives the prologue, so only
@@ -1794,15 +1780,6 @@ impl ClosureFrame {
         } else {
             ClosureFrame(FrameKey::Slots(slot_owner as usize))
         }
-    }
-
-    /// The frame whose environment is `env`.
-    ///
-    /// # Safety
-    ///
-    /// `env` is the environment of a running frame, or a permanent one.
-    pub(crate) unsafe fn env_raw(env: Sexp) -> ClosureFrame {
-        ClosureFrame(FrameKey::Env(env))
     }
 
     /// No frame at all, for a kernel that reads only its arguments.
@@ -1867,14 +1844,6 @@ pub(crate) fn finish<'s>(
     Err(jump)
 }
 
-/// [`finish`] for the raw prologues.
-pub(crate) unsafe fn finish_raw(frame: ClosureFrame, value: Sexp, visible: bool) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let value = handles::held(context, value);
-        Ok(finish(context, frame, value, visible)?.raw())
-    })
-}
-
 /// The value of the formal `symbol` in `frame`, supplied or defaulted, forced as evaluating the
 /// name would; `None` when it has neither a value nor a default.
 pub(crate) fn argument<'s>(
@@ -1911,13 +1880,6 @@ pub(crate) fn argument<'s>(
     }
     let symbol = handles::interned_symbol(symbol);
     eval::symbol_value(context, symbol, environment).map(Some)
-}
-
-/// [`argument`] for the raw prologues.
-pub(crate) unsafe fn argument_raw(frame: ClosureFrame, symbol: Sexp) -> R<Option<Sexp>> {
-    handles::in_caller_scope(|context| {
-        Ok(argument(context, frame, Gc::adopt(symbol))?.map(Local::raw))
-    })
 }
 
 /// A formal as a prologue finds it before forcing anything, read in one scope with no
@@ -1965,40 +1927,12 @@ pub(crate) fn formals<'c, const N: usize>(
     }
 }
 
-/// A formal as [`formals_raw`] finds it ([`Formal`]).
-#[derive(Clone, Copy)]
-enum FormalRaw {
-    Default(Sexp),
-    Given(Sexp),
-}
-
-/// [`formals`] for the raw prologues.
-unsafe fn formals_raw<const N: usize>(
-    frame: ClosureFrame,
-    symbols: [Sexp; N],
-) -> Option<[FormalRaw; N]> {
-    handles::reading(|context| {
-        let found = formals(context, frame, symbols.map(|symbol| Gc::adopt(symbol)))?;
-        Some(found.map(|formal| match formal {
-            Formal::Default(value) => FormalRaw::Default(value.raw()),
-            Formal::Given(value) => FormalRaw::Given(value.raw()),
-        }))
-    })
-}
-
 /// The value of a formal the call gave, forced as evaluating its name would ([`handles::force`]
 /// on the handle types).
 #[allow(
     dead_code,
     reason = "a raw prologue of another region of this file may call it until it is ported"
 )]
-unsafe fn force_given_raw(value: Sexp) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let value = handles::held(context, value);
-        Ok(handles::force(context, value)?.raw())
-    })
-}
-
 /// Whether the formal `symbol` holds its own default, untouched: no value at all, or the default
 /// the call bound because the argument was left out. An argument the caller passed on from its
 /// own missing formal is not a default, because forcing it raises an error.
@@ -2014,13 +1948,6 @@ pub(crate) fn is_default(context: &Cx<'_>, frame: ClosureFrame, symbol: Gc<'_, S
                     || binding.has_flag(gp::BINDING_MISSING)
             }),
     }
-}
-
-/// [`is_default`] for the raw prologues.
-unsafe fn is_default_raw(frame: ClosureFrame, symbol: Sexp) -> R<bool> {
-    Ok(handles::reading(|context| {
-        is_default(context, frame, Gc::adopt(symbol))
-    }))
 }
 
 /// Whether the call supplied the formal `symbol`, as `missing(symbol)` is false.
@@ -2046,11 +1973,6 @@ pub(crate) fn is_supplied(
         symbol,
         environment.read(context),
     )?)
-}
-
-/// [`is_supplied`] for the raw prologues.
-unsafe fn is_supplied_raw(frame: ClosureFrame, symbol: Sexp) -> R<bool> {
-    handles::in_caller_scope(|context| is_supplied(context, frame, Gc::adopt(symbol)))
 }
 
 /// Whether the slot of the formal `symbol` in the slot frame at `index` holds a supplied
@@ -2095,19 +2017,6 @@ pub(crate) fn dots<'c>(
     Some(items)
 }
 
-/// [`dots`] for the raw prologues.
-unsafe fn dots_raw(frame: ClosureFrame) -> R<Option<SmallVec<[(Sexp, Sexp); 8]>>> {
-    Ok(handles::reading(|context| {
-        let items = dots(context, frame)?;
-        Some(
-            items
-                .iter()
-                .map(|&(tag, value)| (tag.raw(), value.raw()))
-                .collect(),
-        )
-    }))
-}
-
 /// Calls the builtin `function` with positional `args` from `frame`, for a kernel that reads
 /// only its arguments.
 pub(crate) fn kernel<'s>(
@@ -2124,22 +2033,6 @@ pub(crate) fn kernel<'s>(
         })
         .collect();
     handles::call_kernel(context, function, &args, frame)
-}
-
-/// [`kernel`] for the raw prologues.
-pub(crate) unsafe fn kernel_raw(
-    function: BuiltinFn,
-    args: &[Sexp],
-    frame: ClosureFrame,
-) -> R<Sexp> {
-    let args: SmallVec<[Arg; 9]> = args
-        .iter()
-        .map(|&value| Arg { tag: nil(), value })
-        .collect();
-    handles::in_caller_scope(|context| {
-        let args = handles::tagged(context, &args);
-        Ok(handles::call_kernel(context, function, args, frame)?.raw())
-    })
 }
 
 /// A plain vector: atomic, with no class and no `dim`, which the set operations and `format`
@@ -2763,11 +2656,6 @@ fn flag(context: &mut Cx<'_>, frame: ClosureFrame, symbol: Gc<'_, Symbol>) -> R<
         &[flag] => Some(flag != 0),
         _ => None,
     })
-}
-
-/// [`flag`] for the raw prologues.
-unsafe fn flag_raw(frame: ClosureFrame, symbol: Sexp) -> R<Option<bool>> {
-    handles::in_caller_scope(|context| flag(context, frame, Gc::adopt(symbol)))
 }
 
 /// `setdiff(x, y)` of plain vectors: `unique(x)` without names, less the elements `y` has.
@@ -3828,31 +3716,28 @@ fn do_is_false<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
 
 /// `x %in% table` once the frame has forced `x` and then `table`. The compiler inlines the
 /// body's call of `match()` as its `.Internal`, so GNU R forces both in this frame too.
-unsafe fn do_in(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    handles::in_caller_scope(|context| {
-        let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
-            return decline_raw();
-        };
-        let Some(table) = argument(context, frame, handles::symbol(|symbols| symbols.table))?
-        else {
-            return decline_raw();
-        };
-        let args = [
-            Tagged {
-                tag: handles::null(),
-                value: x,
-            },
-            Tagged {
-                tag: handles::null(),
-                value: table,
-            },
-        ];
-        match native_in(context, &args)? {
-            Some(value) => Ok(finish(context, frame, value, true)?.raw()),
-            None => decline_raw(),
-        }
-    })
+fn do_in<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
+        return decline();
+    };
+    let Some(table) = argument(context, frame, handles::symbol(|symbols| symbols.table))? else {
+        return decline();
+    };
+    let args = [
+        Tagged {
+            tag: handles::null(),
+            value: x,
+        },
+        Tagged {
+            tag: handles::null(),
+            value: table,
+        },
+    ];
+    match native_in(context, &args)? {
+        Some(value) => finish(context, frame, value, true),
+        None => decline(),
+    }
 }
 
 /// `unlist(x, recursive, use.names)` for an `x` that is no object, so the internal does not
@@ -3923,20 +3808,18 @@ fn with_forced_x<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>, code: NativeEntr
 }
 
 /// `unname(obj, force)` once the frame has forced `obj`, with `force` left at its default.
-unsafe fn do_unname(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    handles::in_caller_scope(|context| {
-        if !is_default(context, frame, handles::symbol(|symbols| symbols.force)) {
-            return decline_raw();
-        }
-        let Some(obj) = argument(context, frame, handles::symbol(|symbols| symbols.obj))? else {
-            return decline_raw();
-        };
-        match unnamed(context, obj)? {
-            Some(value) => Ok(finish(context, frame, value, true)?.raw()),
-            None => decline_raw(),
-        }
-    })
+fn do_unname<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    if !is_default(context, frame, handles::symbol(|symbols| symbols.force)) {
+        return decline();
+    }
+    let Some(obj) = argument(context, frame, handles::symbol(|symbols| symbols.obj))? else {
+        return decline();
+    };
+    match unnamed(context, obj)? {
+        Some(value) => finish(context, frame, value, true),
+        None => decline(),
+    }
 }
 
 /// `pmin(..., na.rm)`; see [`parallel_extreme`].
@@ -4116,13 +3999,6 @@ fn given_without_code<'s>(
         Some(promise) => eval::settle_without_code(context, promise)?,
     };
     Some(context.root(value))
-}
-
-/// [`given_without_code`] for the raw prologues.
-unsafe fn given_without_code_raw(frame: ClosureFrame, symbol: Sexp) -> R<Option<Sexp>> {
-    handles::in_caller_scope(|context| {
-        Ok(given_without_code(context, frame, Gc::adopt(symbol)).map(|value| value.raw()))
-    })
 }
 
 /// `as.Date.character(x, format, tryFormats, optional)` for a character vector `x` with no
@@ -4607,68 +4483,37 @@ fn list_entry<'a>(context: &'a Cx<'_>, list: Gc<'a>, name: &[u8]) -> Option<Gc<'
 /// code runs while it is signalled, so none of those frames can be observed. A handler, an
 /// argument that needs evaluating, or a `conditionMessage` method of the user's own sends the
 /// call to the R body.
-unsafe fn do_message(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
+fn do_message<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     if !fast_paths_enabled()
-        || crate::conditions::handled(&[b"simpleMessage", b"message", b"condition"])
-        || !is_default_raw(frame, symbols().domain)?
+        || handled(context, &[b"simpleMessage", b"message", b"condition"])
+        || !is_default(context, frame, handles::symbol(|symbols| symbols.domain))
     {
-        return decline_raw();
+        return decline();
     }
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let Some(parts) = message_parts(context, frame) else {
+        return decline();
     };
-    let mut parts: SmallVec<[Sexp; 8]> = SmallVec::new();
-    for &(_, item) in &items {
-        let Some(value) = resolved_raw(item)? else {
-            return decline_raw();
-        };
-        let plain = matches!(
-            value.kind(),
-            SexpType::Nil
-                | SexpType::Logical
-                | SexpType::Integer
-                | SexpType::Real
-                | SexpType::String
-        ) && !value.is_object()
-            && !values::has_attributes(value);
-        if !plain {
-            return decline_raw();
-        }
-        parts.push(value);
-    }
-    let Some(append_lf) = flag_raw(frame, symbols().append_lf)? else {
-        return decline_raw();
+    let Some(append_lf) = condition_flag(context, frame, handles::symbol(|s| s.append_lf))? else {
+        return decline();
     };
+    let base = handles::base_namespace();
     for name in [
-        symbols().condition_message_simple_message,
-        symbols().condition_message_message,
+        handles::symbol(|symbols| symbols.condition_message_simple_message),
+        handles::symbol(|symbols| symbols.condition_message_message),
     ] {
-        let base = values::base_namespace();
-        if crate::dispatch::lookup_method(name, base, base)?.is_some() {
-            return decline_raw();
+        if handles::lookup_method(context, name, base, base)?.is_some() {
+            return decline();
         }
     }
-    let mut text = Vec::new();
-    for value in parts {
-        let strings = crate::coerce::coerce_vector(value, SexpType::String)?;
-        crate::heap().root(strings);
-        for index in 0..length(strings) {
-            let string = values::string_elt(strings, index);
-            if string == values::na_string() {
-                text.extend_from_slice(b"NA");
-            } else if string.has_gp(gp::LATIN1 | gp::BYTES) {
-                return decline_raw();
-            } else {
-                text.extend_from_slice(string.bytes());
-            }
-        }
-    }
+    let Some(mut text) = message_bytes(context, &parts)? else {
+        return decline();
+    };
     if append_lf {
         text.push(b'\n');
     }
-    crate::connections::cat_text(crate::connections::stderr_connection()?, &text)?;
-    finish_raw(frame, nil(), false)
+    handles::write_stderr(context, &text)?;
+    finish(context, frame, handles::null(), false)
 }
 
 /// `warning(...)` with arguments that are plain vectors: the message is built here instead of by
@@ -4676,569 +4521,814 @@ unsafe fn do_message(call: &Call<'_>) -> R<Sexp> {
 /// method could observe for such values, and the warning is signalled as
 /// `.Internal(warning())` signals it, from the same frame. A condition object, an argument that
 /// needs evaluating, a non-default `domain` or an unusual flag sends the call to the R body.
-unsafe fn do_warning(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
+fn do_warning<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     // Skipping `gettext()` is exact only because ry's `.Internal(gettext())` returns its
     // argument unchanged; once messages are translated, this must decline outside a C or
     // English locale.
-    if !fast_paths_enabled() || !is_default_raw(frame, symbols().domain)? {
-        return decline_raw();
+    if !fast_paths_enabled()
+        || !is_default(context, frame, handles::symbol(|symbols| symbols.domain))
+    {
+        return decline();
     }
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let Some(parts) = message_parts(context, frame) else {
+        return decline();
     };
-    let mut parts: SmallVec<[Sexp; 8]> = SmallVec::new();
+    let (Some(use_call), Some(immediate)) = (
+        condition_flag(context, frame, handles::symbol(|symbols| symbols.call_dot))?,
+        condition_flag(
+            context,
+            frame,
+            handles::symbol(|symbols| symbols.immediate_dot),
+        )?,
+    ) else {
+        return decline();
+    };
+    let Some(text) = message_bytes(context, &parts)? else {
+        return decline();
+    };
+    let Ok(message) = String::from_utf8(text) else {
+        return decline();
+    };
+    conditions::issue_warning(context, args.frame_index(), use_call, immediate, &message)?;
+    let value = handles::text_vector(context, &[message.as_str()])?;
+    finish(context, frame, value.value(), false)
+}
+
+/// Whether a handler on the stack takes a condition of one of `classes`. When none does,
+/// signalling such a condition runs no R code, so nothing can observe the frames GNU R pushes to
+/// signal it, and a fast path may skip them and go straight to the default handler.
+fn handled(context: &Cx<'_>, classes: &[&[u8]]) -> bool {
+    handles::handler_entries(context).any(|view| {
+        view.class
+            .downcast::<Chars>()
+            .is_some_and(|class| classes.contains(&class.bytes()))
+    })
+}
+
+/// The values of the frame's `...` when each is a plain vector that reading runs no R code
+/// for; `None` otherwise.
+fn message_parts<'s>(context: &Cx<'s>, frame: ClosureFrame) -> Option<SmallVec<[Local<'s>; 8]>> {
+    let items = dots(context, frame)?;
+    let mut parts = SmallVec::new();
     for &(_, item) in &items {
-        let Some(value) = resolved_raw(item)? else {
-            return decline_raw();
-        };
+        let value = resolved(context, context.root(item))?;
         let plain = matches!(
-            value.kind(),
+            value.r_type(),
             SexpType::Nil
                 | SexpType::Logical
                 | SexpType::Integer
                 | SexpType::Real
                 | SexpType::String
-        ) && !value.is_object()
-            && !values::has_attributes(value);
+        ) && !handles::is_object(value)
+            && !handles::has_attributes(value);
         if !plain {
-            return decline_raw();
+            return None;
         }
         parts.push(value);
     }
-    let (Some(use_call), Some(immediate)) = (
-        flag_raw(frame, symbols().call_dot)?,
-        flag_raw(frame, symbols().immediate_dot)?,
-    ) else {
-        return decline_raw();
-    };
+    Some(parts)
+}
+
+/// The text of `parts` pasted together as `as.character()` gives each, or `None` when an element
+/// is marked latin1 or bytes, which the fast paths leave to the R body.
+fn message_bytes<'s>(context: &mut Cx<'s>, parts: &[Local<'s>]) -> R<Option<Vec<u8>>> {
     let mut text = Vec::new();
-    for value in parts {
-        let strings = crate::coerce::coerce_vector(value, SexpType::String)?;
-        crate::heap().root(strings);
-        for index in 0..length(strings) {
-            let string = values::string_elt(strings, index);
-            if string == values::na_string() {
+    for &value in parts {
+        let strings = handles::coerce(context, value, SexpType::String)?;
+        let Some(strings) = handles::dense::<Str>(context, strings)? else {
+            return Ok(None);
+        };
+        for string in strings.iter(context) {
+            if handles::is_na(string) {
                 text.extend_from_slice(b"NA");
-            } else if string.has_gp(gp::LATIN1 | gp::BYTES) {
-                return decline_raw();
+            } else if string.has_mark(gp::LATIN1 | gp::BYTES) {
+                return Ok(None);
             } else {
                 text.extend_from_slice(string.bytes());
             }
         }
     }
-    let Ok(message) = String::from_utf8(text) else {
-        return decline_raw();
+    Ok(Some(text))
+}
+
+/// The formal `symbol` forced as `if (symbol)` reads it, when it is a single `TRUE` or `FALSE`.
+fn condition_flag(
+    context: &mut Cx<'_>,
+    frame: ClosureFrame,
+    symbol: Gc<'_, Symbol>,
+) -> R<Option<bool>> {
+    let Some(value) = argument(context, frame, symbol)? else {
+        return Ok(None);
     };
-    crate::conditions::signal_warning(call, use_call, immediate, &message)?;
-    finish_raw(frame, crate::values::scalar_string(&message)?, false)
+    if value.r_type() != SexpType::Logical || handles::has_attributes(value) {
+        return Ok(None);
+    }
+    let Some(value) = handles::dense::<Logical>(context, value)? else {
+        return Ok(None);
+    };
+    Ok(match value.as_slice(context) {
+        [NA_LOGICAL] => None,
+        &[flag] => Some(flag != 0),
+        _ => None,
+    })
 }
 
 /// `signalCondition(cond)` for a condition list whose message and call come from base's
 /// `conditionMessage.condition` and `conditionCall.condition`. The R body reaches them through
 /// `inherits()`, two generics and their methods, which all return before any handler runs, so
 /// only the variables they leave in the frame, `msg` and `call`, can be observed.
-unsafe fn do_signal_condition(call: &Call<'_>) -> R<Sexp> {
+fn do_signal_condition<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = call.env()?;
-    let Some(condition) = argument_raw(ClosureFrame::env_raw(frame), symbols().cond)? else {
-        return decline_raw();
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(condition) = argument(context, frame, handles::symbol(|symbols| symbols.cond))? else {
+        return decline();
     };
-    let class = values::get_attr(condition, symbols().class);
-    if condition.kind() != SexpType::List
-        || class.kind() != SexpType::String
-        || !(0..length(class)).any(|index| class.element(index).bytes() == b"condition")
-    {
-        return decline_raw();
+    let class = handles::get_attribute(context, condition, handles::symbol(|s| s.class));
+    let class = context.root(class);
+    if condition.r_type() != SexpType::List {
+        return decline();
+    }
+    let Some(class) = handles::dense::<Str>(context, class)? else {
+        return decline();
+    };
+    if !class.iter(context).any(|name| name.bytes() == b"condition") {
+        return decline();
     }
     let (Some(message), Some(condition_call)) = (
-        list_field(condition, b"message"),
-        list_field(condition, b"call"),
+        list_field(context, condition, b"message"),
+        list_field(context, condition, b"call"),
     ) else {
-        return decline_raw();
+        return decline();
     };
     // `conditionMessage(cond)` and `conditionCall(cond)` dispatch on the class, and the base
     // methods read the fields with `$`, which dispatches too: only base's `condition` methods
     // may apply.
-    let base = values::base_namespace();
+    let base = handles::base_namespace();
     let mut method_name: SmallVec<[u8; 64]> = SmallVec::new();
-    for index in 0..length(class) {
-        let name = class.element(index).bytes();
-        if name == b"condition" {
+    for index in 0..class.len() {
+        if class.get(context, index).bytes() == b"condition" {
             break;
         }
         for generic in [&b"conditionMessage"[..], b"conditionCall", b"$"] {
             method_name.clear();
             method_name.extend_from_slice(generic);
             method_name.push(b'.');
-            method_name.extend_from_slice(name);
-            let method = values::install_bytes(&method_name)?;
-            if crate::dispatch::lookup_method(method, frame, base)?.is_some() {
-                return decline_raw();
+            method_name.extend_from_slice(class.get(context, index).bytes());
+            let method = handles::install_bytes(context, &method_name)?;
+            if handles::lookup_method(context, method, environment, base)?.is_some() {
+                return decline();
             }
         }
     }
-    eval::define(symbols().msg, message, frame)?;
-    eval::define(symbols().call, condition_call, frame)?;
-    let value = crate::conditions::signal_condition(condition, condition_call)?;
-    finish_raw(ClosureFrame::env_raw(frame), value, true)
+    let names = (
+        handles::permanent_symbol(|symbols| symbols.msg),
+        handles::permanent_symbol(|symbols| symbols.call),
+    );
+    eval::define_variable(context, names.0, message, environment)?;
+    eval::define_variable(context, names.1, condition_call, environment)?;
+    let value = conditions::signal(context, condition, condition_call)?;
+    finish(context, frame, value, true)
 }
 
 /// `list$name` for a list without a `$` method: the element named exactly `name`, or `NULL`
 /// when no name begins with `name`. `None` when only a partial match could find it, which the R
-/// body resolves (and may warn about under `warnPartialMatchDollar`).
-unsafe fn list_field(list: Sexp, name: &[u8]) -> Option<Sexp> {
-    let names = values::get_attr(list, symbols().names);
-    if names.kind() != SexpType::String {
-        return Some(nil());
+/// body resolves (and may warn about under `warnPartialMatchDollar`), and for a list or names
+/// without element storage of their own.
+fn list_field<'s>(context: &Cx<'s>, list: Local<'s>, name: &[u8]) -> Option<Local<'s>> {
+    let names = handles::get_attribute(context, list, handles::symbol(|symbols| symbols.names));
+    if names.r_type() != SexpType::String {
+        return Some(handles::null());
     }
-    let count = length(names).min(length(list));
-    if let Some(index) = (0..count).find(|&index| names.element(index).bytes() == name) {
-        return Some(list.element(index));
+    let names = names.standard::<Str>()?;
+    let list = list.read(context).standard::<List>()?;
+    let count = names.len().min(list.len());
+    if let Some(index) = (0..count).find(|&index| names.get(index).bytes() == name) {
+        return Some(context.root(list.get(index)));
     }
-    if (0..count).any(|index| names.element(index).bytes().starts_with(name)) {
+    if (0..count).any(|index| names.get(index).bytes().starts_with(name)) {
         return None;
     }
-    Some(nil())
+    Some(handles::null())
+}
+
+/// The pairlist or call `list` without its first `count` cells, `NULL` past its end.
+fn tail<'a>(context: &'a Cx<'_>, list: Gc<'a>, count: usize) -> Gc<'a> {
+    let mut rest = list;
+    for _ in 0..count {
+        rest = match handles::cell_fields(rest) {
+            Some((_, _, next)) => next,
+            None => return handles::null().read(context),
+        };
+    }
+    rest
+}
+
+/// The element at `position` of the pairlist or call `list`, `NULL` past its end.
+fn nth<'a>(context: &'a Cx<'_>, list: Gc<'a>, position: usize) -> Gc<'a> {
+    match handles::cell_fields(tail(context, list, position)) {
+        Some((element, _, _)) => element,
+        None => handles::null().read(context),
+    }
 }
 
 /// The statements of the R body behind the prologue of the closure running in frame `index`,
 /// which is `{ .Internal(ryX()); original }`, so a fast path can run some of them as they are.
-unsafe fn original_statements(index: usize) -> Sexp {
-    let body = crate::bytecode::closure_body(interp().frames[index].function.raw());
-    body.cdr().cdr().car().cdr()
+fn original_statements<'s>(context: &Cx<'s>, index: usize) -> R<Local<'s>> {
+    let Some(body) = handles::closure_source(handles::live_frame(context, index).function()) else {
+        return Err(error("internal error: a fast path's closure has no source"));
+    };
+    Ok(context.root(tail(context, nth(context, body, 2), 1)))
 }
 
-/// Runs the R body's `name <- function(...) ...` statement in the frame at `index` as the
-/// compiled body does, and returns the closure: it shares the compiled code the outer closure
-/// holds for that `function` expression, where a closure made from the expression alone would
-/// be compiled again on every call of the outer function.
-unsafe fn define_inner_closure(index: usize, statement: Sexp) -> R<Sexp> {
+/// Runs the R body's `name <- function(...) ...` statement at `position` of `statements` in the
+/// frame at `index` as the compiled body does, and returns the closure: it shares the compiled
+/// code the outer closure holds for that `function` expression, where a closure made from the
+/// expression alone would be compiled again on every call of the outer function.
+fn define_inner_closure<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    statements: Local<'s>,
+    position: usize,
+) -> R<Local<'s, Closure>> {
     // `name <- function(formals, body, srcref)`
-    let definition = nth(statement, 2);
-    let formals = nth(definition, 1);
-    let body = nth(definition, 2);
-    let srcref = match definition.cdr().cdr().cdr() {
-        rest if rest.kind() == SexpType::Pairlist => rest.car(),
-        _ => nil(),
+    let statement = nth(context, statements.read(context), position);
+    let definition = context.root(nth(context, statement, 2));
+    let closure = handles::inner_closure(context, index, definition)?;
+    let statement = nth(context, statements.read(context), position);
+    let Some(name) = nth(context, statement, 1).downcast::<Symbol>() else {
+        return Err(error(
+            "internal error: a fast path's closure assigns no name",
+        ));
     };
-    let closure = crate::bytecode::inner_closure(index, formals, body, srcref)?;
-    crate::heap().root(closure);
-    bind_local(index, nth(statement, 1), closure)?;
+    let name = handles::interned_symbol(name);
+    bind_local(context, index, name, closure.value())?;
     Ok(closure)
 }
 
 /// Binds the variable `symbol` of the frame at `index` to `value` as an assignment in its body
 /// does: in its slot while the frame keeps its variables there, in its environment otherwise.
-unsafe fn bind_local(index: usize, symbol: Sexp, value: Sexp) -> R<()> {
-    if let Some(register) = eval::slot_register(index, symbol) {
-        crate::heap().store_slot(&mut *crate::bytecode::register_address(register), value);
+fn bind_local(
+    context: &mut Cx<'_>,
+    index: usize,
+    symbol: Local<'_, Symbol>,
+    value: Local<'_>,
+) -> R<()> {
+    let slot = handles::frame_if_live(context, index)
+        .filter(|frame| frame.in_slots() && frame.role() != crate::FrameRole::Inlined)
+        .and_then(|frame| {
+            let position = frame.slot_names().iter().position(|name| name.is(symbol))?;
+            Some((frame, position))
+        });
+    if let Some((frame, position)) = slot {
+        frame.store_slot(position, value);
         return Ok(());
     }
-    let env = eval::frame_env(index, Reify::Site(Site::Assignment))?;
-    eval::define(symbol, value, env)
+    let environment = eval::frame_environment(context, index, Reify::Site(Site::Assignment))?;
+    eval::define_variable(context, symbol, value, environment)
 }
 
-/// The argument a call made from the frame at `index` passes for its variable `symbol`, for a
-/// callee that takes its arguments into slots: an argument reference, which is unforced and
+/// The argument a call made from the frame at `index` passes for `expression`, a variable, for
+/// a callee that takes its arguments into slots: an argument reference, which is unforced and
 /// allocates nothing.
-unsafe fn variable_reference(index: usize, symbol: Sexp) -> R<Sexp> {
-    let frame = &interp().frames[index];
-    if frame.env.raw() != nil() || frame.slots == crate::NO_SLOTS {
-        return eval::env_reference(frame.env.raw(), symbol);
+fn variable_reference<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    expression: Local<'_>,
+) -> R<Local<'s>> {
+    let frame = handles::live_frame(context, index);
+    let recorded = frame.recorded_environment();
+    if !recorded.is(handles::null()) || !frame.has_slots() {
+        let Some(environment) = recorded.downcast::<Environment>() else {
+            return Err(error(
+                "internal error: a frame of tryCatch has no environment",
+            ));
+        };
+        let environment = context.root(environment);
+        let (context, reference) = eval::environment_reference(context, environment, expression)?;
+        return Ok(context.root(reference).value());
     }
-    let first = frame.slots as usize + 1;
-    let slot = eval::slot_register(index, symbol).map_or(eval::NO_REFERENCE_SLOT, |register| {
-        (register - first) as u32
-    });
-    eval::argument_reference(index, slot, symbol)
-}
-
-/// The element at `position` of the pairlist or call `list`.
-unsafe fn nth(list: Sexp, position: usize) -> Sexp {
-    let mut rest = list;
-    for _ in 0..position {
-        rest = rest.cdr();
-    }
-    rest.car()
+    let first = frame.header() + 1;
+    let slot = expression
+        .read(context)
+        .downcast::<Symbol>()
+        .and_then(|symbol| eval::variable_register(context, index, symbol))
+        .map_or(eval::NO_REFERENCE_SLOT, |register| {
+            (register - first) as u32
+        });
+    let (context, reference) = eval::slot_reference(context, index, slot, expression)?;
+    Ok(context.root(reference).value())
 }
 
 /// `list(...)` over values already forced, in order, with names when any element has a tag.
-unsafe fn tagged_list(items: &[(Sexp, Sexp)]) -> R<Sexp> {
-    let heap = crate::heap();
-    let list = values::alloc(SexpType::List, items.len())?;
-    heap.root(list);
+fn tagged_list<'s>(context: &mut Cx<'s>, items: &[(Local<'s>, Local<'s>)]) -> R<Local<'s, List>> {
+    let mut list = context.alloc::<List>(items.len())?;
     for (position, &(_, value)) in items.iter().enumerate() {
-        heap.set_element(list, position, value);
+        list.set(context, position, value);
     }
-    if items.iter().any(|&(tag, _)| tag != nil()) {
-        let names = values::alloc(SexpType::String, items.len())?;
+    let mut list = list.owned();
+    if items.iter().any(|(tag, _)| tag.r_type() != SexpType::Nil) {
+        let mut names = context.alloc::<Str>(items.len())?;
         for (position, &(tag, _)) in items.iter().enumerate() {
-            let name = if tag == nil() {
-                values::mkchar("")?
-            } else {
-                tag.car()
-            };
-            heap.set_element(names, position, name);
+            if let Some(tag) = tag.downcast::<Symbol>() {
+                names.set(context, position, tag.read(context).name());
+            }
         }
-        values::set_attr(list, symbols().names, names)?;
+        let names = names.finish();
+        let label = handles::symbol(|symbols| symbols.names);
+        handles::set_attribute(context, &mut list, label, names.value())?;
     }
-    Ok(list)
+    Ok(list.finish())
+}
+
+/// The handlers in the frame's `...`: their tags, each a symbol or `NULL`, and their values,
+/// unforced and rooted; `None` when one is an empty argument.
+fn rooted_handlers<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+) -> Option<SmallVec<[(Local<'s>, Local<'s>); 8]>> {
+    let items = dots(context, frame)?;
+    Some(
+        items
+            .iter()
+            .map(|&(tag, value)| {
+                (
+                    handles::root_unless_permanent(context, tag),
+                    context.root(value),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// `tryCatch(expr, ..., finally)` as one native call that leaves GNU R's frames on the stack.
 /// The prologue runs the body's statements itself: it defines `tryCatchList` and `tryCatchOne`,
 /// registers `finally` with `on.exit`, forces the handlers in order as `list(...)` does, and
-/// binds `handlers`, `classes` and `parentenv`. Then [`try_catch_chain`] stands for the body's
+/// binds `handlers`, `classes` and `parentenv`. Then [`chain_level`] stands for the body's
 /// `tryCatchList(expr, classes, parentenv, handlers)` call.
-unsafe fn do_try_catch(call: &Call<'_>) -> R<Sexp> {
+fn do_try_catch<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let Some(index) = call.frame_index() else {
-        return decline_raw();
+    let Some(index) = args.frame_index() else {
+        return decline();
     };
-    let frame = ClosureFrame::of(call);
-    let names = symbols();
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let Some(mut items) = rooted_handlers(context, frame) else {
+        return decline();
     };
     // The R body raises the missing-argument error from inside `doTryCatch`.
-    if is_default_raw(frame, names.expr)? {
-        return decline_raw();
+    if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
+        return decline();
     }
-    let statements = original_statements(index);
-    let list_function = define_inner_closure(index, nth(statements, 0))?;
-    let one_function = define_inner_closure(index, nth(statements, 1))?;
-    if is_supplied_raw(frame, names.finally)? {
-        let on_exit = &mut interp().frames[index].on_exit;
-        on_exit.clear();
-        on_exit.push(Held::adopt(names.finally));
+    let statements = original_statements(context, index)?;
+    let list_function = define_inner_closure(context, index, statements, 0)?;
+    let one_function = define_inner_closure(context, index, statements, 1)?;
+    if is_supplied(context, frame, handles::symbol(|symbols| symbols.finally))? {
+        let finally = handles::permanent_symbol(|symbols| symbols.finally);
+        args.register_on_exit(context, finally.value(), false, true);
     }
-    let mut forced: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        forced.push((tag, value));
-    }
-    let handlers = tagged_list(&forced)?;
-    let classes = values::get_attr(handlers, names.names);
-    let parent_env = eval::frame_sys_parent(index, Reify::Site(Site::ParentFrame))?;
-    bind_local(index, names.handlers, handlers)?;
-    bind_local(index, names.classes, classes)?;
-    bind_local(index, names.parentenv, parent_env)?;
-    if length(classes) != forced.len() {
+    let (handlers, classes, parent_env) = bind_handlers(context, index, &mut items)?;
+    if class_count(classes) != items.len() {
         // `stop("condition handlers must be specified with a condition class")`
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(statements, 6), env)?;
+        run_statement(context, index, statements, 6)?;
     }
-    let chain = Chain {
-        index,
+    let list_call = context.root(nth(context, statements.read(context), 7));
+    let chain = try_catch_chain(context, frame, (list_function, one_function), parent_env);
+    let value = match chain {
+        Some(chain) => {
+            let mark = interp().references_used;
+            let result = chain_level(context, &chain, list_call, index, classes, handlers);
+            eval::return_references(context, mark);
+            result?
+        }
+        None => {
+            let site = Reify::Site(Site::UncompiledExpression);
+            let environment = eval::frame_environment(context, index, site)?;
+            handles::evaluate(context, list_call, environment)?
+        }
+    };
+    finish(context, frame, value, interp().visible)
+}
+
+/// Forces the handlers `items` in order as `list(...)` does and binds `handlers`, `classes` and
+/// `parentenv` in the frame at `index`, as the first statements of `tryCatch` and
+/// `withCallingHandlers` do.
+fn bind_handlers<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    items: &mut [(Local<'s>, Local<'s>)],
+) -> R<(Local<'s, List>, Local<'s>, Local<'s>)> {
+    for item in items.iter_mut() {
+        item.1 = handles::force(context, item.1)?;
+    }
+    let handlers = tagged_list(context, items)?;
+    let label = handles::symbol(|symbols| symbols.names);
+    let classes = context.root(handles::get_attribute(context, handlers, label));
+    let parent_env = handles::frame_sys_parent(context, index, Reify::Site(Site::ParentFrame))?;
+    let names = (
+        handles::permanent_symbol(|symbols| symbols.handlers),
+        handles::permanent_symbol(|symbols| symbols.classes),
+        handles::permanent_symbol(|symbols| symbols.parentenv),
+    );
+    bind_local(context, index, names.0, handlers.value())?;
+    bind_local(context, index, names.1, classes)?;
+    bind_local(context, index, names.2, parent_env)?;
+    Ok((handlers, classes, parent_env))
+}
+
+/// `length(classes)` for the names of a handler list: a character vector or `NULL`.
+fn class_count(classes: Local<'_>) -> usize {
+    classes.standard::<Str>().map_or(0, |classes| classes.len())
+}
+
+/// Evaluates the statement at `position` of `statements` in the frame at `index`.
+fn run_statement<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    statements: Local<'s>,
+    position: usize,
+) -> R<Local<'s>> {
+    let site = Reify::Site(Site::UncompiledExpression);
+    let environment = eval::frame_environment(context, index, site)?;
+    let statement = context.root(nth(context, statements.read(context), position));
+    handles::evaluate(context, statement, environment)
+}
+
+/// What every level of one `tryCatch` call's chain shares: the `tryCatch` frame, its two
+/// closures, its `parentenv` and the code of the two closures' bodies that the levels run.
+struct Chain<'s> {
+    frame: ClosureFrame,
+    list_function: Local<'s, Closure>,
+    one_function: Local<'s, Closure>,
+    parent_env: Local<'s>,
+    /// `tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]), names[nh],
+    /// parentenv, handlers[[nh]])`
+    several: Local<'s>,
+    /// `tryCatchOne(expr, names, parentenv, handlers[[1L]])`
+    single: Local<'s>,
+    /// `tryCatchList(expr, names[-nh], parentenv, handlers[-nh])`
+    inner_call: Local<'s>,
+    /// The statements of `tryCatchOne`'s body.
+    one_statements: Local<'s>,
+    /// `doTryCatch(return(expr), name, parentenv, handler)`
+    run_call: Local<'s>,
+    /// `return(expr)`
+    token_expression: Local<'s>,
+}
+
+/// The chain's handles as handles of a scope it encloses.
+fn pass_chain<'s, 'inner>(chain: &Chain<'s>, enclosing: Enclosing<'s, 'inner>) -> Chain<'inner> {
+    Chain {
+        frame: chain.frame,
+        list_function: enclosing.pass(chain.list_function),
+        one_function: enclosing.pass(chain.one_function),
+        parent_env: enclosing.pass(chain.parent_env),
+        several: enclosing.pass(chain.several),
+        single: enclosing.pass(chain.single),
+        inner_call: enclosing.pass(chain.inner_call),
+        one_statements: enclosing.pass(chain.one_statements),
+        run_call: enclosing.pass(chain.run_call),
+        token_expression: enclosing.pass(chain.token_expression),
+    }
+}
+
+/// The chain of the `tryCatch` call whose frame is `frame`, once both closures and
+/// `doTryCatch` have compiled code that runs on slot frames; `None` while a frame would need
+/// the general call path, or before `doTryCatch` has compiled code, which the R body that then
+/// runs gives it.
+fn try_catch_chain<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+    (list_function, one_function): (Local<'s, Closure>, Local<'s, Closure>),
+    parent_env: Local<'s>,
+) -> Option<Chain<'s>> {
+    let (list, one) = (list_function.read(context), one_function.read(context));
+    let list_statements = tail(context, handles::closure_source(list)?, 1);
+    let one_statements = tail(context, handles::closure_source(one)?, 1);
+    // `doTryCatch <- function(expr, name, parentenv, handler) ...`
+    let run_body = nth(context, nth(context, nth(context, one_statements, 0), 2), 2);
+    if !eval::enters_slot_frames()
+        || handles::slot_table(context, list).is_none()
+        || handles::slot_table(context, one).is_none()
+        || !handles::has_shared_slot_code(context, one.body(), run_body)
+    {
+        return None;
+    }
+    // `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`
+    let branches = nth(context, list_statements, 1);
+    let several = nth(context, branches, 2);
+    // `value <- doTryCatch(return(expr), name, parentenv, handler)`
+    let run_call = nth(context, nth(context, one_statements, 1), 2);
+    Some(Chain {
         frame,
         list_function,
         one_function,
         parent_env,
-    };
-    let value = match try_catch_chain(&chain, nth(statements, 7), classes, handlers)? {
-        Some(value) => value,
-        None => {
-            let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-            eval::eval(nth(statements, 7), env)?
-        }
-    };
-    finish_raw(frame, value, interp().visible)
+        several: context.root(several),
+        single: context.root(nth(context, nth(context, branches, 3), 2)),
+        inner_call: context.root(nth(context, several, 1)),
+        one_statements: context.root(one_statements),
+        run_call: context.root(run_call),
+        token_expression: context.root(nth(context, run_call, 1)),
+    })
 }
 
-/// What every level of one `tryCatch` call's chain shares: the `tryCatch` frame, its two
-/// closures and its `parentenv`.
-struct Chain {
-    index: usize,
-    frame: ClosureFrame,
-    list_function: Sexp,
-    one_function: Sexp,
-    parent_env: Sexp,
-}
-
-/// The frames one `tryCatchList` call pushed, each as the depth [`eval::leave`] takes, or zero
-/// for a frame the level does not have: a call with no handler has `tryCatchList` alone.
-#[derive(Clone, Copy)]
-struct Level {
-    list: usize,
-    one: usize,
-    run: usize,
-    /// The target of the level's exiting handler: the `return(expr)` promise `doTryCatch` got,
-    /// which only this level holds, so the frame needs no environment to be a target.
-    token: Sexp,
-}
-
-/// The body's `tryCatchList(expr, classes, parentenv, handlers)` call without running R code
-/// for it. GNU R's chain is `tryCatchList`, `tryCatchOne` and `doTryCatch` for the last
-/// handler, and under `doTryCatch` the same three again for the handlers before it. Each of
-/// those frames is pushed as the call that makes it would push it, a slot frame whose
-/// arguments are bound, and its body's work is done here: `nh`, the `doTryCatch` closure, the
-/// exiting handler. Then `expr` is forced under the innermost frame, so `sys.calls()` and a
-/// condition's call read as in GNU R. An argument the body forces before the frame below it
-/// runs (`names`, `parentenv`, the handler) is bound to its value, so `substitute` on it in
-/// one of these frames gives the value where GNU R gives the argument's code.
+/// The `tryCatchList(expr, classes, parentenv, handlers)` call `call`, made from the frame at
+/// `caller`, without running R code for it. GNU R's chain is `tryCatchList`, `tryCatchOne` and
+/// `doTryCatch` for the last handler, and under `doTryCatch` the same three again for the
+/// handlers before it. Each of those frames is pushed as the call that makes it would push it,
+/// a slot frame whose arguments are bound, and its body's work is done here: `nh`, the
+/// `doTryCatch` closure, the exiting handler. Then `expr` is forced under the innermost frame,
+/// so `sys.calls()` and a condition's call read as in GNU R. An argument the body forces before
+/// the frame below it runs (`names`, `parentenv`, the handler) is bound to its value, so
+/// `substitute` on it in one of these frames gives the value where GNU R gives the argument's
+/// code.
 ///
-/// `None`, with nothing pushed, while a frame would need the general call path, or before
-/// `doTryCatch` has compiled code, which the R body that then runs gives it.
-unsafe fn try_catch_chain(
-    chain: &Chain,
-    call: Sexp,
-    classes: Sexp,
-    handlers: Sexp,
-) -> R<Option<Sexp>> {
-    let one_statements = crate::bytecode::closure_body(chain.one_function).cdr();
-    // `doTryCatch <- function(expr, name, parentenv, handler) ...`
-    let run_body = nth(nth(nth(one_statements, 0), 2), 2);
-    if !eval::enters_slot_frames()
-        || !crate::bytecode::has_slot_table(chain.list_function.cdr())
-        || !crate::bytecode::has_slot_table(chain.one_function.cdr())
-        || crate::bytecode::shared_slot_code(chain.one_function.cdr(), run_body).is_none()
-    {
-        return Ok(None);
-    }
-    let mark = interp().references_used;
-    let mut levels: SmallVec<[Level; 2]> = SmallVec::new();
-    let result = match push_levels(chain, &mut levels, call, classes, handlers) {
-        Ok(()) => {
-            // `doTryCatch`'s body reads `expr` as a variable, which is visible unless the
-            // code it forces says otherwise.
-            interp().visible = true;
-            match argument_raw(chain.frame, symbols().expr) {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => Err(error("argument \"expr\" is missing, with no default")),
-                Err(unwind) => Err(unwind),
-            }
-        }
-        Err(unwind) => Err(unwind),
-    };
-    let result = leave_levels(&levels, result, one_statements);
-    eval::release_references(mark);
-    result.map(Some)
-}
-
-/// Pushes the frames of the chain for `handlers`, whose classes are `classes`, outermost level
-/// first, recording each in `levels` as soon as it is pushed so that a failure on the way
-/// leaves through [`leave_levels`] too. `call` is the `tryCatchList` call of the first level.
-unsafe fn push_levels(
-    chain: &Chain,
-    levels: &mut SmallVec<[Level; 2]>,
-    mut call: Sexp,
-    mut classes: Sexp,
-    mut handlers: Sexp,
-) -> R<()> {
-    let names = symbols();
-    let heap = crate::heap();
-    let list_statements = crate::bytecode::closure_body(chain.list_function).cdr();
-    let one_statements = crate::bytecode::closure_body(chain.one_function).cdr();
-    // `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`
-    let branches = nth(list_statements, 1);
-    let several = nth(branches, 2);
-    let single = nth(nth(branches, 3), 2);
-    // `value <- doTryCatch(return(expr), name, parentenv, handler)`
-    let run_call = nth(nth(one_statements, 1), 2);
-    let mut caller = chain.index;
-    loop {
-        let count = length(handlers);
-        // `tryCatchList(expr, names, parentenv, handlers)`
-        let args = [
-            variable_reference(caller, nth(call, 1))?,
-            classes,
-            chain.parent_env,
-            handlers,
-        ];
-        let list = push_frame(call, chain.list_function, caller, args)?;
-        levels.push(Level {
-            list,
-            one: 0,
-            run: 0,
-            token: nil(),
-        });
-        let position = levels.len() - 1;
-        let handler_count = values::scalar_integer(count as i32)?;
-        heap.root(handler_count);
-        bind_local(list - 1, names.nh, handler_count)?;
-        if count == 0 {
-            return Ok(());
-        }
-        let handler = handlers.element(count - 1);
-        // `tryCatchOne(expr, names, parentenv, handlers[[1L]])`, or with the handlers before
-        // the last one as its `expr`:
-        // `tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]), names[nh],
-        // parentenv, handlers[[nh]])`
-        let (one_call, expr, name) = if count == 1 {
-            (single, variable_reference(list - 1, names.expr)?, classes)
-        } else {
-            let inner = eval::slot_promise(list - 1, nth(several, 1))?;
-            heap.root(inner);
-            let name = values::scalar_string_charsxp(classes.element(count - 1))?;
-            heap.root(name);
-            (several, inner, name)
-        };
-        let args = [expr, name, chain.parent_env, handler];
-        let one = push_frame(one_call, chain.one_function, list - 1, args)?;
-        levels[position].one = one;
-        let run_function = define_inner_closure(one - 1, nth(one_statements, 0))?;
-        let token = eval::slot_promise(one - 1, nth(run_call, 1))?;
-        heap.root(token);
-        let args = [token, name, chain.parent_env, handler];
-        let run = push_frame(run_call, run_function, one - 1, args)?;
-        levels[position].run = run;
-        levels[position].token = token;
-        // `doTryCatch` forces `return(expr)`, which never returns to it, so the promise reads as
-        // under evaluation while the level runs and as interrupted afterwards.
-        token.set_gp_bits(eval::PROMISE_SEEN, true);
-        // `.Internal(.addCondHands(name, list(handler), parentenv, environment(), FALSE))`
-        activity::count(Counter::HandlersEstablished);
-        let state = interp();
-        let below = state.handlers.clone();
-        state.handlers = Some(new_handler(Handler {
-            class: name.element(0),
-            handler,
-            calling: false,
-            calling_below: calling_established(&below),
-            parent_env: chain.parent_env,
-            target: token,
-            next: below,
-        }));
-        if count == 1 {
-            return Ok(());
-        }
-        // `names[-nh]` and `handlers[-nh]`
-        let rest_classes = values::alloc(SexpType::String, count - 1)?;
-        heap.root(rest_classes);
-        let rest_handlers = values::alloc(SexpType::List, count - 1)?;
-        heap.root(rest_handlers);
-        for item in 0..count - 1 {
-            heap.set_element(rest_classes, item, classes.element(item));
-            heap.set_element(rest_handlers, item, handlers.element(item));
-        }
-        values::set_attr(rest_handlers, names.names, rest_classes)?;
-        (classes, handlers) = (rest_classes, rest_handlers);
-        call = nth(several, 1);
-        caller = list - 1;
-    }
-}
-
-/// Pushes the slot frame of `call`, a call of `function` made from the frame at `caller` with
-/// `args`, without running its body, and returns the depth [`eval::leave`] takes.
-/// [`try_catch_chain`] has checked that such a call gets a slot frame.
-unsafe fn push_frame(call: Sexp, function: Sexp, caller: usize, args: [Sexp; 4]) -> R<usize> {
-    let args = args.map(|value| Arg { tag: nil(), value });
-    let Some(frame) = eval::bind_slots(call, function, &args)? else {
-        return Err(error("internal error: a frame of tryCatch got no slots"));
-    };
-    let (header, missing, promised) = frame.parts();
-    let state = interp();
-    let sys_parent = state.frames[caller].env.raw();
-    if sys_parent == nil() {
-        state.slot_owner = caller as u32;
-    }
-    let entered = eval::enter(
+/// The frames are left innermost first as `expr` ends. A condition that a level's exiting
+/// handler caught arrives as a jump to the level's token: `doTryCatch` returns the jump's value,
+/// and `tryCatchOne` goes on to call the handler. Every other result passes through the level,
+/// as the `return(expr)` that `doTryCatch` was given returns it from `tryCatchOne`.
+fn chain_level<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    call: Local<'s>,
+    caller: usize,
+    classes: Local<'s>,
+    handlers: Local<'s, List>,
+) -> R<Local<'s>> {
+    let count = handlers.len();
+    let expression = handles::root_unless_permanent(context, nth(context, call.read(context), 1));
+    let reference = variable_reference(context, caller, expression)?;
+    let arguments = [reference, classes, chain.parent_env, handlers.value()];
+    let list_function = chain.list_function;
+    handles::in_slot_frame(
+        context,
         call,
-        function,
-        sys_parent,
-        &args,
-        &[],
-        header,
-        missing,
-        promised,
-        Entering::Start,
-    )?;
-    if entered.header == crate::NO_SLOTS {
-        return Err(error("internal error: a frame of tryCatch ran its body"));
-    }
-    Ok(entered.depth as usize)
+        list_function,
+        caller,
+        arguments,
+        |context, enclosing, list| {
+            let chain = &pass_chain(chain, enclosing);
+            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+            let handler_count = handles::integer(context, count as i32)?;
+            let nh = handles::permanent_symbol(|symbols| symbols.nh);
+            bind_local(context, list, nh, handler_count)?;
+            if count == 0 {
+                return chain_expression(context, chain);
+            }
+            let Some(names) = classes
+                .standard::<Str>()
+                .filter(|names| names.len() >= count)
+            else {
+                return Err(error("internal error: a tryCatch handler has no class"));
+            };
+            let handler = context.root(handlers.get(context, count - 1));
+            let (one_call, expression, name) = if count == 1 {
+                let expr = handles::permanent_symbol(|symbols| symbols.expr);
+                let expression = variable_reference(context, list, expr.value())?;
+                (chain.single, expression, classes)
+            } else {
+                let inner = eval::frame_promise(context, list, chain.inner_call)?;
+                let mut name = context.alloc::<Str>(1)?;
+                name.set(context, 0, names.get(context, count - 1));
+                (chain.several, inner.value(), name.finish().value())
+            };
+            let arguments = [expression, name, chain.parent_env, handler];
+            let one_function = chain.one_function;
+            handles::in_slot_frame(
+                context,
+                one_call,
+                one_function,
+                list,
+                arguments,
+                |context, enclosing, one| {
+                    let chain = &pass_chain(chain, enclosing);
+                    let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+                    let (name, handler) = (enclosing.pass(name), enclosing.pass(handler));
+                    run_level(
+                        context,
+                        chain,
+                        (list, one),
+                        (classes, handlers),
+                        name,
+                        handler,
+                    )
+                },
+            )
+        },
+    )
 }
 
-/// Leaves the frames of `levels`, innermost first, as `expr` ends with `result`. A condition
-/// that a level's exiting handler caught arrives as a jump to the level's token: `doTryCatch`
-/// returns the jump's value, and `tryCatchOne` goes on to call the handler. Every other result
-/// passes through the level, as the `return(expr)` that `doTryCatch` was given returns it from
-/// `tryCatchOne`.
-unsafe fn leave_levels(levels: &[Level], mut result: R<Sexp>, one_statements: Sexp) -> R<Sexp> {
-    for level in levels.iter().rev() {
-        let mut caught = None;
-        if level.run != 0 {
-            level.token.set_gp_bits(eval::PROMISE_SEEN, false);
-            level.token.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
-            result = match result {
-                Err(Unwind::Jump(Jump::Return { env, value })) if env == level.token => {
-                    caught = Some(value);
-                    Ok(value)
-                }
-                other => other,
+/// The `tryCatchOne` level in the frame at `one`, whose `tryCatchList` frame is at `list`: it
+/// defines `doTryCatch`, pushes its frame with the exiting handler for `name` established,
+/// runs the levels below it, and calls the handler when the condition it takes arrives.
+fn run_level<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    (list, one): (usize, usize),
+    (classes, handlers): (Local<'s>, Local<'s, List>),
+    name: Local<'s>,
+    handler: Local<'s>,
+) -> R<Local<'s>> {
+    let run_function = define_inner_closure(context, one, chain.one_statements, 0)?;
+    // The target of the level's exiting handler: the `return(expr)` promise `doTryCatch` gets,
+    // which only this level holds, so the frame needs no environment to be a target.
+    let token = eval::frame_promise(context, one, chain.token_expression)?;
+    let mut caught = false;
+    let arguments = [token.value(), name, chain.parent_env, handler];
+    let value = handles::in_slot_frame(
+        context,
+        chain.run_call,
+        run_function,
+        one,
+        arguments,
+        |context, enclosing, _| {
+            let chain = &pass_chain(chain, enclosing);
+            let token = enclosing.pass(token);
+            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+            let (name, handler) = (enclosing.pass(name), enclosing.pass(handler));
+            // `doTryCatch` forces `return(expr)`, which never returns to it, so the promise
+            // reads as under evaluation while the level runs and as interrupted afterwards.
+            token.read(context).set_flags(eval::PROMISE_SEEN, true);
+            let result = match establish_exiting_handler(context, chain, name, handler, token) {
+                Ok(()) if handlers.len() == 1 => chain_expression(context, chain),
+                Ok(()) => inner_levels(context, chain, list, classes, handlers),
+                Err(unwind) => Err(unwind),
             };
-            result = eval::leave(level.run, result);
-        }
-        if level.one != 0 {
-            if let Some(value) = caught
-                && result.is_ok()
-            {
-                result = call_exiting_handler(level.one - 1, value, one_statements);
+            let promise = token.read(context);
+            promise.set_flags(eval::PROMISE_SEEN, false);
+            promise.set_flags(eval::PROMISE_INTERRUPTED, true);
+            match result {
+                Err(unwind) => match handles::returned_value(context, &unwind, token.value()) {
+                    Some(value) => {
+                        caught = true;
+                        Ok(value)
+                    }
+                    None => Err(unwind),
+                },
+                value => value,
             }
-            result = eval::leave(level.one, result);
-        }
-        result = eval::leave(level.list, result);
+        },
+    )?;
+    if caught {
+        return call_exiting_handler(context, one, value, chain);
     }
-    result
+    Ok(value)
+}
+
+/// `.Internal(.addCondHands(name, list(handler), parentenv, environment(), FALSE))` in
+/// `doTryCatch`'s frame, whose target is the level's `token`.
+fn establish_exiting_handler<'s>(
+    context: &Cx<'s>,
+    chain: &Chain<'s>,
+    name: Local<'s>,
+    handler: Local<'s>,
+    token: Local<'s, Promise>,
+) -> R<()> {
+    let Some(class) = name.standard::<Str>().filter(|name| !name.is_empty()) else {
+        return Err(error("internal error: a tryCatch handler has no class"));
+    };
+    activity::count(Counter::HandlersEstablished);
+    let state = interp();
+    let below = state.handlers.clone();
+    // The stack is traced, so the entry keeps what it holds once it is on it.
+    state.handlers = Some(conditions::new_handler(conditions::Handler {
+        class: class.get(context, 0).raw(),
+        handler: handler.raw(),
+        calling: false,
+        calling_below: conditions::calling_established(&below),
+        parent_env: chain.parent_env.raw(),
+        target: token.raw(),
+        next: below,
+    }));
+    Ok(())
+}
+
+/// The levels for the handlers before the last one, `names[-nh]` and `handlers[-nh]`, called
+/// from the `tryCatchList` frame at `list`.
+fn inner_levels<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    list: usize,
+    classes: Local<'s>,
+    handlers: Local<'s, List>,
+) -> R<Local<'s>> {
+    let Some(classes) = classes.standard::<Str>() else {
+        return Err(error("internal error: a tryCatch handler has no class"));
+    };
+    let count = handlers.len() - 1;
+    let mut rest_classes = context.alloc::<Str>(count)?;
+    let mut rest_handlers = context.alloc::<List>(count)?;
+    for item in 0..count {
+        rest_classes.set(context, item, classes.get(context, item));
+        rest_handlers.set(context, item, handlers.get(context, item));
+    }
+    let rest_classes = rest_classes.finish();
+    let mut rest_handlers = rest_handlers.owned();
+    let label = handles::symbol(|symbols| symbols.names);
+    handles::set_attribute(context, &mut rest_handlers, label, rest_classes.value())?;
+    let rest_handlers = rest_handlers.finish();
+    let call = chain.inner_call;
+    chain_level(
+        context,
+        chain,
+        call,
+        list,
+        rest_classes.value(),
+        rest_handlers,
+    )
+}
+
+/// `expr` forced in the `tryCatch` frame, as `doTryCatch`'s body reads it at the bottom of the
+/// chain.
+fn chain_expression<'s>(context: &mut Cx<'s>, chain: &Chain<'_>) -> R<Local<'s>> {
+    // `doTryCatch`'s body reads `expr` as a variable, which is visible unless the code it
+    // forces says otherwise.
+    interp().visible = true;
+    match argument(
+        context,
+        chain.frame,
+        handles::symbol(|symbols| symbols.expr),
+    )? {
+        Some(value) => Ok(value),
+        None => Err(error("argument \"expr\" is missing, with no default")),
+    }
 }
 
 /// The rest of `tryCatchOne`'s body in the frame at `index` once `doTryCatch` has returned
 /// `caught`, the condition, its call and the handler: it rebuilds the condition from
 /// `value[[1L]]` (an error message when that is `NULL` or a string) and calls
 /// `value[[3L]](cond)`.
-unsafe fn call_exiting_handler(index: usize, caught: Sexp, statements: Sexp) -> R<Sexp> {
-    let names = symbols();
-    bind_local(index, names.value, caught)?;
-    let statement = nth(statements, 3);
+fn call_exiting_handler<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    caught: Local<'s>,
+    chain: &Chain<'s>,
+) -> R<Local<'s>> {
+    let value = handles::permanent_symbol(|symbols| symbols.value);
+    bind_local(context, index, value, caught)?;
     // The R statements take every shape this code does not: a message in place of the
     // condition, and a frame with an environment, which may bind its own `simpleError`.
-    let simple = caught.kind() == SexpType::List
-        && length(caught) == 3
-        && caught.element(0).kind() != SexpType::String
-        && (caught.element(0) != nil() || interp().frames[index].env.raw() == nil());
-    if !simple {
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(statements, 2), env)?;
-        return eval::eval(statement, env);
+    let parts = caught.standard::<List>().filter(|parts| {
+        let first = parts.get(context, 0);
+        parts.len() == 3
+            && first.r_type() != SexpType::String
+            && (!first.is(handles::null())
+                || handles::live_frame(context, index)
+                    .recorded_environment()
+                    .is(handles::null()))
+    });
+    let Some(parts) = parts else {
+        run_statement(context, index, chain.one_statements, 2)?;
+        return run_statement(context, index, chain.one_statements, 3);
+    };
+    let mut condition = context.root(parts.get(context, 0));
+    if condition.is(handles::null()) {
+        let text = interp().error_message.clone();
+        let message = handles::text_vector(context, &[text.as_str()])?;
+        let call = context.root(parts.get(context, 1));
+        let names = (
+            handles::permanent_symbol(|symbols| symbols.msg),
+            handles::permanent_symbol(|symbols| symbols.call),
+        );
+        bind_local(context, index, names.0, message.value())?;
+        bind_local(context, index, names.1, call)?;
+        let classes = ["simpleError", "error", "condition"];
+        condition = conditions::condition_object(context, &text, call, &classes, &[])?;
     }
-    let mut condition = caught.element(0);
-    if condition == nil() {
-        let message = values::scalar_string(&interp().error_message)?;
-        crate::heap().root(message);
-        let call = caught.element(1);
-        bind_local(index, names.msg, message)?;
-        bind_local(index, names.call, call)?;
-        condition = make_condition(
-            &interp().error_message.clone(),
-            call,
-            &["simpleError", "error", "condition"],
-        )?;
-        crate::heap().root(condition);
+    let cond = handles::permanent_symbol(|symbols| symbols.cond);
+    bind_local(context, index, cond, condition)?;
+    let handler = context.root(parts.get(context, 2));
+    if handler.r_type() != SexpType::Closure {
+        return run_statement(context, index, chain.one_statements, 3);
     }
-    bind_local(index, names.cond, condition)?;
-    let handler = caught.element(2);
-    if handler.kind() != SexpType::Closure {
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        return eval::eval(statement, env);
-    }
+    let statement = nth(context, chain.one_statements.read(context), 3);
+    let Some(handler_call) = statement.downcast::<Language>() else {
+        return Err(error("internal error: tryCatchOne calls no handler"));
+    };
+    let handler_call = context.root(handler_call);
     let mark = interp().references_used;
-    let args = [Arg {
-        tag: nil(),
-        value: variable_reference(index, names.cond)?,
-    }];
-    let state = interp();
-    let sys_parent = state.frames[index].env.raw();
-    if sys_parent == nil() {
-        state.slot_owner = index as u32;
-    }
-    let result = eval::apply_closure(statement, handler, &args, sys_parent, None);
-    eval::release_references(mark);
+    let argument = variable_reference(context, index, cond.value())?;
+    let recorded = handles::live_frame(context, index).recorded_environment();
+    let caller = match recorded.downcast::<Environment>() {
+        Some(environment) => Some(context.root(environment)),
+        None => {
+            interp().slot_owner = index as u32;
+            None
+        }
+    };
+    let result = handles::apply_closure(
+        context,
+        handler_call,
+        handler,
+        std::iter::once(argument),
+        caller,
+    );
+    eval::return_references(context, mark);
     result
 }
 
@@ -5246,49 +5336,44 @@ unsafe fn call_exiting_handler(index: usize, caught: Sexp, statements: Sexp) -> 
 /// it forces the handlers in order as `list(...)` does, binds `handlers`, `classes` and
 /// `parentenv` in the frame, and establishes the handlers. Then it forces `expr`, as the R
 /// body's last statement does, so the frame and its contents read as in GNU R.
-unsafe fn do_with_calling_handlers(call: &Call<'_>) -> R<Sexp> {
+fn do_with_calling_handlers<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let Some(index) = call.frame_index() else {
-        return decline_raw();
+    let Some(index) = args.frame_index() else {
+        return decline();
     };
-    let frame = ClosureFrame::of(call);
-    let names = symbols();
-    let Some(items) = dots_raw(frame)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let Some(mut items) = rooted_handlers(context, frame) else {
+        return decline();
     };
     // The R body raises the missing-argument error with the handlers established.
-    if is_default_raw(frame, names.expr)? {
-        return decline_raw();
+    if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
+        return decline();
     }
-    let mut forced: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        forced.push((tag, value));
-    }
-    let handlers = tagged_list(&forced)?;
-    let classes = values::get_attr(handlers, names.names);
-    let parent_env = eval::frame_sys_parent(index, Reify::Site(Site::ParentFrame))?;
-    bind_local(index, names.handlers, handlers)?;
-    bind_local(index, names.classes, classes)?;
-    bind_local(index, names.parentenv, parent_env)?;
-    if length(classes) != forced.len() {
+    let (handlers, classes, parent_env) = bind_handlers(context, index, &mut items)?;
+    if class_count(classes) != items.len() {
         // `stop("condition handlers must be specified with a condition class")`
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(original_statements(index), 3), env)?;
+        let statements = original_statements(context, index)?;
+        run_statement(context, index, statements, 3)?;
     }
-    let calling = values::scalar_logical(1)?;
-    kernel_raw(
-        crate::conditions::ADD_HANDLERS,
-        &[classes, handlers, parent_env, nil(), calling],
+    let calling = handles::logical_constant(context, 1)?;
+    kernel(
+        context,
+        conditions::ADD_HANDLERS,
+        &[
+            classes,
+            handlers.value(),
+            parent_env,
+            handles::null(),
+            calling,
+        ],
         frame,
     )?;
-    let Some(value) = argument_raw(frame, names.expr)? else {
+    let Some(value) = argument(context, frame, handles::symbol(|symbols| symbols.expr))? else {
         return Err(error("argument \"expr\" is missing, with no default"));
     };
-    finish_raw(frame, value, interp().visible)
+    finish(context, frame, value, interp().visible)
 }
 
 /// `withRestarts(expr, ...)` for restarts given as functions or descriptions, as the warning
@@ -5296,159 +5381,209 @@ unsafe fn do_with_calling_handlers(call: &Call<'_>) -> R<Sexp> {
 /// restart list `makeRestartList(...)` would: its frame returns before `expr` runs, and
 /// forcing a spec written as a `function` expression runs no code, so nothing sees the
 /// difference. `withOneRestart` and the frames below run as in GNU R.
-unsafe fn do_with_restarts(call: &Call<'_>) -> R<Sexp> {
+fn do_with_restarts<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let Some(index) = call.frame_index() else {
-        return decline_raw();
+    let Some(index) = args.frame_index() else {
+        return decline();
     };
-    let frame = call.env()?;
-    let Some(items) = dots_raw(ClosureFrame::env_raw(frame))? else {
-        return decline_raw();
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(mut specs) = restart_specs(context, frame) else {
+        return decline();
     };
-    let runs_no_code = |item: Sexp| {
-        item.kind() != SexpType::Promise
-            || item.car() != values::unbound()
-            || (item.cdr().kind() == SexpType::Language && item.cdr().car() == symbols().function)
-    };
-    if items
-        .iter()
-        .any(|&(tag, item)| tag == nil() || tag.car().bytes().is_empty() || !runs_no_code(item))
-    {
-        return decline_raw();
-    }
-    let mut specs: SmallVec<[(Sexp, Sexp); 4]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let spec = eval::value_of(item)?;
-        crate::heap().root(spec);
+    for spec in specs.iter_mut() {
+        spec.1 = handles::force(context, spec.1)?;
         let is_function = matches!(
-            spec.kind(),
+            spec.1.r_type(),
             SexpType::Closure | SexpType::Builtin | SexpType::Special
         );
-        if !is_function && spec.kind() != SexpType::String {
-            return decline_raw();
+        if !is_function && spec.1.r_type() != SexpType::String {
+            return decline();
         }
-        specs.push((tag, spec));
     }
-    let statements = original_statements(index);
+    let statements = original_statements(context, index)?;
     for position in 0..5 {
-        define_inner_closure(index, nth(statements, position))?;
+        define_inner_closure(context, index, statements, position)?;
     }
-    let make_restart = eval::value_of(eval::find_var_in_frame(install("makeRestart")?, frame)?)?;
-    if make_restart.kind() != SexpType::Closure {
-        return decline_raw();
+    let make_restart = handles::symbol(|symbols| symbols.make_restart);
+    let make_restart = eval::frame_value(context, environment, make_restart)?;
+    let Some(make_restart) = make_restart.and_then(|value| value.downcast::<Closure>()) else {
+        return decline();
+    };
+    let mut restarts = context.alloc::<List>(specs.len())?;
+    for (position, &(name, spec)) in specs.iter().enumerate() {
+        let restart = make_restart_for(context, make_restart, name, spec)?;
+        restarts.set(context, position, restart);
     }
-    let heap = crate::heap();
-    let restarts = values::alloc(SexpType::List, specs.len())?;
-    for (position, &(tag, spec)) in specs.iter().enumerate() {
-        let restart = make_restart_for(make_restart, tag.car(), spec)?;
-        heap.set_element(restarts, position, restart);
+    let restarts_name = handles::permanent_symbol(|symbols| symbols.restarts);
+    eval::define_variable(
+        context,
+        restarts_name,
+        restarts.finish().value(),
+        environment,
+    )?;
+    let statement = context.root(nth(context, statements.read(context), 6));
+    let value = handles::evaluate(context, statement, environment)?;
+    finish(context, frame, value, interp().visible)
+}
+
+/// The names and the unforced specs of the frame's `...`, when each has a name and forcing it
+/// runs no code: it is a value, a forced promise or a promise of a `function` expression.
+fn restart_specs<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+) -> Option<SmallVec<[(Local<'s, Symbol>, Local<'s>); 4]>> {
+    let function = handles::symbol(|symbols| symbols.function);
+    let runs_no_code = |item: Gc<'_>| {
+        item.downcast::<Promise>().is_none_or(|promise| {
+            !handles::is_unbound(promise.result())
+                || promise
+                    .code()
+                    .downcast::<Language>()
+                    .is_some_and(|code| code.head().is(function))
+        })
+    };
+    let mut specs = SmallVec::new();
+    for &(tag, item) in &dots(context, frame)? {
+        let name = tag.downcast::<Symbol>()?;
+        if name.name().bytes().is_empty() || !runs_no_code(item) {
+            return None;
+        }
+        specs.push((handles::interned_symbol(name), context.root(item)));
     }
-    eval::define(symbols().restarts, restarts, frame)?;
-    let value = eval::eval(nth(statements, 6), frame)?;
-    finish_raw(ClosureFrame::env_raw(frame), value, interp().visible)
+    Some(specs)
 }
 
 /// `makeRestart(handler = spec)` or `makeRestart(description = spec)` with its `name` set to
 /// `name`: the frame `makeRestart` would leave holds its arguments, and the defaults it forces,
 /// `function(...) NULL` and `function(c) TRUE`, are closures over that frame.
-unsafe fn make_restart_for(make_restart: Sexp, name: Sexp, spec: Sexp) -> R<Sexp> {
-    let names = symbols();
-    let heap = crate::heap();
-    let env = values::new_env(make_restart.tag())?;
-    let mut fields: [Sexp; 6] = [nil(); 6];
-    let mut formal = make_restart.car();
+fn make_restart_for<'s>(
+    context: &mut Cx<'s>,
+    make_restart: Local<'s, Closure>,
+    name: Local<'s, Symbol>,
+    spec: Local<'s>,
+) -> R<Local<'s>> {
+    let enclosure = context.root(make_restart.read(context).environment());
+    let environment = handles::new_environment(context, enclosure)?;
     // name, handler, description, test, interactive
-    let mut position = 0;
-    while formal.kind() == SexpType::Pairlist {
-        let symbol = formal.tag();
-        let value = if (symbol == names.handler && spec.kind() != SexpType::String)
-            || (symbol == names.description && spec.kind() == SexpType::String)
-        {
-            spec
-        } else {
-            eval::eval(formal.car(), env)?
+    let mut formals: SmallVec<[(Local<'s, Symbol>, Local<'s>); 6]> = SmallVec::new();
+    let mut formal = make_restart.read(context).formals();
+    while formal.r_type() == SexpType::Pairlist
+        && let Some((default, tag, rest)) = handles::cell_fields(formal)
+    {
+        let Some(symbol) = tag.downcast::<Symbol>() else {
+            return Err(error("makeRestart has unexpected formals"));
         };
-        heap.root(value);
-        eval::define(symbol, value, env)?;
+        let default = handles::root_unless_permanent(context, default);
+        formals.push((handles::interned_symbol(symbol), default));
+        formal = rest;
+    }
+    let spec_is_text = spec.r_type() == SexpType::String;
+    let (handler, description) = (
+        handles::symbol(|symbols| symbols.handler),
+        handles::symbol(|symbols| symbols.description),
+    );
+    let mut fields = [handles::null(); 6];
+    for (position, &(symbol, default)) in formals.iter().enumerate() {
+        let value =
+            if (symbol.is(handler) && !spec_is_text) || (symbol.is(description) && spec_is_text) {
+                spec
+            } else {
+                handles::evaluate(context, default, environment)?
+            };
+        eval::define_variable(context, symbol, value, environment)?;
         let field = if position == 0 { 0 } else { position + 1 };
         if field >= fields.len() {
-            return Err(crate::unwind::error("makeRestart has unexpected formals"));
+            return Err(error("makeRestart has unexpected formals"));
         }
         fields[field] = value;
-        position += 1;
-        formal = formal.cdr();
     }
-    fields[0] = values::scalar_string_charsxp(name)?;
-    let restart = values::list_vector(&fields)?;
-    let field_names = values::alloc(SexpType::String, fields.len())?;
-    for (position, label) in [
-        "name",
-        "exit",
-        "handler",
-        "description",
-        "test",
-        "interactive",
-    ]
-    .iter()
-    .enumerate()
-    {
-        heap.set_element(field_names, position, values::mkchar(label)?);
+    let mut label = context.alloc::<Str>(1)?;
+    label.set(context, 0, name.read(context).name());
+    fields[0] = label.finish().value();
+    let mut restart = context.alloc::<List>(fields.len())?;
+    for (position, &field) in fields.iter().enumerate() {
+        restart.set(context, position, field);
     }
-    values::set_attr(restart, names.names, field_names)?;
-    values::set_attr(restart, names.class, values::scalar_string("restart")?)?;
-    Ok(restart)
+    let mut restart = restart.owned();
+    let field_names = handles::text_vector(
+        context,
+        &[
+            "name",
+            "exit",
+            "handler",
+            "description",
+            "test",
+            "interactive",
+        ],
+    )?;
+    let names = handles::symbol(|symbols| symbols.names);
+    handles::set_attribute(context, &mut restart, names, field_names.value())?;
+    let class = handles::text_vector(context, &["restart"])?;
+    let class_name = handles::symbol(|symbols| symbols.class);
+    handles::set_attribute(context, &mut restart, class_name, class.value())?;
+    Ok(restart.finish().value())
 }
 
 /// `doWithOneRestart(expr, restart)`: sets the restart's `exit` to the frame, establishes it
 /// and evaluates `expr`, whose `return(expr)` returns from `withOneRestart`.
-unsafe fn do_do_with_one_restart(call: &Call<'_>) -> R<Sexp> {
+fn do_do_with_one_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = call.env()?;
-    let names = symbols();
-    let Some(restart) = argument_raw(ClosureFrame::env_raw(frame), names.restart)? else {
-        return decline_raw();
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(restart) = argument(context, frame, handles::symbol(|s| s.restart))? else {
+        return decline();
     };
-    if restart.kind() != SexpType::List
-        || !is_plain_restart(restart, frame)?
-        || values::get_attr(restart, names.names).kind() != SexpType::String
-    {
-        return decline_raw();
+    let Some(list) = restart.standard::<List>() else {
+        return decline();
+    };
+    if !is_plain_restart(context, restart, environment)? {
+        return decline();
     }
-    let field_names = values::get_attr(restart, names.names);
-    let Some(exit) = (0..length(field_names).min(length(restart)))
-        .find(|&position| field_names.element(position).bytes() == b"exit")
-    else {
-        return decline_raw();
+    let label = handles::symbol(|symbols| symbols.names);
+    let field_names = handles::get_attribute(context, restart, label);
+    let exit = field_names.standard::<Str>().and_then(|field_names| {
+        (0..field_names.len().min(list.len()))
+            .find(|&position| field_names.get(position).bytes() == b"exit")
+    });
+    let Some(exit) = exit else {
+        return decline();
     };
-    let copy = values::shallow_duplicate(restart)?;
-    crate::heap().set_element(copy, exit, frame);
-    eval::define(names.restart, copy, frame)?;
-    kernel_raw(
-        crate::conditions::ADD_RESTART,
-        &[copy],
-        ClosureFrame::env_raw(frame),
-    )?;
-    let value = eval::eval(names.expr, frame)?;
-    finish_raw(ClosureFrame::env_raw(frame), value, interp().visible)
+    let mut copy = handles::shallow_duplicate(context, list)?;
+    copy.set(context, exit, environment.value());
+    let copy = copy.finish().value();
+    let restart_name = handles::permanent_symbol(|symbols| symbols.restart);
+    eval::define_variable(context, restart_name, copy, environment)?;
+    kernel(context, conditions::ADD_RESTART, &[copy], frame)?;
+    let expr = handles::permanent_symbol(|symbols| symbols.expr);
+    let value = handles::evaluate(context, expr.value(), environment)?;
+    finish(context, frame, value, interp().visible)
 }
 
 /// Whether `restart` is a list of class `restart` alone, whose `$` and `$<-` no method
-/// visible from `frame` takes over.
-unsafe fn is_plain_restart(restart: Sexp, frame: Sexp) -> R<bool> {
-    let class = values::get_attr(restart, symbols().class);
-    if class.kind() != SexpType::String
-        || length(class) != 1
-        || class.element(0).bytes() != b"restart"
-    {
+/// visible from `environment` takes over.
+fn is_plain_restart<'s>(
+    context: &mut Cx<'s>,
+    restart: Local<'s>,
+    environment: Local<'s, Environment>,
+) -> R<bool> {
+    let class = handles::get_attribute(context, restart, handles::symbol(|s| s.class));
+    let plain = class
+        .standard::<Str>()
+        .is_some_and(|class| class.len() == 1 && class.get(0).bytes() == b"restart");
+    if !plain {
         return Ok(false);
     }
-    let base = values::base_namespace();
-    for method in [&b"$.restart"[..], b"$<-.restart"] {
-        if crate::dispatch::lookup_method(values::install_bytes(method)?, frame, base)?.is_some() {
+    let base = handles::base_namespace();
+    for method in [
+        handles::symbol(|symbols| symbols.dollar_restart),
+        handles::symbol(|symbols| symbols.dollar_assign_restart),
+    ] {
+        if handles::lookup_method(context, method, environment, base)?.is_some() {
             return Ok(false);
         }
     }
@@ -5458,121 +5593,137 @@ unsafe fn is_plain_restart(restart: Sexp, frame: Sexp) -> R<bool> {
 /// `withOneRestart(expr, restart)`. After the restart is invoked, a handler that takes no
 /// arguments and whose body is a constant, as `muffleWarning`'s `function() NULL`, returns
 /// that constant without the `docall()` and `do.call()` frames, where no code would run.
-unsafe fn do_with_one_restart(call: &Call<'_>) -> R<Sexp> {
+fn do_with_one_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let Some(index) = call.frame_index() else {
-        return decline_raw();
+    let Some(index) = args.frame_index() else {
+        return decline();
     };
-    let frame = call.env()?;
-    let names = symbols();
-    let statements = original_statements(index);
-    define_inner_closure(index, nth(statements, 0))?;
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let statements = original_statements(context, index)?;
+    define_inner_closure(context, index, statements, 0)?;
     // Returns from this frame unless the restart is invoked.
-    eval::eval(nth(statements, 1), frame)?;
-    let restart_args = eval::value_of(eval::find_var_in_frame(names.restart_args, frame)?)?;
-    let Some(restart) = argument_raw(ClosureFrame::env_raw(frame), names.restart)? else {
-        return decline_after(statements, 2, frame);
+    let statement = context.root(nth(context, statements.read(context), 1));
+    handles::evaluate(context, statement, environment)?;
+    let restart_args = handles::symbol(|symbols| symbols.restart_args);
+    let restart_args = eval::frame_value(context, environment, restart_args)?;
+    let Some(restart) = argument(context, frame, handles::symbol(|s| s.restart))? else {
+        return decline_after(context, frame, statements, 2, environment);
     };
-    if restart_args.kind() != SexpType::List
-        || length(restart_args) != 0
-        || restart.kind() != SexpType::List
-        || !is_plain_restart(restart, frame)?
+    let no_arguments = restart_args
+        .and_then(|arguments| arguments.standard::<List>())
+        .is_some_and(|arguments| arguments.is_empty());
+    if !no_arguments
+        || restart.r_type() != SexpType::List
+        || !is_plain_restart(context, restart, environment)?
     {
-        return decline_after(statements, 2, frame);
+        return decline_after(context, frame, statements, 2, environment);
     }
-    let handler = match list_field(restart, b"handler") {
-        Some(handler) if handler.kind() == SexpType::Closure && handler.car() == nil() => handler,
-        _ => return decline_after(statements, 2, frame),
+    let body = list_field(context, restart, b"handler")
+        .and_then(|handler| handler.downcast::<Closure>())
+        .map(|handler| handler.read(context))
+        .filter(|handler| handler.formals().is(handles::null()))
+        .and_then(handles::closure_source)
+        .filter(|body| {
+            !matches!(
+                body.r_type(),
+                SexpType::Language | SexpType::Symbol | SexpType::Promise | SexpType::Bytecode
+            )
+        })
+        .map(|body| context.root(body));
+    let Some(body) = body else {
+        return decline_after(context, frame, statements, 2, environment);
     };
-    let body = crate::bytecode::closure_body(handler);
-    if matches!(
-        body.kind(),
-        SexpType::Language | SexpType::Symbol | SexpType::Promise | SexpType::Bytecode
-    ) {
-        return decline_after(statements, 2, frame);
-    }
-    finish_raw(ClosureFrame::env_raw(frame), body, true)
+    finish(context, frame, body, true)
 }
 
 /// Runs the R body's statements from `position` on, for a fast path that has done the ones
 /// before it exactly as the R body would, and finishes the call with the last value.
-unsafe fn decline_after(statements: Sexp, position: usize, frame: Sexp) -> R<Sexp> {
-    let mut rest = statements;
-    for _ in 0..position {
-        rest = rest.cdr();
+fn decline_after<'s>(
+    context: &mut Cx<'s>,
+    frame: ClosureFrame,
+    statements: Local<'s>,
+    position: usize,
+    environment: Local<'s, Environment>,
+) -> R<Local<'s>> {
+    let mut value = handles::null();
+    for position in position.. {
+        let rest = tail(context, statements.read(context), position);
+        let Some((statement, _, _)) = handles::cell_fields(rest) else {
+            break;
+        };
+        let statement = context.root(statement);
+        value = handles::evaluate(context, statement, environment)?;
     }
-    let mut value = nil();
-    while rest.kind() == SexpType::Pairlist {
-        value = eval::eval(rest.car(), frame)?;
-        crate::heap().root(value);
-        rest = rest.cdr();
-    }
-    finish_raw(ClosureFrame::env_raw(frame), value, interp().visible)
+    finish(context, frame, value, interp().visible)
 }
 
 /// `tryInvokeRestart(r)` and `invokeRestart(r)` for a restart named by a string and given no
 /// arguments, as `suppressWarnings()` and `suppressMessages()` call them. `findRestart()`
 /// would scan the restarts with no condition to test, so its frames run no other code and the
 /// restart is invoked from the same frame as in GNU R.
-unsafe fn invoke_restart_by_name(call: &Call<'_>, quiet_when_missing: bool) -> R<Sexp> {
+fn invoke_restart_by_name<'s>(
+    context: &mut Cx<'s>,
+    args: &Args<'_, 's>,
+    quiet_when_missing: bool,
+) -> R<Local<'s>> {
     if !fast_paths_enabled() {
-        return decline_raw();
+        return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let Some(name) = argument_raw(frame, symbols().r)? else {
-        return decline_raw();
+    let frame = args.closure_frame();
+    let Some(name) = argument(context, frame, handles::symbol(|symbols| symbols.r))? else {
+        return decline();
     };
-    if name.kind() != SexpType::String
-        || name.is_object()
-        || length(name) != 1
-        || name.element(0) == values::na_string()
-    {
-        return decline_raw();
+    let Some(name) = name.standard::<Str>().filter(|text| {
+        !handles::is_object(name) && text.len() == 1 && !handles::is_na(text.get(context, 0))
+    }) else {
+        return decline();
+    };
+    if dots(context, frame).is_none_or(|items| !items.is_empty()) {
+        return decline();
     }
-    match dots_raw(frame)? {
-        Some(items) if items.is_empty() => {}
-        _ => return decline_raw(),
-    }
-    let wanted = name.element(0).bytes();
-    let mut entry = interp().restarts.clone();
-    while let Some(candidate) = entry {
-        let restart = candidate.restart;
-        if restart.kind() != SexpType::List || length(restart) < 2 {
-            return decline_raw();
+    let wanted = name.get(context, 0).bytes();
+    let mut chosen = None;
+    for (_, restart) in handles::restart_entries(context) {
+        let Some(restart_name) = restart
+            .standard::<List>()
+            .filter(|restart| restart.len() >= 2)
+            .and_then(|restart| restart.get(0).standard::<Str>())
+            .filter(|text| text.len() == 1 && !handles::is_na(text.get(0)))
+        else {
+            return decline();
+        };
+        if restart_name.get(0).bytes() == wanted {
+            chosen = Some(context.root(restart));
+            break;
         }
-        let restart_name = restart.element(0);
-        if restart_name.kind() != SexpType::String
-            || length(restart_name) != 1
-            || restart_name.element(0) == values::na_string()
-        {
-            return decline_raw();
-        }
-        if restart_name.element(0).bytes() == wanted {
-            let arguments = values::alloc(SexpType::List, 0)?;
-            return kernel_raw(
-                crate::conditions::INVOKE_RESTART,
-                &[restart, arguments],
-                frame,
-            );
-        }
-        entry = candidate.next.clone();
     }
     // Below the established restarts sits top level's `abort`, and a missing restart is an
     // error for `invokeRestart()`; the R body handles both.
-    if !quiet_when_missing || wanted == b"abort" {
-        return decline_raw();
+    let is_abort = wanted == b"abort";
+    if let Some(restart) = chosen {
+        let arguments = context.alloc::<List>(0)?.finish().value();
+        return kernel(
+            context,
+            conditions::INVOKE_RESTART,
+            &[restart, arguments],
+            frame,
+        );
     }
-    finish_raw(frame, nil(), false)
+    if !quiet_when_missing || is_abort {
+        return decline();
+    }
+    finish(context, frame, handles::null(), false)
 }
 
-unsafe fn do_try_invoke_restart(call: &Call<'_>) -> R<Sexp> {
-    invoke_restart_by_name(call, true)
+fn do_try_invoke_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    invoke_restart_by_name(context, args, true)
 }
 
-unsafe fn do_invoke_restart_named(call: &Call<'_>) -> R<Sexp> {
-    invoke_restart_by_name(call, false)
+fn do_invoke_restart_named<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    invoke_restart_by_name(context, args, false)
 }
 
 /// The algorithm `match.arg(method)` picks in `order` and `sort.int`.

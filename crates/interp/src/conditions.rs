@@ -8,7 +8,7 @@ use {
     crate::{
         Interp, Signalling,
         base_fast_paths::fast_paths_enabled,
-        builtins::{BuiltinDef, BuiltinFn, Call, internal},
+        builtins::{BuiltinDef, BuiltinFn, internal},
         deparse,
         handles::{
             self, Args, Cells, Chars, Closure, Cx, Gc, Language, List, Local, Owned, Pairlist,
@@ -588,15 +588,6 @@ pub(crate) fn signal<'s>(
     Ok(null())
 }
 
-/// Whether a handler on the stack takes a condition of one of `classes`. When none does,
-/// signalling such a condition runs no R code, so nothing can observe the frames GNU R pushes to
-/// signal it, and a fast path may skip them and go straight to the default handler.
-pub(crate) unsafe fn handled(classes: &[&[u8]]) -> bool {
-    handles::reading(|context| {
-        handler_entries(context).any(|view| classes.contains(&class_bytes(view.class)))
-    })
-}
-
 /// [`signal_failure`] for raw code.
 pub unsafe fn signal_error(failure: RError) -> Unwind {
     match handles::with(|context| Err::<Infallible, _>(signal_failure(context, failure))) {
@@ -635,29 +626,6 @@ pub unsafe fn traceback_calls(skip: usize) -> R<Sexp> {
 /// [`print_deferred`] for raw code.
 pub unsafe fn print_warnings(heading: &str) -> R<()> {
     handles::with(|context| print_deferred(context, heading))
-}
-
-/// [`signal`] for the `signalCondition` fast path, which keeps both alive. It runs in the scope
-/// of `signalCondition`'s own frame, which releases what this roots, so it opens no scope of its
-/// own.
-pub(crate) unsafe fn signal_condition(condition: Sexp, condition_call: Sexp) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let condition = handles::adopt(context, condition);
-        let call = handles::adopt(context, condition_call);
-        Ok(signal(context, condition, call)?.raw())
-    })
-}
-
-/// What `.Internal(warning(call., immediate., noBreaks., message))` does, for a builtin `call`
-/// made in the frame of `warning()` itself.
-pub(crate) unsafe fn signal_warning(
-    call: &Call<'_>,
-    use_call: bool,
-    immediate: bool,
-    message: &str,
-) -> R<()> {
-    let frame = call.frame_index();
-    handles::with(|context| issue_warning(context, frame, use_call, immediate, message))
 }
 
 /// `Error in <call> : <message>` for raw code, which keeps `call` alive.
@@ -1004,7 +972,7 @@ fn exiting_result<'s>(
 }
 
 /// A condition object: a list of `message`, `call` and `fields` with `classes`.
-fn condition_object<'s>(
+pub(crate) fn condition_object<'s>(
     context: &mut Cx<'s>,
     message: &str,
     call: Local<'s>,
@@ -1422,7 +1390,7 @@ fn caller_call<'s>(context: &Cx<'s>, frame: Option<usize>) -> Local<'s> {
 }
 
 /// [`warn_in`] for `warning()` called in frame `frame`.
-fn issue_warning(
+pub(crate) fn issue_warning(
     context: &mut Cx<'_>,
     frame: Option<usize>,
     use_call: bool,

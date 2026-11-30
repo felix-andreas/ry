@@ -647,7 +647,11 @@ check of a primitive, deferred definitions, slots, class and generic lookups), w
 holds what it names in `Held<T>` fields that the heap traces; and the S4 core's native ports
 (`methods_core.rs`: `new`, `initialize`, `validObject`, `is`, `extends`, the class, generic and
 method definitions and the metadata caches), which keep no raw entry but `is_lazy_load_promise`
-for the typed core and the ahead-of-time compiler. A dispatched
+for the typed core and the ahead-of-time compiler; and the base and package fast paths
+(`base_fast_paths.rs`, `package_fast_paths.rs`: the prologues that run a closure's body natively
+and the native entries that replace a whole call), which keep raw only `native_entry_by_value`,
+the by-value entry tier 0 and the evaluator call while they hold the call's arguments, and the
+`ClosureFrame` constructors that name a running frame. A dispatched
 call's method variables cross into handles as `handles::MethodVariables`, a view over the
 dispatcher's pairs that every layer down to the frame push takes, so they are never copied.
 Entering and leaving a frame (`eval::enter`, `eval::leave`) stay `unsafe fn` by design: a frame's lifetime is not lexical, because `leave` truncates the handle stack to the mark
