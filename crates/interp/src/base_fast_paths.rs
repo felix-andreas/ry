@@ -573,19 +573,21 @@ pub type NativeEntry = for<'s> fn(&mut Cx<'s>, &[Tagged<'s>]) -> R<Option<Local<
 /// arguments: the result, or `None` when the closure is to run as usual.
 pub type RoutineEntry = unsafe fn(&[Arg]) -> R<Option<Sexp>>;
 
-/// How a registered closure's native code reads the call's arguments. The explicit tag keeps
-/// each variant's fields contiguous, so a lookup copies an entry in a few wide moves rather than
-/// field by field around a niche.
+/// How a registered closure's native code reads the call's arguments. An entry is two words, so
+/// a lookup returns it in registers; a routine's plan lives in [`interp::Interp::routine_plans`].
 #[derive(Clone, Copy)]
-#[repr(u8)]
 pub enum Entry {
     /// As the closure would receive them, untagged. `inlined` marks a closure GNU R's
     /// compiler inlines (see [`NATIVE_ENTRIES`]).
     Whole { code: NativeEntry, inlined: bool },
     /// Matched to the closure's formals, with the defaults filled in, and passed to the
     /// routine as the closure's body passes them ([`recognize_routine_closure`]).
-    Routine(RoutineEntry, RoutinePlan),
+    Routine(RoutineEntry, PlanIndex),
 }
+
+/// The position of a [`RoutinePlan`] in [`interp::Interp::routine_plans`].
+#[derive(Clone, Copy)]
+pub struct PlanIndex(u16);
 
 /// The base closures whose whole call runs natively when every argument it needs is already a
 /// value, with the [`crate::session::stable_hash`] of their formals and body (GNU R 4.6.2). Each
@@ -736,10 +738,24 @@ pub fn recognize_routine_closure<'s>(context: &mut Cx<'s>, function: Local<'s>) 
         crate::envir::namespace_spec_name(context, environment.value()),
         Ok(Some(name)) if name == "stats"
     );
-    if stats {
+    if stats && let Some(plan) = plan_index(plan) {
         register(context, function, Entry::Routine(code, plan));
     }
     Ok(())
+}
+
+/// The index of `plan` in [`interp::Interp::routine_plans`], added when no equal plan is
+/// there yet. The distribution closures share a handful of plans, so the table stays small.
+fn plan_index(plan: RoutinePlan) -> Option<PlanIndex> {
+    let plans = &mut interp().routine_plans;
+    let position = match plans.iter().position(|candidate| *candidate == plan) {
+        Some(position) => position,
+        None => {
+            plans.push(plan);
+            plans.len() - 1
+        }
+    };
+    u16::try_from(position).ok().map(PlanIndex)
 }
 
 /// The routine and the plan of a closure whose body only passes its arguments to a routine of
@@ -855,7 +871,7 @@ fn is_named(value: Gc<'_>, name: &[u8]) -> bool {
 const MAX_ROUTINE_ARGUMENTS: usize = 6;
 
 /// How the arguments of a closure with an [`Entry::Routine`] become the routine's.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RoutinePlan {
     sources: [Source; MAX_ROUTINE_ARGUMENTS],
     count: usize,
@@ -864,7 +880,7 @@ pub struct RoutinePlan {
 }
 
 /// Where one argument of the routine comes from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     /// The value of the formal at this position.
     Formal(u8),
@@ -932,7 +948,9 @@ pub fn native_entry<'s>(
 }
 
 /// [`native_entry`] for a closure that is not being debugged or traced, whose registered entry
-/// the caller has already looked up.
+/// the caller has already looked up. Inlined, so the entry and the result stay in registers
+/// rather than going through the stack on the by-value path.
+#[inline(always)]
 fn enter<'s>(
     context: &mut Cx<'s>,
     function: Local<'s, Closure>,
@@ -947,7 +965,10 @@ fn enter<'s>(
             code(context, args)?
         }
         Some(Entry::Whole { .. }) => return Ok(None),
-        Some(Entry::Routine(code, plan)) => {
+        Some(Entry::Routine(code, PlanIndex(index))) => {
+            let Some(&plan) = interp().routine_plans.get(usize::from(index)) else {
+                return Ok(None);
+            };
             let Some(matched) = routine_arguments(context, function, plan, args)? else {
                 return Ok(None);
             };
@@ -1580,6 +1601,8 @@ fn string_position(
     )
 }
 
+// Out of line, or its large frame is set up on every scalar lookup in `positions`.
+#[inline(never)]
 fn kernel_positions<'s>(
     context: &mut Cx<'s>,
     x: Local<'s>,
