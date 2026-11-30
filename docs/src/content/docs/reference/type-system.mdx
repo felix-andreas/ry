@@ -1713,8 +1713,9 @@ A ry type asks in three places:
   read `Str.concat(s, pair[[1]])` makes `"a"` a `Str`, and with no such use `pair` is a
   `Tuple{character, double}`. In a function declared `-> Result<I64, Str>`, `found <- :Ok(1)`
   then `found` makes the `1` an `I64`. A `List` holds only ry values, so a `List` item read from
-  such a variable is a ry number: after `e <- 0`, `[e]` is a `List<I64>` and `[e, 1.5]` a
-  `List<F64>`.
+  such a variable is a ry number that a use decides as for a lone literal item: after `e <- 0`,
+  `[e]` is a `List<I64>`, or a `List<F64>` in a function declared `-> List<F64>`, and `[e, 1.5]` is
+  a `List<F64>`.
 - **A top-level binding in a typed file.** In a strict file, a file that builds a ry value (a
   record, tuple, tag, `List` or `match`), or a file with an inline annotation that names one of ry's
   own types (a ry number, `Str`, `Bool`, `List`, `Dict`, `Set`, `Result`, a `Record{...}`, a
