@@ -2039,7 +2039,9 @@ impl Emitter<'_> {
                     &[x, width, zero],
                 ))
             }
-            Op::CallTyped(index, arguments) => self.call_typed(*index, arguments, inst)?,
+            Op::CallTyped(index, frames, arguments) => {
+                self.call_typed(*index, *frames, arguments, inst)?
+            }
             Op::CallR(index, arguments) => self.call_r(*index, arguments, inst)?,
             Op::Construct(shape, fields) => self.construct(*shape, fields, inst)?,
             Op::Field(a, shape, index) | Op::Take(a, shape, index) => {
@@ -2945,6 +2947,7 @@ impl Emitter<'_> {
     fn call_typed(
         &mut self,
         index: usize,
+        frames: u32,
         arguments: &[Local],
         inst: &Inst,
     ) -> Result<SmallVec<[Value; 2]>, Refusal> {
@@ -2952,7 +2955,7 @@ impl Emitter<'_> {
             .budget
             .ok_or(Refusal::new("a function without its budget"))?;
         let budget = self.builder.use_var(budget);
-        let budget = self.builder.ins().iadd_imm_s(budget, -1);
+        let budget = self.builder.ins().iadd_imm_s(budget, -i64::from(frames));
         let mut words: SmallVec<[Value; 8]> = SmallVec::from_slice(&[budget]);
         for &argument in arguments {
             words.extend(self.get(argument)?);

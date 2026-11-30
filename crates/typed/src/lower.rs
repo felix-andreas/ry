@@ -428,11 +428,15 @@ const MAX_TYPED_INLINE_DEPTH: usize = 4;
 /// The most calls and operators the body of a typed function may hold and still inline into
 /// its callers.
 const MAX_INLINE_CALLS: usize = 48;
-/// The most calls of itself a function may hold and still lower into itself, and the most
-/// copies of its body those calls may add. Each call is another copy to compile, so a function
-/// that recurses from many places, as an evaluator of a tree with several node kinds does,
-/// would multiply its compile time.
+/// The most calls of itself a function may hold and still lower into itself. Each call is
+/// another copy to compile, so a function that recurses from many places, as an evaluator of a
+/// tree with several node kinds does, would multiply its compile time.
 const MAX_SELF_CALLS: usize = 2;
+/// How many levels of a function's own body lower into it: with two levels, one call of
+/// `fib(n - 1) + fib(n - 2)` runs seven of its invocations instead of three.
+const MAX_SELF_LEVELS: usize = 2;
+/// The most copies of its own body a function lowers into itself: both levels of two calls.
+const MAX_SELF_COPIES: usize = MAX_SELF_CALLS + MAX_SELF_CALLS * MAX_SELF_CALLS;
 /// How deeply expressions nest, which bounds the lowering's own recursion.
 const MAX_NESTING: usize = 256;
 
@@ -2750,8 +2754,13 @@ impl Lowering<'_> {
         let own = function == self.closure;
         let mut own_calls = if own { MAX_SELF_CALLS } else { 0 };
         if function.tag() == self.env
-            && (!own || self.self_inlines < MAX_SELF_CALLS)
-            && !self.inlining.contains(&function)
+            && (!own || self.self_inlines < MAX_SELF_COPIES)
+            && self
+                .inlining
+                .iter()
+                .filter(|&&inlining| inlining == function)
+                .count()
+                < if own { MAX_SELF_LEVELS } else { 1 }
             && !self.called.contains(&function)
             && self.inlined.iter().filter(|inlined| inlined.typed).count() < MAX_TYPED_INLINE_DEPTH
             && rvalues::pairlist_items(function.car()).len() == values.len()
@@ -2784,9 +2793,13 @@ impl Lowering<'_> {
         } else {
             self.callees.callee(function, &types)?
         };
-        Ok(self
-            .builder
-            .emit(result, Op::CallTyped(index, SmallVec::from_slice(values))))
+        // R counts a level of its `expressions` limit for the call and for each function
+        // inlined around it, so a function lowered into itself gives up as deep as R would.
+        let frames = 1 + self.inlined.len() as u32;
+        Ok(self.builder.emit(
+            result,
+            Op::CallTyped(index, frames, SmallVec::from_slice(values)),
+        ))
     }
 
     /// The functions `arguments` pass, by formal position, with the values the passed literals
