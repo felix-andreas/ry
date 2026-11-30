@@ -39,8 +39,8 @@ struct Body {
     reads_shared: bool,
     /// The body adds one to that variable.
     writes_shared: bool,
-    /// The value passes through a variable every loop of the function sets before reading it.
-    through_temporary: bool,
+    /// How the value passes through a temporary variable every loop of the function uses.
+    temporary: Temporary,
     /// The body calls a function.
     calls: bool,
 }
@@ -51,6 +51,19 @@ struct Body {
 struct Shared {
     variable: Local,
     temporary: Local,
+}
+
+/// How a body uses the temporary variable all loops share.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Temporary {
+    #[default]
+    Unused,
+    /// The body sets it to the value, then doubles it.
+    SetFirst,
+    /// As `SetFirst`, and a map also adds it to the shared variable after its store.
+    ReadAfterStore,
+    /// The body adds the value the previous iteration left in it, then sets it.
+    Carried,
 }
 
 /// How a filter makes its empty list.
@@ -291,6 +304,9 @@ fn map(
     let value = lower_body(builder, body, element, positions.counter, shared);
     let updated = builder.emit(WHOLES, Op::Set(output, positions.counter, value));
     builder.push(Some(output), Op::Copy(updated));
+    if body.temporary == Temporary::ReadAfterStore {
+        add_to(builder, shared.variable, shared.temporary);
+    }
     next_position(builder, &positions);
     builder.switch_to(preheader);
     let fresh = builder.emit(Type::vector(Item::I64), Op::NewVector(Item::I64, count));
@@ -331,10 +347,19 @@ fn lower_body(
         let one = whole(builder, 1);
         add_to(builder, shared.variable, one);
     }
-    if body.through_temporary {
-        builder.push(Some(shared.temporary), Op::Copy(value));
-        let doubled = Op::Arith(Arith::Add, Item::I64, shared.temporary, shared.temporary);
-        value = builder.emit(Type::I64, doubled);
+    match body.temporary {
+        Temporary::Unused => {}
+        Temporary::SetFirst | Temporary::ReadAfterStore => {
+            builder.push(Some(shared.temporary), Op::Copy(value));
+            let doubled = Op::Arith(Arith::Add, Item::I64, shared.temporary, shared.temporary);
+            value = builder.emit(Type::I64, doubled);
+        }
+        Temporary::Carried => {
+            let previous = Op::Arith(Arith::Add, Item::I64, value, shared.temporary);
+            let previous = builder.emit(Type::I64, previous);
+            builder.push(Some(shared.temporary), Op::Copy(value));
+            value = previous;
+        }
     }
     value
 }
@@ -847,39 +872,43 @@ fn loops_that_share_a_variable_one_of_them_assigns_stay_apart() {
 
 #[test]
 fn loops_that_set_a_shared_variable_before_reading_it_fuse() {
-    let through = Body {
-        through_temporary: true,
+    let with = |temporary| Body {
+        temporary,
         ..Body::default()
     };
-    let walk = |body| Stage::Walk {
+    let walk = |temporary| Stage::Walk {
         input: 1,
-        body,
+        body: with(temporary),
         leaves_at: None,
         starts_at_length: false,
     };
-    let map = |body| Stage::Map {
+    let map = |temporary| Stage::Map {
         input: 0,
-        body,
+        body: with(temporary),
         sized_by: None,
     };
-    assert_fuses_all(&Pipeline {
-        stages: vec![map(through), walk(through)],
+    let pipeline = |stages| Pipeline {
+        stages,
         ..Pipeline::default()
-    });
-    let reads = Body {
-        through_temporary: true,
-        reads_shared: true,
-        ..Body::default()
     };
-    let carries = Body {
-        through_temporary: true,
-        writes_shared: true,
-        ..Body::default()
-    };
-    assert_keeps_all(&Pipeline {
-        stages: vec![map(reads), walk(carries)],
-        ..Pipeline::default()
-    });
+    assert_fuses_all(&pipeline(vec![
+        map(Temporary::SetFirst),
+        walk(Temporary::SetFirst),
+    ]));
+    // The map reads the variable after its store, where the walk's body would run between.
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::ReadAfterStore),
+        walk(Temporary::SetFirst),
+    ]));
+    // One loop reads the value its previous iteration left.
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::SetFirst),
+        walk(Temporary::Carried),
+    ]));
+    assert_keeps_all(&pipeline(vec![
+        map(Temporary::Carried),
+        walk(Temporary::SetFirst),
+    ]));
 }
 
 #[test]
@@ -1049,7 +1078,12 @@ fn random_body(rng: &mut Rng) -> Body {
         fails_at: rng.once_in(4).then(|| rng.below(10) as i64),
         reads_shared: rng.once_in(5),
         writes_shared: rng.once_in(8),
-        through_temporary: rng.once_in(3),
+        temporary: match rng.below(6) {
+            0 | 1 => Temporary::SetFirst,
+            2 => Temporary::ReadAfterStore,
+            3 => Temporary::Carried,
+            _ => Temporary::Unused,
+        },
         calls: false,
     }
 }
