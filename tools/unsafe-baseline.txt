@@ -16,7 +16,7 @@
 181 crates/interp/src/arith.rs
 37 crates/interp/src/arrays.rs
 1 crates/interp/src/attribute_access.rs
-99 crates/interp/src/base_fast_paths.rs
+90 crates/interp/src/base_fast_paths.rs
 17 crates/interp/src/builtin_libraries.rs
 17 crates/interp/src/builtins.rs
 427 crates/interp/src/bytecode.rs
@@ -41,7 +41,7 @@
 15 crates/interp/src/file_removal.rs
 41 crates/interp/src/fork.rs
 16 crates/interp/src/format.rs
-331 crates/interp/src/handles.rs
+335 crates/interp/src/handles.rs
 13 crates/interp/src/help_server.rs
 17 crates/interp/src/image.rs
 23 crates/interp/src/interp.rs

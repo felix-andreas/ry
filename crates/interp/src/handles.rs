@@ -6660,3 +6660,73 @@ pub fn set_closure_body(_context: &mut Cx<'_>, function: Local<'_, Closure>, bod
     // `&mut Cx` permits.
     unsafe { crate::heap().set_cdr(function.raw(), body.raw()) }
 }
+
+// Base fast paths, match.arg and sets.
+
+/// The closure the frame at `index` runs, `None` when it runs no closure.
+#[inline]
+pub fn running_closure<'c>(context: &'c Cx<'_>, index: usize) -> Option<Gc<'c, Closure>> {
+    live_frame(context, index)
+        .fields()
+        .function
+        .get(context)
+        .downcast::<Closure>()
+}
+
+/// `function` called for `call`, whose arguments are untagged expressions that evaluated to
+/// `values` in `environment` (`eval::call_with_values`): a closure receives forced promises of
+/// the expressions, and a builtin the values.
+pub fn call_with_values<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'_, Language>,
+    function: Local<'_>,
+    values: &[Local<'_>],
+    environment: Local<'_, Environment>,
+) -> R<Local<'s>> {
+    let values: SmallVec<[Sexp; 4]> = values.iter().map(|value| value.raw()).collect();
+    // SAFETY: the call, the function, the values and the environment are rooted, the call runs
+    // R code, which `&mut Cx` permits, and the result is rooted before anything allocates.
+    unsafe {
+        let value =
+            crate::eval::call_with_values(call.raw(), function.raw(), &values, environment.raw())?;
+        Ok(rooted(context, value))
+    }
+}
+
+/// The expressions of `text` as an expression vector (`lower::parse_text`).
+pub fn parse_text<'s>(context: &mut Cx<'s>, text: &str, source_name: &str) -> R<Local<'s>> {
+    // SAFETY: parsing allocates, which `&mut Cx` permits, and the result is rooted before
+    // anything else allocates.
+    unsafe {
+        let expressions = crate::lower::parse_text(text, source_name)?;
+        Ok(rooted(context, expressions))
+    }
+}
+
+/// How many references to `value` the heap counts.
+#[inline]
+pub fn reference_count<T: Kind>(value: impl Pointer<T>) -> u16 {
+    // SAFETY: the handle is a live object, and the count is a field of its header.
+    unsafe { value.raw().refcount() }
+}
+
+/// Stores `value` in the one-element integer vector `counter` where it is, when its reference
+/// count is `references`, the count it had once bound as a loop's index variable; whether it
+/// stored. A loop that rebinds the variable to each index this way allocates once, as `lapply`
+/// and `for` do.
+#[inline]
+pub fn advance_counter(
+    _context: &mut Cx<'_>,
+    counter: Local<'_, Integer>,
+    references: u16,
+    value: i32,
+) -> bool {
+    if counter.len() != 1 || reference_count(counter) != references {
+        return false;
+    }
+    // SAFETY: the vector is rooted and standard, with one element. Its reference count is the
+    // one it had when the loop bound it, so only that binding refers to it, and this store is
+    // the loop's update of that variable.
+    unsafe { counter.raw().slice_mut::<i32>()[0] = value };
+    true
+}
