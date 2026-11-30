@@ -1247,3 +1247,13 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - A step that returns `Any` or `Unknown` ends the fold with that type, since joining it would keep the start's type and call `Reduce(c, 1:3)` an `integer`. A base arithmetic operator's value signature returns `Any`, so `fold_reduce` types its steps with `infer_binary_numeric` instead. A step that rule rejects is unchecked (`Any`), because the operands' class may carry an operator method, and an operand that mentions an inference variable keeps the `Any` signature, so the rule never constrains the caller's types to numbers.
 - The flags bind as R binds `Reduce`'s formals, partial names included (`accum = TRUE`), and base's `T` and `F` read as literals.
 - Known approximation: an empty `x` returns `init` or `NULL`, not a list, which the accumulated type does not show, as the plain fold's `U` does not show the `NULL`.
+
+## A literal variable stays open through discarded values, copies and items
+
+**Status:** built (`Checker::discard_value`, `literal_reads` at copies, `component` and `infer_list_item`; cases `conversions__a_literal_variable_rebound_in_a_loop_branch_stays_open_for_its_use` and `conversions__a_literal_variable_copied_or_written_into_a_value_stays_open`).
+
+- Strict code wrote `n <- 0` and then `for (x in xs) if (x > 2i64) n <- n + 1`, and `n` became a `double` because the `if` without `else` joined its branch value with `NULL`, a read that defaults the literal. A value nothing reads decides nothing, so a loop body, a statement before a block's last, and the branches of such an `if` are marked discarded and join no value.
+- A copy (`b <- a`) holds the same literal, as R gives both one type, so the Fibonacci rotation `t <- a + b; a <- b; b <- t` types as `I64` under a declared `-> I64`.
+- A variable read as a tuple item, record field or tag payload item is as open as a literal written there, so `(e, o)` under `-> Tuple{I64, F64}` decides both.
+- A `List` holds ry values only, so an item read from a literal variable defaults to the ry type (`[e]` is `List<I64>`), not to R's type, which the list would then reject.
+- Consequence: `a <- 0; xs <- [a]; paste(a)` reports passing an `I64` to R at `paste(a)` instead of "List cannot hold double" at `[a]`; the error sits where R first sees the value.

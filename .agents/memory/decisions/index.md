@@ -190,6 +190,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A fold over an open accumulator gives `Promoted<T>`
 - A file's top-level literals are ry values only when it uses ry's own types or values
 - `Reduce(accumulate = TRUE)` types as the accumulators R unlists (settled)
+- A literal variable stays open through discarded values, copies and items
 
 ## Analysis core
 
