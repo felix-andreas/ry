@@ -57,6 +57,46 @@ macro_rules! safe {
         entry
     }};
 }
+/// A closure of `formals` and `body` over `environment`, with no attributes, built as is: no
+/// compilation and no copy of the body.
+pub fn bare_closure<'s>(
+    context: &mut Cx<'s>,
+    formals: Local<'_>,
+    body: Local<'_>,
+    environment: Local<'_, Environment>,
+) -> R<Owned<'s>> {
+    // SAFETY: all three are rooted, the closure allocates, which `&mut Cx` permits, and is
+    // rooted at once, and only this handle reaches it.
+    unsafe {
+        let closure = values::triple(
+            SexpType::Closure,
+            formals.raw(),
+            body.raw(),
+            environment.raw(),
+        )?;
+        Ok(Owned::assume(rooted(context, closure)))
+    }
+}
+
+/// The methods package's templates list, once the package has cached it.
+pub fn methods_templates<'s>(context: &Cx<'s>) -> Local<'s> {
+    // SAFETY: the interpreter's globals are traced, so the list they name is live, and the root
+    // keeps it alive if they change.
+    context.root(unsafe { Gc::<Value>::adopt(crate::interp().globals.methods_templates) })
+}
+
+/// Whether `x` and `y` are `identical()` under `flags`.
+pub fn identical_with(
+    _context: &mut Cx<'_>,
+    x: Local<'_>,
+    y: Local<'_>,
+    flags: &crate::sort::IdenticalFlags,
+) -> bool {
+    // SAFETY: both are rooted, and comparing may expand an ALTREP object, which `&mut Cx`
+    // permits.
+    unsafe { crate::sort::identical(x.raw(), y.raw(), flags) }
+}
+
 pub use safe;
 
 /// The arguments of the foreign call a safe native routine runs for.
