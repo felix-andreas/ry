@@ -303,7 +303,7 @@ fn lower_body(
         fail_if(builder, hit);
     }
     if body.calls {
-        builder.push(None, Op::CallTyped(0, SmallVec::from_slice(&[element])));
+        builder.push(None, Op::CallTyped(0, 1, SmallVec::from_slice(&[element])));
     }
     let add = whole(builder, body.add);
     let mut value = builder.emit(Type::I64, Op::Arith(Arith::Add, Item::I64, element, add));

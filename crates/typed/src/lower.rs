@@ -428,11 +428,15 @@ const MAX_TYPED_INLINE_DEPTH: usize = 4;
 /// The most calls and operators the body of a typed function may hold and still inline into
 /// its callers.
 const MAX_INLINE_CALLS: usize = 48;
-/// The most calls of itself a function may hold and still lower into itself, and the most
-/// copies of its body those calls may add. Each call is another copy to compile, so a function
-/// that recurses from many places, as an evaluator of a tree with several node kinds does,
-/// would multiply its compile time.
+/// The most calls of itself a function may hold and still lower into itself. Each call is
+/// another copy to compile, so a function that recurses from many places, as an evaluator of a
+/// tree with several node kinds does, would multiply its compile time.
 const MAX_SELF_CALLS: usize = 2;
+/// How many levels of a function's own body lower into it: with two levels, one call of
+/// `fib(n - 1) + fib(n - 2)` runs seven of its invocations instead of three.
+const MAX_SELF_LEVELS: usize = 2;
+/// The most copies of its own body a function lowers into itself: both levels of two calls.
+const MAX_SELF_COPIES: usize = MAX_SELF_CALLS + MAX_SELF_CALLS * MAX_SELF_CALLS;
 /// How deeply expressions nest, which bounds the lowering's own recursion.
 const MAX_NESTING: usize = 256;
 
@@ -804,6 +808,9 @@ struct Inlined {
     /// Whether the function is annotated, which makes its calls of annotated functions strict
     /// ([`Lowering::attribute_reads`]).
     typed: bool,
+    /// Whether R gives the call a frame, which counts against its `expressions` limit: not for
+    /// a self call in tail position or a standard library function called by name.
+    frame: bool,
 }
 
 /// The parameter reads computing one argument of a local function made: those of
@@ -2677,7 +2684,7 @@ impl Lowering<'_> {
                 && !self.called.contains(&function)
             {
                 self.inlining.push(function);
-                let value = self.inline(function.car(), body, 0, arguments, crate::storage);
+                let value = self.inline(function.car(), body, 0, arguments, crate::storage, true);
                 self.inlining.pop();
                 // A refusal that widens a variable's tags lowers again inlined; any other goes
                 // to the callee's specialization.
@@ -2750,8 +2757,13 @@ impl Lowering<'_> {
         let own = function == self.closure;
         let mut own_calls = if own { MAX_SELF_CALLS } else { 0 };
         if function.tag() == self.env
-            && (!own || self.self_inlines < MAX_SELF_CALLS)
-            && !self.inlining.contains(&function)
+            && (!own || self.self_inlines < MAX_SELF_COPIES)
+            && self
+                .inlining
+                .iter()
+                .filter(|&&inlining| inlining == function)
+                .count()
+                < if own { MAX_SELF_LEVELS } else { 1 }
             && !self.called.contains(&function)
             && self.inlined.iter().filter(|inlined| inlined.typed).count() < MAX_TYPED_INLINE_DEPTH
             && rvalues::pairlist_items(function.car()).len() == values.len()
@@ -2760,7 +2772,7 @@ impl Lowering<'_> {
             self.self_inlines += own as usize;
             self.inlining.push(function);
             let chain = std::mem::replace(&mut self.tail_chain, tail);
-            let value = self.inline(function.car(), body, 0, arguments, crate::storage);
+            let value = self.inline(function.car(), body, 0, arguments, crate::storage, !tail);
             self.tail_chain = chain;
             self.inlining.pop();
             if value.is_err() {
@@ -2784,9 +2796,14 @@ impl Lowering<'_> {
         } else {
             self.callees.callee(function, &types)?
         };
-        Ok(self
-            .builder
-            .emit(result, Op::CallTyped(index, SmallVec::from_slice(values))))
+        // R counts a level of its `expressions` limit for the call and for each function
+        // inlined around it that R gives a frame, so a function lowered into itself gives up
+        // about as deep as R would.
+        let frames = 1 + self.inlined.iter().filter(|inlined| inlined.frame).count() as u32;
+        Ok(self.builder.emit(
+            result,
+            Op::CallTyped(index, frames, SmallVec::from_slice(values)),
+        ))
     }
 
     /// The functions `arguments` pass, by formal position, with the values the passed literals
@@ -4139,6 +4156,7 @@ impl Lowering<'_> {
         visible: usize,
         arguments: &[Argument],
         storage: fn(Type) -> Option<(SexpType, bool)>,
+        frame: bool,
     ) -> Result<Option<Local>, Refusal> {
         let formal_reads = std::mem::take(&mut self.formal_reads);
         if self.inlined.len() >= MAX_INLINE_DEPTH {
@@ -4207,6 +4225,7 @@ impl Lowering<'_> {
             returns_i64,
             early: SmallVec::new(),
             typed: typed_definition(definition, body),
+            frame,
         });
         let value = match self.expression(body) {
             Ok(Some(value)) => self.usable(value).and_then(|()| {
@@ -8101,7 +8120,7 @@ impl Lowering<'_> {
         match callable {
             Callable::Inline(formals, body, scope) => {
                 let arguments = self.positional_arguments(formals, body, scope + 1, arguments)?;
-                self.inline(formals, body, scope + 1, &arguments, inline_storage)
+                self.inline(formals, body, scope + 1, &arguments, inline_storage, true)
             }
             Callable::Captured(formals, body, capture) => {
                 // The function sees its captured names and its own, so it lowers with the scopes
@@ -8112,7 +8131,7 @@ impl Lowering<'_> {
                 let value = self
                     .positional_arguments(formals, body, 1, arguments)
                     .and_then(|arguments| {
-                        self.inline(formals, body, 1, &arguments, inline_storage)
+                        self.inline(formals, body, 1, &arguments, inline_storage, true)
                     });
                 self.scopes = held;
                 value
@@ -8122,7 +8141,7 @@ impl Lowering<'_> {
             }
             Callable::Library(name) => {
                 let (formals, body) = eta(name, arguments.len())?;
-                self.inline(formals, body, 0, arguments, inline_storage)
+                self.inline(formals, body, 0, arguments, inline_storage, false)
             }
         }
     }
