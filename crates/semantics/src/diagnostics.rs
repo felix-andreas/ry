@@ -4224,6 +4224,21 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
                 message.trim_end_matches('.')
             )
         }
+        TypeErrorKind::FoldStart { from_right, inner } => {
+            let inner = TypeError {
+                range: error.range,
+                kind: (**inner).clone(),
+            };
+            let message = render_type_error_message(db, &inner);
+            let end = match from_right {
+                true => "last",
+                false => "first",
+            };
+            format!(
+                "{}. Without an `init`, `Reduce` starts the accumulator at the {end} element of `x`, so the step function must take it as its state",
+                message.trim_end_matches('.')
+            )
+        }
         TypeErrorKind::RollingNonEquiJoin => {
             "a rolling join needs every join condition to be `==`".to_owned()
         }

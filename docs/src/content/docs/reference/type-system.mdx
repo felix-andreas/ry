@@ -2320,7 +2320,9 @@ type, `x` would be an open variable and `c(x, x)` could not be typed. The rule h
   its accumulator's declared type when the start and the return both fit it. A `Reduce` without an
   init starts from the first element of `x` (the last with `right = TRUE`), so
   `Reduce(function(acc, x) acc / x, 1:3)` also takes `acc: double`, and
-  `Reduce(function(acc, x) acc + nchar(x), c("a", "b"))` is an error at `c("a", "b")`.
+  `Reduce(function(acc, x) acc + nchar(x), c("a", "b"))` is an error at `c("a", "b")`. Only the
+  first item of a list built with `list(...)` starts the fold, and an `x` whose elements are not
+  known, such as an unannotated parameter, starts nothing.
 - A literal with a formal after `...` takes no types, because R binds positional arguments to
   `...` before any later formal.
 - A parameter type that is `Any`, `Unknown` or still contains an open type variable gives no
