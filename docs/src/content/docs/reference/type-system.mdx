@@ -828,19 +828,24 @@ A binder name may carry a constraint, written `NAME: CONSTRAINT`, as in
 
 The constraints named `... or ...` join an R constraint and a ry one, and they are what
 [unannotated arithmetic](#unannotated-values-in-arithmetic) and comparisons infer, with a result
-written `Promoted<T>`, `Subtracted<T>` or `Compared<T>` when R and ry give different results:
+written `Promoted<T>`, `Subtracted<T>`, `Compared<T>` or `Compared<T, U>` when R and ry give different results:
 
 | Type | `T` a ry value | `T` a class | `T` another R value |
 | --- | --- | --- | --- |
 | `Promoted<T>` | `T` | `T`, for a class with arithmetic | `double` |
-| `Subtracted<T>` | `T` | `T`, for a class with arithmetic between two of its values | `double` |
+| `Subtracted<T>` | `T` | `T` for a class with arithmetic between two of its values, else the class its `-` method gives for two of it | `double` |
 | `Compared<T>` | `Bool`, or `List<Bool>` for a `List` | `logical` | `logical` |
+
+`Compared<T, U>` is a comparison of two different open values: the longer of `Compared<T>` and
+`Compared<U>`, because R recycles the shorter operand. It is `logical[]` when either side is a
+vector, and `Bool` (or `List<Bool>`) when either side is a ry value, since the other side must then
+be the same ry type.
 
 So `function(x) x * 2` is `<T: arithmetic or number> fn(x: T) -> Promoted<T>`: it gives an `I64`
 for an `I64`, as `x * 2` on an `I64` does in ry, a `double` for an `integer`, as R does, and a
 `matrix` for a `matrix`, because R keeps the class through its arithmetic methods.
-`Subtracted<T>` is the difference of two values of one type, so it gives a `double` for two dates,
-whose difference R makes a `difftime`. The three may be written in an annotation too.
+`Subtracted<T>` is the difference of two values of one type, so it gives a `difftime` for two
+dates, as the stubs' `-.Date` does. The three may be written in an annotation too.
 
 A class keeps its type under `Promoted<T>` when it declares any arithmetic method, whichever
 operator the method covers. This is a known gap: R refuses some of these operations (`x * 2` on a
@@ -1703,12 +1708,19 @@ A ry type asks in three places:
   :Ok(2.5)` is an `:Ok(integer | double)`. An `if` with `else` or a `match` whose
   branches are all number literals of one R type is one such literal, both bound to a variable
   (`m <- if (c) 1 else 2`, then `m + n` with `n: I64`, makes `m` an `I64`) and beside one
-  (`score + match (k) { :A => 1, :B => 2 }` with `score <- 0`). Any other read gives the variable R's type,
-  as does a function that never decides it. A literal written as a tuple item, a record field
-  or a tag payload item is decided the same way: in `pair <- ("a", 1)`, the read
-  `Str.concat(s, pair[[1]])` makes `"a"` a `Str`, and with no such use `pair` is a
+  (`score + match (k) { :A => 1, :B => 2 }` with `score <- 0`). A copy holds the same literal, so
+  after `a <- 0` and `b <- a` (or `b <- (a)`), a use of either decides both. A loop body's value
+  and the branches of an `if` or a `match` whose value nothing reads decide nothing, so in
+  `for (x in xs) if (x > 2i64) n <- n + 1` after `n <- 0`, the use of `n` after the loop decides it.
+  Any other read gives the variable R's type, as does a function that never decides it. A literal
+  written as a tuple item, a record field or a tag payload item, or a variable written with a
+  literal there (`(e, o)` after `e <- 0`), is decided the same way: in `pair <- ("a", 1)`, the
+  read `Str.concat(s, pair[[1]])` makes `"a"` a `Str`, and with no such use `pair` is a
   `Tuple{character, double}`. In a function declared `-> Result<I64, Str>`, `found <- :Ok(1)`
-  then `found` makes the `1` an `I64`.
+  then `found` makes the `1` an `I64`. A `List` holds only ry values, so a `List` item read from
+  such a variable is a ry number that a use decides as for a lone literal item: after `e <- 0`,
+  `[e]` is a `List<I64>`, or a `List<F64>` in a function declared `-> List<F64>`, and `[e, 1.5]` is
+  a `List<F64>`.
 - **A top-level binding in a typed file.** In a strict file, a file that builds a ry value (a
   record, tuple, tag, `List` or `match`), or a file with an inline annotation that names one of ry's
   own types (a ry number, `Str`, `Bool`, `List`, `Dict`, `Set`, `Result`, a `Record{...}`, a
@@ -2883,22 +2895,24 @@ operand pick the [constraint](#constraints) and the result:
 | `x` beside a string literal, under `<`, `>`, `<=` or `>=` | `comparable or Str` | `Compared<T>` |
 | `x` beside a number literal, under `==` or `!=` (`x == 0`) | `equatable or number` | `Compared<T>` |
 | `x` beside a string literal, under `==` or `!=` (`x == "a"`) | `equatable or Str` | `Compared<T>` |
-| a value compared with itself, or with another open value, under `==` or `!=` | `eq` | `Compared<T>` |
-| a value compared with itself, or with another open value, under `<`, `>`, `<=` or `>=` | `comparable or ordered` | `Compared<T>` |
+| a value compared with itself under `==` or `!=` | `eq` | `Compared<T>` |
+| a value compared with itself under `<`, `>`, `<=` or `>=` | `comparable or ordered` | `Compared<T>` |
+| two open values under `==` or `!=` | `eq` on each | `Compared<T, U>` |
+| two open values under `<`, `>`, `<=` or `>=` | `comparable or ordered` on each | `Compared<T, U>` |
 
 A whole literal is one with no fractional part, so `2.0` counts as whole and `2.5` does not. A
 class such as `Date` adds a number but not another value of its own, so two operands of one type
 take `num` under `+`. A difference `a - b` is the exception, because R subtracts two dates or two
 times: it asks only `arithmetic` on the R side, and the difference of two dates is a `difftime`,
-so its result is `Subtracted<T>`: a `double`, the representation every arithmetic class shares,
-unless the class has arithmetic between two of its values (two `difftime`s subtract to a
-`difftime`). Beside a number, a class with arithmetic keeps its class: `Sys.Date() - 0.5` is a
+so its result is `Subtracted<T>`: the class itself when it has arithmetic between two of its
+values (two `difftime`s subtract to a `difftime`), the class its `-` method declares for two of it
+(two dates or two `POSIXct` times give a `difftime`), and a `double` for any other class. Beside a number, a class with arithmetic keeps its class: `Sys.Date() - 0.5` is a
 `Date`.
 
 A family result keeps both outcomes while it is bound, returned, passed to a function, or used as
 another operand. Anywhere only an R value fits, such as a subscript (`(x * 2)[1]`), a `for`
 sequence, `c()`, an overloaded base function (`abs(x - y)`), or an operand beside another open
-value, `Promoted<T>` and `Subtracted<T>` are `double`, `Compared<T>` is `logical`, and the operand takes its
+value, `Promoted<T>` and `Subtracted<T>` are `double`, `Compared<T>` and `Compared<T, U>` are `logical`, and the operand takes its
 constraint's R half. A value tested as a condition (`if (a %% 2L)`, `!a`, `a && b`) takes R's half
 the same way, because a condition reads R's truth of a number, which a ry number lacks.
 
@@ -2909,14 +2923,15 @@ the same way, because a condition reads R's truth of a number, which a ry number
 - `function(a, b) a + b` is `<T: num> fn(a: T, b: T) -> T`, and calling it with two dates is a
   type error. Calling it with two `I64`s is an `I64`.
 - `function(a, b) a - b` is `<T: arithmetic or number> fn(a: T, b: T) -> Subtracted<T>`, and gives
-  a `double` for two dates and an `I64` for two `I64`s.
+  a `difftime` for two dates and an `I64` for two `I64`s.
 - `function(x) x > 0` is `<T: comparable or number> fn(x: T) -> Compared<T>`, a `Bool` for an
   `I64` and a `logical` for a `double` or a `character`. Calling it with a `Str` is a type error,
   because ry compares a `Str` only with a `Str`.
 
 - `function(a, b) a < b` is `<T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U)
-  -> Compared<T>`. The two operands stay separate types, because R compares an `integer` with a
+  -> Compared<T, U>`. The two operands stay separate types, because R compares an `integer` with a
   `character` and a function may return either operand unchanged: `cmp(1L, "s")` is a `logical`,
+  `cmp(1L, 1:3)` is a `logical[]`,
   and `keep <- function(x, lo) { if (any(x < lo)) warning("low"); x }` returns a `Date` for
   `keep(Sys.Date(), "2020-01-01")`. ry compares a ry value only with a value of its own type, so a
   call that passes one checks the other operand against it, as a parameter of that type would:
@@ -2926,18 +2941,19 @@ the same way, because a condition reads R's truth of a number, which a ry number
   q`), and through a function passed where a function type is declared, although the signature
   does not show it, and through a function with a declared return type. A literal default adapts
   as a passed literal does, so `function(a, lo = 0) a < lo` takes an `I64`, while `lo = 2.5` or
-  `lo = sqrt(2)` keeps its `double` and refuses one. An operand compared with an R value admits
-  only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`. Two records are a
-  type error.
+  `lo = sqrt(2)` keeps its `double` and refuses one. A default the body adds a fraction to
+  (`lo <- lo + 0.5`) adapts as a fraction, so it refuses an `I64` too. An operand compared with
+  an R value admits only R values, so `function(a, b: double) a < b` refuses an `I64` for `a`.
+  Two records are a type error.
 
 A ry `List` meets a comparison's constraint through its items, as it compares item by item, and a
 ry nominal through its representation. A declared binder widens over R's types, so
 `Bool.is_eq(1L, "one")` is a `Bool`, while `Bool.is_eq(1i64, "one")` is a type error. A
 `complex` value passes `function(x) x == 0` but not `function(x) x > 0`, because R tests it for
-equality and has no order for it. Two gaps remain: the result of two different open operands
-follows the left one alone, so `cmp(1L, 1:3)` is a `logical` rather than a `logical[]`, and an
-`I64` beside an R `integer` scalar (`cmp(1i64, x)` for `x: integer`) is a type error, although the
-runtime compares them.
+equality and has no order for it. An `I64` beside an R `integer` (`cmp(1i64, x)` for `x:
+integer`) is a type error, because an R number meets a ry number only through `Num.from_r()`. One
+gap remains: the result of two different open operands follows the left one alone, so `cmp(1L,
+1:3)` is a `logical` rather than a `logical[]`.
 
 A callback whose family result must have its operand's type, as a fold's accumulator must, takes
 a type the family keeps. A comparison settles the accumulator as R's `logical` when it fits, else as
@@ -2964,9 +2980,9 @@ the same way, and its result reads each `A` as `Promoted<A>`: for
 `give(function(acc, x) acc * 2, 1L)` is `fn(double, integer) -> double`, while a result that does
 not name `A` keeps its type. Only a callback that is itself a parameter of one signature folds
 open, and not through an overloaded function such as `purrr::reduce`. One inside a record, a list
-or a union settles its accumulator as `double`, as does a difference of two accumulators
-(`acc - acc`), so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` takes
-`init: double`. R's fold returns the init itself for an empty `xs`, which the type does not track:
+or a union settles its accumulator as `double`. A callback that subtracts two accumulators folds as
+their difference, so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` returns
+`Subtracted<U>`: an `I64` for an `I64` init and a `difftime` for a `Date`. R's fold returns the init itself for an empty `xs`, which the type does not track:
 `Reduce(function(acc, x) acc * 2, integer(), 1L)` types as `double` and runs as `1L`.
 
 When the other operand is a vector, the unannotated operand stays open and the result is a `double`
@@ -3133,6 +3149,15 @@ may be `double`, so `1:TRUE` is `integer[]` and `1:n` on `n` of type `integer | 
 counts as `integer` here, matching what R does at run time, so `1:10` is `integer[]` and `1.5:3L` is
 `double[]`.
 
+An `I64` endpoint is an error, because `:` builds an R vector from R numbers. ry reports it once:
+the sequence is `Unknown`, so `sum(1:n)` reports nothing more, and a `for` loop over it counts in
+`I64` as it would over `List.range(from, to)`. An unannotated other endpoint is an `I64` too, so
+`function(m, n: I64) for (i in m:n) ...` infers `m: I64`.
+
+```text
+error[type-mismatch] `:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`
+```
+
 R rejects a `NULL` endpoint, and so does the checker, except for an endpoint read through a `$`
 field of a value the body computed (`b$off[i]`, with `b` returned by a call). Such a field is
 typically filled under a flag, as in mgcv's `off`, and read only by callers that set the flag, so
@@ -3147,7 +3172,7 @@ Base R's `seq(from, to)` without `by` or `length.out` returns `from:to`, so it f
 rule: `seq(1, 10)` is `integer[]`, and so is `seq(n)` with one argument, while `seq(0.5, 3)` and
 `seq(1, 10, by = 2)` are `double[]`. A project that defines its own `seq` gets its own typing.
 
-An unannotated operand, as in `1:n`, is required to be a scalar `integer` or `double`, and the
+Beside an R number, an unannotated operand, as in `1:n`, is required to be a scalar `integer` or `double`, and the
 result is `double[]`, because the endpoint may turn out to be a `double`. Like any
 [inferred scalar](#argument-compatibility), that requirement records a use, not a length, so a
 caller may pass a numeric vector such as the `integer[]` of `which()`, whose first element R takes.
@@ -3671,8 +3696,8 @@ join does not merge or coerce branch types beyond unification; it records the al
 - An `Unknown` branch makes the whole conditional `Unknown`, so `if (flag) 1L else df$count` is
   `Unknown`. The exception is a branch whose `Unknown` comes from a recursive call the checker is
   still working out: it joins as the other branch, which is how `fact` converges.
-- An `if` whose value is discarded, such as a statement in the middle of a block, does not join its
-  branches at all, so a branch that only has a side effect never ties its types to the other
+- An `if` or a `match` whose value is discarded, such as a statement in the middle of a block, does
+  not join its branches at all, so a branch that only has a side effect never ties its types to the other
   branch's.
 
 #### Diverging branches

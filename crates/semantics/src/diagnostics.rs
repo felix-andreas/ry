@@ -6,8 +6,9 @@ use {
             lower_inline_annotation, statement_inline_site,
         },
         check::{
-            ExpressionNeeds, ItemCheck, LambdaContext, NativeValueKind, OperandExpectation,
-            StrictOriginKind, TypeError, TypeErrorKind, alias_cycle_walk, column_element,
+            ComparedFound, ExpressionNeeds, ItemCheck, LambdaContext, NativeValueKind,
+            OperandExpectation, StrictOriginKind, TypeError, TypeErrorKind, alias_cycle_walk,
+            column_element,
         },
         comment_annotation,
         exhaustiveness::{MatchFinding, MatchFindingKind},
@@ -4315,6 +4316,7 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
             }
             message
         }
+        TypeErrorKind::RangeOfI64 => "`:` builds an R vector from R numbers, and this value is a ry `I64`. Write `List.range(from, to)`, which gives a `List<I64>`".to_owned(),
         TypeErrorKind::NativeValueToR { function, kind } => {
             let (kind, conversion) = match kind {
                 NativeValueKind::Record => ("record", "as.list"),
@@ -4399,24 +4401,24 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
         TypeErrorKind::ComparedOperands {
             expected,
             found,
-            argument,
+            source,
         } => {
-            let head = if *argument {
-                format!(
-                    "the called function compares this `{}` with `{}`, and a ry value compares only with its own type",
-                    renderer.render(db, *found),
-                    renderer.render(db, *expected)
-                )
-            } else {
-                format!(
-                    "this call compares `{}` with `{}`, and a ry value compares only with its own type",
-                    renderer.render(db, *found),
-                    renderer.render(db, *expected)
-                )
-            };
-            match r_conversion(db, *found, *expected) {
-                Some(conversion) => format!("{head}. Convert the R value with `{conversion}`"),
-                None => head,
+            let conversion = r_conversion(db, *found, *expected)
+                .map(|conversion| format!(". Convert the R value with `{conversion}`"))
+                .unwrap_or_default();
+            let (found, expected) = (renderer.render(db, *found), renderer.render(db, *expected));
+            let rule = "a ry value compares only with its own type";
+            match source {
+                ComparedFound::Argument => format!(
+                    "the called function compares this `{found}` with `{expected}`, and {rule}{conversion}"
+                ),
+                ComparedFound::Default(name) => format!(
+                    "this call leaves `{name}` to its default, a `{found}` that the called function compares with `{expected}`, and {rule}",
+                    name = name.text(db)
+                ),
+                ComparedFound::Call => format!(
+                    "this call compares `{found}` with `{expected}`, and {rule}{conversion}"
+                ),
             }
         }
         TypeErrorKind::NumberOperands {
@@ -4661,6 +4663,12 @@ impl<'db> TypeRenderer<'db> {
             TyKind::Family(result, operand) => {
                 format!("{}<{}>", result.head(), self.render(db, *operand))
             }
+            TyKind::Compared(left, right) => format!(
+                "{}<{}, {}>",
+                FamilyResult::Comparison.head(),
+                self.render(db, *left),
+                self.render(db, *right)
+            ),
             TyKind::Vector(element) => format!("{}[]", self.render_postfix_operand(db, *element)),
             TyKind::NamedVector(element) => {
                 format!("{}[named]", self.render_postfix_operand(db, *element))

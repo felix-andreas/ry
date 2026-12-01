@@ -9,30 +9,63 @@
 //! across it, so a call that gives up leaves nothing allocated behind.
 //!
 //! Parameters borrow their caller's references: they are never dropped and never moved, and an
-//! instruction that would consume one copies it instead. A function whose self tail calls assign
-//! its parameters (`Function::owned_params`) takes a reference to each counted argument on entry,
-//! and its parameters are counted like any other local.
+//! instruction that would consume one copies it instead. A parameter the function consumes, when
+//! the function calls itself, owns its reference instead (`Function::owned`), as in Lean 4's
+//! borrow inference: a self call hands the argument over, moving one that dies at the call, so a
+//! recursion that grows a record's list passes the list down without copying it. Such a
+//! parameter is counted like any other local.
+//!
+//! A local that copies another, or reads an item out of a list, borrows the same way when the
+//! owner it came from keeps its value wherever the local is read (`borrowed`), so reading a
+//! nested list in a loop counts nothing.
 
 use {
-    crate::ir::{Block, BlockId, Function, Inst, Local, Op, Terminator},
+    crate::{
+        ir::{Block, BlockId, Function, Inst, Local, Op, Terminator, Type},
+        lower::SELF,
+    },
     smallvec::SmallVec,
 };
 
 /// Inserts every count operation `function` needs and fills in each instruction's moves and
 /// failure drops.
 pub fn insert(function: &mut Function) {
+    own_consumed_params(function);
     retarget_self_updates(function);
     let locals = function.locals.len();
-    let counted = {
+    let mut counted = {
         let mut counted = Bits::new(locals);
         for (index, ty) in function.locals.iter().enumerate() {
-            if ty.is_counted() && (function.owned_params || index >= function.params) {
+            let local = Local(index as u32);
+            if ty.is_counted() && (function.owns(local) || !function.is_param(local)) {
                 counted.insert(index);
             }
         }
         counted
     };
-    let live_in = liveness(function, &counted);
+    let mut live_in = liveness(function, &counted);
+    let dead_params: SmallVec<[Local; 4]> = (0..function.params)
+        .map(|param| Local(param as u32))
+        .filter(|&param| function.owns(param) && !live_in[0].contains(param.0 as usize))
+        .collect();
+    // A local's liveness depends only on its own reads and writes, so leaving the borrowed
+    // locals out of the counted ones needs no second analysis.
+    let borrowed = borrowed(function, &counted, &live_in);
+    counted.subtract(&borrowed);
+    for live in &mut live_in {
+        live.subtract(&borrowed);
+    }
+    let counted = counted;
+    let owned = function.owned;
+    for inst in function
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.insts)
+    {
+        inst.borrows = inst
+            .dest
+            .is_some_and(|dest| borrowed.contains(dest.0 as usize));
+    }
     take_unread_fields(function, &live_in, &counted);
     let blocks = function.blocks.len();
     for index in 0..blocks {
@@ -67,7 +100,8 @@ pub fn insert(function: &mut Function) {
                     continue;
                 }
                 let once = operands.iter().filter(|&&other| other == operand).count() == 1;
-                if once && inst.op.can_consume(position) {
+                // A borrowing destination owns nothing, so its source is dropped, not moved.
+                if once && consumes(owned, &inst.op, position) && !inst.borrows {
                     inst.moves |= 1 << position;
                     // An inline instruction that fails after taking an operand drops it on its
                     // failure path; a runtime function consumes it either way.
@@ -97,6 +131,119 @@ pub fn insert(function: &mut Function) {
         function.blocks[index].insts = rewritten;
     }
     split_branch_edges(function, &live_in, &counted);
+    drop_on_entry(function, &dead_params);
+}
+
+/// Whether `op` takes ownership of its operand at `position` when that operand dies there: a
+/// self call takes the arguments of the parameters in `owned`.
+fn consumes(owned: u64, op: &Op, position: usize) -> bool {
+    // `Inst::moves` has a bit for each of the first eight operands, so a later one is copied.
+    position < 8
+        && match op {
+            Op::CallTyped(SELF, ..) => owned >> position & 1 == 1,
+            _ => op.can_consume(position),
+        }
+}
+
+/// Adds to [`Function::owned`] each counted parameter that a function calling itself consumes:
+/// the parameter, a copy of it, or a list, record or tag read out of it as a field reaches an
+/// operand that an instruction takes, or an argument of a parameter that owns. Only a self call
+/// can hand an argument over, so a function that never calls itself keeps borrowing, and the
+/// fixed point lets a parameter passed down unchanged own as the one it is passed to does.
+fn own_consumed_params(function: &mut Function) {
+    if !function.calls_itself() {
+        return;
+    }
+    loop {
+        let mut changed = false;
+        for param in 0..function.params.min(64) {
+            if function.owned >> param & 1 == 0
+                && function.locals[param].is_counted()
+                && consumed(function, param)
+            {
+                function.owned |= 1 << param;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Whether the value of parameter `param`, or a counted value read out of it, reaches an operand
+/// an instruction takes (see [`own_consumed_params`]).
+fn consumed(function: &Function, param: usize) -> bool {
+    let insts = || function.blocks.iter().flat_map(|block| &block.insts);
+    let mut holds = Bits::new(function.locals.len());
+    holds.insert(param);
+    loop {
+        let mut changed = false;
+        for inst in insts() {
+            let Some(dest) = inst.dest else { continue };
+            let reached = match inst.op {
+                Op::Copy(source) => holds.contains(source.0 as usize),
+                Op::Field(source, ..) => {
+                    holds.contains(source.0 as usize) && function.ty(dest).is_object()
+                }
+                _ => false,
+            };
+            if reached && !holds.contains(dest.0 as usize) {
+                holds.insert(dest.0 as usize);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    insts().any(|inst| {
+        !matches!(inst.op, Op::Copy(_))
+            && inst
+                .op
+                .operands()
+                .iter()
+                .enumerate()
+                .any(|(position, operand)| {
+                    holds.contains(operand.0 as usize)
+                        && consumes(function.owned, &inst.op, position)
+                })
+    })
+}
+
+/// Drops `params`, which own their references but which no instruction reads, in a new entry
+/// block.
+fn drop_on_entry(function: &mut Function, params: &[Local]) {
+    if params.is_empty() {
+        return;
+    }
+    let moved = BlockId(function.blocks.len() as u32);
+    let mut entry = Block {
+        insts: params
+            .iter()
+            .map(|&param| Inst::new(None, Op::Drop(param)))
+            .collect(),
+        terminator: Terminator::Jump(moved),
+    };
+    std::mem::swap(&mut function.blocks[0], &mut entry);
+    function.blocks.push(entry);
+    let retarget = |target: &mut BlockId| {
+        if *target == BlockId(0) {
+            *target = moved;
+        }
+    };
+    for block in &mut function.blocks {
+        match &mut block.terminator {
+            Terminator::Jump(target) => retarget(target),
+            Terminator::Branch {
+                then, otherwise, ..
+            } => {
+                retarget(then);
+                retarget(otherwise);
+            }
+            Terminator::Return(_) | Terminator::Fail => {}
+        }
+    }
 }
 
 /// Gives an instruction that writes a counted local it also reads, without taking it, a fresh
@@ -116,7 +263,7 @@ fn retarget_self_updates(function: &mut Function) {
             let consumable = operands
                 .iter()
                 .position(|&operand| operand == dest)
-                .is_some_and(|position| inst.op.can_consume(position));
+                .is_some_and(|position| consumes(function.owned, &inst.op, position));
             if !function.ty(dest).is_counted() || reads == 0 || (reads == 1 && consumable) {
                 rewritten.push(inst);
                 continue;
@@ -128,6 +275,138 @@ fn retarget_self_updates(function: &mut Function) {
             rewritten.push(Inst::new(Some(dest), Op::Copy(fresh)));
         }
         function.blocks[index].insts = rewritten;
+    }
+}
+
+/// The counted locals that borrow their value instead of owning a reference: each is assigned
+/// once, by a copy of another local or a read of a list's item, and the owner at the root of that
+/// chain (a counted local or a borrowed parameter) holds the value, live and not assigned,
+/// wherever the local is live or read. The owner then keeps the value alive and unchanged, since
+/// only an instruction that takes the owner, which it cannot while the owner is live, changes a
+/// value in place. `Op::Take` is the exception, as it empties a field of a live box whose count is
+/// one, so an owner that is a box lends nothing. A borrowed local is never dropped, and an
+/// instruction that would take it copies it, as for a parameter. A returned local stays counted,
+/// because a return hands over a reference.
+fn borrowed(function: &Function, counted: &Bits, live_in: &[Bits]) -> Bits {
+    let locals = function.locals.len();
+    let mut defs = vec![0u8; locals];
+    let mut sources: Vec<Option<Local>> = vec![None; locals];
+    let mut returned = Bits::new(locals);
+    for block in &function.blocks {
+        for inst in &block.insts {
+            for dest in inst.assigned() {
+                defs[dest.0 as usize] = defs[dest.0 as usize].saturating_add(1);
+            }
+            if let (Some(dest), Op::Copy(source) | Op::ItemAt(source, _) | Op::Get(source, _)) =
+                (inst.dest, &inst.op)
+                && *source != dest
+            {
+                sources[dest.0 as usize] = Some(*source);
+            }
+        }
+        if let Terminator::Return(value) = block.terminator {
+            returned.insert(value.0 as usize);
+        }
+    }
+    let mut candidates = Bits::new(locals);
+    for index in counted.iter() {
+        // An owned parameter also holds the reference its caller handed over on entry.
+        if defs[index] == 1
+            && sources[index].is_some()
+            && !returned.contains(index)
+            && !function.is_param(Local(index as u32))
+        {
+            candidates.insert(index);
+        }
+    }
+    let borrowing_param =
+        |local: usize| function.is_param(Local(local as u32)) && !counted.contains(local);
+    loop {
+        // The owner at the root of each candidate's chain, or `None` when the chain loops or its
+        // root cannot lend.
+        let anchors: Vec<Option<usize>> = (0..locals)
+            .map(|index| {
+                if !candidates.contains(index) {
+                    return None;
+                }
+                let mut local = index;
+                for _ in 0..locals {
+                    local = sources[local]?.0 as usize;
+                    if !candidates.contains(local) {
+                        let boxed = counted.contains(local)
+                            && matches!(function.locals[local], Type::Record(_) | Type::Tag(_));
+                        let lends = (counted.contains(local) && !boxed) || borrowing_param(local);
+                        return lends.then_some(local);
+                    }
+                }
+                None
+            })
+            .collect();
+        let held = |anchor: usize, live: &Bits| borrowing_param(anchor) || live.contains(anchor);
+        let mut rejected = Bits::new(locals);
+        for index in candidates.iter() {
+            if anchors[index].is_none() {
+                rejected.insert(index);
+            }
+        }
+        for (index, block) in function.blocks.iter().enumerate() {
+            let mut live = live_out(function, live_in, index, counted);
+            for inst in block.insts.iter().rev() {
+                let operands = inst.op.operands();
+                let assigned = inst.assigned();
+                let reading =
+                    |local: usize| live.contains(local) || operands.contains(&Local(local as u32));
+                for candidate in candidates.iter().filter(|&local| reading(local)) {
+                    let Some(anchor) = anchors[candidate] else {
+                        continue;
+                    };
+                    if !held(anchor, &live) || assigned.contains(&Local(anchor as u32)) {
+                        rejected.insert(candidate);
+                    }
+                }
+                for dest in assigned {
+                    live.remove(dest.0 as usize);
+                }
+                for operand in operands {
+                    if counted.contains(operand.0 as usize) {
+                        live.insert(operand.0 as usize);
+                    }
+                }
+            }
+            for candidate in candidates
+                .iter()
+                .filter(|&local| live_in[index].contains(local))
+            {
+                if anchors[candidate].is_some_and(|anchor| !held(anchor, &live_in[index])) {
+                    rejected.insert(candidate);
+                }
+            }
+        }
+        if !rejected.intersects(&candidates) {
+            return candidates;
+        }
+        // A failure is final only when no link of the chain failed too: rejecting a link makes
+        // it the owner of the locals below it, which may then hold.
+        let mut settled = Bits::new(locals);
+        for index in rejected.iter() {
+            // A chain that loops has no owner, whatever its links do.
+            let mut link_failed = false;
+            let mut local = index;
+            while anchors[index].is_some()
+                && let Some(source) =
+                    sources[local].filter(|source| candidates.contains(source.0 as usize))
+            {
+                local = source.0 as usize;
+                if rejected.contains(local) {
+                    link_failed = true;
+                    break;
+                }
+            }
+            if !link_failed {
+                settled.insert(index);
+            }
+        }
+        candidates.subtract(&settled);
     }
 }
 

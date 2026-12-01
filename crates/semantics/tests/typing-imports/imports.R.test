@@ -783,6 +783,16 @@ running: fn(xs: double[]) -> double
 weighted: fn(groups: list[double[]], weights: double[]) -> list[double]
 245..251 error[type-mismatch] R's `$` operator is invalid on atomic vectors, and this value is `integer[]`. Extract an element with `[[` instead
 
+#---- a_foreach_body_ending_in_an_if_joins_its_branches
+#namespace import(foreach)
+gathered <- function(xs: integer[]) {
+  foreach(i = xs) %do% {
+    if (i > 1L) :A(1i64) else :A(0)
+  }
+}
+#++++
+gathered: fn(xs: integer[]) -> list[:A(I64)]
+
 #---- a_subclass_subsets_with_its_own_method_before_its_representation
 #namespace importFrom(xts, xts)
 #namespace importFrom(zoo, index)

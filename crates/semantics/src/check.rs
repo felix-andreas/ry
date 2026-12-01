@@ -399,6 +399,8 @@ pub enum TypeErrorKind<'db> {
         first: Ty<'db>,
         second: Ty<'db>,
     },
+    /// `from:to` with an `I64` endpoint: `:` builds an R vector from R numbers.
+    RangeOfI64,
     /// A record, tuple or tag passed to an R function that refuses one at run time.
     NativeValueToR {
         function: String,
@@ -438,12 +440,11 @@ pub enum TypeErrorKind<'db> {
         r_side: Option<Ty<'db>>,
     },
     /// A function compares two operands that stay separate types, and a call gives one side a
-    /// ry value and the other a value of another type. `argument` says whether the finding
-    /// underlines the argument that passed `found` or the whole call.
+    /// ry value and the other a value of another type. `source` says where `found` came from.
     ComparedOperands {
         expected: Ty<'db>,
         found: Ty<'db>,
-        argument: bool,
+        source: ComparedFound<'db>,
     },
     /// `/` on a ry integer type, which has no exact quotient.
     IntegerDivision {
@@ -1018,7 +1019,7 @@ fn check_item_in<'db>(
         frame_level: 0,
         callback_frame_level: None,
         called_formals: FxHashSet::default(),
-        discarded_if: None,
+        discarded: None,
         parameter_hints: Column::new_in(arena, expressions),
         hinted_parameters: HashSet::with_hasher_in(FxBuildHasher, Arena(arena)),
         expression_annotations: {
@@ -2142,8 +2143,9 @@ struct Checker<'db, 'a> {
     callback_frame_level: Option<u32>,
     /// The formals of the inferred function being walked that its body also calls by name.
     called_formals: FxHashSet<Symbol>,
-    /// The `if` statement about to infer whose value its block discards.
-    discarded_if: Option<ExprId>,
+    /// The `if` or block about to infer whose value nothing reads: a statement before a
+    /// block's last, a loop body, or a branch of such an `if` (`Checker::discard_value`).
+    discarded: Option<ExprId>,
     /// Parameter types an unannotated function literal takes from the function type its call
     /// argument position expects, by formal position; `None` leaves a formal to inference.
     parameter_hints: Column<'a, ExprId, Vec<Option<Ty<'db>>>>,
@@ -3689,11 +3691,22 @@ fn holds_ry_scalar(db: &dyn Db, ty: Ty<'_>) -> bool {
 }
 
 /// Where a call's value for one side of a compared pair comes from.
+/// Where the other side of a [`TypeErrorKind::ComparedOperands`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub enum ComparedFound<'db> {
+    /// The argument the finding underlines.
+    Argument,
+    /// The default of the named parameter, which the call leaves out.
+    Default(Name<'db>),
+    /// The comparison itself, or a value the call does not pass.
+    Call,
+}
+
 enum ComparedSource<'call, 'db> {
     /// The arguments matched to the parameter typed by the side.
     Passed(SmallVec<[&'call CallArgument<'db>; 1]>),
     /// The parameter typed by the side has a default, and no argument passed it.
-    Default(Ty<'db>),
+    Default { name: Name<'db>, default: Ty<'db> },
     /// No parameter is typed by the side, or one without a default went unpassed.
     Unpassed,
 }
@@ -3727,12 +3740,12 @@ fn compared_source<'call, 'db>(
     if !passed.is_empty() {
         return ComparedSource::Passed(passed);
     }
-    match named
-        .and_then(|index| function.named.get(index))
-        .and_then(|parameter| parameter.default)
-    {
-        Some(default) => ComparedSource::Default(default),
-        None => ComparedSource::Unpassed,
+    match named.and_then(|index| function.named.get(index)) {
+        Some(parameter) if let Some(default) = parameter.default => ComparedSource::Default {
+            name: parameter.name,
+            default,
+        },
+        _ => ComparedSource::Unpassed,
     }
 }
 
@@ -3752,23 +3765,24 @@ fn literal_meets(literal: &NumberLiteral, constraint: Constraint) -> bool {
     }
 }
 
-/// The number literal an operand is, through parentheses.
-fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+/// The expression inside any number of parentheses.
+fn strip_parens(module: &Module, id: ExprId) -> ExprId {
     let mut id = id;
     while let ExpressionKind::Paren(inner) = module.kind(id) {
         id = *inner;
     }
-    number_literal(module, id)
+    id
+}
+
+/// The number literal an operand is, through parentheses.
+fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
+    number_literal(module, strip_parens(module, id))
 }
 
 /// Whether `id` is a string literal, in parentheses or not.
 fn string_operand(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
     matches!(
-        module.kind(id),
+        module.kind(strip_parens(module, id)),
         ExpressionKind::Literal(LiteralKind::String(_))
     )
 }
@@ -3793,10 +3807,7 @@ fn number_literal(module: &Module, id: ExprId) -> Option<NumberLiteral> {
 /// which adapts to a ry number type as a lone literal does. An operand may be an `if` of number
 /// literals too.
 fn is_literal_arithmetic(module: &Module, id: ExprId) -> bool {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
+    let id = strip_parens(module, id);
     matches!(module.kind(id), ExpressionKind::Binary { operator, .. } if is_arithmetic(*operator))
         && is_number_value(module, id)
 }
@@ -4169,11 +4180,25 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
+    /// Decides a literal variable that a read leaves to no use: R's type, unless a `List` item
+    /// made it a ry number.
+    fn default_read_literal(&mut self, ty: Ty<'db>) {
+        if let Some(native) = self.open_literal(ty) {
+            self.default_literal_var(ty, native);
+        }
+    }
+
     /// Whether `ty` is a literal variable that a use may still decide.
     fn open_literal_var(&mut self, ty: Ty<'db>) -> bool {
+        self.open_literal(ty) == Some(false)
+    }
+
+    /// Whether `ty` is a literal variable a use may still decide, and if so whether it defaults
+    /// to a ry type.
+    fn open_literal(&mut self, ty: Ty<'db>) -> Option<bool> {
         let resolved = self.table.shallow_resolve(self.db, ty);
         let TyKind::Var(var) = *resolved.kind(self.db) else {
-            return false;
+            return None;
         };
         let representative = self.table.find(var);
         if !matches!(
@@ -4186,11 +4211,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ..
             }
         ) {
-            return false;
+            return None;
         }
         self.table
             .literal_of(representative)
-            .is_some_and(|(_, native)| !native)
+            .map(|(_, native)| native)
     }
 
     fn unify_or_report(&mut self, range: TextRange, expected: Ty<'db>, found: Ty<'db>) {
@@ -4586,7 +4611,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = self.infer_open(id);
         let resolved = self.table.shallow_resolve(self.db, ty);
         match resolved.kind(self.db) {
-            TyKind::Family(..) | TyKind::Union(_) => {
+            TyKind::Family(..) | TyKind::Compared(..) | TyKind::Union(_) => {
                 let narrowed = self.r_side_of_family(self.blame_range(id), resolved);
                 if narrowed == resolved { ty } else { narrowed }
             }
@@ -4730,14 +4755,34 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     self.record(value, ty)
                                 }
                                 // An annotated binding of a variable may decide the variable's
-                                // literal, so its read stays undecided until the annotation.
+                                // literal, so its read stays undecided until the annotation, and
+                                // a copy (`a <- b`) holds the same literal, which a use of either
+                                // name decides, as R gives both one type.
                                 ExpressionKind::NameRef(_)
-                                    if self.expression_annotations.contains_key(id) =>
+                                    if self.expression_annotations.contains_key(id)
+                                        || (binds_name && !value_annotated) =>
                                 {
                                     let fresh = self.literal_reads.insert(value);
                                     let ty = self.infer_open(value);
                                     if fresh {
                                         self.literal_reads.remove(value);
+                                    }
+                                    ty
+                                }
+                                // A parenthesised copy (`b <- (a)`) is a copy too.
+                                ExpressionKind::Paren(_)
+                                    if binds_name
+                                        && !value_annotated
+                                        && matches!(
+                                            self.module.kind(strip_parens(self.module, value)),
+                                            ExpressionKind::NameRef(_)
+                                        ) =>
+                                {
+                                    let copied = strip_parens(self.module, value);
+                                    let fresh = self.literal_reads.insert(copied);
+                                    let ty = self.infer_open(value);
+                                    if fresh {
+                                        self.literal_reads.remove(copied);
                                     }
                                     ty
                                 }
@@ -4894,9 +4939,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 for &value in &literal_arguments {
                     self.literal_reads.remove(value);
                     let argument = self.recorded_type(value);
-                    if self.open_literal_var(argument) {
-                        self.default_literal_var(argument, false);
-                    }
+                    self.default_read_literal(argument);
                 }
                 self.check_native_arguments(range, callee, &module[arguments], first_call_error);
                 if let Some(&slot) = self.naming.extras().run_time_writes.get(&id) {
@@ -5219,7 +5262,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             } => {
                 let (condition, then_branch, else_branch) =
                     (*condition, *then_branch, *else_branch);
-                let discarded = self.discarded_if.take() == Some(id);
+                let discarded = self.discarded.take() == Some(id);
                 let defaults_before: SmallVec<[BindingId; 2]> =
                     self.missing_path_defaults.iter().collect();
                 let ty = self.infer_if(condition, then_branch, else_branch, discarded);
@@ -5265,13 +5308,12 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             ExpressionKind::Block { statements } => {
                 let statements = *statements;
+                let block_discarded = self.discarded.take() == Some(id);
                 let mut last = null(self.db);
                 let count = statements.len();
                 for (position, &statement) in module[statements].iter().enumerate() {
-                    if position + 1 < count
-                        && matches!(self.module.kind(statement), ExpressionKind::If { .. })
-                    {
-                        self.discarded_if = Some(statement);
+                    if position + 1 < count || block_discarded {
+                        self.discard_value(statement);
                     }
                     last = self.infer_open(statement);
                 }
@@ -5320,7 +5362,8 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             ExpressionKind::Match { scrutinee, arms } => {
                 let (scrutinee, arms) = (*scrutinee, *arms);
-                self.infer_match(range, scrutinee, &module[arms])
+                let discarded = self.discarded.take() == Some(id);
+                self.infer_match(range, scrutinee, &module[arms], discarded)
             }
             ExpressionKind::RecordUpdate { base, fields } => {
                 let (base, fields) = (*base, *fields);
@@ -5856,9 +5899,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             );
         }
         // Only an operand whose other operand is a ry number may still decide a variable
-        // written with a literal; every other read makes it R's type.
-        if !self.literal_reads.contains(id) && self.open_literal_var(ty) {
-            self.default_literal_var(ty, false);
+        // written with a literal; every other read gives it its default, R's type unless a
+        // `List` item made it a ry number.
+        if !self.literal_reads.contains(id) {
+            self.default_read_literal(ty);
         }
         if self.unseen_frames > 0
             && matches!(self.table.resolve(self.db, ty).kind(self.db), TyKind::Null)
@@ -7223,6 +7267,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.apply_refinements(&guard.true_edge);
         }
         let pending_before = self.pending_reads();
+        if discarded {
+            self.discard_value(then_branch);
+        }
         let then_ty = self.infer_open(then_branch);
         let then_pending = self.pending_reads() != pending_before;
         let then_diverges = self.diverges(then_branch);
@@ -7257,7 +7304,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let pending_before = self.pending_reads();
         let (else_ty, else_diverges) = match else_branch {
-            Some(else_branch) => (self.infer_open(else_branch), self.diverges(else_branch)),
+            Some(else_branch) => {
+                if discarded {
+                    self.discard_value(else_branch);
+                }
+                (self.infer_open(else_branch), self.diverges(else_branch))
+            }
             None => (null(self.db), false),
         };
         let else_pending = self.pending_reads() != pending_before;
@@ -7361,6 +7413,19 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
+    /// Marks the expression about to infer as one whose value nothing reads, so an `if` or a
+    /// `match` there neither ties its branches' values nor decides a literal by them:
+    /// `for (x in xs) if (x > 2) n <- n + 1` leaves `n <- 0` to a later use. Only an `if`, a
+    /// `match` and a block read the mark, so nothing else may hold it.
+    fn discard_value(&mut self, expression: ExprId) {
+        if matches!(
+            self.module.kind(expression),
+            ExpressionKind::If { .. } | ExpressionKind::Match { .. } | ExpressionKind::Block { .. }
+        ) {
+            self.discarded = Some(expression);
+        }
+    }
+
     /// Whether the condition is `exists("name")` for a function an attached package ships,
     /// whose `else` is a fallback for an R version ry never presents.
     fn probes_a_shipped_function(&self, condition: ExprId) -> bool {
@@ -7392,7 +7457,13 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// Each arm checks from the state before the `match`, and the arms that complete join
     /// like the branches of an `if`. Pattern bindings are ordinary writes to the frame.
-    fn infer_match(&mut self, range: TextRange, scrutinee: ExprId, arms: &[MatchArm]) -> Ty<'db> {
+    fn infer_match(
+        &mut self,
+        range: TextRange,
+        scrutinee: ExprId,
+        arms: &[MatchArm],
+        discarded: bool,
+    ) -> Ty<'db> {
         let mut scrutinee_ty = self.infer(scrutinee);
         // A pattern with a shape reads the representation; a name or `_` does not.
         let destructures = arms.iter().any(|arm| {
@@ -7426,6 +7497,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             if let Some(guard) = arm.guard {
                 self.expect_scalar_logical(guard, ConditionSite::Operand);
+            }
+            if discarded {
+                self.discard_value(arm.body);
             }
             let value = self.infer_open(arm.body);
             all_values.push((arm.body, value));
@@ -7468,6 +7542,14 @@ impl<'db, 'a> Checker<'db, 'a> {
             } else {
                 self.join_writes(&complete, JoinEdge::Branch);
             }
+        }
+        // A value nobody reads relates no arms, as a discarded `if` relates no branches.
+        if discarded {
+            let values = all_values
+                .into_iter()
+                .map(|(_, value)| self.table.resolve(self.db, value))
+                .collect::<Vec<_>>();
+            return union_of(self.db, values);
         }
         let mut joined_values = if values.is_empty() {
             all_values
@@ -8014,7 +8096,19 @@ impl<'db, 'a> Checker<'db, 'a> {
             });
         }
         let element = match element {
-            Some(element) => element,
+            // An item read from a variable written with a literal kept it open beside the
+            // other items; a `List` holds ry values, so the literal stays open between the ry
+            // types and nothing decides it as R's type.
+            Some(element) => {
+                if self.open_literal_var(element) {
+                    let resolved = self.table.shallow_resolve(self.db, element);
+                    if let TyKind::Var(var) = *resolved.kind(self.db) {
+                        let representative = self.table.find(var);
+                        self.table.make_native(representative);
+                    }
+                }
+                element
+            }
             None => self.fresh(Constraint::ArrayItem),
         };
         array(self.db, element)
@@ -8024,6 +8118,18 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `if (c) 0.1 else 3.0` or `1 + 2`, is a ry value like a lone literal item, taking the ry
     /// scalar its literals are written as.
     fn infer_list_item(&mut self, item: ExprId) -> Ty<'db> {
+        let mut inner = item;
+        while let ExpressionKind::Paren(paren) = self.module.kind(inner) {
+            inner = *paren;
+        }
+        if let ExpressionKind::NameRef(_) = self.module.kind(inner) {
+            let fresh = self.literal_reads.insert(inner);
+            let ty = self.infer_open(item);
+            if fresh {
+                self.literal_reads.remove(inner);
+            }
+            return ty;
+        }
         let ty = self.infer_open(item);
         let Some(scalar) = literal_value_scalar(self.module, item) else {
             return ty;
@@ -8236,6 +8342,16 @@ impl<'db, 'a> Checker<'db, 'a> {
         while let ExpressionKind::Paren(paren) = module.kind(inner) {
             inner = *paren;
         }
+        // A variable written with a literal is as open here as the literal would be, so
+        // `(e, o)` in a function declared `-> Tuple{I64, I64}` decides both.
+        if let ExpressionKind::NameRef(_) = module.kind(inner) {
+            let fresh = self.literal_reads.insert(inner);
+            let ty = self.infer_open(value);
+            if fresh {
+                self.literal_reads.remove(inner);
+            }
+            return ty;
+        }
         let native = self.ry_components.contains(value);
         let ty = if let Some(literal) = number_literal(module, inner) {
             let constraint = if literal.is_fraction()
@@ -8251,12 +8367,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.record_literal(inner, ty);
             ty
         } else {
-            let constraint = match module.kind(inner) {
-                ExpressionKind::Literal(LiteralKind::String(_)) => Constraint::StrLiteral,
-                ExpressionKind::Literal(LiteralKind::Logical(_)) => Constraint::BoolLiteral,
+            let ty = match module.kind(inner) {
+                ExpressionKind::Literal(LiteralKind::String(_)) => {
+                    self.fresh_literal(Constraint::StrLiteral, native)
+                }
+                ExpressionKind::Literal(LiteralKind::Logical(_)) => {
+                    self.fresh_literal(Constraint::BoolLiteral, native)
+                }
                 _ => return self.infer_open(value),
             };
-            let ty = self.fresh_literal(constraint, native);
             self.record(inner, ty)
         };
         if inner != value {
@@ -8431,7 +8550,25 @@ impl<'db, 'a> Checker<'db, 'a> {
         let sequence_range = self.blame_range(sequence);
         let inferred = self.infer(sequence);
         let resolved = self.structural(inferred);
-        let element = if self.refuse_hidden_representation(sequence, inferred) {
+        let range = strip_parens(self.module, sequence);
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        // `from:to` with an `I64` endpoint is a type error (`infer_colon`) that asks for
+        // `List.range`, so the loop counts in `I64` as it would over that call.
+        let range_of_i64 = match *self.module.kind(range) {
+            ExpressionKind::Binary {
+                operator: BinaryOperator::Sequence,
+                lhs,
+                rhs,
+                ..
+            } => [lhs, rhs].into_iter().any(|operand| {
+                let ty = self.recorded_type(operand);
+                self.table.shallow_resolve(self.db, ty) == i64
+            }),
+            _ => false,
+        };
+        let element = if range_of_i64 {
+            i64
+        } else if self.refuse_hidden_representation(sequence, inferred) {
             unknown(self.db)
         } else {
             match self.iteration_element(resolved) {
@@ -8466,10 +8603,6 @@ impl<'db, 'a> Checker<'db, 'a> {
         // is empty, whatever it held before the loop. A `from:to` range always has an element.
         // A body that assigns the variable leaves its state at the end of the body instead.
         if let Some(slot) = loop_slot {
-            let mut range = sequence;
-            while let ExpressionKind::Paren(inner) = self.module.kind(range) {
-                range = *inner;
-            }
             let never_empty = matches!(
                 self.module.kind(range),
                 ExpressionKind::Binary {
@@ -8585,6 +8718,15 @@ impl<'db, 'a> Checker<'db, 'a> {
                 mark,
                 ..LoopJumps::default()
             });
+            // A `foreach` returns its body's values, so only a language loop discards them.
+            if matches!(
+                self.module.kind(loop_expression),
+                ExpressionKind::For { .. }
+                    | ExpressionKind::While { .. }
+                    | ExpressionKind::Repeat { .. }
+            ) {
+                self.discard_value(body);
+            }
             self.infer(body);
             let mut writes = self.environment.writes_since(mark);
             let jumps = self.loop_jumps.pop().unwrap_or_default();
@@ -10691,7 +10833,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             );
         }
         match resolved.kind(self.db) {
-            TyKind::Native(NativeScalar::Bool) | TyKind::Family(FamilyResult::Comparison, _) => {
+            TyKind::Native(NativeScalar::Bool)
+            | TyKind::Family(FamilyResult::Comparison, _)
+            | TyKind::Compared(..) => {
                 return resolved;
             }
             TyKind::Native(_) => {
@@ -11085,7 +11229,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         // The other operand takes the known type when it is a literal or an open variable.
         let fits = match other_ty.kind(self.db) {
-            TyKind::Native(_) | TyKind::Rigid(_) | TyKind::Family(..) => {
+            TyKind::Native(_) | TyKind::Rigid(_) | TyKind::Family(..) | TyKind::Compared(..) => {
                 self.table.unify(self.db, other_ty, known_side).is_ok()
             }
             TyKind::Any | TyKind::Unknown => true,
@@ -12379,7 +12523,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Named(class, _) if class.text(self.db) == "matrix" => true,
             TyKind::Union(members) => members.iter().all(|&member| self.condition_coerces(member)),
             // A comparison's result is a condition on either side of the divide.
-            TyKind::Family(FamilyResult::Comparison, _) => true,
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => true,
             // A value already required to be numeric (`if (n %% 2L)`) coerces like a number.
             TyKind::Var(_) => matches!(
                 self.table.open_constraint(self.db, ty),
@@ -12400,7 +12544,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = self.infer_open(id);
         let resolved = self.table.shallow_resolve(self.db, ty);
         match resolved.kind(self.db) {
-            TyKind::Family(FamilyResult::Comparison, _) => ty,
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => ty,
             TyKind::Family(..) | TyKind::Union(_) => {
                 let narrowed = self.r_side_of_family(self.blame_range(id), resolved);
                 if narrowed == resolved { ty } else { narrowed }
@@ -12429,10 +12573,19 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.unify_or_report(range, outcome, ty);
                 outcome
             }
+            // Both operands take R's side, which the pair's result answers as R's `logical`.
+            TyKind::Compared(..) => {
+                let outcome = FamilyResult::Comparison.r_outcome(self.db);
+                self.unify_or_report(range, outcome, ty);
+                outcome
+            }
             TyKind::Union(members)
-                if members
-                    .iter()
-                    .any(|member| matches!(member.kind(self.db), TyKind::Family(..))) =>
+                if members.iter().any(|member| {
+                    matches!(
+                        member.kind(self.db),
+                        TyKind::Family(..) | TyKind::Compared(..)
+                    )
+                }) =>
             {
                 let members: Vec<Ty<'db>> = members.to_vec();
                 let members: Vec<Ty<'db>> = members
@@ -12475,6 +12628,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let family_operand = |ty: Ty<'db>| match ty.kind(self.db) {
             TyKind::Family(result, operand) => Some((*result, *operand)),
+            TyKind::Compared(..) => Some((FamilyResult::Comparison, ty)),
             _ => None,
         };
         if family_operand(left).is_none() && family_operand(right).is_none() {
@@ -12816,10 +12970,31 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// gives `double[]`. Endpoints must be scalar: R only warns about and truncates vectors.
     fn infer_colon(&mut self, lhs: ExprId, rhs: ExprId) -> Ty<'db> {
         let mut result_atomic = Atomic::Integer;
-        for operand in [lhs, rhs] {
+        let i64 = native_scalar(self.db, NativeScalar::I64);
+        let operands = [lhs, rhs].map(|operand| (operand, self.infer(operand)));
+        // An `I64` endpoint is one error that names `List.range`. The sequence is `Unknown`, so
+        // nothing downstream reports it again; a `for` loop over it still counts in `I64`
+        // (`infer_for`), as it would over `List.range`.
+        if let Some(&(operand, _)) = operands
+            .iter()
+            .find(|&&(_, ty)| self.table.shallow_resolve(self.db, ty) == i64)
+        {
+            // An unannotated other endpoint is an `I64` too, as `List.range` would make it.
+            for (other, ty) in operands {
+                let snapshot = self.table.snapshot();
+                if other != operand && self.table.unify(self.db, ty, i64).is_err() {
+                    self.table.rollback(snapshot);
+                }
+            }
+            self.errors.push(TypeError {
+                range: self.blame_range(operand),
+                kind: TypeErrorKind::RangeOfI64,
+            });
+            return unknown(self.db);
+        }
+        for (operand, inferred) in operands {
             let operand_range = self.blame_range(operand);
             let whole_literal = self.is_whole_double(operand);
-            let inferred = self.infer(operand);
             let resolved = self.structural(inferred);
             // R takes a logical endpoint as a number and a vector endpoint by its first element; a
             // vector type carries no length, so only a literal `c()` of several elements is known
@@ -13027,7 +13202,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     range: lhs_range.cover(rhs_range),
                     operator: operator_spelling(operator),
                 });
-                return self.table.family(self.db, FamilyResult::Comparison, left);
+                return self.table.compared(self.db, left, right);
             }
             (Some(left), None) => {
                 beside_literal(rhs).map(|constraint| (left, lhs_range, constraint))
@@ -14420,7 +14595,24 @@ impl<'db, 'a> Checker<'db, 'a> {
             .find(|(_, parameter)| self.table.resolve(self.db, parameter.ty) == side)?;
         let default = formal.default?;
         if let Some((constraint, _)) = self.literal_leaves(default, false) {
-            return Some(constraint);
+            // A body that mixes the parameter with a fraction (`lo <- lo + 0.5`) leaves it only
+            // `F64` on ry's side, so its whole default adapts as a fraction would.
+            let fractional = match side.kind(self.db) {
+                TyKind::Var(var) => matches!(
+                    *self.table.entry(self.table.find(*var)),
+                    Entry::Unbound {
+                        constraint: Constraint::ArithmeticOrF64
+                            | Constraint::NumericOrF64
+                            | Constraint::Frac,
+                        ..
+                    }
+                ),
+                _ => false,
+            };
+            return Some(match constraint {
+                Constraint::WholeLiteral { .. } if fractional => Constraint::FracLiteral,
+                constraint => constraint,
+            });
         }
         if string_operand(self.module, default) {
             return Some(Constraint::StrLiteral);
@@ -14567,7 +14759,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 TypeErrorKind::ComparedOperands {
                     expected,
                     found,
-                    argument: false,
+                    source: ComparedFound::Call,
                 }
             }
         };
@@ -15218,7 +15410,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// The call's `result` with each accumulator its callbacks folded since `mark` read as
-    /// `Promoted<A>` wherever the result names it.
+    /// `Promoted<A>` (or `Subtracted<A>`) wherever the result names it.
     fn promote_folded(&mut self, mark: usize, result: Ty<'db>) -> Ty<'db> {
         let folded = self.table.forget_folded(mark);
         if folded.is_empty() {
@@ -15226,15 +15418,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let mut memo = FxHashMap::default();
         let promoted = self.promote_accumulators(&folded, result, &mut memo);
-        for &target in &folded {
-            self.table.settle_folded(self.db, target);
+        for &(target, family) in &folded {
+            self.table.settle_folded(self.db, target, family);
         }
         promoted
     }
 
     fn promote_accumulators(
         &self,
-        accumulators: &[InferenceVar],
+        accumulators: &[(InferenceVar, FamilyResult)],
         ty: Ty<'db>,
         memo: &mut FxHashMap<Ty<'db>, Ty<'db>>,
     ) -> Ty<'db> {
@@ -15246,9 +15438,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             return promoted;
         }
         let promoted = match *ty.kind(db) {
-            TyKind::Var(var) if accumulators.contains(&var) => {
-                self.table.family(db, FamilyResult::Arithmetic, ty)
-            }
+            TyKind::Var(var) => match accumulators.iter().find(|(target, _)| *target == var) {
+                Some(&(_, family)) => self.table.family(db, family, ty),
+                None => ty,
+            },
             _ => map_child_types(db, ty, &mut |child| {
                 self.promote_accumulators(accumulators, child, memo)
             }),
@@ -15740,7 +15933,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Function(_) | TyKind::Any | TyKind::Unknown => Callable::Yes,
             // A nominal left after projection is abstract (`matrix`, `Date`, `data.frame`): an R
             // object with a class, never a closure, so R's function lookup skips it.
-            TyKind::Named(..) | TyKind::Native(_) | TyKind::Family(..) => Callable::No,
+            TyKind::Named(..) | TyKind::Native(_) | TyKind::Family(..) | TyKind::Compared(..) => {
+                Callable::No
+            }
             TyKind::Rigid(_) => Callable::Untyped,
             TyKind::Var(_) => match self.table.open_constraint(self.db, resolved) {
                 Some(Constraint::Unconstrained) => Callable::Untyped,
@@ -18300,10 +18495,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                 let value = argument.value?;
                 let ty = self.infer(value);
                 // `c` is an R function, so it decides a variable written with a literal as
-                // R's type, as any other read does.
-                if self.open_literal_var(ty) {
-                    self.default_literal_var(ty, false);
-                }
+                // any other read does.
+                self.default_read_literal(ty);
                 Some((argument, value, self.structural(ty)))
             })
             .collect();
@@ -19040,7 +19233,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             argument.ty.is_some_and(|ty| {
                 matches!(
                     self.table.shallow_resolve(self.db, ty).kind(self.db),
-                    TyKind::Family(..)
+                    TyKind::Family(..) | TyKind::Compared(..)
                 )
             })
         }) {
@@ -19050,7 +19243,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let ty = argument.ty.map(|ty| {
                         let resolved = self.table.shallow_resolve(self.db, ty);
                         match resolved.kind(self.db) {
-                            TyKind::Family(..) => self.r_side_of_family(argument.range, resolved),
+                            TyKind::Family(..) | TyKind::Compared(..) => {
+                                self.r_side_of_family(argument.range, resolved)
+                            }
                             _ => ty,
                         }
                     });
@@ -21209,7 +21404,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 error.kind = TypeErrorKind::ComparedOperands {
                                     expected,
                                     found,
-                                    argument: true,
+                                    source: ComparedFound::Argument,
                                 };
                             }
                             findings.push(error);
@@ -21218,7 +21413,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 // The parameter's default is what the body compares, and a literal default
                 // adapts as a passed literal does.
-                ComparedSource::Default(default) => {
+                ComparedSource::Default { name, default } => {
                     let literal = if found_side == pair.left {
                         pair.left_literal
                     } else {
@@ -21236,7 +21431,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             kind: TypeErrorKind::ComparedOperands {
                                 expected,
                                 found: self.table.resolve(self.db, default),
-                                argument: false,
+                                source: ComparedFound::Default(name),
                             },
                         });
                     }
@@ -21259,7 +21454,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         kind: TypeErrorKind::ComparedOperands {
                             expected,
                             found,
-                            argument: false,
+                            source: ComparedFound::Call,
                         },
                     });
                 }
@@ -25063,7 +25258,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             | TyKind::Rigid(_)
             | TyKind::Family(FamilyResult::Arithmetic | FamilyResult::Difference, _)
             | TyKind::Named(..) => Ok(VectorIndexShape::ScalarLike),
-            TyKind::Family(FamilyResult::Comparison, _) => Ok(VectorIndexShape::VectorLike),
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => {
+                Ok(VectorIndexShape::VectorLike)
+            }
             TyKind::Union(members) => {
                 let mut shape = VectorIndexShape::ScalarLike;
                 for &member in members.iter() {
@@ -26129,6 +26326,11 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.table.collect_unbound_vars(self.db, *operand, found);
             return;
         }
+        if let TyKind::Compared(left, right) = ty.kind(self.db) {
+            self.table.collect_unbound_vars(self.db, *left, found);
+            self.table.collect_unbound_vars(self.db, *right, found);
+            return;
+        }
         for_each_child_type(self.db, ty, &mut |child| {
             self.collect_family_operand_vars(child, seen, found)
         });
@@ -26985,6 +27187,7 @@ fn is_row_index<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
         | TyKind::Var(_)
         | TyKind::Rigid(_)
         | TyKind::Family(..)
+        | TyKind::Compared(..)
         | TyKind::Named(..) => true,
         TyKind::List(_)
         | TyKind::NamedList(_)

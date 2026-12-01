@@ -10,9 +10,9 @@ use {
         types::{
             Atomic, Binder, Bound, Constraint, FamilyResult, FrameKind, FunctionType, Name,
             NativeField, NativeScalar, Parameter, RecordField, RestParameter, Ty, TyKind,
-            TypeScheme, any, column_type, conflicting_tags, family_result, is_ry_value_type,
-            native_record, native_record_with_row, null, scalar, substitute_rigid, union_of,
-            unknown,
+            TypeScheme, any, column_type, compared, conflicting_tags, family_result,
+            is_ry_value_type, native_record, native_record_with_row, null, scalar,
+            substitute_rigid, union_of, unknown,
         },
     },
     rustc_hash::FxHashSet,
@@ -1541,14 +1541,28 @@ impl<'db> Lowering<'db> {
                     .unwrap_or_default();
                 let arguments: Vec<Ty<'db>> = applied.iter().map(|(ty, _)| *ty).collect();
                 if let Some(result) = FamilyResult::from_head(&text) {
-                    let [operand] = arguments.as_slice() else {
-                        self.errors.push((
-                            format!("`{text}` takes one type argument, as in `{text}<T>`"),
-                            node.text_range(),
-                        ));
-                        return unknown(self.db);
+                    return match (result, arguments.as_slice()) {
+                        (_, [operand]) => family_result(self.db, result, *operand),
+                        (FamilyResult::Comparison, [left, right]) => {
+                            compared(self.db, *left, *right)
+                        }
+                        (FamilyResult::Comparison, _) => {
+                            self.errors.push((
+                                format!(
+                                    "`{text}` takes one or two type arguments, as in `{text}<T, U>`"
+                                ),
+                                node.text_range(),
+                            ));
+                            unknown(self.db)
+                        }
+                        _ => {
+                            self.errors.push((
+                                format!("`{text}` takes one type argument, as in `{text}<T>`"),
+                                node.text_range(),
+                            ));
+                            unknown(self.db)
+                        }
                     };
-                    return family_result(self.db, result, *operand);
                 }
                 // A `List` holds ry values only, so an R vector, R scalar, `NULL` or function item
                 // has no place in it.

@@ -78,6 +78,9 @@ AREAS = [
     ("typed-native", "Typed native compilation",
      "How the typed core lowers, compiles, links and attaches typed code: registers, loops and "
      "fusion, ahead-of-time code files, nativeness findings and the boundary with R."),
+    ("typed-values", "Typed values in memory",
+     "How typed values live natively: list, string, dictionary and box layouts, allocation pools, "
+     "reference counts and ownership."),
     ("frames-table", "DataFrame and the table engine",
      "The built-in DataFrame, its kernels, CSV reading, and the data.table boundary."),
     ("tooling-bench-ci", "Build, benchmarks and CI",
@@ -99,10 +102,20 @@ RECORD_PREFIX = "Decision record: "
 # Classification overrides by heading (after folding), for entries the keyword scores misplace or
 # score with low confidence. Pinned by reading each entry.
 OVERRIDES = {
+    "A dropped value passes down to the parts that give it":
+        "typed-values",
+    "A native set is a native dictionary with a placeholder value column":
+        "typed-values",
+    "A native dictionary's value layout comes from the checker's spelling of the value type":
+        "typed-values",
+    "A field read moves a list out of a record no one else holds":
+        "typed-values",
+    "A local read out of a list borrows it while the owner holds it":
+        "typed-values",
     'Typed closures run as native functions over records, tags and match':
         "typed-native",
     'Typed values are native, immutable, acyclic and freed by reference counts':
-        "typed-native",
+        "typed-values",
     'Typed code compiles ahead of time, and `ry build --aot --exe` writes an executable':
         "typed-native",
     "`ry run --aot` compiles a script's typed code before it starts":
@@ -130,11 +143,11 @@ OVERRIDES = {
     'A count of a logical list fuses with the comparisons that built it, after lowering':
         "typed-native",
     'A ry list is one item word':
-        "typed-native",
+        "typed-values",
     'Converting a record tree at the typed boundary takes one shape-table borrow and no per-node allocation':
-        "typed-native",
+        "typed-values",
     'A typed record or tag that R holds stays a box until R reads into it':
-        "typed-native",
+        "typed-values",
     'Nativeness is a strict-mode diagnostic':
         "typed-native",
     'Typed code holds table values natively':
@@ -142,21 +155,21 @@ OVERRIDES = {
     'A serialized typed closure carries its signature':
         "typed-native",
     'A record or tag that stays in its function has no box':
-        "typed-native",
+        "typed-values",
     'A small typed function is lowered into its caller':
         "typed-native",
     'A typed loop over a held list counts a position and reads without a range check':
         "typed-native",
     'A typed free calls a register-preserving entry':
-        "typed-native",
+        "typed-values",
     'Fused list kernels are compiled per CPU feature level and clear no buffers':
         "typed-native",
     'Short strings are built and hashed as two words':
-        "typed-native",
+        "typed-values",
     "The typed log reports each compilation's own time":
         "typed-native",
     'One thread-local holds every typed allocation pool':
-        "typed-native",
+        "typed-values",
     'A branch on a comparison of two doubles compares once':
         "typed-native",
     'Shapes are confirmed after lowering, and machine code is generated once':
@@ -807,6 +820,10 @@ KEYWORDS = {
     "typed-native": [
         "lower", "cranelift", "native", "fuse", "fusion", "register", "code file", "attach",
         "compile", "linker", "aot", "ahead of time",
+    ],
+    "typed-values": [
+        "reference count", "refcount", "ownership", "borrow", "drop", "pool", "layout", "box",
+        "item word", "short string",
     ],
     "frames-table": [
         "dataframe", "data frame", "table engine", "polars", "group-by", "group by", "join",

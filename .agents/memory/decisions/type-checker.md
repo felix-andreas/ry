@@ -117,7 +117,17 @@ other to the R half of its constraint (`comparable` under an order), so a ry-onl
 reports. A declared binder counts as open, so an annotated `<T: ordered, U: ordered>` keeps its pair. The call finds an argument by
 its parameter's type identity, never by type equality, so another parameter of that type is never
 blamed. A left-out default adapts only when it is a number, string or logical literal (`ComparedPair::left_literal`), and an
-annotated function keeps its pairs too. An overload set or a third binder spelling
+annotated function keeps its pairs too. A whole-number default on a side the body admits only as
+`F64` among ry's numbers (`lo <- lo + 0.5`) adapts as a fraction, so `function(x, lo = 0) { lo <-
+lo + 0.5; x < lo }` refuses an `I64` `x`, which fails at run time (`0.5 does not fit I64`). A ry
+number never compares with an R number, although the runtime compares an `I64` with an `integer`
+scalar: R values meet ry's types only at an explicit boundary (`Num.from_r()`), and the R side may
+be a vector, which the runtime refuses. The result of two open operands is `Compared<T, U>` (`TyKind::Compared`,
+built only through `types::compared`): the longer outcome of each side, so `cmp(1L, 1:3)` is
+`logical[]`, and a ry outcome decides, because the pair check holds the other side to that ry
+type. `Compared<T | U>` was rejected: it leaves a ry pair's result open (`Bool` becomes `logical`
+once a literal joins the union) and breaks a fold's fixed point, which `Compared<T, U>` keeps by
+settling the side that names the fold target (`family_fixed_point`). An overload set or a third binder spelling
 the relation was rejected as heavier than a side fact the annotation syntax need not express.
 
 A variable bound under a comparison constraint (`Widening::Compared`, `infer.rs`) widens over R's
@@ -952,11 +962,11 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - The function type already records quoted formals (`FunctionType::quoted`, from `substitute()` reads) for ordinary calls, so the operator takes the same path: checked and typed as the call, unless one of its formals is quoted, which keeps it opaque with its operands' findings discarded.
 - An operator defined inside a function stays opaque: it is not a global, and a local binding's scheme is not a `GlobalEnv` read. Lowering `%op%` into a `Call` node was rejected, because the HIR keeps `Binary` for the destructuring forms (`%<-%`) and the `%in%` key tests read it.
 
-## A tied difference is `double`, and only a class closed under arithmetic negates
+## A tied difference is `Subtracted<T>`, and only a class closed under arithmetic negates
 
 **Status:** built (`infer_binary_numeric`, `infer_unary_minus` in `crates/semantics/src/check.rs`).
 
-- `function(a, b) a - b` asks `arithmetic`, so two dates pass, and returns `double`, not `T`: R subtracts two dates to a `difftime`, so `T` was a wrong `Date`. `double` is the representation every arithmetic class shares, the claim the other unfixed-atomic cases make. A tied `-` no longer ties a later operand, so `(x - mu) / sigma` leaves `sigma` its own variable.
+- `function(a, b) a - b` asks `arithmetic`, so two dates pass, and returns `Subtracted<T>`, not `T`: R subtracts two dates to a `difftime`, so `T` would be a wrong `Date`. The family reads the class from the stubs' `-.Date` (see "Unannotated arithmetic infers a constraint per number family and a family-dependent result"), and is `double`, the representation every arithmetic class shares, for a class whose stubs declare no such method. A tied `-` no longer ties a later operand, so `(x - mu) / sigma` leaves `sigma` its own variable.
 - Unary `-` on a class needs arithmetic between two of its values (the `numeric` test), as R stops on `-day`; `difftime` and `matrix` negate to themselves.
 - An `arithmetic` violation names "or a class with arithmetic" only when the value found is a class, because the plain `half("4")` message is the one most users see.
 - An annotated function keeps the formals its body captures with `substitute()` (`FunctionType::quoted`), so annotating a quoting `%op%` does not make its operands checked.
@@ -1202,7 +1212,7 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - The constraint is the guard, so `acc * 1.5` with an `I64` init is refused, and a `character` init fails.
 - The `double` is provisional only until the first value meets it: a value that fits settles it, and one that does not rebinds it once and settles it. A value checked against `double` is never left unchecked against a later rebinding (`fold3(f, 1.5, Sys.Date())` for `fn(f: fn(A, integer) -> A, a: A, b: A)` is a mismatch; case `a_fold_accumulator_settles_at_the_first_value_that_meets_it`).
 - `Promoted<C>` for a class with arithmetic is `C` wherever the family reduces or meets a type (`InferenceTable::family`, `unify_family`), so `shift(Sys.Date())` for `shift <- function(x) x - 0.5` is a `Date`, `twice(matrix(...))` a `matrix`, and `List.walk([1i64], Sys.Date(), \(acc, x) acc - 0.5)`, whose init binds before the fixed point, a `Date` (case `operators__arithmetic_on_an_open_operand_keeps_a_class_with_arithmetic`).
-- A difference of two values of one type is its own family, `Subtracted<T>` (`FamilyResult::Difference`), because `Promoted<Date>` is `Date` but two dates subtract to a `difftime`: it keeps only a class closed under arithmetic (`InferenceTable::keeps_class`) and is `double` for any other R value. Arithmetic on a family composes heads (`FamilyResult::compose`): a difference anywhere in the chain stays one, so `(b - a) / 2` on dates is `double`, and a fold's `Widening::Folded` rebinds a class init through its family. `Promoted<C> = C` holds for any class with any arithmetic method, a gap the type-system page notes.
+- A difference of two values of one type is its own family, `Subtracted<T>` (`FamilyResult::Difference`), because `Promoted<Date>` is `Date` but two dates subtract to a `difftime`: it keeps only a class closed under arithmetic (`InferenceTable::keeps_class`), gives the class a stub `-` method declares for two of a class (`ArithmeticClasses::difference`: `difftime` for `Date` and `POSIXct`), and is `double` for any other R value. Arithmetic on a family composes heads (`FamilyResult::compose`): a difference anywhere in the chain stays one, so `(b - a) / 2` on dates is `double`, and a fold's `Widening::Folded` rebinds a class init through its family. `Promoted<C> = C` holds for any class with any arithmetic method, a gap the type-system page notes.
 - Known gap: `arithmetic` admits any class, so `Reduce(function(acc, x) acc * 2, 1:3, Sys.Date())` types as `Date` although R's `*` refuses a `Date`, as `twice(Sys.Date())` does for `twice <- function(x) x * 2`. Asking whether a class defines the operator closes both.
 - The accumulator of a fold target skips this binding and stays open, so its call gives `Promoted<T>` (next entry). The binding serves every other fold: an overloaded callee such as `purrr::reduce`, a callback inside a record, list or union parameter, and a difference.
 
@@ -1220,9 +1230,9 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - A rejected alternative: a `promoted` constraint meaning "`Promoted<T> = T`" on `T` itself. Binding such a `T` had to promote it, which retyped every other use of the parameter (`init` returned unchanged read as `double`), and joining it with other constraints dropped their restrictions (`init + init` accepted a `Date`).
 - The targets live on `InferenceTable::fold_targets`, which `Checker::infer_ordinary_call` sets and restores around each call; the record of folded targets sits under snapshot and rollback like `comparisons`.
 - A declared accumulator folds the same way when its bound admits arithmetic (`<U: arithmetic or number>`), so the rendered `-> Promoted<U>` checks when written back as the annotation; an unbounded `<U>` is an error at the callback.
-- `Subtracted<T>` and `Compared<T>` keep the fixed point (`Widening::Folded`, `Widening::Joined`).
+- A callback that subtracts on the target folds the same way, and the call reads the target as `Subtracted<A>` (the family each folded target returns rides on `InferenceTable::folded`), so `function(ys, init) List.walk(ys, init, function(acc, y) acc - acc)` keeps an `I64` init and gives `difftime` for a `Date`. `Compared<T>` keeps the fixed point (`Widening::Joined`).
+- `compatible` pairs two function types before resolving them (`InferenceTable::compatible_inner`), so a callback's return still names its target when an earlier argument bound it: an init that resolves like another variable of the callee (`apart(1L, 2L, function(acc, x) acc * 2)` with `apart: <A, B> fn(a: A, b: B, f: fn(A, integer) -> A) -> A`) folds instead of reporting `this function must return integer`.
 - An init passed before the callback binds the target first, so the callback's return reaches the fixed point as `Promoted<A>` over a bound `A`. `family_fixed_point` resolves only variables there, never the family, or `Promoted<integer>` would compute to `double` and read as a return other than the accumulator's: `first <- function<A>(a: A, f: fn(A, integer) -> A) -> A` called as `first(1L, function(acc, x) acc * 2)` is `double`, and `first(1i64, function(acc, x) acc * 2i64)` is `I64`.
-- Known gap: an init passed first that shares its binding with another variable of the callee finds no target, so `pair <- function<A, B>(a: A, b: B, f: fn(A, integer) -> A) -> A` called as `pair(1L, 2L, function(acc, x) acc * 2)` is a false error (`this function must return integer`).
 - Known gap: with the init first, the lambda's accumulator parameter copies the init's binding before the fold settles it, so `ry check --annotate` of `first(1L, function(acc, x) if (x > 0L) acc * 2 else acc)` writes `acc: integer` with a `double | integer` result, which its re-check rejects. Linking the parameter to the target where `compatible` pairs the two function types does not hold: the overload and forwarding checks of the call (`explain_function_mismatch`, `forwarded_call_fits`) bind the parameter to the init's type again after the link.
 
 ## A file's top-level literals are ry values only when it uses ry's own types or values
@@ -1247,3 +1257,20 @@ Fixtures: `typing-scripts/scripts.R.test` (`a_field_write_mismatch_keeps_the_rec
 - A step that returns `Any` or `Unknown` ends the fold with that type, since joining it would keep the start's type and call `Reduce(c, 1:3)` an `integer`. A base arithmetic operator's value signature returns `Any`, so `fold_reduce` types its steps with `infer_binary_numeric` instead. A step that rule rejects is unchecked (`Any`), because the operands' class may carry an operator method, and an operand that mentions an inference variable keeps the `Any` signature, so the rule never constrains the caller's types to numbers.
 - The flags bind as R binds `Reduce`'s formals, partial names included (`accum = TRUE`), and base's `T` and `F` read as literals.
 - Known approximation: an empty `x` returns `init` or `NULL`, not a list, which the accumulated type does not show, as the plain fold's `U` does not show the `NULL`.
+
+## A literal variable stays open through discarded values, copies and items
+
+**Status:** built (`Checker::discard_value`, `literal_reads` at copies, `component` and `infer_list_item`; cases `conversions__a_literal_variable_rebound_in_a_loop_branch_stays_open_for_its_use` and `conversions__a_literal_variable_copied_or_written_into_a_value_stays_open`).
+
+- Strict code wrote `n <- 0` and then `for (x in xs) if (x > 2i64) n <- n + 1`, and `n` became a `double` because the `if` without `else` joined its branch value with `NULL`, a read that defaults the literal. A value nothing reads decides nothing, so a loop body, a statement before a block's last, and the branches of such an `if` or `match` are marked discarded, and such an `if` or `match` neither ties its branches' values nor decides a literal by them. A `foreach` body's value is read, so it is not marked.
+- A copy (`b <- a`, also `b <- (a)`) holds the same literal, as R gives both one type, so the Fibonacci rotation `t <- a + b; a <- b; b <- t` types as `I64` under a declared `-> I64`.
+- A variable read as a tuple item, record field or tag payload item is as open as a literal written there, so `(e, o)` under `-> Tuple{I64, F64}` decides both.
+- A `List` holds ry values only, so an item read from a literal variable turns the literal to a ry default (`InferenceTable::make_native`, undone by a rollback) and leaves it open: `[e]` is `List<I64>` unless a use asks for `F64`, as for a lone literal item.
+- Consequence: `a <- 0; xs <- [a]; paste(a)` reports passing an `I64` to R at `paste(a)` instead of "List cannot hold double" at `[a]`; the error sits where R first sees the value.
+
+## An `I64` endpoint of `:` is one error, and a loop over it counts in `I64`
+
+**Status:** built (`Checker::infer_colon`, `Checker::infer_for`, `TypeErrorKind::RangeOfI64`; case `native__colon_range_to_an_i64`).
+
+- `for (i in 1:n)` with `n: I64` reported three findings: the native check's `:` blocker, "expected a scalar numeric value, found `I64`", and the accumulator `total` as `double` downstream, because the sequence typed as `Unknown` and the loop's literal defaulted to R's type.
+- The checker reports one error at the `I64` endpoint that names `List.range(from, to)`, and the other endpoint unifies with `I64` where it can. The sequence is `Unknown`, so an R call over it (`sum(1:n)`) adds nothing, and a `for` loop directly over it counts in `I64`, so the loop checks as the suggested rewrite would. Typing the sequence as `List<I64>` everywhere was rejected: `sum(1:n)` then reports a ry list passed to R as a second error. The native pass skips its `Range` blocker for an `I64` endpoint, since the type error already says the same.

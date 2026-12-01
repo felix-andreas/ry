@@ -4255,8 +4255,9 @@ fn hidden_type_definition<'db>(
 #[derive(Debug, Clone, Copy)]
 pub struct ArithmeticClasses<'db> {
     layers: [Option<&'db stubs::SymbolSet>; 3],
-    /// The stubs' classes whose declared arithmetic takes the class on both sides.
-    stub_closed: &'db stubs::SymbolSet,
+    /// The stubs' classes whose declared arithmetic takes the class on both sides, and the
+    /// class two of another subtract to.
+    stub: &'db StubClassArithmetic,
 }
 
 impl<'db> ArithmeticClasses<'db> {
@@ -4265,12 +4266,22 @@ impl<'db> ArithmeticClasses<'db> {
     /// project's own method is unannotated, so its class counts as closed.
     pub fn closed_under_arithmetic(self, class: impl stubs::SymbolKey) -> bool {
         class.symbol().is_some_and(|class| {
-            self.stub_closed.contains(class)
+            self.stub.closed.contains(class)
                 || self.layers[1..]
                     .iter()
                     .flatten()
                     .any(|layer| layer.contains(class))
         })
+    }
+
+    /// The class the stubs' `-` method gives for two values of `class` when the class is not
+    /// closed under arithmetic: `difftime` for two dates.
+    pub fn difference(self, class: impl stubs::SymbolKey) -> Option<Symbol> {
+        let class = class.symbol()?;
+        self.stub
+            .differences
+            .iter()
+            .find_map(|&(of, difference)| (of == class).then_some(difference))
     }
 
     pub fn contains(self, class: impl stubs::SymbolKey) -> bool {
@@ -4308,7 +4319,7 @@ fn visible_arithmetic_classes(db: &dyn Db, file: SourceFile) -> ArithmeticClasse
             ProjectFiles::try_get(db).map(|files| project_arithmetic_classes(db, files)),
             Some(file_arithmetic_classes(db, file)),
         ],
-        stub_closed: stub_closed_arithmetic_classes(db),
+        stub: stub_class_arithmetic(db),
     }
 }
 
@@ -4770,17 +4781,23 @@ fn stub_arithmetic_classes(db: &dyn Db) -> stubs::SymbolSet {
     arithmetic_classes_among(library.schemes.keys())
 }
 
-/// The stub classes with a `+` method candidate whose two operands both take the class,
-/// directly, through a class it extends, or as `Any`.
+/// What the stubs declare about arithmetic between two values of one class.
+#[derive(Debug, Clone, PartialEq, Eq, Default, salsa::SalsaValue)]
+pub struct StubClassArithmetic {
+    /// The classes with a `+` method candidate whose two operands both take the class,
+    /// directly, through a class it extends, or as `Any`.
+    closed: stubs::SymbolSet,
+    /// Each class not in `closed` whose `-` method takes two of it and returns another class,
+    /// with that class: two dates subtract to a `difftime`.
+    differences: Vec<(Symbol, Symbol)>,
+}
+
 #[salsa::tracked(returns(ref))]
-fn stub_closed_arithmetic_classes(db: &dyn Db) -> stubs::SymbolSet {
+fn stub_class_arithmetic(db: &dyn Db) -> StubClassArithmetic {
     let Some(library) = stubs::stubs(db) else {
-        return stubs::SymbolSet::default();
+        return StubClassArithmetic::default();
     };
-    // `+` stands for the arithmetic a bound promises: `-.Date` takes two dates, and their
-    // difference is a `difftime`, not a date.
-    let prefixes = ["+.", "Arith.", "Ops."];
-    let mut closed = stubs::SymbolSet::default();
+    let mut arithmetic = StubClassArithmetic::default();
     for class in stub_arithmetic_classes(db).iter() {
         let mut chain: Vec<types::Name<'_>> = vec![types::Name::new(db, class)];
         while let Some(definition) = chain
@@ -4802,30 +4819,50 @@ fn stub_closed_arithmetic_classes(db: &dyn Db) -> stubs::SymbolSet {
                 _ => admits(ty),
             }
         };
-        let is_closed = chain.iter().any(|ancestor| {
-            prefixes.iter().any(|prefix| {
-                let method = Symbol::new(&format!("{prefix}{}", ancestor.text(db)));
-                library.schemes.get(method).is_some_and(|schemes| {
-                    schemes.iter().any(|scheme| match scheme.body.kind(db) {
-                        types::TyKind::Function(function) => {
-                            let mut operands = function
-                                .positional
-                                .iter()
-                                .copied()
-                                .chain(function.named.iter().map(|parameter| parameter.ty));
-                            operands.next().is_some_and(takes_class)
-                                && operands.next().is_some_and(takes_class)
-                        }
-                        _ => false,
+        // The candidates of `prefix` methods for the class or an ancestor that take two of it.
+        let both_sides = |prefixes: &[&str]| -> Vec<types::Ty<'_>> {
+            chain
+                .iter()
+                .flat_map(|ancestor| {
+                    prefixes.iter().filter_map(move |prefix| {
+                        library
+                            .schemes
+                            .get(Symbol::new(&format!("{prefix}{}", ancestor.text(db))))
                     })
                 })
-            })
-        });
-        if is_closed {
-            closed.insert(class);
+                .flatten()
+                .filter_map(|scheme| match scheme.body.kind(db) {
+                    types::TyKind::Function(function) => {
+                        let mut operands = function
+                            .positional
+                            .iter()
+                            .copied()
+                            .chain(function.named.iter().map(|parameter| parameter.ty));
+                        (operands.next().is_some_and(takes_class)
+                            && operands.next().is_some_and(takes_class))
+                        .then_some(function.ret)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // `+` stands for the arithmetic a bound promises: `-.Date` takes two dates, and their
+        // difference is a `difftime`, not a date.
+        if !both_sides(&["+.", "Arith.", "Ops."]).is_empty() {
+            arithmetic.closed.insert(class);
+            continue;
+        }
+        let difference = both_sides(&["-."])
+            .into_iter()
+            .find_map(|ret| match ret.kind(db) {
+                types::TyKind::Named(name, []) => Some(name.symbol()),
+                _ => None,
+            });
+        if let Some(difference) = difference {
+            arithmetic.differences.push((class, difference));
         }
     }
-    closed
+    arithmetic
 }
 
 /// A union of the per-file sets, which are almost always empty, rather than a scan of every

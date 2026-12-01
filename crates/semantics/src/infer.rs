@@ -12,8 +12,8 @@ use {
         types::{
             Atomic, Binder, ComparedPair, Constraint, FamilyResult, FrameKind, FunctionType,
             InferenceVar, Name, NativeField, NativeScalar, RecordField, Ty, TyKind, array,
-            array_element, contains_inference_var, family_result, for_each_child_type,
-            frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
+            array_element, compared_outcomes, contains_inference_var, family_result,
+            for_each_child_type, frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
             native_record_with_row, native_scalar, r_column_type, scalar, substitute_rigid,
             union_of, unknown,
         },
@@ -84,6 +84,7 @@ pub struct Snapshot {
     undo: usize,
     comparisons: usize,
     folded: usize,
+    made_native: usize,
 }
 
 /// A comparison of two operands that stay separate types, waiting for the function that
@@ -114,6 +115,9 @@ pub struct InferenceTable<'db> {
     /// a literal). The table owns them so that a rollback drops a discarded variable together
     /// with its entry: a stale record would default whichever variable reuses its id.
     literals: Vec<(InferenceVar, bool)>,
+    /// The positions in `literals` that `make_native` turned to a ry default, so a rollback
+    /// turns them back.
+    made_native: Vec<usize>,
     /// Owned by the table, like `literals`, so that a rollback drops the comparisons of the
     /// discarded inference together with the variables they name.
     pub comparisons: Vec<PendingComparison<'db>>,
@@ -121,9 +125,10 @@ pub struct InferenceTable<'db> {
     /// generic, as `Checker::fold_targets` finds them; the checker sets and restores them
     /// around each call, so a rollback leaves them alone.
     pub fold_targets: FoldTargets,
-    /// The fold targets a callback's arithmetic left generic, newest last: the call reads each
-    /// as `Promoted<A>` in its result (`Checker::promote_folded`).
-    folded: Vec<InferenceVar>,
+    /// The fold targets a callback's arithmetic left generic, newest last, with the family the
+    /// callback returns: the call reads each as `Promoted<A>` or `Subtracted<A>` in its result
+    /// (`Checker::promote_folded`).
+    folded: Vec<(InferenceVar, FamilyResult)>,
     pub level: u32,
     /// `None` (no globals at all) reads as an empty table.
     pub definitions: Option<TypeDefinitions<'db>>,
@@ -224,6 +229,18 @@ impl<'db> InferenceTable<'db> {
             .copied()
     }
 
+    /// Gives every literal variable that `representative` stands for a ry default, leaving it
+    /// open for a use to decide between the ry types.
+    pub fn make_native(&mut self, representative: InferenceVar) {
+        for index in 0..self.literals.len() {
+            let (literal, native) = self.literals[index];
+            if !native && self.find(literal) == representative {
+                self.literals[index].1 = true;
+                self.made_native.push(index);
+            }
+        }
+    }
+
     /// The id the next fresh variable gets, so a caller can tell the variables it creates
     /// from here on.
     pub fn next_var(&self) -> InferenceVar {
@@ -236,6 +253,7 @@ impl<'db> InferenceTable<'db> {
             undo: self.undo.len(),
             comparisons: self.comparisons.len(),
             folded: self.folded.len(),
+            made_native: self.made_native.len(),
         }
     }
 
@@ -249,6 +267,12 @@ impl<'db> InferenceTable<'db> {
         self.entries.truncate(snapshot.entries);
         self.comparisons.truncate(snapshot.comparisons);
         self.folded.truncate(snapshot.folded);
+        while self.made_native.len() > snapshot.made_native {
+            let index = self.made_native.pop().expect("length checked");
+            if let Some(literal) = self.literals.get_mut(index) {
+                literal.1 = false;
+            }
+        }
         // Ids grow with creation, so the discarded literals are the newest.
         while self
             .literals
@@ -270,7 +294,7 @@ impl<'db> InferenceTable<'db> {
     }
 
     /// The fold targets folded since `mark`, which the table forgets.
-    pub fn forget_folded(&mut self, mark: usize) -> Vec<InferenceVar> {
+    pub fn forget_folded(&mut self, mark: usize) -> Vec<(InferenceVar, FamilyResult)> {
         self.folded.split_off(mark.min(self.folded.len()))
     }
 
@@ -345,6 +369,7 @@ impl<'db> InferenceTable<'db> {
         }
         match current.kind(db) {
             TyKind::Family(result, operand) => self.family(db, *result, *operand),
+            TyKind::Compared(left, right) => self.compared(db, *left, *right),
             _ => current,
         }
     }
@@ -389,6 +414,14 @@ impl<'db> InferenceTable<'db> {
                     // A class's arithmetic methods give the class (`Sys.Date() - 0.5` is a
                     // `Date`, a `matrix` times 2 a `matrix`), as a fold's accumulator does.
                     _ if self.keeps_class(result, *name) => operand,
+                    // Two dates subtract to the `difftime` the stubs' `-.Date` gives.
+                    _ if let FamilyResult::Difference = result
+                        && let Some(difference) = self
+                            .arithmetic_classes
+                            .and_then(|classes| classes.difference(name.symbol())) =>
+                    {
+                        Ty::new(db, TyKind::Named(Name::new(db, difference), &[]))
+                    }
                     _ => result.r_outcome(db),
                 };
             }
@@ -421,9 +454,18 @@ impl<'db> InferenceTable<'db> {
         }
     }
 
+    /// `Compared<T, U>` as far as this table decides each side's outcome.
+    pub fn compared(&self, db: &'db dyn Db, left: Ty<'db>, right: Ty<'db>) -> Ty<'db> {
+        compared_outcomes(
+            db,
+            self.family(db, FamilyResult::Comparison, left),
+            self.family(db, FamilyResult::Comparison, right),
+        )
+    }
+
     /// Whether a family over the class `name` gives the class back: arithmetic does for a
     /// class with any arithmetic method, a difference of two of it only for one closed under
-    /// arithmetic (two dates subtract to a `difftime`).
+    /// arithmetic (two dates subtract to a `difftime`, [`crate::ArithmeticClasses::difference`]).
     fn keeps_class(&self, result: FamilyResult, name: Name<'db>) -> bool {
         self.arithmetic_classes.is_some_and(|classes| match result {
             FamilyResult::Arithmetic => classes.contains(name.symbol()),
@@ -495,6 +537,7 @@ impl<'db> InferenceTable<'db> {
         });
         let resolved = match resolved.kind(db) {
             TyKind::Family(result, operand) => self.family(db, *result, *operand),
+            TyKind::Compared(left, right) => self.compared(db, *left, *right),
             _ => resolved,
         };
         // Aliases never survive into unification. A self-referential alias re-enters
@@ -573,6 +616,12 @@ impl<'db> InferenceTable<'db> {
         let ty = match ty.kind(db) {
             TyKind::Family(result, operand) if constraint != Constraint::Unconstrained => {
                 self.narrow_family(db, constraint, *result, *operand)?
+            }
+            TyKind::Compared(left, right) if constraint != Constraint::Unconstrained => {
+                let (left, right) = (*left, *right);
+                self.narrow_family(db, constraint, FamilyResult::Comparison, left)?;
+                self.narrow_family(db, constraint, FamilyResult::Comparison, right)?;
+                self.compared(db, left, right)
             }
             _ => ty,
         };
@@ -773,11 +822,29 @@ impl<'db> InferenceTable<'db> {
             {
                 self.unify(db, *left, *right)
             }
+            // The outcome is symmetric, so swapped operands (`if (desc) y < x else x < y`) are
+            // one type and tie nothing.
+            (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b))
+                if left_a == right_b && right_a == left_b =>
+            {
+                Ok(())
+            }
+            (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b)) => {
+                let (left_b, right_b) = (*left_b, *right_b);
+                self.unify(db, *left_a, left_b)?;
+                self.unify(db, *right_a, right_b)
+            }
             (TyKind::Family(result, operand), _) => {
                 self.unify_family(db, *result, *operand, b, UnifyError::Mismatch(a, b))
             }
             (_, TyKind::Family(result, operand)) => {
                 self.unify_family(db, *result, *operand, a, UnifyError::Mismatch(a, b))
+            }
+            (TyKind::Compared(left, right), _) => {
+                self.unify_compared(db, *left, *right, b, UnifyError::Mismatch(a, b))
+            }
+            (_, TyKind::Compared(left, right)) => {
+                self.unify_compared(db, *left, *right, a, UnifyError::Mismatch(a, b))
             }
             (TyKind::Named(..), _) | (_, TyKind::Named(..))
                 if self.undeclared_nominal(db, a) || self.undeclared_nominal(db, b) =>
@@ -1311,6 +1378,39 @@ impl<'db> InferenceTable<'db> {
         }
     }
 
+    /// `Compared<T, U>` meets a concrete type: `Bool` puts both operands on ry's side, and
+    /// `logical` or `logical[]` puts both on R's.
+    fn unify_compared(
+        &mut self,
+        db: &'db dyn Db,
+        left: Ty<'db>,
+        right: Ty<'db>,
+        other: Ty<'db>,
+        mismatch: UnifyError<'db>,
+    ) -> Result<(), UnifyError<'db>> {
+        let logical = Ty::new(db, TyKind::Scalar(Atomic::Logical));
+        let side = |table: &Self, operand: Ty<'db>| match *other.kind(db) {
+            TyKind::Native(NativeScalar::Bool) => Some(Constraint::ArrayItem),
+            TyKind::Vector(element) if element == logical => {
+                Some(table.family_operand_constraint(db, operand).r_side())
+            }
+            _ if other == logical => Some(table.family_operand_constraint(db, operand).r_side()),
+            _ => None,
+        };
+        let constraints = [side(self, left), side(self, right)];
+        let [Some(left_side), Some(right_side)] = constraints else {
+            return Err(mismatch);
+        };
+        if self.constrain_family_operand(db, left, left_side).is_err()
+            || self
+                .constrain_family_operand(db, right, right_side)
+                .is_err()
+        {
+            return Err(mismatch);
+        }
+        Ok(())
+    }
+
     /// [`Self::compatible`] for a function's return against the one expected of it.
     pub fn return_compatible(
         &mut self,
@@ -1362,6 +1462,20 @@ impl<'db> InferenceTable<'db> {
                     family = Some(family.map_or(result, |known| known.compose(result)));
                     operand
                 }
+                // The accumulator compared with the item settles as `Compared<T> = T`.
+                TyKind::Compared(left, right)
+                    if family.is_none_or(|known| known == FamilyResult::Comparison) =>
+                {
+                    family = Some(FamilyResult::Comparison);
+                    let names_target = |operand: Ty<'db>| {
+                        let operand = self.shallow_resolve(db, operand);
+                        match (*operand.kind(db), open) {
+                            (TyKind::Var(operand), Some(var)) => self.find(operand) == var,
+                            _ => operand == expected,
+                        }
+                    };
+                    if names_target(right) { right } else { left }
+                }
                 _ => member,
             };
             let operand = self.shallow_resolve(db, operand);
@@ -1375,8 +1489,9 @@ impl<'db> InferenceTable<'db> {
         }
         let result = family?;
         // A fold target's accumulator stays what the init gives it under the callback's
-        // arithmetic: the call reads it as `Promoted<A>` (`Checker::promote_folded`).
-        if result == FamilyResult::Arithmetic
+        // arithmetic: the call reads it as `Promoted<A>`, or `Subtracted<A>` for a difference
+        // (`Checker::promote_folded`).
+        if matches!(result, FamilyResult::Arithmetic | FamilyResult::Difference)
             && let Some(target) = target
         {
             let settled = match open {
@@ -1404,7 +1519,7 @@ impl<'db> InferenceTable<'db> {
             };
             if let Some(settled) = settled {
                 if settled.is_ok() {
-                    self.folded.push(target);
+                    self.folded.push((target, result));
                 }
                 return Some(settled);
             }
@@ -1482,7 +1597,7 @@ impl<'db> InferenceTable<'db> {
     /// it (`integer` gives `double`), so the callback reads its accumulator as the later
     /// iterations see it. A generic or class type keeps its binding, and so does a target
     /// that shares its binding with another variable of the callee, which never folded.
-    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar) {
+    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar, result: FamilyResult) {
         let var = self.find(target);
         let Entry::Bound { ty, widening } = *self.entry(var) else {
             return;
@@ -1499,7 +1614,7 @@ impl<'db> InferenceTable<'db> {
         if contains_inference_var(db, bound) {
             return;
         }
-        let promoted = self.family(db, FamilyResult::Arithmetic, bound);
+        let promoted = self.family(db, result, bound);
         if promoted != bound && !matches!(promoted.kind(db), TyKind::Family(..)) {
             self.set(
                 var,
@@ -1849,6 +1964,21 @@ impl<'db> InferenceTable<'db> {
         if self.widen_binding(db, actual, expected) {
             return true;
         }
+        // Two function types pair their parts before resolving them, so a callback's return
+        // still names the fold target it is expected to give back once an earlier argument has
+        // bound it (`apart(1L, 2L, function(acc, x) acc * 2)` beside an unrelated `B`).
+        let (actual_head, expected_head) = (
+            self.resolve_vars_only(db, actual),
+            self.resolve_vars_only(db, expected),
+        );
+        if actual_head == expected_head {
+            return true;
+        }
+        if let (TyKind::Function(actual_function), TyKind::Function(expected_function)) =
+            (actual_head.kind(db), expected_head.kind(db))
+        {
+            return self.function_compatible(db, actual_function, expected_function, depth);
+        }
         let actual = self.resolve(db, actual);
         let expected = self.resolve(db, expected);
         // Mirrors `unify`: neither `Any` nor `Unknown` is a checkable claim.
@@ -1860,8 +1990,32 @@ impl<'db> InferenceTable<'db> {
         if actual == expected {
             return true;
         }
-        if matches!(expected.kind(db), TyKind::Family(..)) {
+        if matches!(expected.kind(db), TyKind::Family(..) | TyKind::Compared(..)) {
             return self.unify(db, actual, expected).is_ok();
+        }
+        // A pair fits where one of its outcomes does, and both operands take that side.
+        if let TyKind::Compared(..) = *actual.kind(db)
+            && !matches!(expected.kind(db), TyKind::Var(_))
+        {
+            let logical = Ty::new(db, TyKind::Scalar(Atomic::Logical));
+            let ry_side = [native_scalar(db, NativeScalar::Bool)];
+            let r_side = [logical, Ty::new(db, TyKind::Vector(logical))];
+            let mut sides: [&[Ty<'db>]; 2] = [&r_side, &ry_side];
+            if matches!(expected.kind(db), TyKind::Native(_)) {
+                sides.reverse();
+            }
+            for outcomes in sides {
+                for &outcome in outcomes {
+                    let snapshot = self.snapshot();
+                    if self.unify(db, actual, outcome).is_ok()
+                        && self.compatible_inner(db, outcome, expected, depth + 1)
+                    {
+                        return true;
+                    }
+                    self.rollback(snapshot);
+                }
+            }
+            return false;
         }
         // A family result fits where one of its outcomes does, and its operand takes that side.
         if let TyKind::Family(result, operand) = *actual.kind(db)
@@ -2513,7 +2667,8 @@ impl<'db> InferenceTable<'db> {
         expected: &FunctionType<'db>,
         depth: usize,
     ) -> bool {
-        let Some(pairing) = pair_parameters(db, actual, expected) else {
+        let forwards_anything = self.forwards_anything(db, expected);
+        let Some(pairing) = pair_parameters(actual, expected, forwards_anything) else {
             return false;
         };
         for (expected_element, actual_element) in pairing.rest {
@@ -2540,6 +2695,17 @@ impl<'db> InferenceTable<'db> {
             .compared
             .iter()
             .all(|&pair| self.compared_pair_fits(db, pair, depth + 1))
+    }
+
+    /// Whether `function`'s `...` takes `Any`, as its element resolves: a function type paired
+    /// before it is resolved can hold a variable bound to `Any` there.
+    fn forwards_anything(&self, db: &'db dyn Db, function: &FunctionType<'db>) -> bool {
+        function.variadic.as_ref().is_some_and(|rest| {
+            matches!(
+                self.resolve_vars_only(db, rest.element).kind(db),
+                TyKind::Any
+            )
+        })
     }
 
     /// Whether the two sides of a compared pair may meet as they resolve: a ry value on one
@@ -2570,7 +2736,8 @@ impl<'db> InferenceTable<'db> {
         actual: &FunctionType<'db>,
         expected: &FunctionType<'db>,
     ) -> Option<FunctionMismatch<'db>> {
-        let pairing = pair_parameters(db, actual, expected)?;
+        let forwards_anything = self.forwards_anything(db, expected);
+        let pairing = pair_parameters(actual, expected, forwards_anything)?;
         for pair in pairing.parameters {
             if self.compatible(db, pair.passed, pair.accepts) {
                 continue;
@@ -2808,15 +2975,13 @@ struct ParameterPair<'db> {
 /// A variadic interface pairs only with a variadic at the same formal position, unless its
 /// `...` takes `Any`: a callback called with forwarded dots (`function(f, ...) f(...)`) may
 /// receive any arguments, so any function serves it.
+/// `forwards_anything` says the expected function's `...` takes `Any`
+/// ([`InferenceTable::forwards_anything`]).
 fn pair_parameters<'db>(
-    db: &'db dyn Db,
     actual: &FunctionType<'db>,
     expected: &FunctionType<'db>,
+    forwards_anything: bool,
 ) -> Option<Pairing<'db>> {
-    let forwards_anything = expected
-        .variadic
-        .as_ref()
-        .is_some_and(|rest| matches!(rest.element.kind(db), TyKind::Any));
     let mut rest = Vec::new();
     match (&actual.variadic, &expected.variadic) {
         (Some(actual_variadic), Some(expected_variadic)) => {
@@ -3056,6 +3221,13 @@ pub(crate) fn constraint_rejects<'db>(
     };
     // A family result satisfies a bound when one of its outcomes does; `bind` narrows the
     // operand to that side.
+    if let TyKind::Compared(..) = ty.kind(db) {
+        let comparison = FamilyResult::Comparison;
+        let admissible = constraint_rejects(db, table, constraint, comparison.r_outcome(db))
+            .is_none()
+            || constraint_rejects(db, table, constraint, comparison.ry_outcome(db, ty)).is_none();
+        return (!admissible).then_some(UnifyError::ConstraintRejected(constraint, ty));
+    }
     if let TyKind::Family(result, operand) = ty.kind(db) {
         let admissible = constraint_rejects(db, table, constraint, result.r_outcome(db)).is_none()
             || match result {
