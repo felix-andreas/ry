@@ -2288,10 +2288,17 @@ fn do_stopifnot<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     {
         return decline();
     }
-    let items: SmallVec<[Local<'s>; 8]> = match dots(context, frame) {
-        Some(items) => items.iter().map(|&(_, item)| context.root(item)).collect(),
-        None => return decline(),
-    };
+    let mut items: SmallVec<[Local<'s>; 8]> = SmallVec::new();
+    let mut cell = dots_cells(context, frame);
+    while matches!(cell.r_type(), SexpType::Dots | SexpType::Pairlist)
+        && let Some((value, _, rest)) = handles::cell_fields(cell)
+    {
+        if handles::is_missing_argument(value) {
+            return decline();
+        }
+        items.push(context.root(value));
+        cell = rest;
+    }
     for item in items {
         let value = handles::force(context, item)?;
         if value.r_type() != SexpType::Logical || handles::is_object(value) {
@@ -4668,17 +4675,26 @@ fn do_signal_condition<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local
     // methods read the fields with `$`, which dispatches too: only base's `condition` methods
     // may apply.
     let base = handles::base_namespace();
-    let mut method_name: SmallVec<[u8; 64]> = SmallVec::new();
+    let mut method_name = [0; 96];
     for index in 0..class.len() {
         if class.get(context, index).bytes() == b"condition" {
             break;
         }
         for generic in [&b"conditionMessage"[..], b"conditionCall", b"$"] {
-            method_name.clear();
-            method_name.extend_from_slice(generic);
-            method_name.push(b'.');
-            method_name.extend_from_slice(class.get(context, index).bytes());
-            let method = handles::install_bytes(context, &method_name)?;
+            let length = {
+                let name = class.get(context, index).bytes();
+                let length = generic.len() + 1 + name.len();
+                // A class name too long for the buffer leaves the lookups to the R body.
+                let Some(target) = method_name.get_mut(..length) else {
+                    return decline();
+                };
+                let (head, tail) = target.split_at_mut(generic.len());
+                head.copy_from_slice(generic);
+                tail[0] = b'.';
+                tail[1..].copy_from_slice(name);
+                length
+            };
+            let method = handles::install_bytes(context, &method_name[..length])?;
             if handles::lookup_method(context, method, environment, base)?.is_some() {
                 return decline();
             }
