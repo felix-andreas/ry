@@ -347,6 +347,12 @@ lifetime is higher-ranked, so the result type cannot name it, and nothing is all
 element's answer out. A loop that runs R code for each element (`lengths`, which may call a
 class's `[[` and `length` methods) uses it to release one element's roots before the next.
 
+`cx.branded` hands its body the same token and a fresh brand but takes no mark and releases
+nothing, so what the body roots stays until the enclosing scope releases it. It serves a body that
+already runs between its own mark and release: `handles::in_slot_frame` runs a fast path's level
+inside a frame that `eval::enter` marks and `eval::leave` releases, so a second scope there
+would only add a mark and a reroot per level.
+
 A kernel that only moves the elements of a list or character vector (a permutation, a recycling
 placement) fills a new vector through `Unfilled::fill_from`. It sees the source's and the
 target's slots as `Item`s, which it can copy but not read, so `t`, `aperm`, `matrix` and `array`
