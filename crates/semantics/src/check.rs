@@ -4611,7 +4611,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = self.infer_open(id);
         let resolved = self.table.shallow_resolve(self.db, ty);
         match resolved.kind(self.db) {
-            TyKind::Family(..) | TyKind::Union(_) => {
+            TyKind::Family(..) | TyKind::Compared(..) | TyKind::Union(_) => {
                 let narrowed = self.r_side_of_family(self.blame_range(id), resolved);
                 if narrowed == resolved { ty } else { narrowed }
             }
@@ -10833,7 +10833,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             );
         }
         match resolved.kind(self.db) {
-            TyKind::Native(NativeScalar::Bool) | TyKind::Family(FamilyResult::Comparison, _) => {
+            TyKind::Native(NativeScalar::Bool)
+            | TyKind::Family(FamilyResult::Comparison, _)
+            | TyKind::Compared(..) => {
                 return resolved;
             }
             TyKind::Native(_) => {
@@ -11227,7 +11229,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         // The other operand takes the known type when it is a literal or an open variable.
         let fits = match other_ty.kind(self.db) {
-            TyKind::Native(_) | TyKind::Rigid(_) | TyKind::Family(..) => {
+            TyKind::Native(_) | TyKind::Rigid(_) | TyKind::Family(..) | TyKind::Compared(..) => {
                 self.table.unify(self.db, other_ty, known_side).is_ok()
             }
             TyKind::Any | TyKind::Unknown => true,
@@ -12521,7 +12523,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Named(class, _) if class.text(self.db) == "matrix" => true,
             TyKind::Union(members) => members.iter().all(|&member| self.condition_coerces(member)),
             // A comparison's result is a condition on either side of the divide.
-            TyKind::Family(FamilyResult::Comparison, _) => true,
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => true,
             // A value already required to be numeric (`if (n %% 2L)`) coerces like a number.
             TyKind::Var(_) => matches!(
                 self.table.open_constraint(self.db, ty),
@@ -12542,7 +12544,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = self.infer_open(id);
         let resolved = self.table.shallow_resolve(self.db, ty);
         match resolved.kind(self.db) {
-            TyKind::Family(FamilyResult::Comparison, _) => ty,
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => ty,
             TyKind::Family(..) | TyKind::Union(_) => {
                 let narrowed = self.r_side_of_family(self.blame_range(id), resolved);
                 if narrowed == resolved { ty } else { narrowed }
@@ -12571,10 +12573,16 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.unify_or_report(range, outcome, ty);
                 outcome
             }
+            // Both operands take R's side, and the pair is whichever R outcome they give.
+            TyKind::Compared(..) => {
+                let outcome = FamilyResult::Comparison.r_outcome(self.db);
+                self.unify_or_report(range, outcome, ty);
+                self.table.shallow_resolve(self.db, ty)
+            }
             TyKind::Union(members)
-                if members
-                    .iter()
-                    .any(|member| matches!(member.kind(self.db), TyKind::Family(..))) =>
+                if members.iter().any(|member| {
+                    matches!(member.kind(self.db), TyKind::Family(..) | TyKind::Compared(..))
+                }) =>
             {
                 let members: Vec<Ty<'db>> = members.to_vec();
                 let members: Vec<Ty<'db>> = members
@@ -12617,6 +12625,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         let family_operand = |ty: Ty<'db>| match ty.kind(self.db) {
             TyKind::Family(result, operand) => Some((*result, *operand)),
+            TyKind::Compared(..) => Some((FamilyResult::Comparison, ty)),
             _ => None,
         };
         if family_operand(left).is_none() && family_operand(right).is_none() {
@@ -13190,7 +13199,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     range: lhs_range.cover(rhs_range),
                     operator: operator_spelling(operator),
                 });
-                return self.table.family(self.db, FamilyResult::Comparison, left);
+                return self.table.compared(self.db, left, right);
             }
             (Some(left), None) => {
                 beside_literal(rhs).map(|constraint| (left, lhs_range, constraint))
@@ -15921,7 +15930,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Function(_) | TyKind::Any | TyKind::Unknown => Callable::Yes,
             // A nominal left after projection is abstract (`matrix`, `Date`, `data.frame`): an R
             // object with a class, never a closure, so R's function lookup skips it.
-            TyKind::Named(..) | TyKind::Native(_) | TyKind::Family(..) => Callable::No,
+            TyKind::Named(..) | TyKind::Native(_) | TyKind::Family(..) | TyKind::Compared(..) => {
+                Callable::No
+            }
             TyKind::Rigid(_) => Callable::Untyped,
             TyKind::Var(_) => match self.table.open_constraint(self.db, resolved) {
                 Some(Constraint::Unconstrained) => Callable::Untyped,
@@ -19219,7 +19230,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             argument.ty.is_some_and(|ty| {
                 matches!(
                     self.table.shallow_resolve(self.db, ty).kind(self.db),
-                    TyKind::Family(..)
+                    TyKind::Family(..) | TyKind::Compared(..)
                 )
             })
         }) {
@@ -19229,7 +19240,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let ty = argument.ty.map(|ty| {
                         let resolved = self.table.shallow_resolve(self.db, ty);
                         match resolved.kind(self.db) {
-                            TyKind::Family(..) => self.r_side_of_family(argument.range, resolved),
+                            TyKind::Family(..) | TyKind::Compared(..) => {
+                                self.r_side_of_family(argument.range, resolved)
+                            }
                             _ => ty,
                         }
                     });
@@ -25242,7 +25255,9 @@ impl<'db, 'a> Checker<'db, 'a> {
             | TyKind::Rigid(_)
             | TyKind::Family(FamilyResult::Arithmetic | FamilyResult::Difference, _)
             | TyKind::Named(..) => Ok(VectorIndexShape::ScalarLike),
-            TyKind::Family(FamilyResult::Comparison, _) => Ok(VectorIndexShape::VectorLike),
+            TyKind::Family(FamilyResult::Comparison, _) | TyKind::Compared(..) => {
+                Ok(VectorIndexShape::VectorLike)
+            }
             TyKind::Union(members) => {
                 let mut shape = VectorIndexShape::ScalarLike;
                 for &member in members.iter() {
@@ -26308,6 +26323,11 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.table.collect_unbound_vars(self.db, *operand, found);
             return;
         }
+        if let TyKind::Compared(left, right) = ty.kind(self.db) {
+            self.table.collect_unbound_vars(self.db, *left, found);
+            self.table.collect_unbound_vars(self.db, *right, found);
+            return;
+        }
         for_each_child_type(self.db, ty, &mut |child| {
             self.collect_family_operand_vars(child, seen, found)
         });
@@ -27164,6 +27184,7 @@ fn is_row_index<'db>(db: &'db dyn Db, ty: Ty<'db>) -> bool {
         | TyKind::Var(_)
         | TyKind::Rigid(_)
         | TyKind::Family(..)
+        | TyKind::Compared(..)
         | TyKind::Named(..) => true,
         TyKind::List(_)
         | TyKind::NamedList(_)

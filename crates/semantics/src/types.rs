@@ -313,6 +313,11 @@ pub enum TyKind<'db> {
     /// ry value and `logical` for an R one. The operand is a type variable or parameter, or a union holding
     /// one, because `family_result` decides the outcome as soon as the operand is known.
     Family(FamilyResult, Ty<'db>),
+    /// `Compared<T, U>`, a comparison of two different open operands: the longer outcome of
+    /// `Compared<T>` and `Compared<U>`, so `logical[]` when either side is an R vector and
+    /// `Bool` when either is a ry value (the pair check holds the other side to its type).
+    /// Build only through [`compared`], which keeps it only while both outcomes are open.
+    Compared(Ty<'db>, Ty<'db>),
 }
 
 /// Which outcome a [`TyKind::Family`] picks for each side of the R and ry divide.
@@ -389,6 +394,12 @@ pub fn family_result<'db>(db: &'db dyn Db, result: FamilyResult, operand: Ty<'db
         TyKind::Family(inner_result, inner) => {
             family_result(db, result.compose(*inner_result), *inner)
         }
+        TyKind::Compared(left, _) => match result {
+            FamilyResult::Comparison => operand,
+            FamilyResult::Arithmetic | FamilyResult::Difference => {
+                family_result(db, result, *left)
+            }
+        },
         // A nominal type may stand for a ry number, which only the definitions in scope tell.
         TyKind::Var(_) | TyKind::Rigid(_) | TyKind::Named(..) => {
             Ty::new(db, TyKind::Family(result, operand))
@@ -419,6 +430,46 @@ pub fn family_result<'db>(db: &'db dyn Db, result: FamilyResult, operand: Ty<'db
         _ if is_ry_value_type(db, operand) => result.ry_outcome(db, operand),
         _ => result.r_outcome(db),
     }
+}
+
+/// `Compared<T, U>` as far as the operands decide it ([`TyKind::Compared`]).
+pub fn compared<'db>(db: &'db dyn Db, left: Ty<'db>, right: Ty<'db>) -> Ty<'db> {
+    compared_outcomes(
+        db,
+        family_result(db, FamilyResult::Comparison, left),
+        family_result(db, FamilyResult::Comparison, right),
+    )
+}
+
+/// The longer of two comparison outcomes, or the pair of their operands while both are open.
+pub fn compared_outcomes<'db>(db: &'db dyn Db, left: Ty<'db>, right: Ty<'db>) -> Ty<'db> {
+    let open_operand = |ty: Ty<'db>| match *ty.kind(db) {
+        TyKind::Family(FamilyResult::Comparison, operand) => Some(operand),
+        TyKind::Compared(..) => Some(ty),
+        _ => None,
+    };
+    if left == right {
+        return left;
+    }
+    match (left.kind(db), right.kind(db)) {
+        (TyKind::Unknown | TyKind::Any, _) => return left,
+        (_, TyKind::Unknown | TyKind::Any) => return right,
+        _ => {}
+    }
+    match (open_operand(left), open_operand(right)) {
+        (Some(left), Some(right)) => Ty::new(db, TyKind::Compared(left, right)),
+        // A ry outcome decides, and so does an R vector's over a scalar's.
+        (Some(_), None) if right != scalar_logical(db) => right,
+        (None, Some(_)) if left != scalar_logical(db) => left,
+        (Some(_), None) => left,
+        (None, Some(_)) => right,
+        (None, None) if left == scalar_logical(db) => right,
+        (None, None) => left,
+    }
+}
+
+fn scalar_logical<'db>(db: &'db dyn Db) -> Ty<'db> {
+    Ty::new(db, TyKind::Scalar(Atomic::Logical))
 }
 
 /// What a table type is. The kinds never fit each other: a `data.table` runs data.table's code,
@@ -1793,6 +1844,7 @@ fn rebuilt_type<'db>(
         }
         TyKind::Tag(name, payload) => Ty::new(db, TyKind::Tag(*name, payload.map(&mut *map))),
         TyKind::Family(result, operand) => family_result(db, *result, map(*operand)),
+        TyKind::Compared(left, right) => compared(db, map(*left), map(*right)),
         TyKind::Frame(frame, Some(columns), row) => {
             let columns = mapped_fields(columns, map);
             frame_with_row(db, *frame, &columns, row.map(&mut *map))
@@ -1870,6 +1922,10 @@ fn for_each_child<'db>(kind: &TyKind<'db>, visit: &mut impl FnMut(Ty<'db>)) {
         | TyKind::Family(_, inner) => visit(*inner),
         TyKind::Tuple(items) | TyKind::NativeTuple(items) | TyKind::Union(items) => {
             items.iter().copied().for_each(visit)
+        }
+        TyKind::Compared(left, right) => {
+            visit(*left);
+            visit(*right);
         }
         TyKind::NativeRecord(fields, row) => {
             fields.iter().for_each(|field| visit(field.ty));
@@ -2149,6 +2205,7 @@ fn stored_kind<'a>(arena: &'a Bump, kind: TyKind<'a>) -> TyKind<'a> {
         | TyKind::OtherTags
         | TyKind::Frame(_, None, _)
         | TyKind::Family(..)
+        | TyKind::Compared(..)
         | TyKind::Var(_)
         | TyKind::Rigid(_) => kind,
     }

@@ -4663,6 +4663,12 @@ impl<'db> TypeRenderer<'db> {
             TyKind::Family(result, operand) => {
                 format!("{}<{}>", result.head(), self.render(db, *operand))
             }
+            TyKind::Compared(left, right) => format!(
+                "{}<{}, {}>",
+                FamilyResult::Comparison.head(),
+                self.render(db, *left),
+                self.render(db, *right)
+            ),
             TyKind::Vector(element) => format!("{}[]", self.render_postfix_operand(db, *element)),
             TyKind::NamedVector(element) => {
                 format!("{}[named]", self.render_postfix_operand(db, *element))
