@@ -19898,7 +19898,19 @@ impl<'db, 'a> Checker<'db, 'a> {
             let environment_mark = self.environment.mark();
             let pending_mark = self.pending_enclosing_writes.len();
             let snapshot = (!states.is_empty()).then(|| self.table.snapshot());
+            // An R state the callback's body rejects (`Reduce(\(n, x) n + 1L, xs, "a")`) is
+            // the init's mistake, which the open accumulator blames on the init.
+            let r_states: SmallVec<[(usize, usize, Option<Ty<'db>>); 2]> = states
+                .iter()
+                .filter(|&&(formal, ..)| {
+                    hint.as_ref()
+                        .and_then(|hint| hint.get(formal).copied().flatten())
+                        .is_some_and(|ty| !holds_ry_value(self.db, ty))
+                })
+                .map(|&(formal, state, _)| (formal, state, call_arguments[state].ty))
+                .collect();
             let mut passes = 0;
+            let mut fallen_back = false;
             loop {
                 passes += 1;
                 if let Some(hint) = &hint {
@@ -19906,14 +19918,41 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 let ty = self.infer_open(value);
                 call_arguments[index].ty = Some(ty);
-                if passes >= ACCUMULATOR_PASS_CAP {
-                    break;
-                }
-                let (Some(snapshot), Some(hint)) = (&snapshot, hint.as_mut()) else {
+                let Some(snapshot) = &snapshot else {
                     break;
                 };
-                if !self.widen_accumulators(ty, &states, hint, &mut call_arguments) {
+                let rejected = !fallen_back
+                    && passes < ACCUMULATOR_PASS_CAP
+                    && !r_states.is_empty()
+                    && self.errors.len() > errors_before;
+                let widened = !rejected
+                    && passes < ACCUMULATOR_PASS_CAP
+                    && hint.as_mut().is_some_and(|hint| {
+                        self.widen_accumulators(ty, &states, hint, &mut call_arguments)
+                    });
+                if !rejected && !widened {
                     break;
+                }
+                if rejected {
+                    fallen_back = true;
+                    let formals = match &self.module.expression(value).kind {
+                        ExpressionKind::Function { parameters, .. } => &self.module[*parameters],
+                        _ => &[],
+                    };
+                    let ranges: SmallVec<[TextRange; 4]> = formals
+                        .iter()
+                        .filter(|parameter| parameter.name != "...")
+                        .map(|parameter| parameter.range)
+                        .collect();
+                    for &(formal, state, initial) in &r_states {
+                        if let Some(slot) = hint.as_mut().and_then(|hint| hint.get_mut(formal)) {
+                            *slot = None;
+                        }
+                        call_arguments[state].ty = initial;
+                        if let Some(range) = ranges.get(formal) {
+                            self.hinted_parameters.remove(range);
+                        }
+                    }
                 }
                 // This pass read the accumulator as the narrower state, so what it inferred is
                 // stale, as in `infer_body_with_capture_discovery`.
@@ -20045,15 +20084,58 @@ impl<'db, 'a> Checker<'db, 'a> {
         } else {
             ret
         };
+        let resolved = self.table.resolve(self.db, result);
+        // An R state widens by R's join, not by fit: a `logical` fits an `integer` state, but a
+        // comparison's fold holds `integer | logical`.
+        if !wrapped && !holds_ry_value(self.db, current) && !holds_ry_value(self.db, resolved) {
+            // A step of unknown type tells nothing about the state, so it keeps the init's.
+            if matches!(resolved.kind(self.db), TyKind::Any | TyKind::Unknown) {
+                return None;
+            }
+            let joined = self.widened_r_state(current, resolved);
+            return (joined != current && !self.table.contains_unbound_var(self.db, joined))
+                .then_some(joined);
+        }
         let snapshot = self.table.snapshot();
         let fits = self.table.compatible(self.db, result, current);
         self.table.rollback(snapshot);
         if fits {
             return None;
         }
-        self.join_ry_values(current, self.table.resolve(self.db, result))
-            .map(|joined| self.table.resolve(self.db, joined))
-            .filter(|joined| !self.table.contains_unbound_var(self.db, *joined))
+        let joined = self.join_ry_values(current, resolved)?;
+        let joined = self.table.resolve(self.db, joined);
+        (!self.table.contains_unbound_var(self.db, joined)).then_some(joined)
+    }
+
+    /// An R state widens to the union of what it held and what the step returns, without a
+    /// member R's arithmetic promotes to a returned one: `Reduce(\(acc, x) acc / x, 1:3, 1L)`
+    /// holds a `double` after the first step, as does a step returning `double | integer`, and a
+    /// `c()` init holds a `double[]` or the `NULL` it started as. A return is never absorbed into
+    /// what the state held, so a comparison's fold over an `integer` keeps `integer | logical`.
+    fn widened_r_state(&self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
+        let db = self.db;
+        let members_of = |ty: Ty<'db>| match ty.kind(db) {
+            TyKind::Union(members) => members.iter().copied().collect(),
+            _ => SmallVec::<[Ty<'db>; 4]>::from_elem(ty, 1),
+        };
+        let returned = members_of(result);
+        let mut members: SmallVec<[Ty<'db>; 4]> = SmallVec::new();
+        for member in members_of(current)
+            .into_iter()
+            .chain(returned.iter().copied())
+        {
+            // A returned `logical` is a comparison's answer, which no other return promotes.
+            let answer = returned.contains(&member)
+                && matches!(member.kind(db), TyKind::Scalar(Atomic::Logical));
+            let promoted = !answer
+                && returned
+                    .iter()
+                    .any(|&wide| wide != member && state_holds(db, wide, member));
+            if !promoted && !members.contains(&member) {
+                members.push(member);
+            }
+        }
+        union_of(db, members)
     }
 
     /// Whether `expression` reads a local whose value is a string of its own name.
@@ -20547,16 +20629,37 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 // that type. In `List.walk(xs, List.repeat(0f64, n), \(sums, x)
                                 // sums + x)` the state is `List<F64>` before the body reads
                                 // `sums + x`. A state with a tag in it, such as `[:A]`, keeps
-                                // its type only where `widen_accumulators` widens it.
-                                let tag_state_widens =
+                                // its type only where `widen_accumulators` widens it, and
+                                // so does a settled R state (`Reduce(f, xs, c())`).
+                                let state_widens =
                                     widening.get(argument_index).is_some_and(|states| {
                                         states.iter().any(|&(widened, ..)| widened == index)
                                     });
+                                // A number literal init (`0` beside `I64` items) adapts to the
+                                // state the body settles; `1L` is an R integer.
+                                let literal_state =
+                                    widening.get(argument_index).is_some_and(|states| {
+                                        states.iter().any(|&(widened, state, _)| {
+                                            widened == index
+                                                && arguments[state].value.is_some_and(|value| {
+                                                    number_literal(self.module, value)
+                                                        .is_some_and(|literal| !literal.integer)
+                                                })
+                                        })
+                                    });
                                 let settled = self.settled_hint(formal, &argument_vars);
-                                let widening_accumulator = accumulators.contains(index)
-                                    && !(is_ry_value_type(self.db, formal)
-                                        && (tag_state_widens || !mentions_tag(self.db, formal))
-                                        && settled.is_some());
+                                let kept = match is_ry_value_type(self.db, formal) {
+                                    true => state_widens || !mentions_tag(self.db, formal),
+                                    // A generic state folds through `Promoted<U>` instead.
+                                    false => {
+                                        state_widens
+                                            && !literal_state
+                                            && !holds_ry_value(self.db, formal)
+                                            && !contains_rigid(formal)
+                                    }
+                                };
+                                let widening_accumulator =
+                                    accumulators.contains(index) && !(kept && settled.is_some());
                                 if widening_accumulator
                                     || (index < declared_count
                                         && matches!(
@@ -21504,6 +21607,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let arena = self.arena;
         let targets =
             &*argument_targets(self.db, arena, function, argument_shapes(arena, arguments));
+        self.bind_callback_states(function, arguments, targets);
         self.join_shared_parameters(function, arguments, targets);
 
         // A function-typed argument may be checked against arguments forwarded to it later
@@ -21743,6 +21847,88 @@ impl<'db, 'a> Checker<'db, 'a> {
         match shape_verdict(self.db, callee_range, function, arguments, targets) {
             Some(error) => vec![error],
             None => findings,
+        }
+    }
+
+    /// A typed callback's state parameter decides the state of a fold such as `walk(init: S,
+    /// f: fn(S, T) -> S)`, because the initial state passes in as an upcast:
+    /// `function(acc: double[] | NULL, x) c(acc, x)` folds from `NULL`, and `function(acc:
+    /// double, x) acc / x` from `1L`. Binding the state from the init first would hold the
+    /// callback to that narrower type, whichever order the arguments come in.
+    fn bind_callback_states(
+        &mut self,
+        function: &FunctionType<'db>,
+        arguments: &[CallArgument<'db>],
+        targets: &[Option<ArgumentTarget>],
+    ) {
+        let db = self.db;
+        let expected_of = |target: &Option<ArgumentTarget>| match target {
+            Some(ArgumentTarget::Positional(slot)) => function.positional.get(*slot).copied(),
+            Some(ArgumentTarget::Named(formal)) => {
+                function.named.get(*formal).map(|field| field.ty)
+            }
+            _ => None,
+        };
+        for (argument, target) in arguments.iter().zip(targets) {
+            let (Some(expected), Some(found)) = (expected_of(target), argument.ty) else {
+                continue;
+            };
+            let TyKind::Function(expected) = self.table.shallow_resolve(db, expected).kind(db)
+            else {
+                continue;
+            };
+            let found = self.table.resolve(db, found);
+            let TyKind::Function(found_function) = found.kind(db) else {
+                continue;
+            };
+            if contains_inference_var(db, found) {
+                continue;
+            }
+            let TyKind::Var(state) = *self.table.shallow_resolve(db, expected.ret).kind(db) else {
+                continue;
+            };
+            let state = self.table.find(state);
+            let Some(position) = expected.positional.iter().position(|&formal| {
+                self.table.shallow_resolve(db, formal).as_var(db) == Some(state)
+            }) else {
+                continue;
+            };
+            let Some(declared) = found_function
+                .positional
+                .iter()
+                .copied()
+                .chain(found_function.named.iter().map(|parameter| parameter.ty))
+                .nth(position)
+            else {
+                continue;
+            };
+            let initial: SmallVec<[Ty<'db>; 2]> = arguments
+                .iter()
+                .zip(targets)
+                .filter(|(_, target)| {
+                    expected_of(target).is_some_and(|ty| {
+                        self.table.shallow_resolve(db, ty).as_var(db) == Some(state)
+                    })
+                })
+                .filter_map(|(argument, _)| argument.ty)
+                .collect();
+            if initial.is_empty() {
+                continue;
+            }
+            let snapshot = self.table.snapshot();
+            let fits = self.table.compatible(db, found_function.ret, declared)
+                && initial
+                    .iter()
+                    .all(|&initial| self.table.compatible(db, initial, declared));
+            self.table.rollback(snapshot);
+            if fits
+                && self
+                    .table
+                    .unify(db, Ty::new(db, TyKind::Var(state)), declared)
+                    .is_err()
+            {
+                self.table.rollback(snapshot);
+            }
         }
     }
 
@@ -27901,4 +28087,36 @@ fn is_value_literal(module: &Module, expression: ExprId) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether an accumulator of type `wide` holds a value of type `narrow` as R's arithmetic
+/// promotes it: the same type, its vector, a wider number for a narrower one (`logical` to
+/// `integer` to `double`), or a list for `list()`.
+fn state_holds<'db>(db: &'db dyn Db, wide: Ty<'db>, narrow: Ty<'db>) -> bool {
+    let parts = |ty: Ty<'db>| match ty.kind(db) {
+        TyKind::Scalar(atomic) => Some((false, *atomic)),
+        TyKind::Vector(element) => match element.kind(db) {
+            TyKind::Scalar(atomic) => Some((true, *atomic)),
+            _ => None,
+        },
+        _ => None,
+    };
+    // `list()` is the empty start of any list the fold grows.
+    if matches!(narrow.kind(db), TyKind::Tuple([]))
+        && matches!(wide.kind(db), TyKind::List(_) | TyKind::Tuple(_))
+    {
+        return true;
+    }
+    let (Some((wide_vector, wide_atomic)), Some((narrow_vector, narrow_atomic))) =
+        (parts(wide), parts(narrow))
+    else {
+        return false;
+    };
+    let promotes = wide_atomic == narrow_atomic
+        || matches!(
+            (wide_atomic, narrow_atomic),
+            (Atomic::Double, Atomic::Integer | Atomic::Logical)
+                | (Atomic::Integer, Atomic::Logical)
+        );
+    promotes && (wide_vector || !narrow_vector)
 }
