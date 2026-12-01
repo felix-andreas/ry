@@ -1836,6 +1836,7 @@ impl<'s> Args<'_, 's> {
     /// Registers `expression` to run when the closure the call was made from exits, after the
     /// expressions registered before it or, unless `after`, before them; unless `add`, it
     /// replaces them. Outside any closure the registration does nothing.
+    #[inline]
     pub fn register_on_exit(
         &self,
         _context: &mut Cx<'s>,
@@ -4109,7 +4110,7 @@ impl<'c, 's> LiveFrame<'c, 's> {
 
     /// Stores `value` in slot `slot`, which counts a reference to it and gives up the one to
     /// what the slot held. The store frees nothing, so what the context reads stays valid.
-    #[inline]
+    #[inline(always)]
     pub fn store_slot(self, slot: usize, value: impl Pointer<Value>) {
         let register = self.header() + 1 + slot;
         let registers = &mut crate::interp().bytecode.registers;
@@ -6811,6 +6812,7 @@ pub fn option_sets_quietly(
 /// `arguments`, without running the function's body, then runs `body` with the frame's position
 /// on the frame stack and leaves the frame with `body`'s result, as the call would return it.
 /// The `tryCatch` fast path builds GNU R's chain of frames this way.
+#[inline]
 pub fn in_slot_frame<'s>(
     context: &mut Cx<'s>,
     call: Local<'s>,
@@ -6864,35 +6866,59 @@ pub fn in_slot_frame<'s>(
     })
 }
 
-/// The closure of the expression `function(formals, body, srcref)`, as the body of the closure
-/// running in the frame at `index` makes it there: it shares the compiled code the outer
-/// closure holds for the expression (`bytecode::inner_closure`).
+/// The variable and the closure of the `name <- function(formals, body, srcref)` statement at
+/// `position` of `statements`, as the body of the closure running in the frame at `index`
+/// makes the closure there: it shares the compiled code the outer closure holds for the
+/// `function` expression (`bytecode::inner_closure`), or `code` when the caller found that code
+/// with [`shared_slot_code`].
+#[inline]
 pub fn inner_closure<'s>(
     context: &mut Cx<'s>,
     index: usize,
-    definition: Local<'_>,
-) -> R<Local<'s, Closure>> {
-    // SAFETY: the definition is rooted and holds its parts, the frame at `index` is live, and
-    // making the closure allocates, which `&mut Cx` permits. The closure is rooted at once.
+    statements: Local<'_>,
+    position: usize,
+    code: Option<Local<'_>>,
+) -> R<(Local<'s, Symbol>, Local<'s, Closure>)> {
+    let mut statement = statements.read(context);
+    for _ in 0..position {
+        statement = cell_fields(statement).map_or(null().read(context), |(_, _, rest)| rest);
+    }
+    let parts = cell_fields(statement)
+        .and_then(|(statement, _, _)| cell_fields(statement))
+        .and_then(|(_, _, rest)| cell_fields(rest))
+        .and_then(|(name, _, rest)| Some((name.downcast::<Symbol>()?, cell_fields(rest)?.0)));
+    let Some((name, definition)) = parts else {
+        return Err(error("internal error: a fast path's closure assigns no name"));
+    };
+    let name = interned_symbol(name);
+    let definition = definition.raw();
+    // SAFETY: `definition` is part of the rooted `statements`, the code is rooted, the frame at
+    // `index` is live, and making the closure allocates, which `&mut Cx` permits. The closure
+    // is rooted at once.
     let closure = unsafe {
-        let rest = definition.raw().cdr();
+        let rest = definition.cdr();
         let srcref = match rest.cdr().cdr() {
             tail if tail.kind() == SexpType::Pairlist => tail.car(),
             _ => values::nil(),
         };
-        let closure = bytecode::inner_closure(index, rest.car(), rest.cdr().car(), srcref)?;
+        let closure = match code {
+            Some(code) => bytecode::closure_over(index, rest.car(), code.raw(), srcref)?,
+            None => bytecode::inner_closure(index, rest.car(), rest.cdr().car(), srcref)?,
+        };
         rooted(context, closure)
     };
-    closure
+    let closure = closure
         .downcast::<Closure>()
-        .ok_or_else(|| error("internal error: a function expression made no closure"))
+        .ok_or_else(|| error("internal error: a function expression made no closure"))?;
+    Ok((name, closure))
 }
 
-/// Whether the compiled code `outer` holds compiled code for the `function` expression with
-/// `body` that keeps its variables in slots.
-pub fn has_shared_slot_code(_context: &Cx<'_>, outer: Gc<'_>, body: Gc<'_>) -> bool {
-    // SAFETY: both are live while the context is borrowed, and the test only reads them.
-    unsafe { bytecode::shared_slot_code(outer.raw(), body.raw()).is_some() }
+/// The compiled code that the compiled code `outer` holds for the `function` expression with
+/// `body`, when it keeps its variables in slots.
+pub fn shared_slot_code<'a>(_context: &'a Cx<'_>, outer: Gc<'a>, body: Gc<'_>) -> Option<Gc<'a>> {
+    // SAFETY: both are live while the context is borrowed, the search only reads them, and
+    // the code it finds is one of `outer`'s constants.
+    unsafe { bytecode::shared_slot_code(outer.raw(), body.raw()).map(|code| Gc::adopt(code)) }
 }
 
 /// Writes `text` to `stderr()`, as `cat(text, file = stderr())` does.

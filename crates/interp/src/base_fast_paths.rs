@@ -1985,20 +1985,8 @@ pub(crate) fn dots<'c>(
     context: &'c Cx<'_>,
     frame: ClosureFrame,
 ) -> Option<SmallVec<[(Gc<'c>, Gc<'c>); 8]>> {
-    let list = match handles::closure_frame_environment(context, frame) {
-        Ok(index) => eval::frame_dots(context, index),
-        Err(environment) => environment
-            .downcast::<Environment>()
-            .and_then(|environment| {
-                let dots = handles::symbol(|symbols| symbols.dots);
-                handles::frame_binding(context, environment, dots)
-            })
-            .map(|binding| binding.content()),
-    };
     let mut items = SmallVec::new();
-    let Some(mut item) = list.filter(|list| list.r_type() == SexpType::Dots) else {
-        return Some(items);
-    };
+    let mut item = dots_cells(context, frame);
     while matches!(item.r_type(), SexpType::Dots | SexpType::Pairlist)
         && let Some((value, tag, rest)) = handles::cell_fields(item)
     {
@@ -2009,6 +1997,24 @@ pub(crate) fn dots<'c>(
         item = rest;
     }
     Some(items)
+}
+
+/// The first cell of the frame's `...`, `NULL` when it holds no argument.
+fn dots_cells<'c>(context: &'c Cx<'_>, frame: ClosureFrame) -> Gc<'c> {
+    let list = match handles::closure_frame_environment(context, frame) {
+        Ok(index) => eval::frame_dots(context, index),
+        Err(environment) => environment
+            .downcast::<Environment>()
+            .and_then(|environment| {
+                let dots = handles::symbol(|symbols| symbols.dots);
+                handles::frame_binding(context, environment, dots)
+            })
+            .map(|binding| binding.content()),
+    };
+    match list {
+        Some(list) if list.r_type() == SexpType::Dots => list,
+        _ => handles::null().read(context),
+    }
 }
 
 /// Calls the builtin `function` with positional `args` from `frame`, for a kernel that reads
@@ -4739,26 +4745,14 @@ fn original_statements<'s>(context: &Cx<'s>, index: usize) -> R<Local<'s>> {
 }
 
 /// Runs the R body's `name <- function(...) ...` statement at `position` of `statements` in the
-/// frame at `index` as the compiled body does, and returns the closure: it shares the compiled
-/// code the outer closure holds for that `function` expression, where a closure made from the
-/// expression alone would be compiled again on every call of the outer function.
+/// frame at `index` as the compiled body does, and returns the closure.
 fn define_inner_closure<'s>(
     context: &mut Cx<'s>,
     index: usize,
     statements: Local<'s>,
     position: usize,
 ) -> R<Local<'s, Closure>> {
-    // `name <- function(formals, body, srcref)`
-    let statement = nth(context, statements.read(context), position);
-    let definition = context.root(nth(context, statement, 2));
-    let closure = handles::inner_closure(context, index, definition)?;
-    let statement = nth(context, statements.read(context), position);
-    let Some(name) = nth(context, statement, 1).downcast::<Symbol>() else {
-        return Err(error(
-            "internal error: a fast path's closure assigns no name",
-        ));
-    };
-    let name = handles::interned_symbol(name);
+    let (name, closure) = handles::inner_closure(context, index, statements, position, None)?;
     bind_local(context, index, name, closure.value())?;
     Ok(closure)
 }
@@ -4771,18 +4765,48 @@ fn bind_local(
     symbol: Local<'_, Symbol>,
     value: Local<'_>,
 ) -> R<()> {
-    let slot = handles::frame_if_live(context, index)
-        .filter(|frame| frame.in_slots() && frame.role() != crate::FrameRole::Inlined)
-        .and_then(|frame| {
-            let position = frame.slot_names().iter().position(|name| name.is(symbol))?;
-            Some((frame, position))
+    bind_locals(context, index, [(symbol, value)])
+}
+
+/// [`bind_local`] for several variables, which no R code runs between, so binding them together
+/// is invisible.
+fn bind_locals<const N: usize>(
+    context: &mut Cx<'_>,
+    index: usize,
+    bindings: [(Local<'_, Symbol>, Local<'_>); N],
+) -> R<()> {
+    let frame = handles::frame_if_live(context, index)
+        .filter(|frame| frame.in_slots() && frame.role() != crate::FrameRole::Inlined);
+    if let Some(frame) = frame {
+        let names = frame.slot_names();
+        let mut slots = [0; N];
+        let mut start = 0;
+        let found = slots.iter_mut().zip(&bindings).all(|(slot, &(symbol, _))| {
+            // A body's slots list its variables in the order it first assigns them, which is
+            // the order the fast paths bind them in, so each search resumes after the last.
+            let position = names
+                .get(start..)
+                .and_then(|rest| rest.iter().position(|name| name.is(symbol)))
+                .map(|position| start + position)
+                .or_else(|| names.iter().position(|name| name.is(symbol)));
+            position.inspect(|&position| {
+                *slot = position;
+                start = position + 1;
+            })
+            .is_some()
         });
-    if let Some((frame, position)) = slot {
-        frame.store_slot(position, value);
-        return Ok(());
+        if found {
+            for (slot, (_, value)) in slots.into_iter().zip(bindings) {
+                frame.store_slot(slot, value);
+            }
+            return Ok(());
+        }
     }
-    let environment = eval::frame_environment(context, index, Reify::Site(Site::Assignment))?;
-    eval::define_variable(context, symbol, value, environment)
+    for (symbol, value) in bindings {
+        let environment = eval::frame_environment(context, index, Reify::Site(Site::Assignment))?;
+        eval::define_variable(context, symbol, value, environment)?;
+    }
+    Ok(())
 }
 
 /// The argument a call made from the frame at `index` passes for `expression`, a variable, for
@@ -4838,24 +4862,27 @@ fn tagged_list<'s>(context: &mut Cx<'s>, items: &[(Local<'s>, Local<'s>)]) -> R<
     Ok(list.finish())
 }
 
-/// The handlers in the frame's `...`: their tags, each a symbol or `NULL`, and their values,
-/// unforced and rooted; `None` when one is an empty argument.
+/// Roots the handlers in the frame's `...` into `items`: their tags, each a symbol or `NULL`,
+/// and their values, unforced. False when one is an empty argument.
 fn rooted_handlers<'s>(
     context: &Cx<'s>,
     frame: ClosureFrame,
-) -> Option<SmallVec<[(Local<'s>, Local<'s>); 8]>> {
-    let items = dots(context, frame)?;
-    Some(
-        items
-            .iter()
-            .map(|&(tag, value)| {
-                (
-                    handles::root_unless_permanent(context, tag),
-                    context.root(value),
-                )
-            })
-            .collect(),
-    )
+    items: &mut SmallVec<[(Local<'s>, Local<'s>); 8]>,
+) -> bool {
+    let mut item = dots_cells(context, frame);
+    while matches!(item.r_type(), SexpType::Dots | SexpType::Pairlist)
+        && let Some((value, tag, rest)) = handles::cell_fields(item)
+    {
+        if handles::is_missing_argument(value) {
+            return false;
+        }
+        items.push((
+            handles::root_unless_permanent(context, tag),
+            context.root(value),
+        ));
+        item = rest;
+    }
+    true
 }
 
 /// `tryCatch(expr, ..., finally)` as one native call that leaves GNU R's frames on the stack.
@@ -4871,16 +4898,25 @@ fn do_try_catch<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         return decline();
     };
     let frame = args.closure_frame();
-    let Some(mut items) = rooted_handlers(context, frame) else {
+    let mut items = SmallVec::new();
+    if !rooted_handlers(context, frame, &mut items) {
         return decline();
-    };
+    }
     // The R body raises the missing-argument error from inside `doTryCatch`.
     if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
         return decline();
     }
     let statements = original_statements(context, index)?;
-    let list_function = define_inner_closure(context, index, statements, 0)?;
-    let one_function = define_inner_closure(context, index, statements, 1)?;
+    let list_function = handles::inner_closure(context, index, statements, 0, None)?;
+    let one_function = handles::inner_closure(context, index, statements, 1, None)?;
+    bind_locals(
+        context,
+        index,
+        [
+            (list_function.0, list_function.1.value()),
+            (one_function.0, one_function.1.value()),
+        ],
+    )?;
     if is_supplied(context, frame, handles::symbol(|symbols| symbols.finally))? {
         let finally = handles::permanent_symbol(|symbols| symbols.finally);
         args.register_on_exit(context, finally.value(), false, true);
@@ -4891,7 +4927,13 @@ fn do_try_catch<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         run_statement(context, index, statements, 6)?;
     }
     let list_call = context.root(nth(context, statements.read(context), 7));
-    let chain = try_catch_chain(context, frame, (list_function, one_function), parent_env);
+    let chain = try_catch_chain(
+        context,
+        frame,
+        (list_function.1, one_function.1),
+        parent_env,
+        items.len(),
+    );
     let value = match chain {
         Some(chain) => {
             let mark = interp().references_used;
@@ -4923,14 +4965,21 @@ fn bind_handlers<'s>(
     let label = handles::symbol(|symbols| symbols.names);
     let classes = context.root(handles::get_attribute(context, handlers, label));
     let parent_env = handles::frame_sys_parent(context, index, Reify::Site(Site::ParentFrame))?;
-    let names = (
-        handles::permanent_symbol(|symbols| symbols.handlers),
-        handles::permanent_symbol(|symbols| symbols.classes),
-        handles::permanent_symbol(|symbols| symbols.parentenv),
-    );
-    bind_local(context, index, names.0, handlers.value())?;
-    bind_local(context, index, names.1, classes)?;
-    bind_local(context, index, names.2, parent_env)?;
+    bind_locals(
+        context,
+        index,
+        [
+            (
+                handles::permanent_symbol(|symbols| symbols.handlers),
+                handlers.value(),
+            ),
+            (handles::permanent_symbol(|symbols| symbols.classes), classes),
+            (
+                handles::permanent_symbol(|symbols| symbols.parentenv),
+                parent_env,
+            ),
+        ],
+    )?;
     Ok((handlers, classes, parent_env))
 }
 
@@ -4943,7 +4992,7 @@ fn class_count(classes: Local<'_>) -> usize {
 fn run_statement<'s>(
     context: &mut Cx<'s>,
     index: usize,
-    statements: Local<'s>,
+    statements: Local<'_>,
     position: usize,
 ) -> R<Local<'s>> {
     let site = Reify::Site(Site::UncompiledExpression);
@@ -4953,25 +5002,14 @@ fn run_statement<'s>(
 }
 
 /// What every level of one `tryCatch` call's chain shares: the `tryCatch` frame, its two
-/// closures, its `parentenv` and the code of the two closures' bodies that the levels run.
+/// closures, its `parentenv` and, with a handler, the compiled code of `doTryCatch`. A level
+/// reads the calls it makes from the closures' bodies.
 struct Chain<'s> {
     frame: ClosureFrame,
     list_function: Local<'s, Closure>,
     one_function: Local<'s, Closure>,
     parent_env: Local<'s>,
-    /// `tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]), names[nh],
-    /// parentenv, handlers[[nh]])`
-    several: Local<'s>,
-    /// `tryCatchOne(expr, names, parentenv, handlers[[1L]])`
-    single: Local<'s>,
-    /// `tryCatchList(expr, names[-nh], parentenv, handlers[-nh])`
-    inner_call: Local<'s>,
-    /// The statements of `tryCatchOne`'s body.
-    one_statements: Local<'s>,
-    /// `doTryCatch(return(expr), name, parentenv, handler)`
-    run_call: Local<'s>,
-    /// `return(expr)`
-    token_expression: Local<'s>,
+    run_code: Option<Local<'s>>,
 }
 
 /// The chain's handles as handles of a scope it encloses.
@@ -4981,54 +5019,72 @@ fn pass_chain<'s, 'inner>(chain: &Chain<'s>, enclosing: Enclosing<'s, 'inner>) -
         list_function: enclosing.pass(chain.list_function),
         one_function: enclosing.pass(chain.one_function),
         parent_env: enclosing.pass(chain.parent_env),
-        several: enclosing.pass(chain.several),
-        single: enclosing.pass(chain.single),
-        inner_call: enclosing.pass(chain.inner_call),
-        one_statements: enclosing.pass(chain.one_statements),
-        run_call: enclosing.pass(chain.run_call),
-        token_expression: enclosing.pass(chain.token_expression),
+        run_code: chain.run_code.map(|code| enclosing.pass(code)),
     }
 }
 
-/// The chain of the `tryCatch` call whose frame is `frame`, once both closures and
-/// `doTryCatch` have compiled code that runs on slot frames; `None` while a frame would need
-/// the general call path, or before `doTryCatch` has compiled code, which the R body that then
+/// The chain of the `tryCatch` call whose frame is `frame`, for `count` handlers, once the
+/// closures it pushes frames of have compiled code that runs on slot frames: `tryCatchList`,
+/// and with a handler `tryCatchOne` and `doTryCatch` too. `None` while a frame would need the
+/// general call path, or before `doTryCatch` has compiled code, which the R body that then
 /// runs gives it.
 fn try_catch_chain<'s>(
     context: &Cx<'s>,
     frame: ClosureFrame,
     (list_function, one_function): (Local<'s, Closure>, Local<'s, Closure>),
     parent_env: Local<'s>,
+    count: usize,
 ) -> Option<Chain<'s>> {
-    let (list, one) = (list_function.read(context), one_function.read(context));
-    let list_statements = tail(context, handles::closure_source(list)?, 1);
-    let one_statements = tail(context, handles::closure_source(one)?, 1);
-    // `doTryCatch <- function(expr, name, parentenv, handler) ...`
-    let run_body = nth(context, nth(context, nth(context, one_statements, 0), 2), 2);
+    let list = list_function.read(context);
     if !eval::enters_slot_frames()
+        || handles::closure_source(list).is_none()
         || handles::slot_table(context, list).is_none()
-        || handles::slot_table(context, one).is_none()
-        || !handles::has_shared_slot_code(context, one.body(), run_body)
     {
         return None;
     }
-    // `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`
-    let branches = nth(context, list_statements, 1);
-    let several = nth(context, branches, 2);
-    // `value <- doTryCatch(return(expr), name, parentenv, handler)`
-    let run_call = nth(context, nth(context, one_statements, 1), 2);
+    let mut run_code = None;
+    if count > 0 {
+        let one = one_function.read(context);
+        // `doTryCatch <- function(expr, name, parentenv, handler) ...`
+        let run_body = nth(context, run_definition(context, one), 2);
+        handles::slot_table(context, one)?;
+        run_code = Some(context.root(handles::shared_slot_code(context, one.body(), run_body)?));
+    }
     Some(Chain {
         frame,
         list_function,
         one_function,
         parent_env,
-        several: context.root(several),
-        single: context.root(nth(context, nth(context, branches, 3), 2)),
-        inner_call: context.root(nth(context, several, 1)),
-        one_statements: context.root(one_statements),
-        run_call: context.root(run_call),
-        token_expression: context.root(nth(context, run_call, 1)),
+        run_code,
     })
+}
+
+/// The statements of the body of `function`, one of the chain's closures.
+fn body_statements<'a>(context: &'a Cx<'_>, function: Gc<'a, Closure>) -> Gc<'a> {
+    match handles::closure_source(function) {
+        Some(body) => tail(context, body, 1),
+        None => handles::null().read(context),
+    }
+}
+
+/// `function(expr, name, parentenv, handler) ...`, which `tryCatchOne`'s first statement
+/// assigns to `doTryCatch`.
+fn run_definition<'a>(context: &'a Cx<'_>, one: Gc<'a, Closure>) -> Gc<'a> {
+    nth(context, nth(context, body_statements(context, one), 0), 2)
+}
+
+/// `doTryCatch(return(expr), name, parentenv, handler)`, the call in `tryCatchOne`'s
+/// `value <- doTryCatch(...)`.
+fn run_call<'a>(context: &'a Cx<'_>, one: Gc<'a, Closure>) -> Gc<'a> {
+    nth(context, nth(context, body_statements(context, one), 1), 2)
+}
+
+/// `tryCatchList`'s `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`:
+/// `<several>` is `tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]),
+/// names[nh], parentenv, handlers[[nh]])` and `<single>` is `tryCatchOne(expr, names,
+/// parentenv, handlers[[1L]])`.
+fn list_branches<'a>(context: &'a Cx<'_>, list: Gc<'a, Closure>) -> Gc<'a> {
+    nth(context, body_statements(context, list), 1)
 }
 
 /// The `tryCatchList(expr, classes, parentenv, handlers)` call `call`, made from the frame at
@@ -5066,14 +5122,14 @@ fn chain_level<'s>(
         caller,
         arguments,
         |context, enclosing, list| {
-            let chain = &pass_chain(chain, enclosing);
-            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
             let handler_count = handles::integer(context, count as i32)?;
             let nh = handles::permanent_symbol(|symbols| symbols.nh);
             bind_local(context, list, nh, handler_count)?;
             if count == 0 {
-                return chain_expression(context, chain);
+                return chain_expression(context, chain.frame);
             }
+            let chain = &pass_chain(chain, enclosing);
+            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
             let Some(names) = classes
                 .standard::<Str>()
                 .filter(|names| names.len() >= count)
@@ -5081,15 +5137,19 @@ fn chain_level<'s>(
                 return Err(error("internal error: a tryCatch handler has no class"));
             };
             let handler = context.root(handlers.get(context, count - 1));
+            let branches = list_branches(context, chain.list_function.read(context));
             let (one_call, expression, name) = if count == 1 {
+                let single = context.root(nth(context, nth(context, branches, 3), 2));
                 let expr = handles::permanent_symbol(|symbols| symbols.expr);
                 let expression = variable_reference(context, list, expr.value())?;
-                (chain.single, expression, classes)
+                (single, expression, classes)
             } else {
-                let inner = eval::frame_promise(context, list, chain.inner_call)?;
+                let several = context.root(nth(context, branches, 2));
+                let inner_call = context.root(nth(context, several.read(context), 1));
+                let inner = eval::frame_promise(context, list, inner_call)?;
                 let mut name = context.alloc::<Str>(1)?;
                 name.set(context, 0, names.get(context, count - 1));
-                (chain.several, inner.value(), name.finish().value())
+                (several, inner.value(), name.finish().value())
             };
             let arguments = [expression, name, chain.parent_env, handler];
             let one_function = chain.one_function;
@@ -5128,15 +5188,20 @@ fn run_level<'s>(
     name: Local<'s>,
     handler: Local<'s>,
 ) -> R<Local<'s>> {
-    let run_function = define_inner_closure(context, one, chain.one_statements, 0)?;
+    let one_statements = context.root(body_statements(context, chain.one_function.read(context)));
+    let (run_name, run_function) =
+        handles::inner_closure(context, one, one_statements, 0, chain.run_code)?;
+    bind_local(context, one, run_name, run_function.value())?;
+    let call = context.root(run_call(context, chain.one_function.read(context)));
     // The target of the level's exiting handler: the `return(expr)` promise `doTryCatch` gets,
     // which only this level holds, so the frame needs no environment to be a target.
-    let token = eval::frame_promise(context, one, chain.token_expression)?;
+    let token_expression = context.root(nth(context, call.read(context), 1));
+    let token = eval::frame_promise(context, one, token_expression)?;
     let mut caught = false;
     let arguments = [token.value(), name, chain.parent_env, handler];
     let value = handles::in_slot_frame(
         context,
-        chain.run_call,
+        call,
         run_function,
         one,
         arguments,
@@ -5149,7 +5214,7 @@ fn run_level<'s>(
             // reads as under evaluation while the level runs and as interrupted afterwards.
             token.read(context).set_flags(eval::PROMISE_SEEN, true);
             let result = match establish_exiting_handler(context, chain, name, handler, token) {
-                Ok(()) if handlers.len() == 1 => chain_expression(context, chain),
+                Ok(()) if handlers.len() == 1 => chain_expression(context, chain.frame),
                 Ok(()) => inner_levels(context, chain, list, classes, handlers),
                 Err(unwind) => Err(unwind),
             };
@@ -5169,7 +5234,7 @@ fn run_level<'s>(
         },
     )?;
     if caught {
-        return call_exiting_handler(context, one, value, chain);
+        return call_exiting_handler(context, one, value, one_statements);
     }
     Ok(value)
 }
@@ -5226,7 +5291,9 @@ fn inner_levels<'s>(
     let label = handles::symbol(|symbols| symbols.names);
     handles::set_attribute(context, &mut rest_handlers, label, rest_classes.value())?;
     let rest_handlers = rest_handlers.finish();
-    let call = chain.inner_call;
+    // `tryCatchList(expr, names[-nh], parentenv, handlers[-nh])` in `<several>`
+    let branches = list_branches(context, chain.list_function.read(context));
+    let call = context.root(nth(context, nth(context, branches, 2), 1));
     chain_level(
         context,
         chain,
@@ -5237,31 +5304,27 @@ fn inner_levels<'s>(
     )
 }
 
-/// `expr` forced in the `tryCatch` frame, as `doTryCatch`'s body reads it at the bottom of the
-/// chain.
-fn chain_expression<'s>(context: &mut Cx<'s>, chain: &Chain<'_>) -> R<Local<'s>> {
+/// `expr` forced in the `tryCatch` frame `frame`, as `doTryCatch`'s body reads it at the
+/// bottom of the chain.
+fn chain_expression<'s>(context: &mut Cx<'s>, frame: ClosureFrame) -> R<Local<'s>> {
     // `doTryCatch`'s body reads `expr` as a variable, which is visible unless the code it
     // forces says otherwise.
     interp().visible = true;
-    match argument(
-        context,
-        chain.frame,
-        handles::symbol(|symbols| symbols.expr),
-    )? {
+    match argument(context, frame, handles::symbol(|symbols| symbols.expr))? {
         Some(value) => Ok(value),
         None => Err(error("argument \"expr\" is missing, with no default")),
     }
 }
 
-/// The rest of `tryCatchOne`'s body in the frame at `index` once `doTryCatch` has returned
-/// `caught`, the condition, its call and the handler: it rebuilds the condition from
-/// `value[[1L]]` (an error message when that is `NULL` or a string) and calls
-/// `value[[3L]](cond)`.
+/// The rest of `tryCatchOne`'s body, whose statements are `statements`, in the frame at `index`
+/// once `doTryCatch` has returned `caught`, the condition, its call and the handler: it
+/// rebuilds the condition from `value[[1L]]` (an error message when that is `NULL` or a
+/// string) and calls `value[[3L]](cond)`.
 fn call_exiting_handler<'s>(
     context: &mut Cx<'s>,
     index: usize,
     caught: Local<'s>,
-    chain: &Chain<'s>,
+    statements: Local<'s>,
 ) -> R<Local<'s>> {
     let value = handles::permanent_symbol(|symbols| symbols.value);
     bind_local(context, index, value, caught)?;
@@ -5278,20 +5341,25 @@ fn call_exiting_handler<'s>(
         }
     });
     let Some(parts) = parts else {
-        run_statement(context, index, chain.one_statements, 2)?;
-        return run_statement(context, index, chain.one_statements, 3);
+        run_statement(context, index, statements, 2)?;
+        return run_statement(context, index, statements, 3);
     };
     let mut condition = context.root(parts.get(context, 0));
     if condition.is(handles::null()) {
         let text = interp().error_message.clone();
         let message = handles::text_vector(context, &[text.as_str()])?;
         let call = context.root(parts.get(context, 1));
-        let names = (
-            handles::permanent_symbol(|symbols| symbols.msg),
-            handles::permanent_symbol(|symbols| symbols.call),
-        );
-        bind_local(context, index, names.0, message.value())?;
-        bind_local(context, index, names.1, call)?;
+        bind_locals(
+            context,
+            index,
+            [
+                (
+                    handles::permanent_symbol(|symbols| symbols.msg),
+                    message.value(),
+                ),
+                (handles::permanent_symbol(|symbols| symbols.call), call),
+            ],
+        )?;
         let classes = ["simpleError", "error", "condition"];
         condition = conditions::condition_object(context, &text, call, &classes, &[])?;
     }
@@ -5299,9 +5367,9 @@ fn call_exiting_handler<'s>(
     bind_local(context, index, cond, condition)?;
     let handler = context.root(parts.get(context, 2));
     if handler.r_type() != SexpType::Closure {
-        return run_statement(context, index, chain.one_statements, 3);
+        return run_statement(context, index, statements, 3);
     }
-    let statement = nth(context, chain.one_statements.read(context), 3);
+    let statement = nth(context, statements.read(context), 3);
     let Some(handler_call) = statement.downcast::<Language>() else {
         return Err(error("internal error: tryCatchOne calls no handler"));
     };
@@ -5339,9 +5407,10 @@ fn do_with_calling_handlers<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<
         return decline();
     };
     let frame = args.closure_frame();
-    let Some(mut items) = rooted_handlers(context, frame) else {
+    let mut items = SmallVec::new();
+    if !rooted_handlers(context, frame, &mut items) {
         return decline();
-    };
+    }
     // The R body raises the missing-argument error with the handlers established.
     if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
         return decline();
