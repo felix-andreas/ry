@@ -12,8 +12,8 @@ use {
         types::{
             Atomic, Binder, ComparedPair, Constraint, FamilyResult, FrameKind, FunctionType,
             InferenceVar, Name, NativeField, NativeScalar, RecordField, Ty, TyKind, array,
-            array_element, compared_outcomes, contains_inference_var, family_result, for_each_child_type,
-            frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
+            array_element, compared_outcomes, contains_inference_var, family_result,
+            for_each_child_type, frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
             native_record_with_row, native_scalar, r_column_type, scalar, substitute_rigid,
             union_of, unknown,
         },

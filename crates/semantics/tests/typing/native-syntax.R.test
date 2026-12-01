@@ -1112,7 +1112,7 @@ upto <- function(n) {
   n > 0
 }
 #++++
-between: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T>
+between: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T, U>
 is_a: <T: equatable or Str> fn(x: T) -> Compared<T>
 s: Str
 r: Record{a: I64}

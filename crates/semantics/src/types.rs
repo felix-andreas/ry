@@ -396,9 +396,7 @@ pub fn family_result<'db>(db: &'db dyn Db, result: FamilyResult, operand: Ty<'db
         }
         TyKind::Compared(left, _) => match result {
             FamilyResult::Comparison => operand,
-            FamilyResult::Arithmetic | FamilyResult::Difference => {
-                family_result(db, result, *left)
-            }
+            FamilyResult::Arithmetic | FamilyResult::Difference => family_result(db, result, *left),
         },
         // A nominal type may stand for a ry number, which only the definitions in scope tell.
         TyKind::Var(_) | TyKind::Rigid(_) | TyKind::Named(..) => {

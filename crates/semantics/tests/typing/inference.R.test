@@ -73,11 +73,11 @@ bad_string <- same(s, k)
 bad_due <- due(k, "s")
 bad_forwarded <- forward(k, "s")
 #++++
-cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T>
-same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T>
+cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T, U>
+same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T, U>
 keep: <T: comparable or ordered, U: comparable or ordered> fn(x: T, lo: U) -> T
-due: <T: arithmetic or number, U: comparable or ordered> fn(d: T, cutoff: U) -> Compared<T>
-forward: <T: comparable or ordered, U: comparable or ordered> fn(p: T, q: U) -> Compared<T>
+due: <T: arithmetic or number, U: comparable or ordered> fn(d: T, cutoff: U) -> Compared<T, U>
+forward: <T: comparable or ordered, U: comparable or ordered> fn(p: T, q: U) -> Compared<T, U>
 k: I64
 x: F64
 s: Str
@@ -99,6 +99,25 @@ bad_forwarded: Unknown
 882..883 error[type-mismatch] the called function compares this `I64` with `Str`, and a ry value compares only with its own type
 903..906 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
 936..939 error[type-mismatch] the called function compares this `character` with `I64`, and a ry value compares only with its own type
+
+#---- a_comparison_is_as_long_as_its_longer_operand
+# R recycles the shorter operand, so a comparison of two open operands is a vector when
+# either side is one, whichever side that is.
+cmp <- function(a, b) a < b
+scalars <- cmp(1L, 2L)
+right_vector <- cmp(1L, 1:3)
+left_vector <- cmp(1:3, 2L)
+both_vectors <- cmp(1:3, c(1.5, 2.5, 3.5))
+k: I64 <- 1
+ry_pair <- cmp(k, k)
+#++++
+cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T, U>
+scalars: logical
+right_vector: logical[]
+left_vector: logical[]
+both_vectors: logical[]
+k: I64
+ry_pair: Bool
 
 #---- a_compared_pair_follows_the_operands_everywhere
 # The pair check reaches a comparison whose sides the body settles, a function a call
@@ -135,15 +154,15 @@ passed <- apply_pair(cmp, k, s)
 defaulted <- floor0(k)
 blamed <- pick("x", k, "y")
 #++++
-cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T>
-same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T>
+cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T, U>
+same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T, U>
 need_i: fn(v: I64) -> I64
 need_s: fn(v: Str) -> Str
 settled: Unknown
-below: <T: comparable or ordered, U: comparable or ordered> fn(q: T) -> fn(a: U) -> Compared<U>
-fwd: <T: comparable or ordered, U: comparable or ordered> fn(p: T, q: U) -> Compared<T>
+below: <T: comparable or ordered, U: comparable or ordered> fn(q: T) -> fn(a: U) -> Compared<U, T>
+fwd: <T: comparable or ordered, U: comparable or ordered> fn(p: T, q: U) -> Compared<T, U>
 apply_pair: fn(f: fn(I64, Str) -> Bool, x: I64, y: Str) -> Bool
-floor0: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T>
+floor0: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T, U>
 pick: <T: comparable or ordered, U: comparable or ordered, V> fn(a: T, b: U, c: V) -> V
 k: I64
 s: Str
@@ -226,8 +245,8 @@ x5 <- d4(fk)
 x6 <- d4(2)
 xi <- function(x: integer) cmp(k, x)
 #++++
-cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T>
-same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T>
+cmp: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U) -> Compared<T, U>
+same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T, U>
 need_i: fn(v: I64) -> I64
 need_s: fn(v: Str) -> Str
 need_d: fn(v: double) -> double
@@ -239,17 +258,17 @@ f6: fn(a: I64) -> Bool
 f2: <T: comparable> fn(a: T, x: double, b: double) -> logical
 r1: Unknown
 r2: Unknown
-d0: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T>
-d1: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T>
-d2: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T>
-d3: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T>
+d0: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T, U>
+d1: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T, U>
+d2: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T, U>
+d3: <T: comparable or ordered, U: comparable or ordered> fn(a: T, [lo]: U) -> Compared<T, U>
 x0: Bool
 x1: Unknown
 x2: Unknown
 x3: Bool
-g: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U, x: double) -> Compared<T>
+g: <T: comparable or ordered, U: comparable or ordered> fn(a: T, b: U, x: double) -> Compared<T, U>
 gx: Unknown
-g3: <T: ordered, U: comparable or ordered> fn(a: T, b: U) -> Bool
+g3: <T: ordered, U: ordered> fn(a: T, b: U) -> Bool
 g3x: Unknown
 h: <T: comparable> fn(a: T, b: double) -> logical
 hx: Unknown
@@ -260,7 +279,7 @@ rv: Unknown
 dd: Date
 okd: logical
 okr: logical
-rp: <T: ordered, U: comparable or ordered> fn(a: T, b: U) -> Bool
+rp: <T: ordered, U: ordered> fn(a: T, b: U) -> Bool
 rk: Bool
 rs: Unknown
 idn: <T: number> fn(v: T) -> T
@@ -269,10 +288,10 @@ gen2: <T: ordered, U: ordered> fn(a: T, b: U) -> Bool
 q2: Unknown
 q3: Bool
 bb: Bool
-dfl: <T: eq, U: eq> fn(a: T, [flag]: U) -> Compared<T>
+dfl: <T: eq, U: eq> fn(a: T, [flag]: U) -> Compared<T, U>
 w1: Bool
 w2: logical
-d4: <T: comparable or ordered, U: arithmetic or F64> fn(a: T, [lo]: U) -> Compared<T>
+d4: <T: comparable or ordered, U: arithmetic or F64> fn(a: T, [lo]: U) -> Compared<T, U>
 fk: F64
 x4: Unknown
 x5: Bool
@@ -649,7 +668,7 @@ zero <- function(x) x == 0
 r1 <- same(1L, globalenv())
 r2 <- zero(new.env())
 #++++
-same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T>
+same: <T: eq, U: eq> fn(a: T, b: U) -> Compared<T, U>
 zero: <T: equatable or number> fn(x: T) -> Compared<T>
 r1: Unknown
 r2: Unknown

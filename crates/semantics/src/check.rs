@@ -12581,7 +12581,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             TyKind::Union(members)
                 if members.iter().any(|member| {
-                    matches!(member.kind(self.db), TyKind::Family(..) | TyKind::Compared(..))
+                    matches!(
+                        member.kind(self.db),
+                        TyKind::Family(..) | TyKind::Compared(..)
+                    )
                 }) =>
             {
                 let members: Vec<Ty<'db>> = members.to_vec();

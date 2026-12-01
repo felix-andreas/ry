@@ -9,11 +9,10 @@ use {
         diagnostics::TypeRenderer,
         types::{
             Atomic, Binder, Bound, Constraint, FamilyResult, FrameKind, FunctionType, Name,
-            compared,
             NativeField, NativeScalar, Parameter, RecordField, RestParameter, Ty, TyKind,
-            TypeScheme, any, column_type, conflicting_tags, family_result, is_ry_value_type,
-            native_record, native_record_with_row, null, scalar, substitute_rigid, union_of,
-            unknown,
+            TypeScheme, any, column_type, compared, conflicting_tags, family_result,
+            is_ry_value_type, native_record, native_record_with_row, null, scalar,
+            substitute_rigid, union_of, unknown,
         },
     },
     rustc_hash::FxHashSet,
@@ -1549,7 +1548,9 @@ impl<'db> Lowering<'db> {
                         }
                         (FamilyResult::Comparison, _) => {
                             self.errors.push((
-                                format!("`{text}` takes one or two type arguments, as in `{text}<T, U>`"),
+                                format!(
+                                    "`{text}` takes one or two type arguments, as in `{text}<T, U>`"
+                                ),
                                 node.text_range(),
                             ));
                             unknown(self.db)
