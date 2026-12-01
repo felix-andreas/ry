@@ -6673,8 +6673,6 @@ pub fn set_closure_body(_context: &mut Cx<'_>, function: Local<'_, Closure>, bod
     unsafe { crate::heap().set_cdr(function.raw(), body.raw()) }
 }
 
-// Base fast paths, match.arg and sets.
-
 /// The closure the frame at `index` runs, `None` when it runs no closure.
 #[inline]
 pub fn running_closure<'c>(context: &'c Cx<'_>, index: usize) -> Option<Gc<'c, Closure>> {
@@ -6742,7 +6740,6 @@ pub fn advance_counter(
     unsafe { counter.raw().slice_mut::<i32>()[0] = value };
     true
 }
-// Base fast paths, environment and format.
 
 /// `formatC()`'s strings for the integer or double `vector` as `mode`
 /// (`format::format_c_vector`).
@@ -6764,7 +6761,6 @@ pub fn format_c_vector<'s>(
         Ok(Fresh::adopt(rooted(context, result).raw()))
     }
 }
-// Base fast paths, sorting and package fast paths.
 
 /// GNU R's `mayCallBrowser`: whether `expression` calls `browser`, outside the functions it
 /// defines, with `enclosure` deciding whether `function` is base's.
@@ -6806,7 +6802,6 @@ pub fn option_sets_quietly(
     // validating the value may allocate, which `&mut Cx` permits.
     unsafe { crate::envir::option_sets_quietly(&values::char_str(name.raw()), value.raw()) }
 }
-// Base fast paths, conditions.
 
 /// Pushes the slot frame of `call`, a call of `function` made from the frame at `caller` with
 /// `arguments`, without running the function's body, then runs `body` with the frame's position

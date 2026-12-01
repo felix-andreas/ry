@@ -2272,8 +2272,6 @@ fn calls_base_c(context: &mut Cx<'_>, index: usize) -> R<bool> {
         };
         context.root(scope)
     };
-    let base = handles::frame_binding(context, handles::base_environment(), symbol)
-        .map(|base| base.content().raw());
     let found = match eval::held_function(context, symbol, scope.read(context)) {
         Some(found) => found.raw(),
         None => {
@@ -2281,6 +2279,9 @@ fn calls_base_c(context: &mut Cx<'_>, index: usize) -> R<bool> {
             eval::function_value(context, symbol, scope, None)?.raw()
         }
     };
+    // Read after the lookup, which can run R code that rebinds base's `c`.
+    let base = handles::frame_binding(context, handles::base_environment(), symbol)
+        .map(|base| base.content().raw());
     Ok(base == Some(found))
 }
 
