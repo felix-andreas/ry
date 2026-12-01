@@ -20051,9 +20051,36 @@ impl<'db, 'a> Checker<'db, 'a> {
         if fits {
             return None;
         }
-        self.join_ry_values(current, self.table.resolve(self.db, result))
-            .map(|joined| self.table.resolve(self.db, joined))
-            .filter(|joined| !self.table.contains_unbound_var(self.db, *joined))
+        let result = self.table.resolve(self.db, result);
+        let joined = match self.join_ry_values(current, result) {
+            Some(joined) => self.table.resolve(self.db, joined),
+            None if holds_ry_value(self.db, current) || holds_ry_value(self.db, result) => {
+                return None;
+            }
+            None => self.widened_r_state(current, result),
+        };
+        (!self.table.contains_unbound_var(self.db, joined)).then_some(joined)
+    }
+
+    /// An R state widens to what the step returns, keeping only the members of the current
+    /// state the step's result does not hold: `Reduce(\(acc, x) acc / x, 1:3, 1L)` holds a
+    /// `double` after the first step, and a `c()` init a `double[]` or the `NULL` it started as.
+    fn widened_r_state(&mut self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
+        let db = self.db;
+        let members: SmallVec<[Ty<'db>; 4]> = match current.kind(db) {
+            TyKind::Union(members) => members.iter().copied().collect(),
+            _ => SmallVec::from_elem(current, 1),
+        };
+        let mut kept: SmallVec<[Ty<'db>; 4]> = SmallVec::from_elem(result, 1);
+        for member in members {
+            let snapshot = self.table.snapshot();
+            let held = self.table.compatible(db, member, result);
+            self.table.rollback(snapshot);
+            if !held {
+                kept.push(member);
+            }
+        }
+        union_of(db, kept)
     }
 
     /// Whether `expression` reads a local whose value is a string of its own name.
@@ -20547,16 +20574,19 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 // that type. In `List.walk(xs, List.repeat(0f64, n), \(sums, x)
                                 // sums + x)` the state is `List<F64>` before the body reads
                                 // `sums + x`. A state with a tag in it, such as `[:A]`, keeps
-                                // its type only where `widen_accumulators` widens it.
-                                let tag_state_widens =
+                                // its type only where `widen_accumulators` widens it, and
+                                // so does a settled R state (`Reduce(f, xs, c())`).
+                                let state_widens =
                                     widening.get(argument_index).is_some_and(|states| {
                                         states.iter().any(|&(widened, ..)| widened == index)
                                     });
                                 let settled = self.settled_hint(formal, &argument_vars);
+                                let kept = match is_ry_value_type(self.db, formal) {
+                                    true => state_widens || !mentions_tag(self.db, formal),
+                                    false => state_widens && !holds_ry_value(self.db, formal),
+                                };
                                 let widening_accumulator = accumulators.contains(index)
-                                    && !(is_ry_value_type(self.db, formal)
-                                        && (tag_state_widens || !mentions_tag(self.db, formal))
-                                        && settled.is_some());
+                                    && !(kept && settled.is_some());
                                 if widening_accumulator
                                     || (index < declared_count
                                         && matches!(
@@ -21504,6 +21534,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let arena = self.arena;
         let targets =
             &*argument_targets(self.db, arena, function, argument_shapes(arena, arguments));
+        self.bind_callback_states(function, arguments, targets);
         self.join_shared_parameters(function, arguments, targets);
 
         // A function-typed argument may be checked against arguments forwarded to it later
@@ -21754,6 +21785,84 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// every argument fits it, and a contravariant use (`f: fn(T) -> U`) is still checked against
     /// it. Tags join to their union and numbers to R's arithmetic promotion; any other pair, such
     /// as `integer` and `character`, is a real mistake left to the argument checks.
+    /// A typed callback's state parameter decides the state of a fold such as `walk(init: S,
+    /// f: fn(S, T) -> S)`, because the initial state passes in as an upcast:
+    /// `function(acc: double[] | NULL, x) c(acc, x)` folds from `NULL`, and `function(acc:
+    /// double, x) acc / x` from `1L`. Binding the state from the init first would hold the
+    /// callback to that narrower type, whichever order the arguments come in.
+    fn bind_callback_states(
+        &mut self,
+        function: &FunctionType<'db>,
+        arguments: &[CallArgument<'db>],
+        targets: &[Option<ArgumentTarget>],
+    ) {
+        let db = self.db;
+        let expected_of = |target: &Option<ArgumentTarget>| match target {
+            Some(ArgumentTarget::Positional(slot)) => function.positional.get(*slot).copied(),
+            Some(ArgumentTarget::Named(formal)) => {
+                function.named.get(*formal).map(|field| field.ty)
+            }
+            _ => None,
+        };
+        for (argument, target) in arguments.iter().zip(targets) {
+            let (Some(expected), Some(found)) = (expected_of(target), argument.ty) else {
+                continue;
+            };
+            let expected = self.table.shallow_resolve(db, expected);
+            let found = self.table.resolve(db, found);
+            let (TyKind::Function(expected), TyKind::Function(found_function)) =
+                (expected.kind(db), found.kind(db))
+            else {
+                continue;
+            };
+            if contains_inference_var(db, found) {
+                continue;
+            }
+            let TyKind::Var(state) = *self.table.shallow_resolve(db, expected.ret).kind(db) else {
+                continue;
+            };
+            let state = self.table.find(state);
+            let Some(position) = expected
+                .positional
+                .iter()
+                .position(|&formal| self.table.shallow_resolve(db, formal).as_var(db) == Some(state))
+            else {
+                continue;
+            };
+            let Some(declared) = found_function
+                .positional
+                .iter()
+                .copied()
+                .chain(found_function.named.iter().map(|parameter| parameter.ty))
+                .nth(position)
+            else {
+                continue;
+            };
+            let initial: SmallVec<[Ty<'db>; 2]> = arguments
+                .iter()
+                .zip(targets)
+                .filter(|(_, target)| {
+                    expected_of(target).is_some_and(|ty| {
+                        self.table.shallow_resolve(db, ty).as_var(db) == Some(state)
+                    })
+                })
+                .filter_map(|(argument, _)| argument.ty)
+                .collect();
+            if initial.is_empty() {
+                continue;
+            }
+            let snapshot = self.table.snapshot();
+            let fits = self.table.compatible(db, found_function.ret, declared)
+                && initial
+                    .iter()
+                    .all(|&initial| self.table.compatible(db, initial, declared));
+            self.table.rollback(snapshot);
+            if fits && self.table.unify(db, Ty::new(db, TyKind::Var(state)), declared).is_err() {
+                self.table.rollback(snapshot);
+            }
+        }
+    }
+
     fn join_shared_parameters(
         &mut self,
         function: &FunctionType<'db>,
