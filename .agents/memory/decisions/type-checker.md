@@ -122,9 +122,12 @@ annotated function keeps its pairs too. A whole-number default on a side the bod
 lo + 0.5; x < lo }` refuses an `I64` `x`, which fails at run time (`0.5 does not fit I64`). A ry
 number never compares with an R number, although the runtime compares an `I64` with an `integer`
 scalar: R values meet ry's types only at an explicit boundary (`Num.from_r()`), and the R side may
-be a vector, which the runtime refuses. The result follows the left operand alone (`Compared<T>`),
-so `cmp(1L, 1:3)` types as `logical`, not `logical[]`; `Compared<T | U>` would leave a ry pair's
-result open and break a fold's `Compared<T> = T` fixed point, and a two-operand family is not built. An overload set or a third binder spelling
+be a vector, which the runtime refuses. The result of two open operands is `Compared<T, U>` (`TyKind::Compared`,
+built only through `types::compared`): the longer outcome of each side, so `cmp(1L, 1:3)` is
+`logical[]`, and a ry outcome decides, because the pair check holds the other side to that ry
+type. `Compared<T | U>` was rejected: it leaves a ry pair's result open (`Bool` becomes `logical`
+once a literal joins the union) and breaks a fold's fixed point, which `Compared<T, U>` keeps by
+settling the side that names the fold target (`family_fixed_point`). An overload set or a third binder spelling
 the relation was rejected as heavier than a side fact the annotation syntax need not express.
 
 A variable bound under a comparison constraint (`Widening::Compared`, `infer.rs`) widens over R's

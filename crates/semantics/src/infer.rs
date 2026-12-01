@@ -12,8 +12,8 @@ use {
         types::{
             Atomic, Binder, ComparedPair, Constraint, FamilyResult, FrameKind, FunctionType,
             InferenceVar, Name, NativeField, NativeScalar, RecordField, Ty, TyKind, array,
-            array_element, contains_inference_var, family_result, for_each_child_type,
-            frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
+            array_element, compared_outcomes, contains_inference_var, family_result,
+            for_each_child_type, frame_with_row, holds_ry_value, is_ry_value_type, map_child_types,
             native_record_with_row, native_scalar, r_column_type, scalar, substitute_rigid,
             union_of, unknown,
         },
@@ -369,6 +369,7 @@ impl<'db> InferenceTable<'db> {
         }
         match current.kind(db) {
             TyKind::Family(result, operand) => self.family(db, *result, *operand),
+            TyKind::Compared(left, right) => self.compared(db, *left, *right),
             _ => current,
         }
     }
@@ -453,6 +454,15 @@ impl<'db> InferenceTable<'db> {
         }
     }
 
+    /// `Compared<T, U>` as far as this table decides each side's outcome.
+    pub fn compared(&self, db: &'db dyn Db, left: Ty<'db>, right: Ty<'db>) -> Ty<'db> {
+        compared_outcomes(
+            db,
+            self.family(db, FamilyResult::Comparison, left),
+            self.family(db, FamilyResult::Comparison, right),
+        )
+    }
+
     /// Whether a family over the class `name` gives the class back: arithmetic does for a
     /// class with any arithmetic method, a difference of two of it only for one closed under
     /// arithmetic (two dates subtract to a `difftime`, [`crate::ArithmeticClasses::difference`]).
@@ -527,6 +537,7 @@ impl<'db> InferenceTable<'db> {
         });
         let resolved = match resolved.kind(db) {
             TyKind::Family(result, operand) => self.family(db, *result, *operand),
+            TyKind::Compared(left, right) => self.compared(db, *left, *right),
             _ => resolved,
         };
         // Aliases never survive into unification. A self-referential alias re-enters
@@ -605,6 +616,12 @@ impl<'db> InferenceTable<'db> {
         let ty = match ty.kind(db) {
             TyKind::Family(result, operand) if constraint != Constraint::Unconstrained => {
                 self.narrow_family(db, constraint, *result, *operand)?
+            }
+            TyKind::Compared(left, right) if constraint != Constraint::Unconstrained => {
+                let (left, right) = (*left, *right);
+                self.narrow_family(db, constraint, FamilyResult::Comparison, left)?;
+                self.narrow_family(db, constraint, FamilyResult::Comparison, right)?;
+                self.compared(db, left, right)
             }
             _ => ty,
         };
@@ -805,11 +822,29 @@ impl<'db> InferenceTable<'db> {
             {
                 self.unify(db, *left, *right)
             }
+            // The outcome is symmetric, so swapped operands (`if (desc) y < x else x < y`) are
+            // one type and tie nothing.
+            (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b))
+                if left_a == right_b && right_a == left_b =>
+            {
+                Ok(())
+            }
+            (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b)) => {
+                let (left_b, right_b) = (*left_b, *right_b);
+                self.unify(db, *left_a, left_b)?;
+                self.unify(db, *right_a, right_b)
+            }
             (TyKind::Family(result, operand), _) => {
                 self.unify_family(db, *result, *operand, b, UnifyError::Mismatch(a, b))
             }
             (_, TyKind::Family(result, operand)) => {
                 self.unify_family(db, *result, *operand, a, UnifyError::Mismatch(a, b))
+            }
+            (TyKind::Compared(left, right), _) => {
+                self.unify_compared(db, *left, *right, b, UnifyError::Mismatch(a, b))
+            }
+            (_, TyKind::Compared(left, right)) => {
+                self.unify_compared(db, *left, *right, a, UnifyError::Mismatch(a, b))
             }
             (TyKind::Named(..), _) | (_, TyKind::Named(..))
                 if self.undeclared_nominal(db, a) || self.undeclared_nominal(db, b) =>
@@ -1343,6 +1378,39 @@ impl<'db> InferenceTable<'db> {
         }
     }
 
+    /// `Compared<T, U>` meets a concrete type: `Bool` puts both operands on ry's side, and
+    /// `logical` or `logical[]` puts both on R's.
+    fn unify_compared(
+        &mut self,
+        db: &'db dyn Db,
+        left: Ty<'db>,
+        right: Ty<'db>,
+        other: Ty<'db>,
+        mismatch: UnifyError<'db>,
+    ) -> Result<(), UnifyError<'db>> {
+        let logical = Ty::new(db, TyKind::Scalar(Atomic::Logical));
+        let side = |table: &Self, operand: Ty<'db>| match *other.kind(db) {
+            TyKind::Native(NativeScalar::Bool) => Some(Constraint::ArrayItem),
+            TyKind::Vector(element) if element == logical => {
+                Some(table.family_operand_constraint(db, operand).r_side())
+            }
+            _ if other == logical => Some(table.family_operand_constraint(db, operand).r_side()),
+            _ => None,
+        };
+        let constraints = [side(self, left), side(self, right)];
+        let [Some(left_side), Some(right_side)] = constraints else {
+            return Err(mismatch);
+        };
+        if self.constrain_family_operand(db, left, left_side).is_err()
+            || self
+                .constrain_family_operand(db, right, right_side)
+                .is_err()
+        {
+            return Err(mismatch);
+        }
+        Ok(())
+    }
+
     /// [`Self::compatible`] for a function's return against the one expected of it.
     pub fn return_compatible(
         &mut self,
@@ -1393,6 +1461,20 @@ impl<'db> InferenceTable<'db> {
                 {
                     family = Some(family.map_or(result, |known| known.compose(result)));
                     operand
+                }
+                // The accumulator compared with the item settles as `Compared<T> = T`.
+                TyKind::Compared(left, right)
+                    if family.is_none_or(|known| known == FamilyResult::Comparison) =>
+                {
+                    family = Some(FamilyResult::Comparison);
+                    let names_target = |operand: Ty<'db>| {
+                        let operand = self.shallow_resolve(db, operand);
+                        match (*operand.kind(db), open) {
+                            (TyKind::Var(operand), Some(var)) => self.find(operand) == var,
+                            _ => operand == expected,
+                        }
+                    };
+                    if names_target(right) { right } else { left }
                 }
                 _ => member,
             };
@@ -1908,8 +1990,32 @@ impl<'db> InferenceTable<'db> {
         if actual == expected {
             return true;
         }
-        if matches!(expected.kind(db), TyKind::Family(..)) {
+        if matches!(expected.kind(db), TyKind::Family(..) | TyKind::Compared(..)) {
             return self.unify(db, actual, expected).is_ok();
+        }
+        // A pair fits where one of its outcomes does, and both operands take that side.
+        if let TyKind::Compared(..) = *actual.kind(db)
+            && !matches!(expected.kind(db), TyKind::Var(_))
+        {
+            let logical = Ty::new(db, TyKind::Scalar(Atomic::Logical));
+            let ry_side = [native_scalar(db, NativeScalar::Bool)];
+            let r_side = [logical, Ty::new(db, TyKind::Vector(logical))];
+            let mut sides: [&[Ty<'db>]; 2] = [&r_side, &ry_side];
+            if matches!(expected.kind(db), TyKind::Native(_)) {
+                sides.reverse();
+            }
+            for outcomes in sides {
+                for &outcome in outcomes {
+                    let snapshot = self.snapshot();
+                    if self.unify(db, actual, outcome).is_ok()
+                        && self.compatible_inner(db, outcome, expected, depth + 1)
+                    {
+                        return true;
+                    }
+                    self.rollback(snapshot);
+                }
+            }
+            return false;
         }
         // A family result fits where one of its outcomes does, and its operand takes that side.
         if let TyKind::Family(result, operand) = *actual.kind(db)
@@ -3115,6 +3221,13 @@ pub(crate) fn constraint_rejects<'db>(
     };
     // A family result satisfies a bound when one of its outcomes does; `bind` narrows the
     // operand to that side.
+    if let TyKind::Compared(..) = ty.kind(db) {
+        let comparison = FamilyResult::Comparison;
+        let admissible = constraint_rejects(db, table, constraint, comparison.r_outcome(db))
+            .is_none()
+            || constraint_rejects(db, table, constraint, comparison.ry_outcome(db, ty)).is_none();
+        return (!admissible).then_some(UnifyError::ConstraintRejected(constraint, ty));
+    }
     if let TyKind::Family(result, operand) = ty.kind(db) {
         let admissible = constraint_rejects(db, table, constraint, result.r_outcome(db)).is_none()
             || match result {
