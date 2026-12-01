@@ -35,13 +35,13 @@ use {
         top_level::{CalleeOrigin, Effect, TopLevel, item_top_level},
         types::{
             Atomic, Binder, Bound, Constraint, FamilyResult, FrameKind, FunctionType, InferenceVar,
-            Name, NativeField, NativeScalar, QueryName, RecordField, Ty, TyKind, TypeScheme,
-            array_element, contains_inference_var, for_each_child_type, map_child_types, null,
-            substitute_rigid, union_of,
+            Name, NativeField, NativeScalar, NumberLiteral, QueryName, RecordField, Ty, TyKind,
+            TypeScheme, array_element, contains_inference_var, for_each_child_type,
+            map_child_types, null, substitute_rigid, union_of,
         },
     },
     rustc_hash::{FxHashMap, FxHashSet},
-    std::{cell::OnceCell, collections::BTreeSet, mem, ops::Range},
+    std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, mem, ops::Range},
     syntax::{
         SyntaxKind, SyntaxNode, TextRange, TextSize,
         annotation::{
@@ -165,7 +165,187 @@ pub fn apply_fixes(text: &str, fixes: &[&Fix]) -> String {
 pub struct RelatedLocation {
     pub file: SourceFile,
     pub range: TextRange,
-    pub message: &'static str,
+    pub message: Cow<'static, str>,
+}
+
+/// A top-level binding whose value is a bare number literal, which settles it as `I64` or `F64`
+/// inside its own statement, so a later statement that needs the other number type cannot change
+/// it (`.agents/memory/decisions/type-checker.md`, "A top-level literal binding settles in its own
+/// statement").
+struct LiteralSettledBinding {
+    /// The whole assignment, in file coordinates.
+    statement: TextRange,
+    name: Symbol,
+    /// The literal as written, sign included.
+    literal: String,
+    /// The literal's value when it is a whole number, which `I64` holds.
+    whole: Option<i128>,
+    settled: NativeScalar,
+}
+
+/// The literal-settled bindings that explain a number-type finding of `item`: a binding read in
+/// the finding's range, or else the single one the item reads. Only same-file bindings count,
+/// because a file's recorded findings must depend on the file's own text.
+fn literal_settled_bindings<'db>(
+    db: &'db dyn Db,
+    file: SourceFile,
+    item: Item<'db>,
+    error: &TypeError<'db>,
+) -> Vec<LiteralSettledBinding> {
+    let number = |ty: Ty<'db>| match ty.kind(db) {
+        TyKind::Native(scalar) if scalar.is_number() => Some(*scalar),
+        _ => None,
+    };
+    let explained = match &error.kind {
+        TypeErrorKind::Mismatch {
+            expected: first,
+            found: second,
+        }
+        | TypeErrorKind::UnsupportedOperandPair {
+            left: first,
+            right: second,
+            ..
+        }
+        | TypeErrorKind::ArrayOperands {
+            left: first,
+            right: second,
+            ..
+        }
+        | TypeErrorKind::NumberOperands {
+            left: first,
+            right: Some(second),
+            ..
+        } => match (number(*first), number(*second)) {
+            (Some(first), Some(second)) if first != second => [Some(first), Some(second)],
+            _ => return Vec::new(),
+        },
+        TypeErrorKind::LiteralOutOfRange { expected } => [number(*expected), None],
+        _ => return Vec::new(),
+    };
+    if explained == [None, None] || !crate::file_holds_ry_values(db, file) {
+        return Vec::new();
+    }
+    let (Some(module), Some(naming)) = (item_hir(db, item), item_naming(db, item)) else {
+        return Vec::new();
+    };
+    // In a package a read inside a function sees the project-wide definition, not the file's.
+    let package = *file.kind(db) == DocumentKind::Package;
+    let mut inside = Vec::new();
+    let mut outside: Vec<LiteralSettledBinding> = Vec::new();
+    for (expression, name) in &naming.non_locals {
+        let deferred = naming.deferred_non_locals.contains(expression);
+        if deferred && package {
+            continue;
+        }
+        let Some(binding) = literal_settled_binding(db, file, item, *name, deferred) else {
+            continue;
+        };
+        if !explained.contains(&Some(binding.settled)) {
+            continue;
+        }
+        let found = match error.range.contains_range(module.range(*expression)) {
+            true => &mut inside,
+            false => &mut outside,
+        };
+        if !found
+            .iter()
+            .any(|known: &LiteralSettledBinding| known.statement == binding.statement)
+        {
+            found.push(binding);
+        }
+    }
+    match (inside.is_empty(), outside.len()) {
+        (false, _) => inside,
+        (true, 1) => outside,
+        _ => Vec::new(),
+    }
+}
+
+/// The binding of `name` that a read in `item` sees, when it is in `file`, carries no annotation,
+/// and is a bare number literal without `L` whose export settled as a ry number.
+fn literal_settled_binding<'db>(
+    db: &'db dyn Db,
+    file: SourceFile,
+    item: Item<'db>,
+    name: Symbol,
+    deferred: bool,
+) -> Option<LiteralSettledBinding> {
+    let binder = crate::reaching_writer(db, item, name.as_str(), deferred)?;
+    if *binder.file(db) != file || crate::item_annotations(db, binder).root.is_some() {
+        return None;
+    }
+    let module = item_hir(db, binder).as_ref()?;
+    let root = module.root?;
+    let ExpressionKind::Assign { target, value, .. } = *module.kind(root) else {
+        return None;
+    };
+    if !matches!(module.kind(target), ExpressionKind::NameRef(target) if *target == name) {
+        return None;
+    }
+    let (operand, negative) = match module.kind(value) {
+        ExpressionKind::Unary {
+            operator: hir::UnaryOperator::Minus,
+            operand,
+        } => (*operand, true),
+        _ => (value, false),
+    };
+    let ExpressionKind::Literal(hir::LiteralKind::Integer(text) | hir::LiteralKind::Double(text)) =
+        module.kind(operand)
+    else {
+        return None;
+    };
+    let literal = NumberLiteral::parse(&module[text], negative)?;
+    if literal.integer {
+        return None;
+    }
+    let TyKind::Native(settled) = crate::global_scheme(db, binder).body.kind(db) else {
+        return None;
+    };
+    if !settled.is_number() {
+        return None;
+    }
+    let offset = item_spans(db, file)
+        .iter()
+        .find(|span| span.item == binder)?
+        .range
+        .start();
+    let value_range = module.range(value) + offset;
+    let written = file
+        .text(db)
+        .get(usize::from(value_range.start())..usize::from(value_range.end()))?;
+    Some(LiteralSettledBinding {
+        statement: module.range(root) + offset,
+        name,
+        literal: written.to_owned(),
+        whole: literal
+            .whole
+            .and_then(|whole| i128::try_from(whole).ok())
+            .map(|whole| if negative { -whole } else { whole }),
+        settled: *settled,
+    })
+}
+
+/// How to give a literal-settled binding the other ry number type, appended to the finding.
+fn literal_settled_advice(binding: &LiteralSettledBinding) -> String {
+    let name = binding.name;
+    let literal = &binding.literal;
+    match binding.settled {
+        NativeScalar::I64 => {
+            let digits = literal.strip_prefix('-').unwrap_or(literal);
+            match digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                true => format!(
+                    ". To make `{name}` an `F64`, write `{literal}.0`, or annotate `{name}: F64 <- {literal}`"
+                ),
+                false => {
+                    format!(". To make `{name}` an `F64`, annotate `{name}: F64 <- {literal}`")
+                }
+            }
+        }
+        _ => match binding.whole {
+            Some(whole) => format!(". To make `{name}` an `I64`, write `{whole}`"),
+            None => String::new(),
+        },
+    }
 }
 
 /// Derives every fact a later pass reads from the file's tree. A cold pass calls this for
@@ -564,13 +744,31 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 }
                 None => diagnostic,
             };
+            let settled = literal_settled_bindings(db, file, item, error);
+            if let [binding] = settled.as_slice() {
+                diagnostic
+                    .message
+                    .push_str(&literal_settled_advice(binding));
+            }
+            for binding in settled {
+                diagnostic.related.push(RelatedLocation {
+                    file,
+                    range: binding.statement,
+                    message: Cow::Owned(format!(
+                        "`{}` was settled as `{}` here, by the literal `{}`",
+                        binding.name,
+                        binding.settled.name(),
+                        binding.literal
+                    )),
+                });
+            }
             if let TypeErrorKind::OpaqueOutsideHome { opaque, .. } = &error.kind
                 && let Some(home) = opaque.home
             {
                 diagnostic.related.push(RelatedLocation {
                     file: home,
                     range: opaque.site,
-                    message: "the type is declared opaque here",
+                    message: Cow::Borrowed("the type is declared opaque here"),
                 });
             }
             diagnostics.push(diagnostic);
@@ -1436,7 +1634,7 @@ fn annotation_agreement_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagno
                         related: vec![RelatedLocation {
                             file,
                             range: pair.comment_range,
-                            message: "the `#:` comment's type is here",
+                            message: Cow::Borrowed("the `#:` comment's type is here"),
                         }],
                     });
                 }
@@ -1484,7 +1682,7 @@ fn annotation_agreement_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagno
             related: vec![RelatedLocation {
                 file,
                 range: pair.comment_range,
-                message: "the `#:` comment's type is here",
+                message: Cow::Borrowed("the `#:` comment's type is here"),
             }],
         });
     }
@@ -1661,7 +1859,7 @@ fn agreement_candidates<'db>(db: &'db dyn Db, file: SourceFile) -> Vec<Agreement
                 related: vec![RelatedLocation {
                     file,
                     range: comment_range,
-                    message: "the `#:` comment's type parameter is here",
+                    message: Cow::Borrowed("the `#:` comment's type parameter is here"),
                 }],
             }));
         }
@@ -1773,7 +1971,7 @@ fn definition_agreement_candidates<'db>(
                 related: vec![RelatedLocation {
                     file,
                     range: related_range,
-                    message: related,
+                    message: Cow::Borrowed(related),
                 }],
             }));
         };
@@ -2094,7 +2292,7 @@ fn duplicate_binding_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnosti
                     related: vec![RelatedLocation {
                         file: earlier_file,
                         range: earlier_range,
-                        message: "the earlier binding is here",
+                        message: Cow::Borrowed("the earlier binding is here"),
                     }],
                 });
             }
@@ -2117,7 +2315,7 @@ fn duplicate_binding_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnosti
                     related: vec![RelatedLocation {
                         file: later_file,
                         range: later_range,
-                        message: "the later binding is here",
+                        message: Cow::Borrowed("the later binding is here"),
                     }],
                 });
             }
@@ -2337,7 +2535,7 @@ fn duplicate_type_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> 
                 related: vec![RelatedLocation {
                     file: neighbour_file,
                     range: neighbour_range,
-                    message: "another definition of this name is here",
+                    message: Cow::Borrowed("another definition of this name is here"),
                 }],
             });
         }
@@ -2369,7 +2567,7 @@ fn script_duplicate_type_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagn
             related: vec![RelatedLocation {
                 file,
                 range: neighbour_range,
-                message: "another definition of this name is here",
+                message: Cow::Borrowed("another definition of this name is here"),
             }],
         });
     }

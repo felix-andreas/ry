@@ -40,6 +40,7 @@ use {
         test_document_kind,
     },
     std::{
+        borrow::Cow,
         cmp::Reverse,
         collections::{BTreeMap, BTreeSet, HashMap},
         env, fmt, fs,
@@ -490,7 +491,7 @@ impl ProjectAnalysis {
             path: &analyzed.path,
             source: self.shown_source(analyzed),
             range: related.range,
-            message: related.message,
+            message: related.message.clone(),
         })
     }
 }
@@ -1912,7 +1913,7 @@ fn render_project_findings(
             path: &files.get(index)?.path,
             source: sources.get(index)?,
             range: related.range,
-            message: related.message,
+            message: related.message.clone(),
         })
     };
     let requested: Vec<usize> = (0..files.len())
@@ -2036,7 +2037,7 @@ pub(crate) struct RelatedNote<'a> {
     pub(crate) path: &'a Path,
     pub(crate) source: &'a str,
     pub(crate) range: TextRange,
-    pub(crate) message: &'static str,
+    pub(crate) message: Cow<'static, str>,
 }
 
 fn render_human_diagnostic(
@@ -2070,7 +2071,7 @@ fn render_human_diagnostic(
             .map(|(note, note_lines)| Report {
                 // Advice keeps a reader from counting a companion location as a second problem.
                 severity: ReportSeverity::Advice,
-                message: note.message,
+                message: &note.message,
                 snippet: Some(Snippet {
                     source: NamedText::new(note.path, note.source, note_lines),
                     label: primary_label(note.source, note.range),

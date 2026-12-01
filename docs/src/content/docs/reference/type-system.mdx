@@ -1732,7 +1732,11 @@ A ry type asks in three places:
   too, also inside a nested literal or a `List`, so `pt <- (x = 3.0, y = 4.0)` is a `Record{x: F64,
   y: F64}` and `pair <- ("a", 1)` a `Tuple{Str, I64}`. A literal inside a call keeps R's type, as
   `f(1)` does: `f((x = 1,))` passes a `Record{x: double}`. Each top-level statement is checked on
-  its own, so nothing later in the file decides the type. In any other file a top-level literal has
+  its own, so nothing later in the file decides the type. A finding this causes names the binding:
+  after `total <- 0`, `List.walk(xs, total, \(sum, x) sum + x)` over a `List<F64>` reports that `+`
+  is not defined between `I64` and `F64`, marks `total <- 0` with "`total` was settled as `I64`
+  here, by the literal `0`", and says to write `0.0` or annotate `total: F64 <- 0`. In any other
+  file a top-level literal has
   R's type, so a file annotated in R's types alone (`f <- function(x: double) -> double`, `p:
   list{name: character}`) runs like its erasure. A record or tuple type counts by its head, so an R
   class named `Tuple` does not, and a `#:` comment never counts, because comment annotations leave

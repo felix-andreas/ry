@@ -2262,7 +2262,7 @@ impl Worker {
                         uri: self.document_uri(path),
                         range: self.to_range_in(related.file, related.range),
                     },
-                    message: related.message.to_owned(),
+                    message: related.message.to_string(),
                 })
             })
             .collect();

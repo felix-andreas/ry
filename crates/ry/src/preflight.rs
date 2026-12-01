@@ -213,7 +213,7 @@ impl Preflight {
                     path,
                     source: related.file.text(&self.db),
                     range: related.range,
-                    message: related.message,
+                    message: related.message.clone(),
                 })
             };
             render_findings(
@@ -668,7 +668,7 @@ pub fn elaborate_sourced(path: &Path) -> Result<Option<(u64, String)>, CommandEr
             path,
             source: text,
             range: related.range,
-            message: related.message,
+            message: related.message.clone(),
         })
     };
     if first {
