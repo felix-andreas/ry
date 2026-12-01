@@ -660,11 +660,7 @@ pub unsafe fn find_called_fun(symbol: Sexp, env: Sexp, call: Sexp) -> R<Sexp> {
     // A function found without running code is held by its binding, so a raw caller gets it
     // without the handle scope and the root the general path takes.
     let function = handles::reading(|context| {
-        let _activity = activity::enter(Activity::Lookup, 0);
-        match function_walk(context, Gc::adopt(symbol), Gc::adopt(env)) {
-            Walk::Function(function) => Some(function.raw()),
-            _ => None,
-        }
+        held_function(context, Gc::adopt(symbol), Gc::adopt(env)).map(Gc::raw)
     });
     match function {
         Some(function) => Ok(function),
@@ -675,6 +671,22 @@ pub unsafe fn find_called_fun(symbol: Sexp, env: Sexp, call: Sexp) -> R<Sexp> {
                 Ok(function_value(context, symbol, env, call)?.raw())
             })
         }),
+    }
+}
+
+/// The first function bound to `symbol` from `environment` outward when finding it runs no
+/// code, so the binding that holds it keeps it alive; `None` when [`function_value`] must run
+/// the lookup.
+#[inline]
+pub fn held_function<'a>(
+    context: &'a Cx<'_>,
+    symbol: Gc<'_, Symbol>,
+    environment: Gc<'a, Environment>,
+) -> Option<Gc<'a>> {
+    let _activity = activity::enter(Activity::Lookup, 0);
+    match function_walk(context, symbol, environment) {
+        Walk::Function(function) => Some(function),
+        _ => None,
     }
 }
 

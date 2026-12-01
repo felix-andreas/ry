@@ -6821,7 +6821,8 @@ pub fn in_slot_frame<'s>(
     arguments: [Local<'s>; 4],
     body: impl for<'inner> FnOnce(&mut Cx<'inner>, Enclosing<'s, 'inner>, usize) -> R<Local<'inner>>,
 ) -> R<Local<'s>> {
-    context.scope_enclosed(|context, enclosing| {
+    // The frame releases what the body roots as it is left, so a brand is enough.
+    context.branded(|context, enclosing| {
         let args = arguments.map(|value| Arg {
             tag: values::nil(),
             value: value.raw(),
@@ -6857,8 +6858,8 @@ pub fn in_slot_frame<'s>(
         };
         let result = body(context, enclosing, depth - 1);
         // SAFETY: the frame at `depth` is the one pushed above, which `body` left in place.
-        // Leaving it releases the handles rooted since it was pushed, which no handle of this
-        // scope outlives, and roots the value it returns or the unwind.
+        // Leaving it releases the handles rooted since it was pushed, which no handle of the
+        // brand outlives, and roots the value it returns or the unwind in this scope.
         unsafe {
             let value = crate::eval::leave(depth, result.map(Local::raw))?;
             Ok(Local::adopt(value))
@@ -6888,7 +6889,9 @@ pub fn inner_closure<'s>(
         .and_then(|(_, _, rest)| cell_fields(rest))
         .and_then(|(name, _, rest)| Some((name.downcast::<Symbol>()?, cell_fields(rest)?.0)));
     let Some((name, definition)) = parts else {
-        return Err(error("internal error: a fast path's closure assigns no name"));
+        return Err(error(
+            "internal error: a fast path's closure assigns no name",
+        ));
     };
     let name = interned_symbol(name);
     let definition = definition.raw();

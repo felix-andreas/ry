@@ -1851,35 +1851,40 @@ pub(crate) fn argument<'s>(
     frame: ClosureFrame,
     symbol: Gc<'_, Symbol>,
 ) -> R<Option<Local<'s>>> {
-    let environment = match handles::closure_frame_environment(context, frame) {
-        Err(environment) => environment,
-        Ok(index) => {
-            let Some([(value, _)]) = handles::formal_slots(context, index, [symbol]) else {
+    let value = match handles::closure_frame_environment(context, frame) {
+        Ok(index) => match handles::formal_slots(context, index, [symbol]) {
+            Some([(value, _)]) if !handles::is_unbound(value) => value,
+            _ => return Ok(None),
+        },
+        Err(environment) => {
+            let Some(environment) = environment.downcast::<Environment>() else {
                 return Ok(None);
             };
-            if handles::is_missing_argument(value) || handles::is_unbound(value) {
+            let Some(binding) = handles::frame_binding(context, environment, symbol) else {
                 return Ok(None);
+            };
+            let value = binding.content();
+            if !handles::is_missing_argument(value)
+                && (binding.is_active() || handles::is_unbound(value))
+            {
+                let symbol = handles::interned_symbol(symbol);
+                return eval::symbol_value(context, symbol, environment).map(Some);
             }
-            let value = match value.downcast::<Promise>() {
-                Some(promise) if handles::is_unbound(promise.result()) => {
-                    let promise = context.root(promise);
-                    eval::promise_value(context, promise)?
-                }
-                Some(promise) => context.root(promise.result()),
-                None => context.root(value),
-            };
-            return Ok(Some(value));
+            value
         }
     };
-    let Some(environment) = environment.downcast::<Environment>() else {
+    if handles::is_missing_argument(value) {
         return Ok(None);
-    };
-    match handles::frame_binding(context, environment, symbol) {
-        Some(binding) if !handles::is_missing_argument(binding.content()) => {}
-        _ => return Ok(None),
     }
-    let symbol = handles::interned_symbol(symbol);
-    eval::symbol_value(context, symbol, environment).map(Some)
+    let value = match value.downcast::<Promise>() {
+        Some(promise) if handles::is_unbound(promise.result()) => {
+            let promise = context.root(promise);
+            eval::promise_value(context, promise)?
+        }
+        Some(promise) => context.root(promise.result()),
+        None => context.root(value),
+    };
+    Ok(Some(value))
 }
 
 /// A formal as a prologue finds it before forcing anything, read in one scope with no
@@ -2267,12 +2272,16 @@ fn calls_base_c(context: &mut Cx<'_>, index: usize) -> R<bool> {
         };
         context.root(scope)
     };
-    let symbol = handles::permanent_symbol(|symbols| symbols.c);
-    let found = eval::function_value(context, symbol, scope, None)?;
-    Ok(
-        handles::frame_binding(context, handles::base_environment(), symbol)
-            .is_some_and(|base| base.content().is(found)),
-    )
+    let base = handles::frame_binding(context, handles::base_environment(), symbol)
+        .map(|base| base.content().raw());
+    let found = match eval::held_function(context, symbol, scope.read(context)) {
+        Some(found) => found.raw(),
+        None => {
+            let symbol = handles::permanent_symbol(|symbols| symbols.c);
+            eval::function_value(context, symbol, scope, None)?.raw()
+        }
+    };
+    Ok(base == Some(found))
 }
 
 /// `stopifnot(...)` when every expression is all `TRUE`. The first that is not leaves the R body
@@ -4805,11 +4814,12 @@ fn bind_locals<const N: usize>(
                 .and_then(|rest| rest.iter().position(|name| name.is(symbol)))
                 .map(|position| start + position)
                 .or_else(|| names.iter().position(|name| name.is(symbol)));
-            position.inspect(|&position| {
-                *slot = position;
-                start = position + 1;
-            })
-            .is_some()
+            position
+                .inspect(|&position| {
+                    *slot = position;
+                    start = position + 1;
+                })
+                .is_some()
         });
         if found {
             for (slot, (_, value)) in slots.into_iter().zip(bindings) {
@@ -4989,7 +4999,10 @@ fn bind_handlers<'s>(
                 handles::permanent_symbol(|symbols| symbols.handlers),
                 handlers.value(),
             ),
-            (handles::permanent_symbol(|symbols| symbols.classes), classes),
+            (
+                handles::permanent_symbol(|symbols| symbols.classes),
+                classes,
+            ),
             (
                 handles::permanent_symbol(|symbols| symbols.parentenv),
                 parent_env,
