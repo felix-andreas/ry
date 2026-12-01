@@ -6905,7 +6905,14 @@ pub fn inner_closure<'s>(
             _ => values::nil(),
         };
         let closure = match code {
-            Some(code) => bytecode::closure_over(index, rest.car(), code.raw(), srcref)?,
+            Some(code) => {
+                let frame = &crate::interp().frames[index];
+                if frame.env.raw() == values::nil() && frame.slots != crate::NO_SLOTS {
+                    crate::eval::slot_closure(frame.slots as usize, rest.car(), code.raw(), srcref)?
+                } else {
+                    crate::eval::make_closure(rest.car(), code.raw(), srcref, frame.env.raw())?
+                }
+            }
             None => bytecode::inner_closure(index, rest.car(), rest.cdr().car(), srcref)?,
         };
         rooted(context, closure)

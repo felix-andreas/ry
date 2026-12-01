@@ -1295,7 +1295,12 @@ pub(crate) unsafe fn inner_closure(
     let heap = crate::heap();
     let site = shared_body(interp().frames[index].function.raw().cdr(), body);
     let shared = site.map_or(body, |(_, _, shared)| shared);
-    let closure = closure_over(index, formals, shared, srcref)?;
+    let frame = &interp().frames[index];
+    let closure = if frame.env.raw() == nil() && frame.slots != crate::NO_SLOTS {
+        eval::slot_closure(frame.slots as usize, formals, shared, srcref)?
+    } else {
+        eval::make_closure(formals, shared, srcref, frame.env.raw())?
+    };
     if let Some((constants, position, shared)) = site
         && shared.kind() != SexpType::Bytecode
         && compilable(shared)
@@ -1312,23 +1317,6 @@ pub(crate) unsafe fn inner_closure(
         heap.set_cdr(closure, code);
     }
     Ok(closure)
-}
-
-/// A closure defined in the frame at `index` with `formals`, `srcref` and `body`, the shared
-/// body [`inner_closure`] found for its `function` expression: over the frame's slots while
-/// the frame keeps its variables there.
-pub(crate) unsafe fn closure_over(
-    index: usize,
-    formals: Sexp,
-    body: Sexp,
-    srcref: Sexp,
-) -> R<Sexp> {
-    let frame = &interp().frames[index];
-    if frame.env.raw() == nil() && frame.slots != crate::NO_SLOTS {
-        eval::slot_closure(frame.slots as usize, formals, body, srcref)
-    } else {
-        eval::make_closure(formals, body, srcref, frame.env.raw())
-    }
 }
 
 /// The compiled body that the closures of the `function` expression with `body` in the code
