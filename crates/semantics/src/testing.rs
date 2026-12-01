@@ -1280,6 +1280,11 @@ pub fn plan_rename(
                 .chain(whole)
         })
         .filter(|word| !word.is_empty())
+        // A join's `i.col` names column `col`, and the column check suggests by that name.
+        .flat_map(|word| {
+            let column = word.strip_prefix("i.").or_else(|| word.strip_prefix("x."));
+            iter::once(word).chain(column.filter(|column| !column.is_empty()))
+        })
         .collect();
     let library = stubs(db);
     let outside_words = || {

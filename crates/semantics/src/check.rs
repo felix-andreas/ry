@@ -12573,11 +12573,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.unify_or_report(range, outcome, ty);
                 outcome
             }
-            // Both operands take R's side, and the pair is whichever R outcome they give.
+            // Both operands take R's side, which the pair's result answers as R's `logical`.
             TyKind::Compared(..) => {
                 let outcome = FamilyResult::Comparison.r_outcome(self.db);
                 self.unify_or_report(range, outcome, ty);
-                self.table.shallow_resolve(self.db, ty)
+                outcome
             }
             TyKind::Union(members)
                 if members.iter().any(|member| {

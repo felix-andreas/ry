@@ -2895,8 +2895,10 @@ operand pick the [constraint](#constraints) and the result:
 | `x` beside a string literal, under `<`, `>`, `<=` or `>=` | `comparable or Str` | `Compared<T>` |
 | `x` beside a number literal, under `==` or `!=` (`x == 0`) | `equatable or number` | `Compared<T>` |
 | `x` beside a string literal, under `==` or `!=` (`x == "a"`) | `equatable or Str` | `Compared<T>` |
-| a value compared with itself, or with another open value, under `==` or `!=` | `eq` | `Compared<T>` |
-| a value compared with itself, or with another open value, under `<`, `>`, `<=` or `>=` | `comparable or ordered` | `Compared<T>` |
+| a value compared with itself under `==` or `!=` | `eq` | `Compared<T>` |
+| a value compared with itself under `<`, `>`, `<=` or `>=` | `comparable or ordered` | `Compared<T>` |
+| two open values under `==` or `!=` | `eq` on each | `Compared<T, U>` |
+| two open values under `<`, `>`, `<=` or `>=` | `comparable or ordered` on each | `Compared<T, U>` |
 
 A whole literal is one with no fractional part, so `2.0` counts as whole and `2.5` does not. A
 class such as `Date` adds a number but not another value of its own, so two operands of one type

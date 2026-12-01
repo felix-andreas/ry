@@ -394,6 +394,8 @@ pub fn family_result<'db>(db: &'db dyn Db, result: FamilyResult, operand: Ty<'db
         TyKind::Family(inner_result, inner) => {
             family_result(db, result.compose(*inner_result), *inner)
         }
+        // Arithmetic on a comparison takes R's side whatever it holds (`(a < b) * 2`), so the
+        // left operand stands for the pair as the outer head does for `Compared<T>`.
         TyKind::Compared(left, _) => match result {
             FamilyResult::Comparison => operand,
             FamilyResult::Arithmetic | FamilyResult::Difference => family_result(db, result, *left),

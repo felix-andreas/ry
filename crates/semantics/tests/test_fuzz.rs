@@ -411,6 +411,36 @@ fn renames_leave_subscript_argument_names_alone() {
     );
 }
 
+/// A join's `i.vneue` is a near miss of column `venue`, so renaming the column drops the
+/// column check's suggestion (`FUZZ_SEED=395` before the renamer knew).
+#[test]
+fn renames_leave_a_near_miss_of_a_join_column_alone() {
+    let mut db = command_database();
+    let state = fixture_state(
+        "prices <- DataFrame(id = 1:3, price = c(1, 2, 3))\n\
+         quotes <- DataFrame(id = 1:3, venue = c(\"x\", \"y\", \"z\"))\n\
+         picked <- prices[quotes, on = \"id\", .(a = i.vneue)]\n",
+        DocumentKind::Test,
+    );
+    let original = render_afresh(&mut db, &state);
+    let mut renamed = 0;
+    for seed in 0..64 {
+        let Some(rename) = plan_rename(&db, &state, &original, &mut SplitMix64(seed)) else {
+            continue;
+        };
+        let (_, text, _) = &rename.edited.files[0];
+        assert!(
+            text.contains("venue = c("),
+            "seed {seed} renamed a column a join's typo is near:\n{text}"
+        );
+        renamed += 1;
+    }
+    assert!(
+        renamed > 0,
+        "no seed renamed anything, so the test checks nothing"
+    );
+}
+
 /// The rename relation reports a renamed project that lost a finding: the real rendering of the
 /// renamed project, less one finding line.
 #[test]

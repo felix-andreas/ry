@@ -822,6 +822,13 @@ impl<'db> InferenceTable<'db> {
             {
                 self.unify(db, *left, *right)
             }
+            // The outcome is symmetric, so swapped operands (`if (desc) y < x else x < y`) are
+            // one type and tie nothing.
+            (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b))
+                if left_a == right_b && right_a == left_b =>
+            {
+                Ok(())
+            }
             (TyKind::Compared(left_a, right_a), TyKind::Compared(left_b, right_b)) => {
                 let (left_b, right_b) = (*left_b, *right_b);
                 self.unify(db, *left_a, left_b)?;
@@ -3214,14 +3221,12 @@ pub(crate) fn constraint_rejects<'db>(
     };
     // A family result satisfies a bound when one of its outcomes does; `bind` narrows the
     // operand to that side.
-    if let TyKind::Compared(left, _) = ty.kind(db) {
-        return constraint_rejects(
-            db,
-            table,
-            constraint,
-            Ty::new(db, TyKind::Family(FamilyResult::Comparison, *left)),
-        )
-        .map(|_| UnifyError::ConstraintRejected(constraint, ty));
+    if let TyKind::Compared(..) = ty.kind(db) {
+        let comparison = FamilyResult::Comparison;
+        let admissible = constraint_rejects(db, table, constraint, comparison.r_outcome(db))
+            .is_none()
+            || constraint_rejects(db, table, constraint, comparison.ry_outcome(db, ty)).is_none();
+        return (!admissible).then_some(UnifyError::ConstraintRejected(constraint, ty));
     }
     if let TyKind::Family(result, operand) = ty.kind(db) {
         let admissible = constraint_rejects(db, table, constraint, result.r_outcome(db)).is_none()
