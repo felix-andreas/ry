@@ -19921,8 +19921,10 @@ impl<'db, 'a> Checker<'db, 'a> {
                 let Some(snapshot) = &snapshot else {
                     break;
                 };
-                let rejected =
-                    !fallen_back && !r_states.is_empty() && self.errors.len() > errors_before;
+                let rejected = !fallen_back
+                    && passes < ACCUMULATOR_PASS_CAP
+                    && !r_states.is_empty()
+                    && self.errors.len() > errors_before;
                 let widened = !rejected
                     && passes < ACCUMULATOR_PASS_CAP
                     && hint.as_mut().is_some_and(|hint| {
@@ -19933,11 +19935,23 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 if rejected {
                     fallen_back = true;
+                    let formals = match &self.module.expression(value).kind {
+                        ExpressionKind::Function { parameters, .. } => &self.module[*parameters],
+                        _ => &[],
+                    };
+                    let ranges: SmallVec<[TextRange; 4]> = formals
+                        .iter()
+                        .filter(|parameter| parameter.name != "...")
+                        .map(|parameter| parameter.range)
+                        .collect();
                     for &(formal, state, initial) in &r_states {
                         if let Some(slot) = hint.as_mut().and_then(|hint| hint.get_mut(formal)) {
                             *slot = None;
                         }
                         call_arguments[state].ty = initial;
+                        if let Some(range) = ranges.get(formal) {
+                            self.hinted_parameters.remove(range);
+                        }
                     }
                 }
                 // This pass read the accumulator as the narrower state, so what it inferred is
@@ -20074,6 +20088,10 @@ impl<'db, 'a> Checker<'db, 'a> {
         // An R state widens by R's join, not by fit: a `logical` fits an `integer` state, but a
         // comparison's fold holds `integer | logical`.
         if !wrapped && !holds_ry_value(self.db, current) && !holds_ry_value(self.db, resolved) {
+            // A step of unknown type tells nothing about the state, so it keeps the init's.
+            if matches!(resolved.kind(self.db), TyKind::Any | TyKind::Unknown) {
+                return None;
+            }
             let joined = self.widened_r_state(current, resolved);
             return (joined != current && !self.table.contains_unbound_var(self.db, joined))
                 .then_some(joined);
@@ -20106,9 +20124,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             .into_iter()
             .chain(returned.iter().copied())
         {
-            let promoted = returned
-                .iter()
-                .any(|&wide| wide != member && state_holds(db, wide, member));
+            // A returned `logical` is a comparison's answer, which no other return promotes.
+            let answer = returned.contains(&member)
+                && matches!(member.kind(db), TyKind::Scalar(Atomic::Logical));
+            let promoted = !answer
+                && returned
+                    .iter()
+                    .any(|&wide| wide != member && state_holds(db, wide, member));
             if !promoted && !members.contains(&member) {
                 members.push(member);
             }
@@ -21828,14 +21850,6 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
-    /// Binds a type variable that several parameters share (`<T> fn(first: T, second: T)`, or
-    /// `list[T]` and `Array<T>` items) to the join of the arguments before any is checked. Checking
-    /// in order would bind `T` to the first and reject a wider second, so `Bool.is_eq(:Red, light)`
-    /// with `light: :Red | :Green` would fail where the reversed call passes. Joining first is
-    /// order-independent and sound:
-    /// every argument fits it, and a contravariant use (`f: fn(T) -> U`) is still checked against
-    /// it. Tags join to their union and numbers to R's arithmetic promotion; any other pair, such
-    /// as `integer` and `character`, is a real mistake left to the argument checks.
     /// A typed callback's state parameter decides the state of a fold such as `walk(init: S,
     /// f: fn(S, T) -> S)`, because the initial state passes in as an upcast:
     /// `function(acc: double[] | NULL, x) c(acc, x)` folds from `NULL`, and `function(acc:
@@ -21859,11 +21873,12 @@ impl<'db, 'a> Checker<'db, 'a> {
             let (Some(expected), Some(found)) = (expected_of(target), argument.ty) else {
                 continue;
             };
-            let expected = self.table.shallow_resolve(db, expected);
-            let found = self.table.resolve(db, found);
-            let (TyKind::Function(expected), TyKind::Function(found_function)) =
-                (expected.kind(db), found.kind(db))
+            let TyKind::Function(expected) = self.table.shallow_resolve(db, expected).kind(db)
             else {
+                continue;
+            };
+            let found = self.table.resolve(db, found);
+            let TyKind::Function(found_function) = found.kind(db) else {
                 continue;
             };
             if contains_inference_var(db, found) {
@@ -21917,6 +21932,14 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
+    /// Binds a type variable that several parameters share (`<T> fn(first: T, second: T)`, or
+    /// `list[T]` and `Array<T>` items) to the join of the arguments before any is checked. Checking
+    /// in order would bind `T` to the first and reject a wider second, so `Bool.is_eq(:Red, light)`
+    /// with `light: :Red | :Green` would fail where the reversed call passes. Joining first is
+    /// order-independent and sound:
+    /// every argument fits it, and a contravariant use (`f: fn(T) -> U`) is still checked against
+    /// it. Tags join to their union and numbers to R's arithmetic promotion; any other pair, such
+    /// as `integer` and `character`, is a real mistake left to the argument checks.
     fn join_shared_parameters(
         &mut self,
         function: &FunctionType<'db>,

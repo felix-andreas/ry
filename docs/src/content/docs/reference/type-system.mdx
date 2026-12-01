@@ -2313,7 +2313,8 @@ type, `x` would be an open variable and `c(x, x)` could not be typed. The rule h
   R's arithmetic promotes the start away, so `Reduce(function(acc, x) acc / x, 1:3, 1L)` takes
   `acc: double` and is `double`, while any other start stays in the union:
   `Reduce(function(acc, x) c(acc, x * 2), 1:3, c())` takes `acc: double[] | NULL`, and
-  `Reduce(function(a, b) a < b, 1:3, 0L)` is `integer | logical`. A start the step function
+  `Reduce(function(a, b) a < b, 1:3, 0L)` is `integer | logical`, because a comparison's
+  `logical` answer is never promoted away. A start the step function
   rejects is an error at the start, as for a named function. A number literal without `L`, such as
   `0`, adapts to the state instead, and a step function with declared parameters fixes the state at
   its accumulator's declared type when the start and the return both fit it.
