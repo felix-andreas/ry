@@ -20062,20 +20062,34 @@ impl<'db, 'a> Checker<'db, 'a> {
         (!self.table.contains_unbound_var(self.db, joined)).then_some(joined)
     }
 
-    /// An R state widens to what the step returns, keeping only the members of the current
-    /// state the step's result does not hold: `Reduce(\(acc, x) acc / x, 1:3, 1L)` holds a
-    /// `double` after the first step, and a `c()` init a `double[]` or the `NULL` it started as.
+    /// An R state widens to the union of what it held and what the step returns, without the
+    /// members another member holds: `Reduce(\(acc, x) acc / x, 1:3, 1L)` holds a `double`
+    /// after the first step, which holds the `integer` it started as, and a `c()` init holds
+    /// a `double[]` or the `NULL` it started as.
     fn widened_r_state(&mut self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
         let db = self.db;
-        let members: SmallVec<[Ty<'db>; 4]> = match current.kind(db) {
+        let members_of = |ty: Ty<'db>| match ty.kind(db) {
             TyKind::Union(members) => members.iter().copied().collect(),
-            _ => SmallVec::from_elem(current, 1),
+            _ => SmallVec::<[Ty<'db>; 4]>::from_elem(ty, 1),
         };
-        let mut kept: SmallVec<[Ty<'db>; 4]> = SmallVec::from_elem(result, 1);
-        for member in members {
-            let snapshot = self.table.snapshot();
-            let held = self.table.compatible(db, member, result);
-            self.table.rollback(snapshot);
+        let mut members = members_of(result);
+        members.extend(members_of(current));
+        let mut kept: SmallVec<[Ty<'db>; 4]> = SmallVec::new();
+        for (index, &member) in members.iter().enumerate() {
+            // Of two members that hold each other, the first stays.
+            let held = members.iter().enumerate().any(|(other_index, &other)| {
+                if other_index == index {
+                    return false;
+                }
+                let fits = |table: &mut InferenceTable<'db>, actual, expected| {
+                    let snapshot = table.snapshot();
+                    let fits = table.compatible(db, actual, expected);
+                    table.rollback(snapshot);
+                    fits
+                };
+                fits(&mut self.table, member, other)
+                    && (other_index < index || !fits(&mut self.table, other, member))
+            });
             if !held {
                 kept.push(member);
             }
@@ -20583,7 +20597,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 let settled = self.settled_hint(formal, &argument_vars);
                                 let kept = match is_ry_value_type(self.db, formal) {
                                     true => state_widens || !mentions_tag(self.db, formal),
-                                    false => state_widens && !holds_ry_value(self.db, formal),
+                                    // A generic state folds through `Promoted<U>` instead.
+                                    false => {
+                                        state_widens
+                                            && !holds_ry_value(self.db, formal)
+                                            && !contains_rigid(formal)
+                                    }
                                 };
                                 let widening_accumulator = accumulators.contains(index)
                                     && !(kept && settled.is_some());
