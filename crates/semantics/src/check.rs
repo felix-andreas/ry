@@ -20071,45 +20071,50 @@ impl<'db, 'a> Checker<'db, 'a> {
         } else {
             ret
         };
+        let resolved = self.table.resolve(self.db, result);
+        // An R state widens by R's join, not by fit: a `logical` fits an `integer` state, but a
+        // comparison's fold holds `integer | logical`.
+        if !wrapped && !holds_ry_value(self.db, current) && !holds_ry_value(self.db, resolved) {
+            let joined = self.widened_r_state(current, resolved);
+            return (joined != current && !self.table.contains_unbound_var(self.db, joined))
+                .then_some(joined);
+        }
         let snapshot = self.table.snapshot();
         let fits = self.table.compatible(self.db, result, current);
         self.table.rollback(snapshot);
         if fits {
             return None;
         }
-        let result = self.table.resolve(self.db, result);
-        let joined = match self.join_ry_values(current, result) {
-            Some(joined) => self.table.resolve(self.db, joined),
-            None if holds_ry_value(self.db, current) || holds_ry_value(self.db, result) => {
-                return None;
-            }
-            None => self.widened_r_state(current, result),
-        };
+        let joined = self.join_ry_values(current, resolved)?;
+        let joined = self.table.resolve(self.db, joined);
         (!self.table.contains_unbound_var(self.db, joined)).then_some(joined)
     }
 
-    /// An R state widens to the union of what it held and what the step returns, without the
-    /// members another member holds: `Reduce(\(acc, x) acc / x, 1:3, 1L)` holds a `double`
-    /// after the first step, which holds the `integer` it started as, and a `c()` init holds
-    /// a `double[]` or the `NULL` it started as. A `logical` stays apart, as a comparison's
-    /// fold keeps `logical | integer`.
+    /// An R state widens to the union of what it held and what the step returns, without a
+    /// member it held that R's arithmetic promotes to a returned one: `Reduce(\(acc, x) acc / x,
+    /// 1:3, 1L)` holds a `double` after the first step, and a `c()` init holds a `double[]` or the
+    /// `NULL` it started as. A return is never absorbed into what the state held, so a
+    /// comparison's fold over an `integer` keeps `integer | logical`.
     fn widened_r_state(&self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
         let db = self.db;
         let members_of = |ty: Ty<'db>| match ty.kind(db) {
             TyKind::Union(members) => members.iter().copied().collect(),
             _ => SmallVec::<[Ty<'db>; 4]>::from_elem(ty, 1),
         };
-        let mut members = members_of(result);
-        members.extend(members_of(current));
-        let kept = members.iter().enumerate().filter(|&(index, &member)| {
-            !members.iter().enumerate().any(|(other_index, &other)| {
-                match member == other {
-                    true => other_index < index,
-                    false => state_holds(db, other, member),
-                }
+        let returned = members_of(result);
+        let mut members: SmallVec<[Ty<'db>; 4]> = members_of(current)
+            .into_iter()
+            .filter(|&held| {
+                returned.contains(&held)
+                    || !returned.iter().any(|&wide| state_holds(db, wide, held))
             })
-        });
-        union_of(db, kept.map(|(_, &member)| member))
+            .collect();
+        for member in returned {
+            if !members.contains(&member) {
+                members.push(member);
+            }
+        }
+        union_of(db, members)
     }
 
     /// Whether `expression` reads a local whose value is a string of its own name.
@@ -20609,17 +20614,15 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     widening.get(argument_index).is_some_and(|states| {
                                         states.iter().any(|&(widened, ..)| widened == index)
                                     });
-                                // An open number literal init (`0` beside `I64` items) adapts to
-                                // the state the body settles; `1L` is a settled R integer.
+                                // A number literal init (`0` beside `I64` items) adapts to the
+                                // state the body settles; `1L` is an R integer.
                                 let literal_state =
                                     widening.get(argument_index).is_some_and(|states| {
                                         states.iter().any(|&(widened, state, _)| {
                                             widened == index
                                                 && arguments[state].value.is_some_and(|value| {
-                                                    number_literal(self.module, value).is_some()
-                                                })
-                                                && arguments[state].ty.is_some_and(|ty| {
-                                                    self.table.contains_unbound_var(self.db, ty)
+                                                    number_literal(self.module, value)
+                                                        .is_some_and(|literal| !literal.integer)
                                                 })
                                         })
                                     });
@@ -28062,7 +28065,8 @@ fn is_value_literal(module: &Module, expression: ExprId) -> bool {
 }
 
 /// Whether an accumulator of type `wide` holds a value of type `narrow` as R's arithmetic
-/// promotes it: the same type, its vector, `double` for an `integer`, or a list for `list()`.
+/// promotes it: the same type, its vector, a wider number for a narrower one (`logical` to
+/// `integer` to `double`), or a list for `list()`.
 fn state_holds<'db>(db: &'db dyn Db, wide: Ty<'db>, narrow: Ty<'db>) -> bool {
     let parts = |ty: Ty<'db>| match ty.kind(db) {
         TyKind::Scalar(atomic) => Some((false, *atomic)),
@@ -28084,6 +28088,10 @@ fn state_holds<'db>(db: &'db dyn Db, wide: Ty<'db>, narrow: Ty<'db>) -> bool {
         return false;
     };
     let promotes = wide_atomic == narrow_atomic
-        || (wide_atomic == Atomic::Double && narrow_atomic == Atomic::Integer);
+        || matches!(
+            (wide_atomic, narrow_atomic),
+            (Atomic::Double, Atomic::Integer | Atomic::Logical)
+                | (Atomic::Integer, Atomic::Logical)
+        );
     promotes && (wide_vector || !narrow_vector)
 }
