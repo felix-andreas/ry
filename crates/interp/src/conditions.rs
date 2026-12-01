@@ -169,13 +169,11 @@ impl Drop for SetAside {
     }
 }
 
-/// The classes of a simple error, as bytes to match handler classes and as names to build one.
+/// The classes of a simple error, to match handler classes.
 const SIMPLE_ERROR_CLASSES: [&[u8]; 3] = [b"simpleError", b"error", b"condition"];
-const SIMPLE_ERROR_NAMES: [&str; 3] = ["simpleError", "error", "condition"];
 
-/// The classes of a simple warning, as bytes to match handler classes and as names to build one.
+/// The classes of a simple warning, to match handler classes.
 const WARNING_CLASSES: [&[u8]; 3] = [b"simpleWarning", b"warning", b"condition"];
-const WARNING_CLASS_NAMES: [&str; 3] = ["simpleWarning", "warning", "condition"];
 
 /// The classes of a user interrupt.
 const INTERRUPT_CLASSES: [&[u8]; 2] = [b"interrupt", b"condition"];
@@ -243,7 +241,7 @@ pub fn classed_error<'s>(
         .iter()
         .map(|&(name, value)| (name, context.root(value)))
         .collect();
-    let signalled = condition_object(context, message, call, classes, &fields)
+    let signalled = condition_object(context, message, call, Classes::Text(classes), &fields)
         .and_then(|condition| signal(context, condition, call));
     match signalled {
         Ok(_) => default_error(context, call, message),
@@ -405,7 +403,7 @@ pub fn warn_in(context: &mut Cx<'_>, call: Local<'_>, message: impl Into<String>
             // which is `simpleWarning(message, call)`.
             Some(found) if !found.entry.calling => {
                 let condition =
-                    condition_object(context, &message, call, &WARNING_CLASS_NAMES, &[])?;
+                    condition_object(context, &message, call, Classes::SimpleWarning, &[])?;
                 interp().handlers = found.entry.next.clone();
                 let result = exiting_result(context, condition, call, found.function)?;
                 return Err(jump(Jump::Return {
@@ -613,7 +611,7 @@ pub unsafe fn warning(message: impl Into<String>) -> R<()> {
 pub unsafe fn make_condition(message: &str, call: Sexp, classes: &[&str]) -> R<Sexp> {
     handles::with_result(|context| {
         let call = handles::adopt(context, call);
-        Ok(condition_object(context, message, call, classes, &[])?.raw())
+        Ok(condition_object(context, message, call, Classes::Text(classes), &[])?.raw())
     })
 }
 
@@ -950,7 +948,7 @@ fn call_simple_error_handler<'s>(
             &[handler, text.value(), quoted_call],
         )?;
     } else {
-        let condition = condition_object(context, message, call, &SIMPLE_ERROR_NAMES, &[])?;
+        let condition = condition_object(context, message, call, Classes::SimpleError, &[])?;
         let handler_call = call_of(context, handler, &[condition])?;
         evaluate(context, handler_call.value(), global_environment())?;
     }
@@ -971,20 +969,67 @@ fn exiting_result<'s>(
     Ok(result.finish().value())
 }
 
+/// The classes of a condition object. The simple ones are the print names of installed
+/// symbols, which a condition takes without interning its class names again.
+#[derive(Clone, Copy)]
+pub(crate) enum Classes<'a> {
+    SimpleError,
+    SimpleWarning,
+    Text(&'a [&'a str]),
+}
+
 /// A condition object: a list of `message`, `call` and `fields` with `classes`.
 pub(crate) fn condition_object<'s>(
     context: &mut Cx<'s>,
     message: &str,
     call: Local<'s>,
-    classes: &[&str],
+    classes: Classes<'_>,
     fields: &[(&str, Local<'s>)],
 ) -> R<Local<'s>> {
     let text = text_vector(context, &[message])?;
-    let mut items: SmallVec<[(&str, Local<'s>); 4]> =
-        SmallVec::from_slice(&[("message", text.value()), ("call", call)]);
-    items.extend_from_slice(fields);
-    let mut condition = named_list(context, &items)?;
-    let class = text_vector(context, classes)?;
+    let mut names = StringFill::new(context, 2 + fields.len())?;
+    names.push(context, symbol(|symbols| symbols.message).name());
+    names.push(context, symbol(|symbols| symbols.call).name());
+    for &(name, _) in fields {
+        names.push_text(context, name)?;
+    }
+    let names = names.finish().finish();
+    let mut condition = context.alloc::<List>(2 + fields.len())?;
+    condition.set(context, 0, text.value());
+    condition.set(context, 1, call);
+    for (index, &(_, value)) in fields.iter().enumerate() {
+        condition.set(context, 2 + index, value);
+    }
+    let mut condition = condition.owned();
+    set_attribute(
+        context,
+        &mut condition,
+        symbol(|symbols| symbols.names),
+        names.value(),
+    )?;
+    let known = match classes {
+        Classes::SimpleError => [
+            symbol(|symbols| symbols.simple_error),
+            symbol(|symbols| symbols.error),
+            symbol(|symbols| symbols.condition),
+        ],
+        Classes::SimpleWarning => [
+            symbol(|symbols| symbols.simple_warning),
+            symbol(|symbols| symbols.warning),
+            symbol(|symbols| symbols.condition),
+        ],
+        Classes::Text(classes) => {
+            let class = text_vector(context, classes)?;
+            let class_symbol = symbol(|symbols| symbols.class);
+            set_attribute(context, &mut condition, class_symbol, class.value())?;
+            return Ok(condition.finish().value());
+        }
+    };
+    let mut class = context.alloc::<Str>(known.len())?;
+    for (index, name) in known.into_iter().enumerate() {
+        class.set(context, index, name.name());
+    }
+    let class = class.finish();
     set_attribute(
         context,
         &mut condition,
