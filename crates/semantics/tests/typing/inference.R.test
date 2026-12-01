@@ -652,7 +652,7 @@ joined: integer[]
 compared: integer | logical
 pasted: character
 counted: Unknown
-ERR
+483..494 error[type-mismatch] expected a numeric value (`integer` or `double`), found `character`
 
 #---- a_fold_accumulator_takes_the_type_its_init_gives_under_arithmetic
 # The fold gives what arithmetic makes of its init: a vector promotes to `double[]`, and a `Date`
