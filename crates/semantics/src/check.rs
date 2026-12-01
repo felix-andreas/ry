@@ -19898,7 +19898,19 @@ impl<'db, 'a> Checker<'db, 'a> {
             let environment_mark = self.environment.mark();
             let pending_mark = self.pending_enclosing_writes.len();
             let snapshot = (!states.is_empty()).then(|| self.table.snapshot());
+            // An R state the callback's body rejects (`Reduce(\(n, x) n + 1L, xs, "a")`) is
+            // the init's mistake, which the open accumulator blames on the init.
+            let r_states: SmallVec<[(usize, usize, Option<Ty<'db>>); 2]> = states
+                .iter()
+                .filter(|&&(formal, ..)| {
+                    hint.as_ref()
+                        .and_then(|hint| hint.get(formal).copied().flatten())
+                        .is_some_and(|ty| !holds_ry_value(self.db, ty))
+                })
+                .map(|&(formal, state, _)| (formal, state, call_arguments[state].ty))
+                .collect();
             let mut passes = 0;
+            let mut fallen_back = false;
             loop {
                 passes += 1;
                 if let Some(hint) = &hint {
@@ -19906,14 +19918,28 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 let ty = self.infer_open(value);
                 call_arguments[index].ty = Some(ty);
-                if passes >= ACCUMULATOR_PASS_CAP {
-                    break;
-                }
-                let (Some(snapshot), Some(hint)) = (&snapshot, hint.as_mut()) else {
+                let Some(snapshot) = &snapshot else {
                     break;
                 };
-                if !self.widen_accumulators(ty, &states, hint, &mut call_arguments) {
+                let rejected = !fallen_back
+                    && !r_states.is_empty()
+                    && self.errors.len() > errors_before;
+                let widened = !rejected
+                    && passes < ACCUMULATOR_PASS_CAP
+                    && hint.as_mut().is_some_and(|hint| {
+                        self.widen_accumulators(ty, &states, hint, &mut call_arguments)
+                    });
+                if !rejected && !widened {
                     break;
+                }
+                if rejected {
+                    fallen_back = true;
+                    for &(formal, state, initial) in &r_states {
+                        if let Some(slot) = hint.as_mut().and_then(|hint| hint.get_mut(formal)) {
+                            *slot = None;
+                        }
+                        call_arguments[state].ty = initial;
+                    }
                 }
                 // This pass read the accumulator as the narrower state, so what it inferred is
                 // stale, as in `infer_body_with_capture_discovery`.
@@ -20065,8 +20091,9 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// An R state widens to the union of what it held and what the step returns, without the
     /// members another member holds: `Reduce(\(acc, x) acc / x, 1:3, 1L)` holds a `double`
     /// after the first step, which holds the `integer` it started as, and a `c()` init holds
-    /// a `double[]` or the `NULL` it started as.
-    fn widened_r_state(&mut self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
+    /// a `double[]` or the `NULL` it started as. A `logical` stays apart, as a comparison's
+    /// fold keeps `logical | integer`.
+    fn widened_r_state(&self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
         let db = self.db;
         let members_of = |ty: Ty<'db>| match ty.kind(db) {
             TyKind::Union(members) => members.iter().copied().collect(),
@@ -20074,27 +20101,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         };
         let mut members = members_of(result);
         members.extend(members_of(current));
-        let mut kept: SmallVec<[Ty<'db>; 4]> = SmallVec::new();
-        for (index, &member) in members.iter().enumerate() {
-            // Of two members that hold each other, the first stays.
-            let held = members.iter().enumerate().any(|(other_index, &other)| {
-                if other_index == index {
-                    return false;
+        let kept = members.iter().enumerate().filter(|&(index, &member)| {
+            !members.iter().enumerate().any(|(other_index, &other)| {
+                match member == other {
+                    true => other_index < index,
+                    false => state_holds(db, other, member),
                 }
-                let fits = |table: &mut InferenceTable<'db>, actual, expected| {
-                    let snapshot = table.snapshot();
-                    let fits = table.compatible(db, actual, expected);
-                    table.rollback(snapshot);
-                    fits
-                };
-                fits(&mut self.table, member, other)
-                    && (other_index < index || !fits(&mut self.table, other, member))
-            });
-            if !held {
-                kept.push(member);
-            }
-        }
-        union_of(db, kept)
+            })
+        });
+        union_of(db, kept.map(|(_, &member)| member))
     }
 
     /// Whether `expression` reads a local whose value is a string of its own name.
@@ -20594,12 +20609,27 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     widening.get(argument_index).is_some_and(|states| {
                                         states.iter().any(|&(widened, ..)| widened == index)
                                     });
+                                // An open number literal init (`0` beside `I64` items) adapts to
+                                // the state the body settles; `1L` is a settled R integer.
+                                let literal_state =
+                                    widening.get(argument_index).is_some_and(|states| {
+                                        states.iter().any(|&(widened, state, _)| {
+                                            widened == index
+                                                && arguments[state].value.is_some_and(|value| {
+                                                    number_literal(self.module, value).is_some()
+                                                })
+                                                && arguments[state].ty.is_some_and(|ty| {
+                                                    self.table.contains_unbound_var(self.db, ty)
+                                                })
+                                        })
+                                    });
                                 let settled = self.settled_hint(formal, &argument_vars);
                                 let kept = match is_ry_value_type(self.db, formal) {
                                     true => state_widens || !mentions_tag(self.db, formal),
                                     // A generic state folds through `Promoted<U>` instead.
                                     false => {
                                         state_widens
+                                            && !literal_state
                                             && !holds_ry_value(self.db, formal)
                                             && !contains_rigid(formal)
                                     }
@@ -28029,4 +28059,31 @@ fn is_value_literal(module: &Module, expression: ExprId) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether an accumulator of type `wide` holds a value of type `narrow` as R's arithmetic
+/// promotes it: the same type, its vector, `double` for an `integer`, or a list for `list()`.
+fn state_holds<'db>(db: &'db dyn Db, wide: Ty<'db>, narrow: Ty<'db>) -> bool {
+    let parts = |ty: Ty<'db>| match ty.kind(db) {
+        TyKind::Scalar(atomic) => Some((false, *atomic)),
+        TyKind::Vector(element) => match element.kind(db) {
+            TyKind::Scalar(atomic) => Some((true, *atomic)),
+            _ => None,
+        },
+        _ => None,
+    };
+    // `list()` is the empty start of any list the fold grows.
+    if matches!(narrow.kind(db), TyKind::Tuple([]))
+        && matches!(wide.kind(db), TyKind::List(_) | TyKind::Tuple(_))
+    {
+        return true;
+    }
+    let (Some((wide_vector, wide_atomic)), Some((narrow_vector, narrow_atomic))) =
+        (parts(wide), parts(narrow))
+    else {
+        return false;
+    };
+    let promotes = wide_atomic == narrow_atomic
+        || (wide_atomic == Atomic::Double && narrow_atomic == Atomic::Integer);
+    promotes && (wide_vector || !narrow_vector)
 }
