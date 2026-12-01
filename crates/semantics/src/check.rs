@@ -15201,7 +15201,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 if candidates.len() >= 2 {
                     let callees = self.hinting_callees(candidates, arguments);
                     let call_arguments =
-                        self.infer_call_arguments_against(range, arguments, &callees);
+                        self.infer_call_arguments_against(range, arguments, &callees, None);
                     return self.overloaded_call(
                         id,
                         range,
@@ -15311,7 +15311,9 @@ impl<'db, 'a> Checker<'db, 'a> {
         let fold_targets = self.fold_targets(callee_ty);
         let enclosing_fold_targets = mem::replace(&mut self.table.fold_targets, fold_targets);
         let fold_mark = self.table.folded_mark();
-        let mut call_arguments = self.infer_call_arguments_against(range, arguments, &[callee_ty]);
+        let fold_start = self.reduce_fold_start(callee, arguments);
+        let mut call_arguments =
+            self.infer_call_arguments_against(range, arguments, &[callee_ty], fold_start);
         self.resolve_match_fun_arguments(callee, &mut call_arguments);
         if self.arity_tested_by_formals(callee, callee_ty, &call_arguments) {
             self.table.fold_targets = enclosing_fold_targets;
@@ -19086,7 +19088,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     }
                     let callees = self.hinting_callees(schemes, arguments);
                     let call_arguments =
-                        self.infer_call_arguments_against(range, arguments, &callees);
+                        self.infer_call_arguments_against(range, arguments, &callees, None);
                     return Some(self.overloaded_call(
                         id,
                         range,
@@ -19110,7 +19112,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         // Arguments infer once, before any probe: the probe snapshot does not reverse
         // environment writes.
         let callees = self.hinting_callees(schemes, arguments);
-        let mut call_arguments = self.infer_call_arguments_against(range, arguments, &callees);
+        let mut call_arguments =
+            self.infer_call_arguments_against(range, arguments, &callees, None);
         self.resolve_match_fun_arguments(callee, &mut call_arguments);
         if let Some(ty) = self.s3_method_call(range, &name, &call_arguments) {
             return Some(ty);
@@ -19813,7 +19816,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         range: TextRange,
         arguments: &[Argument],
     ) -> Vec<CallArgument<'db>> {
-        self.infer_call_arguments_against(range, arguments, &[])
+        self.infer_call_arguments_against(range, arguments, &[], None)
     }
 
     /// Infers a call's arguments, typing an unannotated function literal last: its formals take the
@@ -19821,11 +19824,14 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// so in `List.map(xs, \(x) c(x, x))` the body types over `xs`'s item type, not an open
     /// variable. `callees` are the instantiated candidates; a hint is used only where every
     /// candidate accepting the other arguments agrees on it.
+    /// `fold_start` is the argument whose first element starts a fold that has no initial state
+    /// argument, as `x` starts `Reduce(f, x)`: the element's type is then the initial state.
     fn infer_call_arguments_against(
         &mut self,
         range: TextRange,
         arguments: &[Argument],
         callees: &[Ty<'db>],
+        fold_start: Option<usize>,
     ) -> Vec<CallArgument<'db>> {
         let mut deferred = Bitset::new_in(self.arena, arguments.len());
         if !callees.is_empty() {
@@ -19869,6 +19875,26 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
         if deferred.is_empty() {
             return call_arguments;
+        }
+        // The starting element stands in as the `init` argument, so the accumulator widens from
+        // it as from a passed init, and a start the callback rejects is blamed on `x`.
+        if let Some(start) = fold_start.and_then(|index| call_arguments.get(index))
+            && let Some(ty) = start.ty
+        {
+            let (elements, _) = element_types(self.db, self.structural(ty));
+            if !elements.is_empty() {
+                let element = self.join_all(&elements);
+                call_arguments.push(CallArgument {
+                    name: Some(Symbol::new("init")),
+                    name_range: None,
+                    ty: Some(element),
+                    range: start.range,
+                    value: None,
+                    whole_double: false,
+                    forwards_dots: false,
+                    named_function: None,
+                });
+            }
         }
         // Only a single candidate widens, because the hints of several candidates must agree.
         let widening: Vec<AccumulatorStates> = match callees {
@@ -19965,6 +19991,25 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.name_contextual_parameters(value, errors_before, LambdaContext::Call);
         }
         call_arguments
+    }
+
+    /// The argument that starts a base `Reduce` without an `init`: R folds from `x`'s first
+    /// element (its last with `right = TRUE`), which has the same type.
+    fn reduce_fold_start(&self, callee: ExprId, arguments: &[Argument]) -> Option<usize> {
+        let ExpressionKind::NameRef(name) = self.module.kind(callee) else {
+            return None;
+        };
+        if name.as_str() != "Reduce" || !self.calls_base(callee) {
+            return None;
+        }
+        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
+        if bound.value(2).is_some() {
+            return None;
+        }
+        let x = bound.value(1)?;
+        arguments
+            .iter()
+            .position(|argument| argument.value == Some(x))
     }
 
     /// The accumulators of the callback at `callback`: each formal typed as the bare variable
