@@ -604,8 +604,31 @@ w1: I64
 w2: double
 c1: logical
 c1_right: logical
-c2: logical | integer
+c2: integer | logical
 walker: <T: item, U: arithmetic or number> fn(ys: List<T>, init: U) -> Promoted<U>
+
+#---- an_r_fold_state_widens_to_what_the_step_returns
+# An R init is the fold's first state, not its type: the state widens to what the step returns,
+# without a member R's arithmetic promotes, and the callback is checked again under it.
+grown <- Reduce(function(acc, x) c(acc, x * 2), 1:3, c())
+ratio <- Reduce(function(acc, x) acc / x, 1:3, 1L)
+items <- Reduce(function(acc, x) c(acc, list(x)), 1:3, list())
+first <- function<A>(a: A, f: fn(A, integer) -> A) -> A a
+doubled <- first(1L, function(acc, x) if (x > 0L) acc * 2 else acc)
+appended <- first(NULL, function(acc, x) c(acc, x * 2))
+scale <- function(acc: double, x: integer) -> double acc * x
+typed <- first(1L, scale)
+declared <- Reduce(function(acc: double[] | NULL, x: integer) -> double[] c(acc, x), 1:3, c())
+#++++
+grown: double[] | NULL
+ratio: double
+items: list[integer]
+first: <A> fn(a: A, f: fn(A, integer) -> A) -> A
+doubled: double
+appended: double[] | NULL
+scale: fn(acc: double, x: integer) -> double
+typed: double
+declared: double[] | NULL
 
 #---- a_fold_accumulator_takes_the_type_its_init_gives_under_arithmetic
 # The fold gives what arithmetic makes of its init: a vector promotes to `double[]`, and a `Date`

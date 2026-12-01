@@ -19921,9 +19921,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                 let Some(snapshot) = &snapshot else {
                     break;
                 };
-                let rejected = !fallen_back
-                    && !r_states.is_empty()
-                    && self.errors.len() > errors_before;
+                let rejected =
+                    !fallen_back && !r_states.is_empty() && self.errors.len() > errors_before;
                 let widened = !rejected
                     && passes < ACCUMULATOR_PASS_CAP
                     && hint.as_mut().is_some_and(|hint| {
@@ -20091,10 +20090,10 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// An R state widens to the union of what it held and what the step returns, without a
-    /// member it held that R's arithmetic promotes to a returned one: `Reduce(\(acc, x) acc / x,
-    /// 1:3, 1L)` holds a `double` after the first step, and a `c()` init holds a `double[]` or the
-    /// `NULL` it started as. A return is never absorbed into what the state held, so a
-    /// comparison's fold over an `integer` keeps `integer | logical`.
+    /// member R's arithmetic promotes to a returned one: `Reduce(\(acc, x) acc / x, 1:3, 1L)`
+    /// holds a `double` after the first step, as does a step returning `double | integer`, and a
+    /// `c()` init holds a `double[]` or the `NULL` it started as. A return is never absorbed into
+    /// what the state held, so a comparison's fold over an `integer` keeps `integer | logical`.
     fn widened_r_state(&self, current: Ty<'db>, result: Ty<'db>) -> Ty<'db> {
         let db = self.db;
         let members_of = |ty: Ty<'db>| match ty.kind(db) {
@@ -20102,15 +20101,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             _ => SmallVec::<[Ty<'db>; 4]>::from_elem(ty, 1),
         };
         let returned = members_of(result);
-        let mut members: SmallVec<[Ty<'db>; 4]> = members_of(current)
+        let mut members: SmallVec<[Ty<'db>; 4]> = SmallVec::new();
+        for member in members_of(current)
             .into_iter()
-            .filter(|&held| {
-                returned.contains(&held)
-                    || !returned.iter().any(|&wide| state_holds(db, wide, held))
-            })
-            .collect();
-        for member in returned {
-            if !members.contains(&member) {
+            .chain(returned.iter().copied())
+        {
+            let promoted = returned
+                .iter()
+                .any(|&wide| wide != member && state_holds(db, wide, member));
+            if !promoted && !members.contains(&member) {
                 members.push(member);
             }
         }
@@ -20637,8 +20636,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                                             && !contains_rigid(formal)
                                     }
                                 };
-                                let widening_accumulator = accumulators.contains(index)
-                                    && !(kept && settled.is_some());
+                                let widening_accumulator =
+                                    accumulators.contains(index) && !(kept && settled.is_some());
                                 if widening_accumulator
                                     || (index < declared_count
                                         && matches!(
@@ -21874,11 +21873,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                 continue;
             };
             let state = self.table.find(state);
-            let Some(position) = expected
-                .positional
-                .iter()
-                .position(|&formal| self.table.shallow_resolve(db, formal).as_var(db) == Some(state))
-            else {
+            let Some(position) = expected.positional.iter().position(|&formal| {
+                self.table.shallow_resolve(db, formal).as_var(db) == Some(state)
+            }) else {
                 continue;
             };
             let Some(declared) = found_function
@@ -21909,7 +21906,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                     .iter()
                     .all(|&initial| self.table.compatible(db, initial, declared));
             self.table.rollback(snapshot);
-            if fits && self.table.unify(db, Ty::new(db, TyKind::Var(state)), declared).is_err() {
+            if fits
+                && self
+                    .table
+                    .unify(db, Ty::new(db, TyKind::Var(state)), declared)
+                    .is_err()
+            {
                 self.table.rollback(snapshot);
             }
         }
