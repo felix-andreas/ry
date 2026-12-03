@@ -192,6 +192,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `Reduce(accumulate = TRUE)` types as the accumulators R unlists (settled)
 - A literal variable stays open through discarded values, copies and items
 - An `I64` endpoint of `:` is one error, and a loop over it counts in `I64`
+- An R fold state widens to what the step returns
 
 ## Analysis core
 
