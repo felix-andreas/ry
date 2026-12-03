@@ -1509,7 +1509,10 @@ unsafe fn do_lazy_load_fetch(call: &Call<'_>) -> R<Sexp> {
     if value.kind() == SexpType::Promise {
         return eval::force_promise(value);
     }
-    crate::base_fast_paths::recognize_routine_closure(value)?;
+    crate::handles::with(|context| {
+        let value = crate::handles::adopt(context, value);
+        crate::base_fast_paths::recognize_routine_closure(context, value)
+    })?;
     Ok(value)
 }
 

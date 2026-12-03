@@ -555,6 +555,28 @@ impl<'s> Cx<'s> {
         })
     }
 
+    /// A nested brand without a handle mark: what the body roots stays on the stack until this
+    /// scope releases it. It suits a body whose roots something else releases as it ends, such
+    /// as an interpreter frame, which releases to its own mark when it is left and roots the
+    /// value it returns.
+    #[inline(always)]
+    pub fn branded<V>(
+        &mut self,
+        body: impl for<'inner> FnOnce(&mut Cx<'inner>, Enclosing<'s, 'inner>) -> V,
+    ) -> V {
+        let mut inner = Cx {
+            heap: self.heap,
+            scope: PhantomData,
+        };
+        body(
+            &mut inner,
+            Enclosing {
+                enclosing: PhantomData,
+                inner: PhantomData,
+            },
+        )
+    }
+
     /// A nested handle scope for a body that reads handles of this scope and hands out plain
     /// data: it receives an [`Enclosing`], which passes those handles in, and whatever it roots
     /// is released on return. A loop that runs R code for each element uses it, so that the

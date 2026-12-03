@@ -2634,7 +2634,7 @@ pub unsafe fn subset2(object: Sexp, indices: &[Sexp], exact: Option<bool>, call:
 /// `[[` on one level. An out-of-bounds error reports `shown` as the object when set, as for a
 /// pairlist read through a list copy, and `recursive` as the subscript when set, which is the
 /// whole subscript of the recursive `[[` this level belongs to.
-fn subset2_value<'s>(
+pub(crate) fn subset2_value<'s>(
     context: &mut Cx<'s>,
     object: Local<'s>,
     indices: &[Local<'s>],

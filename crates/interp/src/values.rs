@@ -176,6 +176,10 @@ symbol_table! {
     previous = "previous",
     call = "call",
     message = "message",
+    condition = "condition",
+    simple_error = "simpleError",
+    simple_warning = "simpleWarning",
+    warning = "warning",
     dot_device = ".Device",
     dot_internal = ".Internal",
     list = "list",
@@ -219,6 +223,8 @@ symbol_table! {
     fun = "FUN",
     right = "right",
     accumulate = "accumulate",
+    out = "out",
+    simplify = "simplify",
     justify = "justify",
     big_mark = "big.mark",
     big_interval = "big.interval",
@@ -266,6 +272,9 @@ symbol_table! {
     nh = "nh",
     r = "r",
     restart_args = "restartArgs",
+    make_restart = "makeRestart",
+    dollar_restart = "$.restart",
+    dollar_assign_restart = "$<-.restart",
     inherits = "inherits",
     try_invoke_restart = "tryInvokeRestart",
     w = "w",
@@ -1600,7 +1609,7 @@ pub unsafe fn shallow_duplicate_attr(object: Sexp) -> R<Sexp> {
 pub unsafe fn replacement_copy(object: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let object = handles::held(context, object);
-        Ok(handles::replacement_copy(context, object)?.raw())
+        Ok(handles::replacement_copy(context, object)?.finish().raw())
     })
 }
 

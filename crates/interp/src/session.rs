@@ -152,8 +152,10 @@ unsafe fn start_from_image(
 ) -> R<()> {
     // The image was written by a start that had locked them.
     lock_base_bindings(false)?;
-    crate::base_fast_paths::register_native_entries(base_namespace())?;
-    crate::base_fast_paths::register_routine_entries()?;
+    crate::handles::with(|context| {
+        crate::base_fast_paths::register_native_entries(context, crate::handles::base_namespace())
+    })?;
+    crate::handles::with(crate::base_fast_paths::register_routine_entries)?;
     mark_base_closures()?;
     crate::envir::clear_options()?;
     define_process_variables()?;
@@ -641,6 +643,11 @@ pub(crate) unsafe fn stable_hash(object: Sexp, hash: &mut u64) {
 /// While base R is being built the file is base's whole source, which defines the functions as
 /// it runs, so the fast paths go in after it.
 unsafe fn source_base(home: &str) -> R<()> {
+    let install_fast_paths = || {
+        crate::handles::with(|context| {
+            crate::base_fast_paths::install_all(context, crate::handles::base_namespace())
+        })
+    };
     let path = format!("{home}/library/base/R/base");
     let text = std::fs::read_to_string(&path)
         .map_err(|failure| error(format!("cannot open file '{path}': {failure}")))?;
@@ -650,13 +657,17 @@ unsafe fn source_base(home: &str) -> R<()> {
     let mut installed = false;
     for index in 0..length(expressions) {
         scope(|| eval::eval(expressions.element(index), namespace))?;
-        if index == 0 && crate::base_fast_paths::all_bound(namespace)? {
-            crate::base_fast_paths::install_all(namespace)?;
+        if index == 0
+            && crate::handles::with(|context| {
+                crate::base_fast_paths::all_bound(context, crate::handles::base_namespace())
+            })?
+        {
+            install_fast_paths()?;
             installed = true;
         }
     }
     if !installed {
-        crate::base_fast_paths::install_all(namespace)?;
+        install_fast_paths()?;
     }
     Ok(())
 }

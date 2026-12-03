@@ -708,22 +708,9 @@ fn do_inherits<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 }
 
 /// `inherits(x, what, which)` for a character `what` and an `x` that is not an S4 object, which
-/// `base_fast_paths` calls for the closure `inherits`.
-///
-/// # Safety
-///
-/// The caller is on the interpreter's thread, holds no reference into the heap, keeps both
-/// values alive until this returns, and roots the result before it allocates.
-pub(crate) unsafe fn plain_inherits(object: Sexp, what: Sexp, which: bool) -> R<Sexp> {
-    handles::with(|context| {
-        let object = handles::held(context, object);
-        let what = handles::held(context, what);
-        Ok(inherits(context, object, what, which)?.raw())
-    })
-}
-
+/// `base_fast_paths` also calls for the closure `inherits`.
 #[inline]
-fn inherits<'s>(
+pub(crate) fn inherits<'s>(
     context: &mut Cx<'s>,
     object: Local<'s>,
     what: Local<'s>,
