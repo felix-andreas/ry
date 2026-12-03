@@ -1736,8 +1736,8 @@ A ry type asks in three places:
   after `total <- 0`, `List.walk(xs, total, \(sum, x) sum + x)` over a `List<F64>` reports that `+`
   is not defined between `I64` and `F64`, marks `total <- 0` with "`total` was settled as `I64`
   here, by the literal `0`", and says to write `0.0` or annotate `total: F64 <- 0`. In any other
-  file a top-level literal has
-  R's type, so a file annotated in R's types alone (`f <- function(x: double) -> double`, `p:
+  file a top-level literal has R's type, so a file annotated in R's types alone (`f <- function(x:
+  double) -> double`, `p:
   list{name: character}`) runs like its erasure. A record or tuple type counts by its head, so an R
   class named `Tuple` does not, and a `#:` comment never counts, because comment annotations leave
   the code ordinary R that computes what R computes.

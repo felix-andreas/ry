@@ -178,14 +178,14 @@ struct LiteralSettledBinding {
     name: Symbol,
     /// The literal as written, sign included.
     literal: String,
-    /// The literal's value when it is a whole number, which `I64` holds.
-    whole: Option<i128>,
+    /// The literal's value when it is a whole number that `I64` holds.
+    whole: Option<i64>,
     settled: NativeScalar,
 }
 
-/// The literal-settled bindings that explain a number-type finding of `item`: a binding read in
-/// the finding's range, or else the single one the item reads. Only same-file bindings count,
-/// because a file's recorded findings must depend on the file's own text.
+/// The literal-settled bindings that explain a number-type finding of `item`, read where
+/// `explaining_reads` places them. Only same-file bindings count, because a file's recorded
+/// findings must depend on the file's own text.
 fn literal_settled_bindings<'db>(
     db: &'db dyn Db,
     file: SourceFile,
@@ -228,11 +228,17 @@ fn literal_settled_bindings<'db>(
     let (Some(module), Some(naming)) = (item_hir(db, item), item_naming(db, item)) else {
         return Vec::new();
     };
+    let reads = explaining_reads(module, error.range);
+    if reads.is_empty() {
+        return Vec::new();
+    }
     // In a package a read inside a function sees the project-wide definition, not the file's.
     let package = *file.kind(db) == DocumentKind::Package;
-    let mut inside = Vec::new();
-    let mut outside: Vec<LiteralSettledBinding> = Vec::new();
+    let mut found: Vec<LiteralSettledBinding> = Vec::new();
     for (expression, name) in &naming.non_locals {
+        if !reads.contains(expression) {
+            continue;
+        }
         let deferred = naming.deferred_non_locals.contains(expression);
         if deferred && package {
             continue;
@@ -240,25 +246,54 @@ fn literal_settled_bindings<'db>(
         let Some(binding) = literal_settled_binding(db, file, item, *name, deferred) else {
             continue;
         };
-        if !explained.contains(&Some(binding.settled)) {
-            continue;
-        }
-        let found = match error.range.contains_range(module.range(*expression)) {
-            true => &mut inside,
-            false => &mut outside,
-        };
-        if !found
-            .iter()
-            .any(|known: &LiteralSettledBinding| known.statement == binding.statement)
+        if explained.contains(&Some(binding.settled))
+            && !found
+                .iter()
+                .any(|known| known.statement == binding.statement)
         {
             found.push(binding);
         }
     }
-    match (inside.is_empty(), outside.len()) {
-        (false, _) => inside,
-        (true, 1) => outside,
-        _ => Vec::new(),
+    found
+}
+
+/// The expressions a finding at `range` is about: the expression it underlines, the operands of
+/// an operator it underlines, the other operand of an operator one of whose operands it
+/// underlines, and the other arguments of a call whose function argument holds it (a fold's
+/// initial state).
+fn explaining_reads(module: &hir::Module, range: TextRange) -> Vec<ExprId> {
+    let mut reads = Vec::new();
+    for (index, expression) in module.expressions().enumerate() {
+        if expression.range == range {
+            reads.push(ExprId::new(index));
+        }
+        match *expression.kind {
+            ExpressionKind::Binary { lhs, rhs, .. } => {
+                if expression.range == range {
+                    reads.extend([lhs, rhs]);
+                } else if module.range(lhs) == range {
+                    reads.push(rhs);
+                } else if module.range(rhs) == range {
+                    reads.push(lhs);
+                }
+            }
+            ExpressionKind::Call { arguments, .. } => {
+                let is_function =
+                    |value: ExprId| matches!(module.kind(value), ExpressionKind::Function { .. });
+                let values = module[arguments]
+                    .iter()
+                    .filter_map(|argument| argument.value);
+                if values
+                    .clone()
+                    .any(|value| is_function(value) && module.range(value).contains_range(range))
+                {
+                    reads.extend(values.filter(|value| !is_function(*value)));
+                }
+            }
+            _ => {}
+        }
     }
+    reads
 }
 
 /// The binding of `name` that a read in `item` sees, when it is in `file`, carries no annotation,
@@ -304,9 +339,10 @@ fn literal_settled_binding<'db>(
     if !settled.is_number() {
         return None;
     }
+    let position =
+        *crate::item_tree_positions(db, file).get(&salsa::plumbing::AsId::as_id(&binder))?;
     let offset = item_spans(db, file)
-        .iter()
-        .find(|span| span.item == binder)?
+        .get(usize::try_from(position).ok()?)?
         .range
         .start();
     let value_range = module.range(value) + offset;
@@ -320,19 +356,25 @@ fn literal_settled_binding<'db>(
         whole: literal
             .whole
             .and_then(|whole| i128::try_from(whole).ok())
-            .map(|whole| if negative { -whole } else { whole }),
+            .map(|whole| if negative { -whole } else { whole })
+            .and_then(|whole| i64::try_from(whole).ok()),
         settled: *settled,
     })
 }
 
-/// How to give a literal-settled binding the other ry number type, appended to the finding.
+/// How to give a literal-settled binding the other ry number type, appended to the finding. A
+/// rewritten literal is offered only when the other type holds its value exactly.
 fn literal_settled_advice(binding: &LiteralSettledBinding) -> String {
+    const F64_EXACT: u64 = 1 << 53;
     let name = binding.name;
     let literal = &binding.literal;
     match binding.settled {
         NativeScalar::I64 => {
             let digits = literal.strip_prefix('-').unwrap_or(literal);
-            match digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            let exact = binding
+                .whole
+                .is_some_and(|whole| whole.unsigned_abs() <= F64_EXACT);
+            match exact && digits.bytes().all(|byte| byte.is_ascii_digit()) {
                 true => format!(
                     ". To make `{name}` an `F64`, write `{literal}.0`, or annotate `{name}: F64 <- {literal}`"
                 ),
