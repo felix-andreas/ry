@@ -1293,14 +1293,13 @@ pub(crate) unsafe fn inner_closure(
     srcref: Sexp,
 ) -> R<Sexp> {
     let heap = crate::heap();
-    let frame = &interp().frames[index];
-    let (outer, env, header) = (frame.function.raw().cdr(), frame.env.raw(), frame.slots);
-    let site = shared_body(outer, body);
+    let site = shared_body(interp().frames[index].function.raw().cdr(), body);
     let shared = site.map_or(body, |(_, _, shared)| shared);
-    let closure = if env == nil() && header != crate::NO_SLOTS {
-        eval::slot_closure(header as usize, formals, shared, srcref)?
+    let frame = &interp().frames[index];
+    let closure = if frame.env.raw() == nil() && frame.slots != crate::NO_SLOTS {
+        eval::slot_closure(frame.slots as usize, formals, shared, srcref)?
     } else {
-        eval::make_closure(formals, shared, srcref, env)?
+        eval::make_closure(formals, shared, srcref, frame.env.raw())?
     };
     if let Some((constants, position, shared)) = site
         && shared.kind() != SexpType::Bytecode
@@ -1339,12 +1338,14 @@ unsafe fn shared_body(outer: Sexp, body: Sexp) -> Option<(Sexp, usize, Sexp)> {
         return None;
     }
     let constants = outer.cdr();
-    (0..length(constants)).find_map(|position| {
-        let constant = constants.element(position);
-        let matches = constant == body
-            || (constant.kind() == SexpType::Bytecode && source_of(constant) == body);
-        matches.then_some((constants, position, constant))
-    })
+    // The compiler makes the constants, a plain list, never an ALTREP one.
+    if constants.is_altrep() {
+        return None;
+    }
+    let position = constants.slice::<Sexp>().iter().position(|&constant| {
+        constant == body || (constant.kind() == SexpType::Bytecode && source_of(constant) == body)
+    })?;
+    Some((constants, position, constants.element(position)))
 }
 
 /// A closure's body as source: the expression of compiled code.
@@ -2822,7 +2823,7 @@ unsafe fn compile_unreported(
             formal = formal.cdr();
         }
         if formals.len() <= MAX_SLOT_FORMALS
-            && !crate::base_fast_paths::prologue_needs_environment(body)
+            && !crate::base_fast_paths::prologue_needs_environment(Gc::adopt(body))
         {
             compiler.slot_formals = Some(formals);
         }

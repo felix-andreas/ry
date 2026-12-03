@@ -121,7 +121,7 @@ pub use {
 };
 use {
     crate::{
-        base_fast_paths::Entry,
+        base_fast_paths::{Entry, RoutinePlan},
         builtins::{Arg, BuiltinDef, Kind},
         conditions::{Handler, HandlerStack, RestartStack},
         handles::{Alt, Chars, Cx, Held, Local},
@@ -708,6 +708,8 @@ pub struct Interp {
     /// The closures whose calls run natively, each with its native code, sorted by address
     /// (`base_fast_paths::native_entry`).
     pub native_entries: Vec<(Sexp, Entry)>,
+    /// The argument plans of the routine entries in `native_entries`, each stored once.
+    pub routine_plans: Vec<RoutinePlan>,
     /// Base R's `loadNamespace`, whose calls the collector treats as a namespace load
     /// (`Heap::enter_namespace_load`), or nil before base is loaded. Matched by identity and
     /// preserved, so a collected closure's address cannot be reused by another function.
@@ -975,6 +977,7 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
         frame_queries: Vec::new(),
         assignment_call: None,
         native_entries: Vec::new(),
+        routine_plans: Vec::new(),
         namespace_loader: heap.known().nil,
         do_call: heap.known().nil,
         tmp_values: Vec::new(),

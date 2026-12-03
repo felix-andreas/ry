@@ -347,6 +347,12 @@ lifetime is higher-ranked, so the result type cannot name it, and nothing is all
 element's answer out. A loop that runs R code for each element (`lengths`, which may call a
 class's `[[` and `length` methods) uses it to release one element's roots before the next.
 
+`cx.branded` hands its body the same token and a fresh brand but takes no mark and releases
+nothing, so what the body roots stays until the enclosing scope releases it. It serves a body that
+already runs between its own mark and release: `handles::in_slot_frame` runs a fast path's level
+inside a frame that `eval::enter` marks and `eval::leave` releases, so a second scope there
+would only add a mark and a reroot per level.
+
 A kernel that only moves the elements of a list or character vector (a permutation, a recycling
 placement) fills a new vector through `Unfilled::fill_from`. It sees the source's and the
 target's slots as `Item`s, which it can copy but not read, so `t`, `aperm`, `matrix` and `array`
@@ -647,7 +653,11 @@ check of a primitive, deferred definitions, slots, class and generic lookups), w
 holds what it names in `Held<T>` fields that the heap traces; and the S4 core's native ports
 (`methods_core.rs`: `new`, `initialize`, `validObject`, `is`, `extends`, the class, generic and
 method definitions and the metadata caches), which keep no raw entry but `is_lazy_load_promise`
-for the typed core and the ahead-of-time compiler. A dispatched
+for the typed core and the ahead-of-time compiler; and the base and package fast paths
+(`base_fast_paths.rs`, `package_fast_paths.rs`: the prologues that run a closure's body natively
+and the native entries that replace a whole call), which keep raw only `native_entry_by_value`,
+the by-value entry tier 0 and the evaluator call while they hold the call's arguments, and the
+`ClosureFrame` constructors that name a running frame. A dispatched
 call's method variables cross into handles as `handles::MethodVariables`, a view over the
 dispatcher's pairs that every layer down to the frame push takes, so they are never copied.
 Entering and leaving a frame (`eval::enter`, `eval::leave`) stay `unsafe fn` by design: a frame's lifetime is not lexical, because `leave` truncates the handle stack to the mark

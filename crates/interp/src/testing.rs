@@ -144,19 +144,23 @@ pub fn check_saved_prologues_replaced() {
                 for (label, text) in [("plain", PLAIN), ("saved", SAVED), ("installed", INSTALLED)]
                 {
                     let (_, body) = parts(text)?;
-                    let block = crate::base_fast_paths::with_prologue(
-                        formals, body, "f", "ryOuter", expected, false,
-                    )?;
-                    let Some(block) = block else {
-                        panic!("the {label} body did not hash as GNU R's code");
-                    };
+                    let (hash, unchanged) = crate::handles::with(|context| {
+                        let formals = crate::handles::adopt(context, formals);
+                        let body = crate::handles::adopt(context, body);
+                        let block = crate::base_fast_paths::with_prologue(
+                            context, formals, body, "f", "ryOuter", expected, false,
+                        )?;
+                        let Some(block) = block else {
+                            panic!("the {label} body did not hash as GNU R's code");
+                        };
+                        Ok((hash_of(formals.raw(), block.raw()), block.is(body)))
+                    })?;
                     assert_eq!(
-                        hash_of(formals, block),
-                        wanted,
+                        hash, wanted,
                         "the {label} body did not come out with this build's prologue alone"
                     );
                     if label == "installed" {
-                        assert!(block == body, "a body that needs no change was rebuilt");
+                        assert!(unchanged, "a body that needs no change was rebuilt");
                     }
                 }
                 Ok(())

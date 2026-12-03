@@ -13,21 +13,23 @@
 
 use {
     crate::{
-        Jump,
         builtins::{Arg, BuiltinDef, BuiltinFn, Call, internal},
-        conditions::{Handler, calling_established, make_condition, new_handler},
-        eval::{self, Entering, Reify, Site},
-        handles::{self, Held},
+        conditions,
+        eval::{self, Reify, Site},
+        handles::{self, Args, Tagged, safe},
         interp,
-        session::{FNV_OFFSET, stable_hash},
-        sort::{self, IdenticalFlags},
+        session::FNV_OFFSET,
+        sort,
         system::{DateFromText, date_from_text},
-        unwind::{R, Unwind, error, jump},
-        values::{self, install, length, missing_arg, nil, symbols},
+        unwind::{R, Unwind, error},
+        values::{self, missing_arg, nil, symbols},
     },
     heap::{
         activity::{self, Counter},
-        handle::{Chars, Cx, Gc, Symbol},
+        handle::{
+            Atomic, Chars, Closure, Complex, Cx, Enclosing, Environment, Gc, Integer, Language,
+            List, Local, Logical, Pairlist, Promise, Real, Step, Str, Symbol,
+        },
         object::{NA_INTEGER, NA_LOGICAL, NA_REAL, Sexp, SexpType, gp},
     },
     smallvec::SmallVec,
@@ -35,42 +37,47 @@ use {
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    internal("ryMatchArg", 0, do_match_arg).prologue(),
-    internal("ryStopifnot", 0, do_stopifnot).prologue(),
-    internal("rySetdiff", 0, do_setdiff).prologue(),
-    internal("ryIntersect", 0, do_intersect).prologue(),
-    internal("ryStructure", 0, do_structure).prologue(),
-    internal("rySysGetenv", 0, do_sys_getenv).prologue(),
-    internal("rySysSetenv", 0, do_sys_setenv).prologue(),
-    internal("rySysWhich", 0, do_sys_which).prologue(),
-    internal("ryFormatDefault", 0, do_format_default).prologue(),
-    internal("ryFormatC", 0, do_format_c).prologue(),
-    internal("ryPmin", 0, do_pmin).prologue(),
-    internal("ryPmax", 0, do_pmax).prologue(),
-    internal("ryAsDateCharacter", 0, do_as_date_character).prologue(),
-    internal("ryDeparse", 0, do_deparse).prologue(),
-    internal("ryDeparseOpts", 0, do_deparse_opts).prologue(),
-    internal("ryReduce", 0, do_reduce).prologue(),
-    internal("ryAssignNativeRoutines", 0, do_assign_native_routines).prologue(),
-    internal("ryMessage", 0, do_message).prologue(),
-    internal("ryWarning", 0, do_warning).prologue(),
-    internal("rySignalCondition", 0, do_signal_condition).prologue(),
-    internal("ryTryCatch", 0, do_try_catch).prologue(),
-    internal("ryWithCallingHandlers", 0, do_with_calling_handlers).prologue(),
-    internal("ryWithRestarts", 0, do_with_restarts).prologue(),
-    internal("ryWithOneRestart", 0, do_with_one_restart).prologue(),
-    internal("ryDoWithOneRestart", 0, do_do_with_one_restart).prologue(),
-    internal("ryTryInvokeRestart", 0, do_try_invoke_restart).prologue(),
-    internal("ryInvokeRestart", 0, do_invoke_restart_named).prologue(),
-    internal("ryIfelse", 0, do_ifelse).prologue(),
-    internal("ryIsTrue", 0, do_is_true).prologue(),
-    internal("ryIsFalse", 0, do_is_false).prologue(),
-    internal("ryUnname", 0, do_unname).prologue(),
-    internal("ryIn", 0, do_in).prologue(),
-    internal("ryUnlist", 0, do_unlist).prologue(),
-    internal("ryOrder", 0, do_order_prologue).prologue(),
-    internal("rySortInt", 0, do_sort_int).prologue(),
-    internal("rySortDefault", 0, do_sort_default).prologue(),
+    internal("ryMatchArg", 0, safe!(do_match_arg)).prologue(),
+    internal("ryStopifnot", 0, safe!(do_stopifnot)).prologue(),
+    internal("rySetdiff", 0, safe!(do_setdiff)).prologue(),
+    internal("ryIntersect", 0, safe!(do_intersect)).prologue(),
+    internal("ryStructure", 0, safe!(do_structure)).prologue(),
+    internal("rySysGetenv", 0, safe!(do_sys_getenv)).prologue(),
+    internal("rySysSetenv", 0, safe!(do_sys_setenv)).prologue(),
+    internal("rySysWhich", 0, safe!(do_sys_which)).prologue(),
+    internal("ryFormatDefault", 0, safe!(do_format_default)).prologue(),
+    internal("ryFormatC", 0, safe!(do_format_c)).prologue(),
+    internal("ryPmin", 0, safe!(do_pmin)).prologue(),
+    internal("ryPmax", 0, safe!(do_pmax)).prologue(),
+    internal("ryAsDateCharacter", 0, safe!(do_as_date_character)).prologue(),
+    internal("ryDeparse", 0, safe!(do_deparse)).prologue(),
+    internal("ryDeparseOpts", 0, safe!(do_deparse_opts)).prologue(),
+    internal("ryReduce", 0, safe!(do_reduce)).prologue(),
+    internal(
+        "ryAssignNativeRoutines",
+        0,
+        safe!(do_assign_native_routines),
+    )
+    .prologue(),
+    internal("ryMessage", 0, safe!(do_message)).prologue(),
+    internal("ryWarning", 0, safe!(do_warning)).prologue(),
+    internal("rySignalCondition", 0, safe!(do_signal_condition)).prologue(),
+    internal("ryTryCatch", 0, safe!(do_try_catch)).prologue(),
+    internal("ryWithCallingHandlers", 0, safe!(do_with_calling_handlers)).prologue(),
+    internal("ryWithRestarts", 0, safe!(do_with_restarts)).prologue(),
+    internal("ryWithOneRestart", 0, safe!(do_with_one_restart)).prologue(),
+    internal("ryDoWithOneRestart", 0, safe!(do_do_with_one_restart)).prologue(),
+    internal("ryTryInvokeRestart", 0, safe!(do_try_invoke_restart)).prologue(),
+    internal("ryInvokeRestart", 0, safe!(do_invoke_restart_named)).prologue(),
+    internal("ryIfelse", 0, safe!(do_ifelse)).prologue(),
+    internal("ryIsTrue", 0, safe!(do_is_true)).prologue(),
+    internal("ryIsFalse", 0, safe!(do_is_false)).prologue(),
+    internal("ryUnname", 0, safe!(do_unname)).prologue(),
+    internal("ryIn", 0, safe!(do_in)).prologue(),
+    internal("ryUnlist", 0, safe!(do_unlist)).prologue(),
+    internal("ryOrder", 0, safe!(do_order_prologue)).prologue(),
+    internal("rySortInt", 0, safe!(do_sort_int)).prologue(),
+    internal("rySortDefault", 0, safe!(do_sort_default)).prologue(),
 ];
 
 /// The base functions that get a fast path, with the internal their prologue calls and the
@@ -149,20 +156,30 @@ const NESTED_FAST_PATHS: &[(&str, &str, &str, u64)] = &[
 /// place so that every reference to it gets the fast path. ry builds its bundled base R itself,
 /// so the namespace it saved already holds the prologues; on that version every fast path must
 /// install, so a mismatch is an error rather than a silent loss of speed.
-pub unsafe fn install_all(namespace: Sexp) -> R<()> {
+pub fn install_all<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) -> R<()> {
     let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     let bundled =
         crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim();
     let mut missed = Vec::new();
     for &(name, internal_name, expected) in FAST_PATHS {
-        let function = eval::value_of(eval::find_var_in_frame(install(name)?, namespace)?)?;
-        if !install_prologue(function, name, internal_name, expected, print)? {
+        let installed = match bound_value(context, namespace, name)? {
+            Some(function) => {
+                install_prologue(context, function, name, internal_name, expected, print)?
+            }
+            None => false,
+        };
+        if !installed {
             missed.push(name);
         }
     }
     for &(outer, inner, internal_name, expected) in NESTED_FAST_PATHS {
-        let function = eval::value_of(eval::find_var_in_frame(install(outer)?, namespace)?)?;
-        if !install_nested_prologue(function, inner, internal_name, expected, print)? {
+        let installed = match bound_value(context, namespace, outer)? {
+            Some(function) => {
+                install_nested_prologue(context, function, inner, internal_name, expected, print)?
+            }
+            None => false,
+        };
+        if !installed {
             missed.push(inner);
         }
     }
@@ -173,36 +190,60 @@ pub unsafe fn install_all(namespace: Sexp) -> R<()> {
             missed.join(", ")
         )));
     }
-    register_native_entries(namespace)
+    register_native_entries(context, namespace)
 }
 
 /// Whether `namespace` binds every function [`install_all`] gives a fast path.
-pub unsafe fn all_bound(namespace: Sexp) -> R<bool> {
+pub fn all_bound(context: &mut Cx<'_>, namespace: Local<'_, Environment>) -> R<bool> {
     let outer = NESTED_FAST_PATHS.iter().map(|&(outer, ..)| outer);
     for name in FAST_PATHS.iter().map(|&(name, ..)| name).chain(outer) {
-        if eval::find_var_in_frame(install(name)?, namespace)? == values::unbound() {
+        let symbol = handles::install_bytes(context, name.as_bytes())?;
+        let bound = handles::frame_binding(context, namespace, symbol)
+            .is_some_and(|binding| !handles::is_unbound(binding.content()));
+        if !bound {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
+/// The value `namespace` binds to `name` in its own frame, forced; `None` when it binds none.
+fn bound_value<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+    name: &str,
+) -> R<Option<Local<'s>>> {
+    let symbol = handles::install_bytes(context, name.as_bytes())?;
+    crate::methods::frame_forced(context, namespace, symbol)
+}
+
 /// Whether `body` opens with a fast-path prologue that reads the closure's frame as an
 /// environment: it evaluates code there or defines variables in it, so such a closure gets no
 /// slot frame, which would be reified on every call. Every other prologue reads its formals and
 /// finishes the call through [`ClosureFrame`], which serves a slot frame without reifying it.
-pub unsafe fn prologue_needs_environment(body: Sexp) -> bool {
-    if body.kind() != SexpType::Language || body.cdr().kind() != SexpType::Pairlist {
+pub fn prologue_needs_environment(body: Gc<'_>) -> bool {
+    let Some(first) = body
+        .downcast::<Language>()
+        .and_then(|body| body.rest().downcast::<Pairlist>())
+        .and_then(|statements| statements.head().downcast::<Language>())
+    else {
+        return false;
+    };
+    if !first
+        .head()
+        .is(handles::symbol(|symbols| symbols.dot_internal))
+    {
         return false;
     }
-    let first = body.cdr().car();
-    if first.kind() != SexpType::Language || first.car() != symbols().dot_internal {
+    let Some(inner) = first
+        .rest()
+        .downcast::<Pairlist>()
+        .and_then(|arguments| arguments.head().downcast::<Language>())
+    else {
         return false;
-    }
-    let inner = first.cdr().car();
-    inner.kind() == SexpType::Language
-        && inner.car().kind() == SexpType::Symbol
-        && [
+    };
+    inner.head().downcast::<Symbol>().is_some_and(|name| {
+        [
             "ryMatchArg",
             "ryReduce",
             "ryTraceBack",
@@ -211,199 +252,282 @@ pub unsafe fn prologue_needs_environment(body: Sexp) -> bool {
             "ryWithOneRestart",
             "ryDoWithOneRestart",
         ]
-        .contains(&&*values::symbol_name(inner.car()))
+        .iter()
+        .any(|internal| internal.as_bytes() == name.name().bytes())
+    })
 }
 
 /// Puts `.Internal(<internal_name>())` in front of the body of `function` when its formals and
 /// body hash to `expected`, changing the closure in place. Returns whether the closure has the
 /// prologue, which it may already have when it was saved in an image.
-pub(crate) unsafe fn install_prologue(
-    function: Sexp,
+pub(crate) fn install_prologue<'s>(
+    context: &mut Cx<'s>,
+    function: Local<'s>,
     name: &str,
     internal_name: &str,
     expected: u64,
     print: bool,
 ) -> R<bool> {
-    if function.kind() != SexpType::Closure {
+    let Some(function) = function.downcast::<Closure>() else {
         return Ok(false);
-    }
-    let body = crate::bytecode::closure_body(function);
-    let Some(block) = with_prologue(function.car(), body, name, internal_name, expected, print)?
+    };
+    let closure = function.read(context);
+    let Some(body) = handles::closure_source(closure) else {
+        return Ok(false);
+    };
+    let formals = context.root(closure.formals());
+    let body = context.root(body);
+    let Some(block) = with_prologue(context, formals, body, name, internal_name, expected, print)?
     else {
         return Ok(false);
     };
-    if block != body {
-        crate::heap().set_cdr(function, block);
+    if !block.is(body) {
+        handles::set_closure_body(context, function, block);
     }
     Ok(true)
 }
 
 /// `body` with `.Internal(<internal_name>())` in front when `formals` and `body` hash to
 /// `expected`, or `body` itself when it opens with that prologue already; `None` otherwise.
-pub(crate) unsafe fn with_prologue(
-    formals: Sexp,
-    body: Sexp,
+pub(crate) fn with_prologue<'s>(
+    context: &mut Cx<'s>,
+    formals: Local<'s>,
+    body: Local<'s>,
     name: &str,
     internal_name: &str,
     expected: u64,
     print: bool,
-) -> R<Option<Sexp>> {
-    let prologue = values::lcons(
-        symbols().dot_internal,
-        values::cons(values::lcons(install(internal_name)?, nil())?, nil())?,
+) -> R<Option<Local<'s>>> {
+    let internal = handles::install_bytes(context, internal_name.as_bytes())?;
+    let inner = handles::language(
+        context,
+        handles::interned_symbol(internal).value(),
+        handles::null(),
     )?;
-    crate::heap().root(prologue);
-    let already = body.kind() == SexpType::Language
-        && body.car() == symbols().brace
-        && values::pairlist_length(body.cdr()) == 2
-        && crate::sort::identical(body.cdr().car(), prologue, &IdenticalFlags::default());
-    let original = if already {
-        body.cdr().cdr().car()
-    } else {
-        body
+    let inner = handles::cons(context, handles::null(), inner.value(), handles::null())?;
+    let dot_internal = handles::permanent_symbol(|symbols| symbols.dot_internal);
+    let prologue = handles::language(context, dot_internal.value(), inner)?.value();
+    let statements = two_statements(body.read(context))
+        .map(|(first, second)| (context.root(first), context.root(second)));
+    let already = statements.is_some_and(|(first, _)| handles::identical(context, first, prologue));
+    let original = match statements {
+        Some((_, second)) if already => second,
+        _ => body,
     };
     // A base tree keeps the prologues of the build that wrote it, among them ones in front of
     // closures this body defines. The hash is of GNU R's code, and the body goes on without
     // them: `install_all` then gives the inner closures the prologues this build has.
-    let plain = without_nested_prologues(original)?;
+    let plain = without_nested_prologues(context, original)?;
     let hashed = if name == "Sys.which" {
-        configured_which_as_bundled(plain)?
+        configured_which_as_bundled(context, plain)?
     } else {
         plain
     };
     let mut hash = FNV_OFFSET;
-    stable_hash(formals, &mut hash);
-    stable_hash(hashed, &mut hash);
+    handles::stable_hash(context, formals, &mut hash);
+    handles::stable_hash(context, hashed, &mut hash);
     if print {
         eprintln!("{name} {hash:#018x}");
     }
     if hash != expected {
         return Ok(None);
     }
-    if already && plain == original {
+    if already && plain.is(original) {
         return Ok(Some(body));
     }
-    Ok(Some(values::lcons(
-        symbols().brace,
-        values::cons(prologue, values::cons(plain, nil())?)?,
-    )?))
+    let rest = handles::cons(context, handles::null(), plain, handles::null())?;
+    let rest = handles::cons(context, handles::null(), prologue, rest)?;
+    let brace = handles::permanent_symbol(|symbols| symbols.brace);
+    Ok(Some(
+        handles::language(context, brace.value(), rest)?.value(),
+    ))
+}
+
+/// The two statements of a block `{ first; second }`, the shape a fast path's prologue gives a
+/// body.
+fn two_statements(code: Gc<'_>) -> Option<(Gc<'_>, Gc<'_>)> {
+    let block = code.downcast::<Language>()?;
+    if !block.head().is(handles::symbol(|symbols| symbols.brace)) {
+        return None;
+    }
+    let first = block.rest().downcast::<Pairlist>()?;
+    let second = first.rest().downcast::<Pairlist>()?;
+    (second.rest().r_type() == SexpType::Nil).then(|| (first.head(), second.head()))
 }
 
 /// `body` without the prologues installed in front of the closures it defines: `body` itself
 /// when no such closure has one, a copy otherwise.
-unsafe fn without_nested_prologues(body: Sexp) -> R<Sexp> {
-    unsafe fn defines_prologue(code: Sexp) -> bool {
-        if code.kind() != SexpType::Language {
+fn without_nested_prologues<'s>(context: &mut Cx<'s>, body: Local<'s>) -> R<Local<'s>> {
+    fn defines_prologue(code: Gc<'_>) -> bool {
+        if code.r_type() != SexpType::Language {
             return false;
         }
         let mut rest = code;
-        while rest.kind() == SexpType::Pairlist || rest.kind() == SexpType::Language {
-            if prologue_original(rest.car()).is_some() || defines_prologue(rest.car()) {
+        while matches!(rest.r_type(), SexpType::Pairlist | SexpType::Language)
+            && let Some((item, _, next)) = handles::cell_fields(rest)
+        {
+            if prologue_original(item).is_some() || defines_prologue(item) {
                 return true;
             }
-            rest = rest.cdr();
+            rest = next;
         }
         false
     }
-    unsafe fn strip(code: Sexp) {
-        if code.kind() != SexpType::Language {
+    fn strip<'s>(context: &mut Cx<'s>, code: Local<'s>) {
+        if code.r_type() != SexpType::Language {
             return;
         }
         let mut rest = code;
-        while rest.kind() == SexpType::Pairlist || rest.kind() == SexpType::Language {
-            let item = rest.car();
-            if let Some(original) = prologue_original(item) {
-                crate::heap().set_car(rest, original);
-            }
-            strip(rest.car());
-            rest = rest.cdr();
+        while matches!(rest.r_type(), SexpType::Pairlist | SexpType::Language)
+            && let Some((item, _, next)) = handles::cell_fields(rest.read(context))
+        {
+            let original = prologue_original(item).map(|original| context.root(original));
+            let item = context.root(item);
+            let next = context.root(next);
+            let item = match original {
+                Some(original) => {
+                    match rest.downcast::<Pairlist>() {
+                        Some(cell) => handles::set_head(context, cell, original),
+                        None => {
+                            if let Some(call) = rest.downcast::<Language>() {
+                                handles::set_call_head(context, call, original);
+                            }
+                        }
+                    }
+                    original
+                }
+                None => item,
+            };
+            strip(context, item);
+            rest = next;
         }
     }
-    if !defines_prologue(body) {
+    if !defines_prologue(body.read(context)) {
         return Ok(body);
     }
-    let copy = values::duplicate(body)?;
-    crate::heap().root(copy);
-    strip(copy);
+    let copy = handles::deep_copy(context, body)?.finish();
+    strip(context, copy);
     Ok(copy)
 }
 
 /// The original body of a `{ .Internal(ryX()); original }` block, the shape a fast path's
 /// prologue gives a body.
-unsafe fn prologue_original(code: Sexp) -> Option<Sexp> {
-    if code.kind() != SexpType::Language
-        || code.car() != symbols().brace
-        || values::pairlist_length(code.cdr()) != 2
+fn prologue_original(code: Gc<'_>) -> Option<Gc<'_>> {
+    let (first, original) = two_statements(code)?;
+    let call = first.downcast::<Language>()?;
+    if !call
+        .head()
+        .is(handles::symbol(|symbols| symbols.dot_internal))
     {
         return None;
     }
-    let first = code.cdr().car();
-    let is_prologue = first.kind() == SexpType::Language
-        && first.car() == symbols().dot_internal
-        && first.cdr().car().kind() == SexpType::Language
-        && first.cdr().car().car().kind() == SexpType::Symbol
-        && values::symbol_name(first.cdr().car().car()).starts_with("ry");
-    is_prologue.then(|| code.cdr().cdr().car())
+    let inner = call
+        .rest()
+        .downcast::<Pairlist>()?
+        .head()
+        .downcast::<Language>()?;
+    let name = inner.head().downcast::<Symbol>()?;
+    name.name().bytes().starts_with(b"ry").then_some(original)
 }
 
 /// `Sys.which`'s `body` as ry's bundled base R has it. GNU R's configure writes the path of the
 /// `which` program it found into the body (`which <- "/usr/bin/which"`), so the body differs
 /// between builds of one release, and ry's own build writes `"which"`. The fast path never runs
 /// that program, so a body that differs only there is the same code to it.
-unsafe fn configured_which_as_bundled(body: Sexp) -> R<Sexp> {
-    let which = install("which")?;
-    let is_configured_which = |statement: Sexp| {
-        statement.kind() == SexpType::Language
-            && statement.car() == symbols().assign
-            && statement.cdr().car() == which
-            && statement.cdr().cdr().car().kind() == SexpType::String
-            && length(statement.cdr().cdr().car()) == 1
+fn configured_which_as_bundled<'s>(context: &mut Cx<'s>, body: Local<'s>) -> R<Local<'s>> {
+    /// The cell that holds the path in `which <- "<path>"`.
+    fn path_cell<'a>(statement: Gc<'a>, which: Gc<'_, Symbol>) -> Option<Gc<'a, Pairlist>> {
+        let assignment = statement.downcast::<Language>()?;
+        if !assignment
+            .head()
+            .is(handles::symbol(|symbols| symbols.assign))
+        {
+            return None;
+        }
+        let target = assignment.rest().downcast::<Pairlist>()?;
+        let value = target.rest().downcast::<Pairlist>()?;
+        let path = value.head().standard::<Str>()?;
+        (target.head().is(which) && path.len() == 1).then_some(value)
+    }
+    /// The statements of the block `body`.
+    fn statements(body: Gc<'_>) -> Option<Gc<'_>> {
+        let block = body.downcast::<Language>()?;
+        block
+            .head()
+            .is(handles::symbol(|symbols| symbols.brace))
+            .then(|| block.rest())
+    }
+    let which = handles::install_bytes(context, b"which")?;
+    let Some(mut statement) = statements(body.read(context)) else {
+        return Ok(body);
     };
-    if body.kind() != SexpType::Language || body.car() != symbols().brace {
-        return Ok(body);
+    let mut position = 0;
+    loop {
+        let Some(cell) = statement.downcast::<Pairlist>() else {
+            return Ok(body);
+        };
+        if path_cell(cell.head(), which).is_some() {
+            break;
+        }
+        statement = cell.rest();
+        position += 1;
     }
-    let mut statements = body.cdr();
-    while statements.kind() == SexpType::Pairlist && !is_configured_which(statements.car()) {
-        statements = statements.cdr();
-    }
-    if statements.kind() != SexpType::Pairlist {
-        return Ok(body);
-    }
-    let heap = crate::heap();
-    let copy = values::duplicate(body)?;
-    heap.root(copy);
-    let mut statements = copy.cdr();
-    while !is_configured_which(statements.car()) {
-        statements = statements.cdr();
-    }
-    let bundled = values::scalar_string("which")?;
-    heap.set_car(statements.car().cdr().cdr(), bundled);
+    let copy = handles::deep_copy(context, body)?.finish();
+    let bundled = handles::text_vector(context, &["which"])?;
+    let cell = statements(copy.read(context))
+        .and_then(|statements| {
+            let mut cell = statements.downcast::<Pairlist>()?;
+            for _ in 0..position {
+                cell = cell.rest().downcast::<Pairlist>()?;
+            }
+            path_cell(cell.head(), which)
+        })
+        .map(|cell| context.root(cell));
+    let Some(cell) = cell else {
+        return Err(error(
+            "internal error: a copy of Sys.which's body lost its statement",
+        ));
+    };
+    handles::set_head(context, cell, bundled.value());
     Ok(copy)
 }
 
 /// Puts the prologue in front of the closure that `outer`'s body defines as
 /// `inner <- function(...) ...`, by changing that `function` expression, so every closure the
 /// outer function makes from it gets the fast path. Returns whether the expression has it.
-unsafe fn install_nested_prologue(
-    outer: Sexp,
+fn install_nested_prologue<'s>(
+    context: &mut Cx<'s>,
+    outer: Local<'s>,
     inner: &str,
     internal_name: &str,
     expected: u64,
     print: bool,
 ) -> R<bool> {
-    if outer.kind() != SexpType::Closure {
-        return Ok(false);
-    }
-    let Some(definition) =
-        find_function_definition(crate::bytecode::closure_body(outer), install(inner)?)
-    else {
+    let Some(outer) = outer.downcast::<Closure>() else {
         return Ok(false);
     };
+    let name = handles::install_bytes(context, inner.as_bytes())?;
     // `function(formals, body, srcref)`
-    let body_cell = definition.cdr().cdr();
-    let body = body_cell.car();
+    let parts = handles::closure_source(outer.read(context))
+        .and_then(|source| find_function_definition(source, name))
+        .and_then(|definition| {
+            let formals = definition.rest().downcast::<Pairlist>()?;
+            let body = formals.rest().downcast::<Pairlist>()?;
+            Some((formals.head(), body))
+        })
+        .map(|(formals, body_cell)| {
+            (
+                context.root(formals),
+                context.root(body_cell.head()),
+                context.root(body_cell),
+            )
+        });
+    let Some((formals, body, body_cell)) = parts else {
+        return Ok(false);
+    };
     let Some(block) = with_prologue(
-        definition.cdr().car(),
+        context,
+        formals,
         body,
         inner,
         internal_name,
@@ -413,42 +537,48 @@ unsafe fn install_nested_prologue(
     else {
         return Ok(false);
     };
-    if block != body {
-        crate::heap().set_car(body_cell, block);
+    if !block.is(body) {
+        handles::set_head(context, body_cell, block);
     }
     Ok(true)
 }
 
 /// The `function(...)` expression assigned to `name` by an `name <- function(...)` anywhere in
 /// `code`.
-unsafe fn find_function_definition(code: Sexp, name: Sexp) -> Option<Sexp> {
-    if code.kind() != SexpType::Language {
-        return None;
-    }
-    if code.car() == symbols().assign
-        && values::pairlist_length(code.cdr()) == 2
-        && code.cdr().car() == name
+fn find_function_definition<'a>(code: Gc<'a>, name: Gc<'_, Symbol>) -> Option<Gc<'a, Language>> {
+    let call = code.downcast::<Language>()?;
+    if call.head().is(handles::symbol(|symbols| symbols.assign))
+        && let Some(target) = call.rest().downcast::<Pairlist>()
+        && let Some(value) = target.rest().downcast::<Pairlist>()
+        && value.rest().r_type() == SexpType::Nil
+        && target.head().is(name)
+        && let Some(definition) = value.head().downcast::<Language>()
+        && definition
+            .head()
+            .is(handles::symbol(|symbols| symbols.function))
     {
-        let value = code.cdr().cdr().car();
-        if value.kind() == SexpType::Language && value.car() == symbols().function {
-            return Some(value);
-        }
+        return Some(definition);
     }
-    let mut rest = code.cdr();
-    while rest.kind() == SexpType::Pairlist {
-        if let Some(found) = find_function_definition(rest.car(), name) {
+    let mut rest = call.rest();
+    while let Some(cell) = rest.downcast::<Pairlist>() {
+        if let Some(found) = find_function_definition(cell.head(), name) {
             return Some(found);
         }
-        rest = rest.cdr();
+        rest = cell.rest();
     }
     None
 }
 
 /// The native code for a whole call of a closure: the result, or `None` when the closure is to
 /// run as usual.
-pub type NativeEntry = unsafe fn(&[Arg]) -> R<Option<Sexp>>;
+pub type NativeEntry = for<'s> fn(&mut Cx<'s>, &[Tagged<'s>]) -> R<Option<Local<'s>>>;
 
-/// How a registered closure's native code reads the call's arguments.
+/// The native code of a routine a closure's body calls with `.Call`, applied to the routine's
+/// arguments: the result, or `None` when the closure is to run as usual.
+pub type RoutineEntry = unsafe fn(&[Arg]) -> R<Option<Sexp>>;
+
+/// How a registered closure's native code reads the call's arguments. An entry is two words, so
+/// a lookup returns it in registers; a routine's plan lives in [`interp::Interp::routine_plans`].
 #[derive(Clone, Copy)]
 pub enum Entry {
     /// As the closure would receive them, untagged. `inlined` marks a closure GNU R's
@@ -456,15 +586,19 @@ pub enum Entry {
     Whole { code: NativeEntry, inlined: bool },
     /// Matched to the closure's formals, with the defaults filled in, and passed to the
     /// routine as the closure's body passes them ([`recognize_routine_closure`]).
-    Routine(NativeEntry, RoutinePlan),
+    Routine(RoutineEntry, PlanIndex),
 }
 
+/// The position of a [`RoutinePlan`] in [`interp::Interp::routine_plans`].
+#[derive(Clone, Copy)]
+pub struct PlanIndex(u16);
+
 /// The base closures whose whole call runs natively when every argument it needs is already a
-/// value, with the [`stable_hash`] of their formals and body (GNU R 4.6.2). Each is a one-line
-/// body over primitives, so the frame, the promises and the lookups are most of its cost: in
-/// testthat-style code `identical`, `isTRUE`, `nrow`, `%in%` and `%||%` each take 1 to 2.5% of
-/// the run, and `typeof`, `inherits`, `is.factor`, `is.vector` and `isNamespace` are among the
-/// closures called most often.
+/// value, with the [`crate::session::stable_hash`] of their formals and body (GNU R 4.6.2). Each
+/// is a one-line body over primitives, so the frame, the promises and the lookups are most of
+/// its cost: in testthat-style code `identical`, `isTRUE`, `nrow`, `%in%` and `%||%` each take 1
+/// to 2.5% of the run, and `typeof`, `inherits`, `is.factor`, `is.vector` and `isNamespace` are
+/// among the closures called most often.
 ///
 /// The last column marks the closures GNU R's byte-code compiler inlines into their `.Internal`
 /// call (its "safe base internals"): compiled code evaluates their arguments in the caller and
@@ -509,24 +643,34 @@ const NATIVE_ENTRIES: &[(&str, u64, NativeEntry, bool)] = &[
 /// Marks the closures of [`NATIVE_ENTRIES`] whose code matches and records them in
 /// [`interp::Interp::native_entries`]. The mark lives in the closure and survives the start-up
 /// image, the registry does not, so an image start registers again.
-pub unsafe fn register_native_entries(namespace: Sexp) -> R<()> {
+pub fn register_native_entries<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+) -> R<()> {
     let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     let bundled =
         crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim();
     let mut missed = Vec::new();
     interp().native_entries.clear();
     for &(name, expected, code, inlined) in NATIVE_ENTRIES {
-        let function = eval::value_of(eval::find_var_in_frame(install(name)?, namespace)?)?;
-        if function.kind() != SexpType::Closure {
+        let Some(function) =
+            bound_value(context, namespace, name)?.and_then(|value| value.downcast::<Closure>())
+        else {
             missed.push(name);
             continue;
-        }
+        };
         // A closure with a native entry may also have a prologue, for the calls whose
         // arguments are not values yet, and the entry stands for the R body behind it.
-        let body = crate::bytecode::closure_body(function);
+        let closure = function.read(context);
+        let Some(body) = handles::closure_source(closure) else {
+            missed.push(name);
+            continue;
+        };
+        let formals = context.root(closure.formals());
+        let body = context.root(prologue_original(body).unwrap_or(body));
         let mut hash = FNV_OFFSET;
-        stable_hash(function.car(), &mut hash);
-        stable_hash(prologue_original(body).unwrap_or(body), &mut hash);
+        handles::stable_hash(context, formals, &mut hash);
+        handles::stable_hash(context, body, &mut hash);
         if print {
             eprintln!("{name} {hash:#018x}");
         }
@@ -534,7 +678,7 @@ pub unsafe fn register_native_entries(namespace: Sexp) -> R<()> {
             missed.push(name);
             continue;
         }
-        register(function, Entry::Whole { code, inlined });
+        register(context, function, Entry::Whole { code, inlined });
     }
     if bundled && !missed.is_empty() {
         return Err(crate::unwind::error(format!(
@@ -548,17 +692,16 @@ pub unsafe fn register_native_entries(namespace: Sexp) -> R<()> {
 
 /// Marks `function` and records its entry in the registry, which stays sorted by address so
 /// that a call finds its entry by binary search.
-unsafe fn register(function: Sexp, entry: Entry) {
-    function.set_gp_bits(gp::NATIVE_ENTRY, true);
+fn register(context: &mut Cx<'_>, function: Local<'_, Closure>, entry: Entry) {
     // The registry matches by identity, so the closure must outlive any reassignment of its
     // binding: a collected closure's address could be reused by a copy that carries the mark.
-    crate::heap().preserve(function);
+    handles::mark_native_entry(context, function, true);
     let entries = &mut interp().native_entries;
-    let address = function.as_ptr() as usize;
+    let address = function.raw().as_ptr() as usize;
     if let Err(position) =
         entries.binary_search_by_key(&address, |(candidate, _)| candidate.as_ptr() as usize)
     {
-        entries.insert(position, (function, entry));
+        entries.insert(position, (function.raw(), entry));
     }
 }
 
@@ -582,122 +725,157 @@ fn registered(function: Sexp) -> Option<Entry> {
 /// still reports the closure's call. The shape is the whole contract, so no release hash is
 /// needed. The lazy-load fetch calls this for every closure it reads, and an image start for the
 /// closures the image holds already forced.
-pub unsafe fn recognize_routine_closure(function: Sexp) -> R<()> {
-    if function.kind() != SexpType::Closure || function.has_gp(gp::NATIVE_ENTRY) {
+pub fn recognize_routine_closure<'s>(context: &mut Cx<'s>, function: Local<'s>) -> R<()> {
+    let Some(function) = function.downcast::<Closure>() else {
+        return Ok(());
+    };
+    let closure = function.read(context);
+    if closure.has_flag(gp::NATIVE_ENTRY) {
         return Ok(());
     }
-    let mut formals: SmallVec<[(Sexp, Sexp); 6]> = SmallVec::new();
-    let mut cell = function.car();
-    while cell.kind() == SexpType::Pairlist {
-        formals.push((cell.tag(), cell.car()));
-        cell = cell.cdr();
+    let Some((code, plan)) = routine_shape(closure) else {
+        return Ok(());
+    };
+    let environment = context.root(closure.environment());
+    // A namespace whose name cannot be read is no namespace of stats.
+    let stats = matches!(
+        crate::envir::namespace_spec_name(context, environment.value()),
+        Ok(Some(name)) if name == "stats"
+    );
+    if stats && let Some(plan) = plan_index(plan) {
+        register(context, function, Entry::Routine(code, plan));
     }
-    let position = |symbol: Sexp| formals.iter().position(|&(name, _)| name == symbol);
-    let mut body = crate::bytecode::closure_body(function);
-    if body.kind() == SexpType::Language
-        && body.car() == symbols().brace
-        && values::pairlist_length(body.cdr()) == 1
+    Ok(())
+}
+
+/// The index of `plan` in [`interp::Interp::routine_plans`], added when no equal plan is
+/// there yet. The distribution closures share a handful of plans, so the table stays small.
+fn plan_index(plan: RoutinePlan) -> Option<PlanIndex> {
+    let plans = &mut interp().routine_plans;
+    let position = match plans.iter().position(|candidate| *candidate == plan) {
+        Some(position) => position,
+        None => {
+            plans.push(plan);
+            plans.len() - 1
+        }
+    };
+    u16::try_from(position).ok().map(PlanIndex)
+}
+
+/// The routine and the plan of a closure whose body only passes its arguments to a routine of
+/// [`crate::distributions::DIRECT_ROUTINES`] ([`recognize_routine_closure`]).
+fn routine_shape(closure: Gc<'_, Closure>) -> Option<(RoutineEntry, RoutinePlan)> {
+    let mut formals: SmallVec<[(Gc<'_>, Gc<'_>); 6]> = SmallVec::new();
+    let mut cell = closure.formals();
+    while let Some(pair) = cell.downcast::<Pairlist>() {
+        formals.push((pair.tag(), pair.head()));
+        cell = pair.rest();
+    }
+    let position = |symbol: Gc<'_>| formals.iter().position(|&(name, _)| name.is(symbol));
+    let mut body = handles::closure_source(closure)?;
+    if let Some(block) = body.downcast::<Language>()
+        && block.head().is(handles::symbol(|symbols| symbols.brace))
+        && let Some(statement) = block.rest().downcast::<Pairlist>()
+        && statement.rest().r_type() == SexpType::Nil
     {
-        body = body.cdr().car();
+        body = statement.head();
     }
     let mut absent = None;
-    if body.kind() == SexpType::Language && body.car() == install("if")? {
-        let condition = body.cdr().car();
-        if condition.kind() != SexpType::Language
-            || condition.car() != install("missing")?
-            || values::pairlist_length(condition.cdr()) != 1
+    if let Some(test) = body.downcast::<Language>()
+        && test.head().is(handles::symbol(|symbols| symbols.if_))
+    {
+        let condition_cell = test.rest().downcast::<Pairlist>()?;
+        let condition = condition_cell.head().downcast::<Language>()?;
+        let tested = condition.rest().downcast::<Pairlist>()?;
+        if !condition
+            .head()
+            .is(handles::symbol(|symbols| symbols.missing))
+            || tested.rest().r_type() != SexpType::Nil
         {
-            return Ok(());
+            return None;
         }
-        let Some(index) = position(condition.cdr().car()) else {
-            return Ok(());
-        };
-        absent = Some(index);
-        body = body.cdr().cdr().car();
+        absent = Some(position(tested.head())?);
+        body = condition_cell.rest().downcast::<Pairlist>()?.head();
     }
-    if body.kind() != SexpType::Language || body.car() != install(".Call")? {
-        return Ok(());
+    let call = body.downcast::<Language>()?;
+    if !is_named(call.head(), b".Call") {
+        return None;
     }
-    let routine_symbol = body.cdr().car();
-    if routine_symbol.kind() != SexpType::Symbol {
-        return Ok(());
-    }
-    let name = values::symbol_name(routine_symbol);
-    let Some(routine) = name.strip_prefix("C_") else {
-        return Ok(());
-    };
-    let Some(&(_, arity, code)) = crate::distributions::DIRECT_ROUTINES
+    let arguments = call.rest().downcast::<Pairlist>()?;
+    let routine_symbol = arguments.head().downcast::<Symbol>()?;
+    let routine = routine_symbol.name().bytes().strip_prefix(b"C_")?;
+    let &(_, arity, code) = crate::distributions::DIRECT_ROUTINES
         .iter()
-        .find(|(candidate, _, _)| *candidate == routine)
-    else {
-        return Ok(());
-    };
-    let divide = install("/")?;
+        .find(|(candidate, _, _)| candidate.as_bytes() == routine)?;
     let mut plan = RoutinePlan {
         sources: [Source::Formal(0); MAX_ROUTINE_ARGUMENTS],
         count: 0,
         absent: absent.map(|index| index as u8),
     };
     let mut used = 0u32;
-    let mut argument = body.cdr().cdr();
-    while argument.kind() == SexpType::Pairlist {
-        let expression = argument.car();
+    let mut argument = arguments.rest();
+    while let Some(cell) = argument.downcast::<Pairlist>() {
+        let expression = cell.head();
         let source = if let Some(index) = position(expression) {
             Source::Formal(index as u8)
-        } else if expression.kind() == SexpType::Language
-            && expression.car() == divide
-            && values::pairlist_length(expression.cdr()) == 2
-            && is_real_one(expression.cdr().car())
-            && let Some(index) = position(expression.cdr().cdr().car())
+        } else if let Some(division) = expression.downcast::<Language>()
+            && is_named(division.head(), b"/")
+            && let Some(numerator) = division.rest().downcast::<Pairlist>()
+            && let Some(denominator) = numerator.rest().downcast::<Pairlist>()
+            && denominator.rest().r_type() == SexpType::Nil
+            && is_real_one(numerator.head())
+            && let Some(index) = position(denominator.head())
         {
             Source::Reciprocal(index as u8)
         } else {
-            return Ok(());
+            return None;
         };
         let index = match source {
             Source::Formal(index) | Source::Reciprocal(index) => usize::from(index),
         };
-        let Some(slot) = plan.sources.get_mut(plan.count) else {
-            return Ok(());
-        };
-        if argument.tag() != nil() || Some(index) == absent || used & (1 << index) != 0 {
-            return Ok(());
+        let slot = plan.sources.get_mut(plan.count)?;
+        if cell.tag().r_type() != SexpType::Nil || Some(index) == absent || used & (1 << index) != 0
+        {
+            return None;
         }
         *slot = source;
         plan.count += 1;
         used |= 1 << index;
-        argument = argument.cdr();
+        argument = cell.rest();
     }
     // Every formal but the absent one reaches the routine, with a default it can read as is.
     let defaults_are_values = formals.iter().enumerate().all(|(index, &(_, default))| {
         Some(index) == absent
             || used & (1 << index) != 0
-                && (default == missing_arg()
+                && (handles::is_missing_argument(default)
                     || !matches!(
-                        default.kind(),
+                        default.r_type(),
                         SexpType::Symbol
                             | SexpType::Language
                             | SexpType::Promise
                             | SexpType::Bytecode
                     ))
     });
-    if argument != nil()
-        || plan.count != arity
-        || formals.len() > MAX_ROUTINE_ARGUMENTS
-        || !defaults_are_values
-        || crate::envir::namespace_name(function.tag()).as_deref() != Some("stats")
-    {
-        return Ok(());
-    }
-    register(function, Entry::Routine(code, plan));
-    Ok(())
+    (argument.r_type() == SexpType::Nil
+        && plan.count == arity
+        && formals.len() <= MAX_ROUTINE_ARGUMENTS
+        && defaults_are_values)
+        .then_some((code, plan))
+}
+
+/// Whether `value` is the symbol `name`, compared by name so that a symbol base R does not keep
+/// at hand needs no lookup in the symbol table.
+fn is_named(value: Gc<'_>, name: &[u8]) -> bool {
+    value
+        .downcast::<Symbol>()
+        .is_some_and(|symbol| symbol.name().bytes() == name)
 }
 
 /// The most arguments a direct routine takes, and the most formals its closure has.
 const MAX_ROUTINE_ARGUMENTS: usize = 6;
 
 /// How the arguments of a closure with an [`Entry::Routine`] become the routine's.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RoutinePlan {
     sources: [Source; MAX_ROUTINE_ARGUMENTS],
     count: usize,
@@ -706,7 +884,7 @@ pub struct RoutinePlan {
 }
 
 /// Where one argument of the routine comes from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     /// The value of the formal at this position.
     Formal(u8),
@@ -715,32 +893,36 @@ enum Source {
 }
 
 /// Whether `expression` is the constant `1`, as the parser reads it.
-unsafe fn is_real_one(expression: Sexp) -> bool {
-    expression.kind() == SexpType::Real
-        && !expression.is_altrep()
-        && expression.attrib() == nil()
-        && values::reals(expression) == [1.0]
+fn is_real_one(expression: Gc<'_>) -> bool {
+    expression
+        .standard::<Real>()
+        .is_some_and(|one| !handles::has_attributes(one.value()) && one.as_slice() == [1.0])
 }
 
 /// Recognizes the closures of the stats namespace that an image start holds already forced,
 /// whose fetch ran when the image was written ([`recognize_routine_closure`]).
-pub unsafe fn register_routine_entries() -> R<()> {
-    let registry = crate::heap().known().namespace_registry;
-    let namespace = eval::find_var_in_frame(install("stats")?, registry)?;
-    if namespace.kind() != SexpType::Environment {
+pub fn register_routine_entries(context: &mut Cx<'_>) -> R<()> {
+    let stats = handles::install_bytes(context, b"stats")?;
+    let namespace = handles::frame_binding(context, handles::namespace_registry(), stats)
+        .and_then(|binding| binding.content().downcast::<Environment>())
+        .map(|namespace| context.root(namespace));
+    let Some(namespace) = namespace else {
         return Ok(());
-    }
+    };
     for &(name, _, _) in crate::distributions::DIRECT_ROUTINES {
-        let Some(cell) = crate::heap().frame_cell(namespace, install(name)?) else {
-            continue;
-        };
-        let mut value = cell.cdr();
-        if value.kind() == SexpType::Promise {
-            value = value.car();
-        }
-        if value.kind() == SexpType::Closure {
-            value.set_gp_bits(gp::NATIVE_ENTRY, false);
-            recognize_routine_closure(value)?;
+        let symbol = handles::install_bytes(context, name.as_bytes())?;
+        let closure = handles::frame_binding(context, namespace, symbol)
+            .map(|binding| {
+                let value = binding.content();
+                value
+                    .downcast::<Promise>()
+                    .map_or(value, |promise| promise.result())
+            })
+            .and_then(|value| value.downcast::<Closure>())
+            .map(|closure| context.root(closure));
+        if let Some(closure) = closure {
+            handles::mark_native_entry(context, closure, false);
+            recognize_routine_closure(context, closure.value())?;
         }
     }
     Ok(())
@@ -750,42 +932,59 @@ pub unsafe fn register_routine_entries() -> R<()> {
 /// native code accepts the arguments. The closure's frame is never built, which is
 /// unobservable because the native code only reads arguments that are already values: a
 /// promise is read only when it is forced or when reading it runs no code
-/// ([`eval::settled_without_code`]), so nothing runs that could see the missing frame
+/// ([`eval::settle_without_code`]), so nothing runs that could see the missing frame
 /// (`sys.calls()`, a handler, a traceback). A closure being debugged or traced runs as usual.
-pub unsafe fn native_entry(function: Sexp, args: &[Arg]) -> R<Option<Sexp>> {
+#[inline]
+pub fn native_entry<'s>(
+    context: &mut Cx<'s>,
+    function: Local<'s, Closure>,
+    args: &[Tagged<'s>],
+) -> R<Option<Local<'s>>> {
     // The boundary-call recorder sees closure calls only where their frames start.
-    if function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::CLOSURE_TRACE)
+    if function
+        .read(context)
+        .has_flag(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::CLOSURE_TRACE)
         || activity::hooks() & activity::CAPTURE != 0
     {
         return Ok(None);
     }
-    enter(function, registered(function), args)
+    enter(context, function, registered(function.raw()), args)
 }
 
 /// [`native_entry`] for a closure that is not being debugged or traced, whose registered entry
-/// the caller has already looked up.
-unsafe fn enter(function: Sexp, entry: Option<Entry>, args: &[Arg]) -> R<Option<Sexp>> {
-    let tagged = args.iter().any(|arg| arg.tag != nil());
+/// the caller has already looked up. Inlined, so the entry and the result stay in registers
+/// rather than going through the stack on the by-value path.
+#[inline(always)]
+fn enter<'s>(
+    context: &mut Cx<'s>,
+    function: Local<'s, Closure>,
+    entry: Option<Entry>,
+    args: &[Tagged<'s>],
+) -> R<Option<Local<'s>>> {
+    let tagged = args.iter().any(|arg| !arg.tag.is(handles::null()));
     let value = match entry {
         Some(Entry::Whole { code, .. }) if !tagged => {
             // An entry whose closure returns invisibly clears the flag itself.
             interp().visible = true;
-            code(args)?
+            code(context, args)?
         }
         Some(Entry::Whole { .. }) => return Ok(None),
-        Some(Entry::Routine(code, plan)) => {
-            let Some(matched) = routine_arguments(function, plan, args)? else {
+        Some(Entry::Routine(code, PlanIndex(index))) => {
+            let Some(&plan) = interp().routine_plans.get(usize::from(index)) else {
+                return Ok(None);
+            };
+            let Some(matched) = routine_arguments(context, function, plan, args)? else {
                 return Ok(None);
             };
             interp().visible = true;
-            code(&matched)?
+            handles::call_routine(context, code, &matched)?
         }
         None => return Ok(None),
     };
     if value.is_some() {
         activity::count(Counter::NativeEntries);
         if activity::enabled() {
-            crate::eval::count_package_call(function, None, args);
+            handles::count_native_call(context, function, args);
         }
     }
     Ok(value)
@@ -868,7 +1067,13 @@ pub unsafe fn native_entry_by_value(
         });
         cell = cell.cdr();
     }
-    enter(function, entry, &args)
+    // The caller holds the closure, and the bindings and the call hold the arguments, until it
+    // releases the handle stack after the call.
+    handles::in_caller_scope(|context| {
+        let function = handles::held_closure(context, function);
+        let args = handles::tagged(context, &args);
+        enter(context, function, entry, args).map(|value| value.map(Local::raw))
+    })
 }
 
 /// The value of `promise`, forced after rooting `gathered`, the arguments read before it that
@@ -896,188 +1101,204 @@ unsafe fn forced_keeping(gathered: &[Arg], promise: Sexp, rooted: &mut usize) ->
 /// [`resolved`] or its formal's constant default, and arranged by `plan`. `None` when matching
 /// needs more than that, an argument is not a value yet, or the call supplies the formal the
 /// body tests with `missing()`.
-unsafe fn routine_arguments(
-    function: Sexp,
+fn routine_arguments<'s>(
+    context: &mut Cx<'s>,
+    function: Local<'s, Closure>,
     plan: RoutinePlan,
-    args: &[Arg],
-) -> R<Option<SmallVec<[Arg; MAX_ROUTINE_ARGUMENTS]>>> {
-    let mut formals: SmallVec<[(Sexp, Sexp); MAX_ROUTINE_ARGUMENTS]> = SmallVec::new();
-    let mut cell = function.car();
-    while cell.kind() == SexpType::Pairlist {
-        formals.push((cell.tag(), cell.car()));
-        cell = cell.cdr();
-    }
-    let mut matched: SmallVec<[Option<Sexp>; MAX_ROUTINE_ARGUMENTS]> =
-        SmallVec::from_elem(None, formals.len());
-    for arg in args.iter().filter(|arg| arg.tag != nil()) {
-        let Some(position) = formals.iter().position(|&(name, _)| name == arg.tag) else {
-            return Ok(None);
+    args: &[Tagged<'s>],
+) -> R<Option<SmallVec<[Tagged<'s>; MAX_ROUTINE_ARGUMENTS]>>> {
+    let Some(values) = routine_values(context, function, plan, args) else {
+        return Ok(None);
+    };
+    let mut routine_args = SmallVec::new();
+    for (source, value) in plan.sources[..plan.count].iter().zip(values) {
+        let value = match source {
+            Source::Formal(_) => value,
+            Source::Reciprocal(_) => match reciprocal(context, value)? {
+                Some(value) => value,
+                None => return Ok(None),
+            },
         };
-        if matched[position].is_some() {
-            return Ok(None);
+        routine_args.push(Tagged {
+            tag: handles::null(),
+            value,
+        });
+    }
+    Ok(Some(routine_args))
+}
+
+/// The value of the formal behind each of `plan`'s sources ([`routine_arguments`]).
+fn routine_values<'s>(
+    context: &Cx<'s>,
+    function: Local<'s, Closure>,
+    plan: RoutinePlan,
+    args: &[Tagged<'s>],
+) -> Option<SmallVec<[Local<'s>; MAX_ROUTINE_ARGUMENTS]>> {
+    let mut formals: SmallVec<[(Gc<'_>, Gc<'_>); MAX_ROUTINE_ARGUMENTS]> = SmallVec::new();
+    let mut cell = function.read(context).formals();
+    while let Some(pair) = cell.downcast::<Pairlist>() {
+        formals.push((pair.tag(), pair.head()));
+        cell = pair.rest();
+    }
+    let mut matched: SmallVec<[Option<Local<'s>>; MAX_ROUTINE_ARGUMENTS]> =
+        SmallVec::from_elem(None, formals.len());
+    for arg in args.iter().filter(|arg| !arg.tag.is(handles::null())) {
+        let position = formals.iter().position(|&(name, _)| name.is(arg.tag))?;
+        let slot = matched.get_mut(position)?;
+        if slot.is_some() {
+            return None;
         }
-        matched[position] = Some(arg.value);
+        *slot = Some(arg.value);
     }
     let mut free = 0;
-    for arg in args.iter().filter(|arg| arg.tag == nil()) {
+    for arg in args.iter().filter(|arg| arg.tag.is(handles::null())) {
         while matched.get(free).is_some_and(Option::is_some) {
             free += 1;
         }
-        let Some(slot) = matched.get_mut(free) else {
-            return Ok(None);
-        };
-        *slot = Some(arg.value);
+        *matched.get_mut(free)? = Some(arg.value);
     }
     if let Some(absent) = plan.absent
         && matched
             .get(usize::from(absent))
             .is_some_and(Option::is_some)
     {
-        return Ok(None);
+        return None;
     }
-    let mut routine_args = SmallVec::new();
+    let mut values = SmallVec::new();
     for source in &plan.sources[..plan.count] {
         let (Source::Formal(index) | Source::Reciprocal(index)) = *source;
         let index = usize::from(index);
-        let (Some(slot), Some(&(_, default))) = (matched.get(index), formals.get(index)) else {
-            return Ok(None);
-        };
+        let (slot, &(_, default)) = (matched.get(index)?, formals.get(index)?);
         let value = match slot {
-            Some(argument) => match resolved(*argument)? {
-                Some(value) => value,
-                None => return Ok(None),
-            },
-            None if default == missing_arg() => return Ok(None),
-            None => default,
+            Some(argument) => resolved(context, *argument)?,
+            None if handles::is_missing_argument(default) => return None,
+            None => handles::root_unless_permanent(context, default),
         };
-        let value = match source {
-            Source::Formal(_) => value,
-            Source::Reciprocal(_) => match reciprocal(value)? {
-                Some(value) => value,
-                None => return Ok(None),
-            },
-        };
-        routine_args.push(Arg { tag: nil(), value });
+        values.push(value);
     }
-    Ok(Some(routine_args))
+    Some(values)
 }
 
 /// `1/x` for a logical, integer or double `x` without attributes, which is no object, so `/`
 /// does not dispatch and keeps no attributes; `None` for any other `x`.
-unsafe fn reciprocal(x: Sexp) -> R<Option<Sexp>> {
-    if x.is_altrep() || x.attrib() != nil() {
+fn reciprocal<'s>(context: &mut Cx<'s>, x: Local<'s>) -> R<Option<Local<'s>>> {
+    if handles::has_attributes(x) {
         return Ok(None);
     }
-    let result = match x.kind() {
-        SexpType::Real => {
-            let result = values::alloc_uninit(SexpType::Real, length(x))?;
-            for (slot, &value) in values::reals_mut(result).iter_mut().zip(values::reals(x)) {
-                *slot = 1.0 / value;
-            }
-            result
-        }
-        SexpType::Logical | SexpType::Integer => {
-            let result = values::alloc_uninit(SexpType::Real, length(x))?;
-            for (slot, &value) in values::reals_mut(result).iter_mut().zip(values::ints(x)) {
-                *slot = if value == NA_INTEGER {
-                    heap::object::NA_REAL
-                } else {
-                    1.0 / f64::from(value)
-                };
-            }
-            result
-        }
-        _ => return Ok(None),
+    if let Some(x) = x.standard::<Real>() {
+        let result = context.alloc_unfilled::<Real>(x.len())?;
+        let result = result.fill(x.as_slice(context).iter().map(|&value| 1.0 / value));
+        return Ok(Some(result.finish().value()));
+    }
+    let integers = match x.r_type() {
+        SexpType::Logical => x.standard::<Logical>().map(|x| x.as_slice(context)),
+        SexpType::Integer => x.standard::<Integer>().map(|x| x.as_slice(context)),
+        _ => None,
     };
-    Ok(Some(result))
+    let Some(integers) = integers else {
+        return Ok(None);
+    };
+    let length = integers.len();
+    let result = context.alloc_unfilled::<Real>(length)?;
+    let integers = match x.r_type() {
+        SexpType::Logical => x.standard::<Logical>().map(|x| x.as_slice(context)),
+        _ => x.standard::<Integer>().map(|x| x.as_slice(context)),
+    };
+    let result = result.fill(integers.unwrap_or_default().iter().map(|&value| {
+        if value == NA_INTEGER {
+            NA_REAL
+        } else {
+            1.0 / f64::from(value)
+        }
+    }));
+    Ok(Some(result.finish().value()))
 }
 
 /// The value an argument stands for when reading it runs no R code: a value, a forced promise's
-/// value, or what [`eval::settled_without_code`] reads from an unforced promise.
-unsafe fn resolved(argument: Sexp) -> R<Option<Sexp>> {
-    if argument.kind() != SexpType::Promise {
-        return Ok((argument != missing_arg()).then_some(argument));
-    }
-    if argument.car() != values::unbound() {
-        return Ok(Some(argument.car()));
-    }
-    eval::settled_without_code(argument)
+/// value, or what [`eval::settle_without_code`] reads from an unforced promise.
+#[inline]
+fn resolved<'s>(context: &Cx<'s>, argument: Local<'s>) -> Option<Local<'s>> {
+    handles::settled_value(context, argument)
 }
 
 /// The values of exactly `N` arguments, all [`resolved`].
-unsafe fn resolved_all<const N: usize>(args: &[Arg]) -> R<Option<[Sexp; N]>> {
+#[inline]
+fn resolved_all<'s, const N: usize>(
+    context: &Cx<'s>,
+    args: &[Tagged<'s>],
+) -> Option<[Local<'s>; N]> {
     if args.len() != N {
-        return Ok(None);
+        return None;
     }
-    let mut values = [nil(); N];
+    let mut values = [handles::null(); N];
     for (slot, arg) in values.iter_mut().zip(args) {
-        match resolved(arg.value)? {
-            Some(value) => *slot = value,
-            None => return Ok(None),
-        }
+        *slot = resolved(context, arg.value)?;
     }
-    Ok(Some(values))
+    Some(values)
 }
 
 /// `identical(x, y)` with every flag at its default.
-unsafe fn native_identical(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x, y]) = resolved_all::<2>(args)? else {
+fn native_identical<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x, y]) = resolved_all::<2>(context, args) else {
         return Ok(None);
     };
-    let same = sort::identical(x, y, &IdenticalFlags::default());
-    values::scalar_logical(same as i32).map(Some)
+    let same = handles::identical(context, x, y);
+    handles::logical_constant(context, same as i32).map(Some)
 }
 
 /// The one element of a logical scalar `x`, or `Some(None)` when `x` is not one. `is.logical()`
 /// does not dispatch, so any other type answers without looking further, but a logical object
 /// answers `None` and runs the R body, whose `length()` and `is.na()` could dispatch on it.
-unsafe fn logical_scalar(x: Sexp) -> Option<Option<i32>> {
-    if x.kind() != SexpType::Logical {
+fn logical_scalar(context: &Cx<'_>, x: Local<'_>) -> Option<Option<i32>> {
+    if x.r_type() != SexpType::Logical {
         return Some(None);
     }
-    if x.is_object() || x.is_altrep() {
+    if handles::is_object(x) {
         return None;
     }
-    Some((x.length() == 1).then(|| x.slice::<i32>()[0]))
+    match x.standard::<Logical>()?.as_slice(context) {
+        &[element] => Some(Some(element)),
+        _ => Some(None),
+    }
 }
 
 /// `isTRUE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && x`.
-unsafe fn native_is_true(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn native_is_true<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    let Some(element) = logical_scalar(x) else {
+    let Some(element) = logical_scalar(context, x) else {
         return Ok(None);
     };
     let truth = matches!(element, Some(value) if value != NA_LOGICAL && value != 0);
-    values::scalar_logical(truth as i32).map(Some)
+    handles::logical_constant(context, truth as i32).map(Some)
 }
 
 /// `isFALSE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && !x`.
-unsafe fn native_is_false(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn native_is_false<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    let Some(element) = logical_scalar(x) else {
+    let Some(element) = logical_scalar(context, x) else {
         return Ok(None);
     };
-    values::scalar_logical((element == Some(0)) as i32).map(Some)
+    handles::logical_constant(context, (element == Some(0)) as i32).map(Some)
 }
 
 /// `unname(obj)` for a vector or `NULL` that is not an object, so that neither `names()` nor
 /// `dimnames()` nor their replacement functions dispatch. A value without names or dimnames is
 /// returned as it is, as the R body returns it; otherwise the copy that `names(obj) <- NULL` and
 /// `dimnames(obj) <- NULL` make, without those two attributes.
-unsafe fn native_unname(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([obj]) = resolved_all::<1>(args)? else {
+fn native_unname<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([obj]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    unnamed(obj)
+    unnamed(context, obj)
 }
 
-unsafe fn unnamed(obj: Sexp) -> R<Option<Sexp>> {
+fn unnamed<'s>(context: &mut Cx<'s>, obj: Local<'s>) -> R<Option<Local<'s>>> {
     let vector = matches!(
-        obj.kind(),
+        obj.r_type(),
         SexpType::Nil
             | SexpType::Logical
             | SexpType::Integer
@@ -1088,194 +1309,202 @@ unsafe fn unnamed(obj: Sexp) -> R<Option<Sexp>> {
             | SexpType::List
             | SexpType::Expression
     );
-    if !vector || obj.is_object() || obj.has_gp(gp::S4_OBJECT) {
+    if !vector || handles::is_object(obj) || handles::is_s4(obj) {
         return Ok(None);
     }
-    let symbols = symbols();
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let dimnames_symbol = handles::symbol(|symbols| symbols.dimnames);
+    let dim_symbol = handles::symbol(|symbols| symbols.dim);
     let (mut names, mut dimnames) = (false, false);
-    let mut cell = obj.attrib();
-    while cell != nil() {
-        let tag = cell.tag();
-        names |= tag == symbols.names;
-        dimnames |= tag == symbols.dimnames;
+    for (tag, value) in handles::attribute_cells(context, obj) {
+        names |= tag.is(names_symbol);
+        dimnames |= tag.is(dimnames_symbol);
         // `names()` of a one-dimensional array reads its dimnames, and `names<-` writes them.
-        if tag == symbols.dim && length(cell.car()) == 1 {
+        if tag.is(dim_symbol) && value.standard::<Integer>().is_none_or(|dim| dim.len() == 1) {
             return Ok(None);
         }
-        cell = cell.cdr();
     }
     if !names && !dimnames {
         return Ok(Some(obj));
     }
     // The copy `names<-` takes, which shares a long vector's data rather than copying it.
-    let copy = values::replacement_copy(obj)?;
-    crate::heap().root(copy);
-    values::remove_attr(copy, symbols.names);
-    values::remove_attr(copy, symbols.dimnames);
-    Ok(Some(copy))
+    let mut copy = handles::replacement_copy(context, obj)?;
+    handles::remove_attribute(context, &mut copy, names_symbol);
+    handles::remove_attribute(context, &mut copy, dimnames_symbol);
+    Ok(Some(copy.finish()))
 }
 
 /// `dim(x)[position]` for an `x` that is not an object, so `dim()` does not dispatch: `NULL`
 /// without a `dim`, `NA` past its end.
-unsafe fn dimension(args: &[Arg], position: usize) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn dimension<'s>(
+    context: &mut Cx<'s>,
+    args: &[Tagged<'s>],
+    position: usize,
+) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    if x.is_object() || crate::builtins::is_native_value(x) {
+    if handles::is_object(x) || matches!(x.r_type(), SexpType::Record | SexpType::I64) {
         return Ok(None);
     }
-    let dim = values::get_attr(x, symbols().dim);
-    if dim == nil() {
-        return Ok(Some(nil()));
+    let dim = handles::get_attribute(context, x, handles::symbol(|symbols| symbols.dim));
+    if dim.r_type() == SexpType::Nil {
+        return Ok(Some(handles::null()));
     }
-    if dim.kind() != SexpType::Integer || dim.is_altrep() || values::has_attributes(dim) {
+    let Some(dim) = dim.standard::<Integer>() else {
+        return Ok(None);
+    };
+    if handles::has_attributes(dim.value()) {
         return Ok(None);
     }
-    let extent = values::ints(dim)
-        .get(position)
-        .copied()
-        .unwrap_or(NA_INTEGER);
-    values::scalar_integer(extent).map(Some)
+    let extent = dim.as_slice().get(position).copied().unwrap_or(NA_INTEGER);
+    handles::integer(context, extent).map(Some)
 }
 
 /// `nrow(x)`: `dim(x)[1L]`.
-unsafe fn native_nrow(args: &[Arg]) -> R<Option<Sexp>> {
-    dimension(args, 0)
+fn native_nrow<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    dimension(context, args, 0)
 }
 
 /// `ncol(x)`: `dim(x)[2L]`.
-unsafe fn native_ncol(args: &[Arg]) -> R<Option<Sexp>> {
-    dimension(args, 1)
+fn native_ncol<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    dimension(context, args, 1)
 }
 
 /// `match(x, table)` with the default `nomatch` and `incomparables`.
-unsafe fn native_match(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x, table]) = resolved_all::<2>(args)? else {
+fn native_match<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x, table]) = resolved_all::<2>(context, args) else {
         return Ok(None);
     };
-    match positions(x, table, NA_INTEGER)? {
-        Some(Position::Scalar(position)) => values::scalar_integer(position).map(Some),
+    match positions(context, x, table, NA_INTEGER)? {
+        Some(Position::Scalar(position)) => handles::integer(context, position).map(Some),
         Some(Position::Vector(positions)) => Ok(Some(positions)),
         None => Ok(None),
     }
 }
 
 /// `x %in% table`: `match(x, table, nomatch = 0L) > 0L`.
-unsafe fn native_in(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x, table]) = resolved_all::<2>(args)? else {
+fn native_in<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x, table]) = resolved_all::<2>(context, args) else {
         return Ok(None);
     };
-    match positions(x, table, 0)? {
-        Some(Position::Scalar(position)) => values::scalar_logical((position > 0) as i32).map(Some),
+    match positions(context, x, table, 0)? {
+        Some(Position::Scalar(position)) => {
+            handles::logical_constant(context, (position > 0) as i32).map(Some)
+        }
         Some(Position::Vector(positions)) => {
-            let found = values::alloc(SexpType::Logical, length(positions))?;
-            for (flag, position) in found
-                .slice_mut::<i32>()
-                .iter_mut()
-                .zip(values::ints(positions))
-            {
-                *flag = (*position > 0) as i32;
-            }
-            Ok(Some(found))
+            let Some(positions) = positions.standard::<Integer>() else {
+                return Err(error("internal error: match() gave no integer vector"));
+            };
+            let found = context.alloc_unfilled::<Logical>(positions.len())?;
+            let found = found.fill(
+                positions
+                    .as_slice(context)
+                    .iter()
+                    .map(|&position| (position > 0) as i32),
+            );
+            Ok(Some(found.finish().value()))
         }
         None => Ok(None),
     }
 }
 
 /// `typeof(x)`: `.Internal(typeof(x))`.
-unsafe fn native_typeof(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn native_typeof<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    crate::coerce::type_of(x).map(Some)
+    handles::type_of(context, x).map(Some)
 }
 
 /// `inherits(x, what, which)` for `what` a character vector and an `x` that is not an S4
 /// object, whose classes then come from its attributes without running R code.
-unsafe fn native_inherits(args: &[Arg]) -> R<Option<Sexp>> {
+fn native_inherits<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
     let (x, what, which) = match args.len() {
-        2 => match resolved_all::<2>(args)? {
+        2 => match resolved_all::<2>(context, args) {
             Some([x, what]) => (x, what, None),
             None => return Ok(None),
         },
-        3 => match resolved_all::<3>(args)? {
+        3 => match resolved_all::<3>(context, args) {
             Some([x, what, which]) => (x, what, Some(which)),
             None => return Ok(None),
         },
         _ => return Ok(None),
     };
-    if x.has_gp(gp::S4_OBJECT) || what.kind() != SexpType::String {
+    if handles::is_s4(x) || what.r_type() != SexpType::String {
         return Ok(None);
     }
-    let which = which.is_some_and(|which| values::as_logical_scalar(which) == 1);
-    crate::attribute_access::plain_inherits(x, what, which).map(Some)
+    let which = which.is_some_and(|which| handles::logical_scalar(context, which) == 1);
+    crate::attribute_access::inherits(context, x, what, which).map(Some)
 }
 
 /// `inherits(x, class)` for the closures whose whole body is that call, for an `x` that is not
 /// an S4 object, whose classes are then those of its `class` attribute: an implicit class is
 /// never `"factor"` or `"data.frame"`.
-unsafe fn has_class(args: &[Arg], class: &str) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn has_class<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>], class: &str) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    if x.has_gp(gp::S4_OBJECT) {
+    if handles::is_s4(x) {
         return Ok(None);
     }
-    values::scalar_bool(values::inherits(x, class)).map(Some)
+    let found = handles::inherits(context, x, class);
+    handles::logical_constant(context, found as i32).map(Some)
 }
 
 /// `is.factor(x)`: `inherits(x, "factor")`.
-unsafe fn native_is_factor(args: &[Arg]) -> R<Option<Sexp>> {
-    has_class(args, "factor")
+fn native_is_factor<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    has_class(context, args, "factor")
 }
 
 /// `is.data.frame(x)`: `inherits(x, "data.frame")`.
-unsafe fn native_is_data_frame(args: &[Arg]) -> R<Option<Sexp>> {
-    has_class(args, "data.frame")
+fn native_is_data_frame<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    has_class(context, args, "data.frame")
 }
 
 /// `is.vector(x, mode)`: `.Internal(is.vector(x, mode))`, for a `mode` that is one string.
-unsafe fn native_is_vector(args: &[Arg]) -> R<Option<Sexp>> {
+fn native_is_vector<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
     let (x, mode) = match args.len() {
-        1 => match resolved_all::<1>(args)? {
-            Some([x]) => {
-                let mode = values::scalar_string("any")?;
-                crate::heap().root(mode);
-                (x, mode)
-            }
+        1 => match resolved_all::<1>(context, args) {
+            Some([x]) => (x, handles::text_vector(context, &["any"])?.value()),
             None => return Ok(None),
         },
-        2 => match resolved_all::<2>(args)? {
+        2 => match resolved_all::<2>(context, args) {
             Some([x, mode]) => (x, mode),
             None => return Ok(None),
         },
         _ => return Ok(None),
     };
-    if mode.kind() != SexpType::String || mode.length() != 1 || mode.is_object() {
+    if mode.r_type() != SexpType::String
+        || handles::is_object(mode)
+        || handles::length(context, mode) != 1
+    {
         return Ok(None);
     }
     kernel(
+        context,
         crate::coerce::do_is_vector,
         &[x, mode],
-        ClosureFrame::Env(nil()),
+        ClosureFrame::none(),
     )
     .map(Some)
 }
 
 /// `isNamespace(ns)`: `.Internal(isNamespaceEnv(ns))`.
-unsafe fn native_is_namespace(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([ns]) = resolved_all::<1>(args)? else {
+fn native_is_namespace<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([ns]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    values::scalar_bool(crate::envir::is_namespace(ns)).map(Some)
+    let namespace = crate::envir::is_namespace_environment(context, ns.read(context));
+    handles::logical_constant(context, namespace as i32).map(Some)
 }
 
 /// What [`positions`] found.
-enum Position {
+enum Position<'s> {
     /// The position of a one-element `x`, found without allocating.
     Scalar(i32),
     /// The match kernel's integer vector.
-    Vector(Sexp),
+    Vector(Local<'s>),
 }
 
 /// `match(x, table, nomatch)` for `x` and `table` atomic vectors that are not objects, so
@@ -1283,11 +1512,16 @@ enum Position {
 /// looked up by a scan: an integer or logical by value (`NA` matches `NA`), a string by its
 /// interned pointer when it is ASCII or `NA`, because interning gives equal ASCII text one
 /// string whatever its declared encoding.
-unsafe fn positions(x: Sexp, table: Sexp, nomatch: i32) -> R<Option<Position>> {
-    let atomic = |value: Sexp| {
-        !value.is_object()
+fn positions<'s>(
+    context: &mut Cx<'s>,
+    x: Local<'s>,
+    table: Local<'s>,
+    nomatch: i32,
+) -> R<Option<Position<'s>>> {
+    let atomic = |value: Local<'_>| {
+        !handles::is_object(value)
             && matches!(
-                value.kind(),
+                value.r_type(),
                 SexpType::Logical
                     | SexpType::Integer
                     | SexpType::Real
@@ -1298,94 +1532,142 @@ unsafe fn positions(x: Sexp, table: Sexp, nomatch: i32) -> R<Option<Position>> {
     if !atomic(x) || !atomic(table) {
         return Ok(None);
     }
-    if x.kind() == table.kind() && !x.is_altrep() && !table.is_altrep() && x.length() == 1 {
-        let found = match x.kind() {
-            SexpType::Integer | SexpType::Logical => {
-                let wanted = x.slice::<i32>()[0];
-                table.slice::<i32>().iter().position(|item| *item == wanted)
-            }
-            SexpType::String => {
-                let wanted = x.slice::<Sexp>()[0];
-                if wanted == values::na_string() || wanted.has_gp(gp::ASCII) {
-                    table
-                        .slice::<Sexp>()
-                        .iter()
-                        .position(|item| *item == wanted)
-                } else {
-                    return kernel_positions(x, table, nomatch);
-                }
-            }
-            _ => return kernel_positions(x, table, nomatch),
-        };
-        return Ok(Some(Position::Scalar(
+    let found = match x.r_type() {
+        kind if kind != table.r_type() => None,
+        SexpType::Integer => scalar_position(
+            context,
+            x.standard::<Integer>(),
+            table.standard::<Integer>(),
+        ),
+        SexpType::Logical => scalar_position(
+            context,
+            x.standard::<Logical>(),
+            table.standard::<Logical>(),
+        ),
+        SexpType::String => string_position(context, x.standard::<Str>(), table.standard::<Str>()),
+        _ => None,
+    };
+    match found {
+        Some(found) => Ok(Some(Position::Scalar(
             found.map_or(nomatch, |index| index as i32 + 1),
-        )));
+        ))),
+        None => kernel_positions(context, x, table, nomatch),
     }
-    kernel_positions(x, table, nomatch)
 }
 
-unsafe fn kernel_positions(x: Sexp, table: Sexp, nomatch: i32) -> R<Option<Position>> {
-    let nomatch = values::scalar_integer(nomatch)?;
-    crate::heap().root(nomatch);
+/// The position of the one element of `x` in `table`, by value, when both are standard vectors
+/// and `x` has one element; `None` when the match kernel is to look.
+fn scalar_position<T: Atomic>(
+    context: &Cx<'_>,
+    x: Option<Local<'_, T>>,
+    table: Option<Local<'_, T>>,
+) -> Option<Option<usize>>
+where
+    T::Element: PartialEq,
+{
+    let [wanted] = x?.as_slice(context) else {
+        return None;
+    };
+    Some(
+        table?
+            .as_slice(context)
+            .iter()
+            .position(|item| item == wanted),
+    )
+}
+
+/// [`scalar_position`] for strings, which compares interned pointers, so only for an element
+/// that is ASCII or `NA`.
+fn string_position(
+    context: &Cx<'_>,
+    x: Option<Local<'_, Str>>,
+    table: Option<Local<'_, Str>>,
+) -> Option<Option<usize>> {
+    let (x, table) = (x?, table?);
+    if x.len() != 1 {
+        return None;
+    }
+    let wanted = x.get(context, 0);
+    if !handles::is_na(wanted) && !wanted.has_mark(gp::ASCII) {
+        return None;
+    }
+    Some(
+        table
+            .iter(context)
+            .position(|item| item.raw() == wanted.raw()),
+    )
+}
+
+// Out of line, or its large frame is set up on every scalar lookup in `positions`.
+#[inline(never)]
+fn kernel_positions<'s>(
+    context: &mut Cx<'s>,
+    x: Local<'s>,
+    table: Local<'s>,
+    nomatch: i32,
+) -> R<Option<Position<'s>>> {
+    let nomatch = handles::integer(context, nomatch)?;
     let positions = kernel(
+        context,
         sort::do_match,
-        &[x, table, nomatch, nil()],
-        ClosureFrame::Env(nil()),
+        &[x, table, nomatch, handles::null()],
+        ClosureFrame::none(),
     )?;
     Ok(Some(Position::Vector(positions)))
 }
 
 /// `x %||% y`: `if (is.null(x)) y else x`, which reads `y` only when `x` is `NULL`.
-unsafe fn native_or_else(args: &[Arg]) -> R<Option<Sexp>> {
+fn native_or_else<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
     let [x, y] = args else {
         return Ok(None);
     };
-    let Some(left) = resolved(x.value)? else {
+    let Some(left) = resolved(context, x.value) else {
         return Ok(None);
     };
-    if left != nil() {
+    if left.r_type() != SexpType::Nil {
         return Ok(Some(left));
     }
-    resolved(y.value)
+    Ok(resolved(context, y.value))
 }
 
 /// `getOption(x, default)` of one option name. The R body reads `default` only when the option
 /// is unset.
-unsafe fn native_get_option(args: &[Arg]) -> R<Option<Sexp>> {
+fn native_get_option<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
     let (x, default) = match args {
         [x] => (x, None),
         [x, default] => (x, Some(default)),
         _ => return Ok(None),
     };
-    let Some(name) = resolved(x.value)? else {
+    let Some(name) = resolved(context, x.value).and_then(|name| name.standard::<Str>()) else {
         return Ok(None);
     };
-    if name.kind() != SexpType::String
-        || length(name) != 1
-        || name.element(0) == values::na_string()
-        || name.element(0).bytes().is_empty()
-    {
+    if name.len() != 1 {
         return Ok(None);
     }
-    let value = crate::envir::option_value(name.element(0));
+    let name = name.get(context, 0);
+    if handles::is_na(name) || name.bytes().is_empty() {
+        return Ok(None);
+    }
+    let value = crate::envir::option_of(context, name);
     match default {
-        Some(default) if value == nil() => resolved(default.value),
-        _ => Ok(Some(value)),
+        Some(default) if value.r_type() == SexpType::Nil => Ok(resolved(context, default.value)),
+        _ => Ok(Some(handles::root_unless_permanent(context, value))),
     }
 }
 
 /// `Sys.unsetenv(x)` of a character vector, which `as.character()` would leave as it is.
-unsafe fn native_sys_unsetenv(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([x]) = resolved_all::<1>(args)? else {
+fn native_sys_unsetenv<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([x]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    if x.kind() != SexpType::String || x.is_object() {
+    if x.r_type() != SexpType::String || handles::is_object(x) {
         return Ok(None);
     }
     let value = kernel(
+        context,
         crate::system::do_sys_unsetenv,
         &[x],
-        ClosureFrame::Env(values::global_env()),
+        ClosureFrame::global(),
     )?;
     interp().visible = false;
     Ok(Some(value))
@@ -1397,18 +1679,21 @@ unsafe fn native_sys_unsetenv(args: &[Arg]) -> R<Option<Sexp>> {
 /// and `.rdx` files every namespace load reads. It declines for a path `gzfile()` would expand
 /// (`~`), a file it cannot open or read, an xz or bzip2 file, and a stream that does not
 /// unserialize, so the R body raises those errors and warnings itself.
-unsafe fn native_read_rds(args: &[Arg]) -> R<Option<Sexp>> {
-    let Some([file]) = resolved_all::<1>(args)? else {
+fn native_read_rds<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
+    let Some([file]) = resolved_all::<1>(context, args) else {
         return Ok(None);
     };
-    if file.kind() != SexpType::String
-        || file.is_object()
-        || length(file) != 1
-        || file.element(0) == values::na_string()
-    {
+    if handles::is_object(file) {
         return Ok(None);
     }
-    let path = file.element(0).bytes();
+    let Some(file) = file.standard::<Str>().filter(|file| file.len() == 1) else {
+        return Ok(None);
+    };
+    let path = file.get(context, 0);
+    if handles::is_na(path) {
+        return Ok(None);
+    }
+    let path = path.bytes();
     if path.is_empty() || path.starts_with(b"~") {
         return Ok(None);
     }
@@ -1436,7 +1721,7 @@ unsafe fn native_read_rds(args: &[Arg]) -> R<Option<Sexp>> {
     if !(stream.starts_with(b"X\n") || stream.starts_with(b"B\n") || stream.starts_with(b"A\n")) {
         return Ok(None);
     }
-    match crate::serialize::unserialize(stream, nil()) {
+    match handles::unserialize(context, stream) {
         Ok(value) => {
             interp().visible = true;
             Ok(Some(value))
@@ -1455,43 +1740,76 @@ pub(crate) fn fast_paths_enabled() -> bool {
 }
 
 /// The prologue's result when the R body is to run.
-pub(crate) fn decline() -> R<Sexp> {
-    Ok(nil())
+#[inline]
+pub(crate) fn decline<'s>() -> R<Local<'s>> {
+    Ok(handles::null())
 }
 
 /// The frame of the closure whose prologue is running: its environment, or a slot frame that
 /// has none, whose formals the helpers below read from its slots so the frame stays without one.
+/// It names a running frame or a permanent environment, which outlives the prologue, so only
+/// raw code that knows which makes one.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClosureFrame {
+pub struct ClosureFrame(FrameKey);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKey {
     Env(Sexp),
     Slots(usize),
 }
 
 impl ClosureFrame {
     /// The frame the builtin `call` was made from.
+    ///
+    /// # Safety
+    ///
+    /// `call` is a builtin's call, made from a running frame or a permanent environment.
     pub(crate) unsafe fn of(call: &Call<'_>) -> ClosureFrame {
         ClosureFrame::running(call.rho, call.frame)
     }
 
     /// The frame of code running with environment `env` and slot owner `slot_owner`, as a
     /// builtin it calls sees it.
-    pub(crate) fn running(env: Sexp, slot_owner: u32) -> ClosureFrame {
+    ///
+    /// # Safety
+    ///
+    /// `env` and `slot_owner` are those of a running frame.
+    pub(crate) unsafe fn running(env: Sexp, slot_owner: u32) -> ClosureFrame {
         if env != nil() || slot_owner == crate::NO_SLOTS {
-            ClosureFrame::Env(env)
+            ClosureFrame(FrameKey::Env(env))
         } else {
-            ClosureFrame::Slots(slot_owner as usize)
+            ClosureFrame(FrameKey::Slots(slot_owner as usize))
         }
+    }
+
+    /// No frame at all, for a kernel that reads only its arguments.
+    pub(crate) fn none() -> ClosureFrame {
+        ClosureFrame(FrameKey::Env(nil()))
+    }
+
+    /// The global environment's frame.
+    pub(crate) fn global() -> ClosureFrame {
+        ClosureFrame(FrameKey::Env(values::global_env()))
     }
 
     /// The slot frame's position while it has no environment, or the environment it has, which
     /// a slot frame may have made since the call began (forcing an argument can make it).
-    unsafe fn resolve(self) -> Result<usize, Sexp> {
-        match self {
-            ClosureFrame::Env(env) => Err(env),
-            ClosureFrame::Slots(index) => match interp().frames[index].env.raw() {
+    pub(crate) fn resolve(self) -> Result<usize, Sexp> {
+        match self.0 {
+            FrameKey::Env(env) => Err(env),
+            FrameKey::Slots(index) => match interp().frames[index].env.raw() {
                 env if env == nil() => Ok(index),
                 env => Err(env),
             },
+        }
+    }
+
+    /// The environment and the slot owner a builtin called from this frame finds in its
+    /// [`Call`].
+    pub(crate) fn call_site(self) -> (Sexp, u32) {
+        match self.0 {
+            FrameKey::Env(env) => (env, crate::NO_SLOTS),
+            FrameKey::Slots(index) => (nil(), index as u32),
         }
     }
 }
@@ -1500,7 +1818,12 @@ impl ClosureFrame {
 /// A prologue that compiled code runs through [`crate::bytecode::Op::Prologue`] hands the value
 /// back to that instruction, which returns it from the activation, so neither a `return()` jump
 /// nor the environment a slot frame would need as its target is made.
-pub(crate) unsafe fn finish(frame: ClosureFrame, value: Sexp, visible: bool) -> R<Sexp> {
+pub(crate) fn finish<'s>(
+    context: &mut Cx<'s>,
+    frame: ClosureFrame,
+    value: Local<'s>,
+    visible: bool,
+) -> R<Local<'s>> {
     let state = interp();
     if state
         .prologue
@@ -1510,123 +1833,145 @@ pub(crate) unsafe fn finish(frame: ClosureFrame, value: Sexp, visible: bool) -> 
         state.visible = visible;
         return Ok(value);
     }
-    let env = match frame.resolve() {
-        Err(env) => env,
-        Ok(index) => eval::pending_env(index)?,
+    let jump = match handles::closure_frame_environment(context, frame) {
+        Err(environment) => match environment.downcast::<Environment>() {
+            Some(environment) => handles::return_jump(environment, value),
+            None => return Err(error("internal error: a prologue finished outside a frame")),
+        },
+        Ok(index) => handles::return_jump(eval::pending_environment(context, index)?, value),
     };
     interp().visible = visible;
-    Err(jump(Jump::Return { env, value }))
+    Err(jump)
 }
 
-/// The value of the formal `name` in `frame`, supplied or defaulted, forced as evaluating the
+/// The value of the formal `symbol` in `frame`, supplied or defaulted, forced as evaluating the
 /// name would; `None` when it has neither a value nor a default.
-pub(crate) unsafe fn argument(frame: ClosureFrame, symbol: Sexp) -> R<Option<Sexp>> {
-    let frame = match frame.resolve() {
-        Err(env) => env,
-        Ok(index) => {
-            let Some((value, _)) = eval::slot_formal(index, symbol) else {
+pub(crate) fn argument<'s>(
+    context: &mut Cx<'s>,
+    frame: ClosureFrame,
+    symbol: Gc<'_, Symbol>,
+) -> R<Option<Local<'s>>> {
+    let value = match handles::closure_frame_environment(context, frame) {
+        Ok(index) => match handles::formal_slots(context, index, [symbol]) {
+            Some([(value, _)]) if !handles::is_unbound(value) => value,
+            _ => return Ok(None),
+        },
+        Err(environment) => {
+            let Some(environment) = environment.downcast::<Environment>() else {
                 return Ok(None);
             };
-            if value == missing_arg() || value == values::unbound() {
+            let Some(binding) = handles::frame_binding(context, environment, symbol) else {
                 return Ok(None);
+            };
+            let value = binding.content();
+            if !handles::is_missing_argument(value)
+                && (binding.is_active() || handles::is_unbound(value))
+            {
+                let symbol = handles::interned_symbol(symbol);
+                return eval::symbol_value(context, symbol, environment).map(Some);
             }
-            let value = if value.kind() == SexpType::Promise {
-                eval::force_promise(value)?
-            } else {
-                value
-            };
-            crate::heap().root(value);
-            return Ok(Some(value));
+            value
         }
     };
-    match crate::heap().frame_cell(frame, symbol) {
-        Some(cell) if cell.cdr() != missing_arg() => {}
-        _ => return Ok(None),
+    if handles::is_missing_argument(value) {
+        return Ok(None);
     }
-    let value = eval::eval_symbol(symbol, frame)?;
-    crate::heap().root(value);
+    let value = match value.downcast::<Promise>() {
+        Some(promise) if handles::is_unbound(promise.result()) => {
+            let promise = context.root(promise);
+            eval::promise_value(context, promise)?
+        }
+        Some(promise) => context.root(promise.result()),
+        None => context.root(value),
+    };
     Ok(Some(value))
 }
 
-/// A formal as a prologue finds it before forcing anything.
+/// A formal as a prologue finds it before forcing anything, read in one scope with no
+/// allocation since.
 #[derive(Clone, Copy)]
-enum Formal {
+pub(crate) enum Formal<'c> {
     /// Left out by the call, so it holds its own default (as [`is_default`] decides): the
     /// binding's value, a default promise or no value at all. The fast paths run only for base's
     /// own closures, so a default that is a constant is known without forcing it, and forcing
     /// it would have no effect the caller could see.
-    Default(Sexp),
+    Default(Gc<'c>),
     /// Given by the call: the binding's value, usually a promise.
-    Given(Sexp),
+    Given(Gc<'c>),
 }
 
 /// The formals `symbols` of `frame`, unforced, which must be listed in the order the closure
 /// declares them; `None` when one is not a formal there. A slot frame's formals are read in one
 /// walk, where reading each with [`argument`] would walk them once per formal.
-unsafe fn formals<const N: usize>(frame: ClosureFrame, symbols: [Sexp; N]) -> Option<[Formal; N]> {
-    let classify = |value: Sexp, missing: bool| {
-        if missing || value == missing_arg() || value == values::unbound() {
+pub(crate) fn formals<'c, const N: usize>(
+    context: &'c Cx<'_>,
+    frame: ClosureFrame,
+    symbols: [Gc<'_, Symbol>; N],
+) -> Option<[Formal<'c>; N]> {
+    let classify = |value: Gc<'c>, missing: bool| {
+        if missing || handles::is_missing_argument(value) || handles::is_unbound(value) {
             Formal::Default(value)
         } else {
             Formal::Given(value)
         }
     };
-    match frame.resolve() {
+    match handles::closure_frame_environment(context, frame) {
         Ok(index) => {
-            let found = eval::slot_formals(index, symbols)?;
+            let found = handles::formal_slots(context, index, symbols)?;
             Some(found.map(|(value, missing)| classify(value, missing)))
         }
-        Err(env) => {
-            let mut found = [Formal::Default(values::unbound()); N];
+        Err(environment) => {
+            let environment = environment.downcast::<Environment>()?;
+            let mut found = [Formal::Default(handles::unbound().read(context)); N];
             for (formal, symbol) in found.iter_mut().zip(symbols) {
-                let cell = crate::heap().frame_cell(env, symbol)?;
-                *formal = classify(cell.cdr(), cell.has_gp(gp::BINDING_MISSING));
+                let binding = handles::frame_binding(context, environment, symbol)?;
+                *formal = classify(binding.content(), binding.has_flag(gp::BINDING_MISSING));
             }
             Some(found)
         }
     }
 }
 
-/// The value of a formal the call gave, forced as evaluating its name would.
-unsafe fn force_given(value: Sexp) -> R<Sexp> {
-    let value = if value.kind() == SexpType::Promise {
-        eval::force_promise(value)?
-    } else {
-        value
-    };
-    crate::heap().root(value);
-    Ok(value)
-}
-
-/// Whether the formal `name` holds its own default, untouched: no value at all, or the default
+/// Whether the formal `symbol` holds its own default, untouched: no value at all, or the default
 /// the call bound because the argument was left out. An argument the caller passed on from its
 /// own missing formal is not a default, because forcing it raises an error.
-unsafe fn is_default(frame: ClosureFrame, symbol: Sexp) -> R<bool> {
-    let frame = match frame.resolve() {
-        Err(env) => env,
-        Ok(index) => {
-            return Ok(eval::slot_formal(index, symbol)
-                .is_none_or(|(value, missing)| missing || value == missing_arg()));
-        }
-    };
-    let Some(cell) = crate::heap().frame_cell(frame, symbol) else {
-        return Ok(true);
-    };
-    Ok(cell.cdr() == missing_arg() || cell.has_gp(gp::BINDING_MISSING))
+pub(crate) fn is_default(context: &Cx<'_>, frame: ClosureFrame, symbol: Gc<'_, Symbol>) -> bool {
+    match handles::closure_frame_environment(context, frame) {
+        Ok(index) => handles::formal_slots(context, index, [symbol])
+            .is_none_or(|[(value, missing)]| missing || handles::is_missing_argument(value)),
+        Err(environment) => environment
+            .downcast::<Environment>()
+            .and_then(|environment| handles::frame_binding(context, environment, symbol))
+            .is_none_or(|binding| {
+                handles::is_missing_argument(binding.content())
+                    || binding.has_flag(gp::BINDING_MISSING)
+            }),
+    }
 }
 
-/// Whether the call supplied the formal `name`, as `missing(name)` is false.
-unsafe fn is_supplied(frame: ClosureFrame, symbol: Sexp) -> R<bool> {
-    match frame.resolve() {
-        Ok(index) => match handles::reading_with((index, Gc::adopt(symbol)), supplied_in_slot) {
-            Some(supplied) => supplied,
-            None => Ok(!eval::is_missing(
-                symbol,
-                eval::frame_env(index, Reify::Site(Site::Missing))?,
-            )?),
+/// Whether the call supplied the formal `symbol`, as `missing(symbol)` is false.
+pub(crate) fn is_supplied(
+    context: &mut Cx<'_>,
+    frame: ClosureFrame,
+    symbol: Gc<'_, Symbol>,
+) -> R<bool> {
+    let environment = match handles::closure_frame_environment(context, frame) {
+        Ok(index) => {
+            if let Some(supplied) = supplied_in_slot(context, (index, symbol)) {
+                return supplied;
+            }
+            eval::frame_environment(context, index, Reify::Site(Site::Missing))?
+        }
+        Err(environment) => match environment.downcast::<Environment>() {
+            Some(environment) => environment,
+            None => return Err(error("internal error: a prologue ran outside a frame")),
         },
-        Err(env) => Ok(!eval::is_missing(symbol, env)?),
-    }
+    };
+    Ok(!eval::formal_is_missing(
+        context,
+        symbol,
+        environment.read(context),
+    )?)
 }
 
 /// Whether the slot of the formal `symbol` in the slot frame at `index` holds a supplied
@@ -1640,66 +1985,74 @@ fn supplied_in_slot(context: &Cx<'_>, (index, symbol): (usize, Gc<'_, Symbol>)) 
     Some(eval::content_is_missing(context, value).map(|missing| !missing))
 }
 
-/// The elements of the frame's `...`, unforced; `None` when one is an empty argument.
-unsafe fn dots(frame: ClosureFrame) -> R<Option<SmallVec<[(Sexp, Sexp); 8]>>> {
-    let list = match frame.resolve() {
-        Ok(index) => eval::slot_dots(index).unwrap_or(nil()),
-        Err(env) => match crate::heap().frame_cell(env, symbols().dots) {
-            Some(cell) => cell.cdr(),
-            None => nil(),
-        },
-    };
-    if list.kind() != SexpType::Dots {
-        return Ok(Some(SmallVec::new()));
-    }
+/// The tags and elements of the frame's `...`, unforced; `None` when one is an empty argument.
+pub(crate) fn dots<'c>(
+    context: &'c Cx<'_>,
+    frame: ClosureFrame,
+) -> Option<SmallVec<[(Gc<'c>, Gc<'c>); 8]>> {
     let mut items = SmallVec::new();
-    let mut item = list;
-    while item.kind() == SexpType::Dots || item.kind() == SexpType::Pairlist {
-        if item.car() == missing_arg() {
-            return Ok(None);
+    let mut item = dots_cells(context, frame);
+    while matches!(item.r_type(), SexpType::Dots | SexpType::Pairlist)
+        && let Some((value, tag, rest)) = handles::cell_fields(item)
+    {
+        if handles::is_missing_argument(value) {
+            return None;
         }
-        items.push((item.tag(), item.car()));
-        item = item.cdr();
+        items.push((tag, value));
+        item = rest;
     }
-    Ok(Some(items))
+    Some(items)
+}
+
+/// The first cell of the frame's `...`, `NULL` when it holds no argument.
+fn dots_cells<'c>(context: &'c Cx<'_>, frame: ClosureFrame) -> Gc<'c> {
+    let list = match handles::closure_frame_environment(context, frame) {
+        Ok(index) => eval::frame_dots(context, index),
+        Err(environment) => environment
+            .downcast::<Environment>()
+            .and_then(|environment| {
+                let dots = handles::symbol(|symbols| symbols.dots);
+                handles::frame_binding(context, environment, dots)
+            })
+            .map(|binding| binding.content()),
+    };
+    match list {
+        Some(list) if list.r_type() == SexpType::Dots => list,
+        _ => handles::null().read(context),
+    }
 }
 
 /// Calls the builtin `function` with positional `args` from `frame`, for a kernel that reads
 /// only its arguments.
-pub(crate) unsafe fn kernel(function: BuiltinFn, args: &[Sexp], frame: ClosureFrame) -> R<Sexp> {
-    let args: SmallVec<[Arg; 9]> = args
+pub(crate) fn kernel<'s>(
+    context: &mut Cx<'s>,
+    function: BuiltinFn,
+    args: &[Local<'s>],
+    frame: ClosureFrame,
+) -> R<Local<'s>> {
+    let args: SmallVec<[Tagged<'s>; 9]> = args
         .iter()
-        .map(|&value| Arg { tag: nil(), value })
+        .map(|&value| Tagged {
+            tag: handles::null(),
+            value,
+        })
         .collect();
-    let (rho, frame) = match frame {
-        ClosureFrame::Env(env) => (env, crate::NO_SLOTS),
-        ClosureFrame::Slots(index) => (nil(), index as u32),
-    };
-    let call = Call {
-        call: nil(),
-        op: nil(),
-        args: &args,
-        rho,
-        frame,
-        reusable: None,
-    };
-    let value = function(&call)?;
-    crate::heap().root(value);
-    Ok(value)
+    handles::call_kernel(context, function, &args, frame)
 }
 
 /// A plain vector: atomic, with no class and no `dim`, which the set operations and `format`
 /// treat without dispatch.
-unsafe fn is_plain_atomic(value: Sexp) -> bool {
+fn is_plain_atomic(context: &Cx<'_>, value: Local<'_>) -> bool {
     matches!(
-        value.kind(),
+        value.r_type(),
         SexpType::Logical
             | SexpType::Integer
             | SexpType::Real
             | SexpType::Complex
             | SexpType::String
-    ) && !value.is_object()
-        && values::get_attr(value, symbols().dim) == nil()
+    ) && !handles::is_object(value)
+        && handles::get_attribute(context, value, handles::symbol(|symbols| symbols.dim)).r_type()
+            == SexpType::Nil
 }
 
 fn is_ascii(text: Gc<'_, Chars>) -> bool {
@@ -1709,53 +2062,56 @@ fn is_ascii(text: Gc<'_, Chars>) -> bool {
 /// `match.arg(arg, choices, several.ok = FALSE)` for one string, or for `arg` left at the
 /// choices themselves. With `choices` missing it evaluates the caller's default for `arg` in
 /// the caller's frame, as the R body does through `sys.function(sys.parent())`.
-unsafe fn do_match_arg(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    if !is_default(frame, symbols().several_ok)? {
+fn do_match_arg<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    if !is_default(
+        context,
+        frame,
+        handles::symbol(|symbols| symbols.several_ok),
+    ) {
         return decline();
     }
     // The R body evaluates a missing `choices` before it forces `arg`, and a supplied one after.
-    let defaulted = if is_supplied(frame, symbols().choices)? {
+    let choices_symbol = handles::symbol(|symbols| symbols.choices);
+    let defaulted = if is_supplied(context, frame, choices_symbol)? {
         None
     } else {
-        let Some(choices) = default_choices(frame)? else {
+        let Some(choices) = default_choices(context, frame)? else {
             return decline();
         };
         Some(choices)
     };
-    let Some(arg) = argument(frame, symbols().arg)? else {
+    let Some(arg) = argument(context, frame, handles::symbol(|symbols| symbols.arg))? else {
         return decline();
     };
-    if arg.kind() != SexpType::String || arg.attrib() != nil() {
+    let Some(arg) = bare_text(context, arg)? else {
         return decline();
-    }
+    };
     let choices = match defaulted {
         Some(choices) => choices,
-        None => match argument(frame, symbols().choices)? {
+        None => match argument(context, frame, choices_symbol)? {
             Some(choices) => choices,
             None => return decline(),
         },
     };
-    if choices.kind() != SexpType::String || choices.attrib() != nil() {
+    let Some(choices) = bare_text(context, choices)? else {
+        return decline();
+    };
+    if !arg.is_empty() && handles::identical(context, arg.value(), choices.value()) {
+        let value = one_string(context, arg, 0)?;
+        return finish(context, frame, value, true);
+    }
+    if arg.len() != 1 {
         return decline();
     }
-    let result = values::alloc(SexpType::String, 1)?;
-    if length(arg) >= 1 && sort::identical(arg, choices, &IdenticalFlags::default()) {
-        crate::heap().set_element(result, 0, arg.element(0));
-        return finish(frame, result, true);
-    }
-    if length(arg) != 1 {
+    let target = arg.get(context, 0);
+    if !is_ascii(target) || target.bytes().is_empty() {
         return decline();
     }
-    let target = arg.element(0);
-    if !is_ascii(Gc::adopt(target)) || target.bytes().is_empty() {
-        return decline();
-    }
-    let count = length(choices);
+    let elements = choices.read(context).elements();
     let mut found = None;
-    for index in 0..count {
-        let choice = choices.element(index);
-        if !is_ascii(Gc::adopt(choice)) {
+    for (index, &choice) in elements.iter().enumerate() {
+        if !is_ascii(choice) {
             return decline();
         }
         if choice.bytes() == target.bytes() {
@@ -1764,8 +2120,8 @@ unsafe fn do_match_arg(call: &Call<'_>) -> R<Sexp> {
         }
     }
     if found.is_none() {
-        let mut partial =
-            (0..count).filter(|&index| choices.element(index).bytes().starts_with(target.bytes()));
+        let mut partial = (0..elements.len())
+            .filter(|&index| elements[index].bytes().starts_with(target.bytes()));
         if let (Some(index), None) = (partial.next(), partial.next()) {
             found = Some(index);
         }
@@ -1773,142 +2129,199 @@ unsafe fn do_match_arg(call: &Call<'_>) -> R<Sexp> {
     let Some(index) = found else {
         return decline();
     };
-    crate::heap().set_element(result, 0, choices.element(index));
-    finish(frame, result, true)
+    let value = one_string(context, choices, index)?;
+    finish(context, frame, value, true)
+}
+
+/// `value` when it is a character vector without attributes, as `match.arg` takes `arg` and
+/// `choices` without dispatch.
+fn bare_text<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Str>>> {
+    if handles::has_attributes(value) {
+        return Ok(None);
+    }
+    handles::dense::<Str>(context, value)
+}
+
+/// A new character vector of element `index` of `text`.
+fn one_string<'s>(context: &mut Cx<'s>, text: Local<'s, Str>, index: usize) -> R<Local<'s>> {
+    let mut result = context.alloc::<Str>(1)?;
+    result.set(context, 0, text.get(context, index));
+    Ok(result.finish().value())
 }
 
 /// The default of the caller's formal that `arg` names, when that default is a character
 /// constant or a `c()` of character constants and `c` is base's in the caller's frame. Neither
 /// frame needs an environment for it: the constant is built as evaluating it would build it,
 /// and a declined fast path lets the R body evaluate it again, which is safe for a constant.
-unsafe fn default_choices(frame: ClosureFrame) -> R<Option<Sexp>> {
-    let (own, promise) = match frame.resolve() {
-        Ok(index) => match eval::slot_formal(index, symbols().arg) {
-            Some((value, _)) => (index, value),
-            None => return Ok(None),
-        },
-        Err(env) => {
-            let (Some(index), Some(cell)) = (
-                crate::envir::frame_of(env),
-                crate::heap().frame_cell(env, symbols().arg),
-            ) else {
-                return Ok(None);
-            };
-            (index, cell.cdr())
-        }
+fn default_choices<'s>(context: &mut Cx<'s>, frame: ClosureFrame) -> R<Option<Local<'s>>> {
+    let arg = handles::symbol(|symbols| symbols.arg);
+    let (own, name) = {
+        let (own, value) = match handles::closure_frame_environment(context, frame) {
+            Ok(index) => match handles::formal_slots(context, index, [arg]) {
+                Some([(value, _)]) => (index, value),
+                None => return Ok(None),
+            },
+            Err(environment) => {
+                let (Some(index), Some(binding)) = (
+                    crate::envir::frame_of(environment.raw()),
+                    environment
+                        .downcast::<Environment>()
+                        .and_then(|environment| handles::frame_binding(context, environment, arg)),
+                ) else {
+                    return Ok(None);
+                };
+                (index, binding.content())
+            }
+        };
+        let Some(name) = value
+            .downcast::<Promise>()
+            .and_then(|promise| promise.code().downcast::<Symbol>())
+        else {
+            return Ok(None);
+        };
+        (own, context.root(name))
     };
-    if promise.kind() != SexpType::Promise || promise.cdr().kind() != SexpType::Symbol {
-        return Ok(None);
-    }
-    let name = promise.cdr();
     let parent = crate::envir::sys_parent_number(1, Some(own));
     if parent == 0 {
         return Ok(None);
     }
     let caller = parent as usize - 1;
-    let function = interp().frames[caller].function.raw();
-    if function.kind() != SexpType::Closure {
-        return Ok(None);
-    }
-    let mut formal = function.car();
-    while formal.kind() == SexpType::Pairlist && formal.tag() != name {
-        formal = formal.cdr();
-    }
-    if formal.kind() != SexpType::Pairlist {
-        return Ok(None);
-    }
-    let default = formal.car();
-    let is_text = |value: Sexp| value.kind() == SexpType::String && value.attrib() == nil();
-    if is_text(default) {
-        return Ok(Some(default));
-    }
-    if default.kind() != SexpType::Language || default.car() != symbols().c {
-        return Ok(None);
-    }
-    let mut count = 0;
-    let mut item = default.cdr();
-    while item.kind() == SexpType::Pairlist {
-        if item.tag() != nil() || !is_text(item.car()) {
+    let (default, count) = {
+        let Some(function) = handles::running_closure(context, caller) else {
             return Ok(None);
+        };
+        let mut formal = function.formals();
+        let default = loop {
+            let Some(cell) = formal.downcast::<Pairlist>() else {
+                return Ok(None);
+            };
+            if cell.tag().is(name) {
+                break cell.head();
+            }
+            formal = cell.rest();
+        };
+        if let Some(text) = constant_text(default) {
+            return Ok(Some(context.root(text.value())));
         }
-        count += length(item.car());
-        item = item.cdr();
-    }
-    if !calls_base_c(caller)? {
+        let Some(call) = default
+            .downcast::<Language>()
+            .filter(|call| call.head().is(handles::symbol(|symbols| symbols.c)))
+        else {
+            return Ok(None);
+        };
+        let mut count = 0;
+        let mut item = call.rest();
+        while let Some(cell) = item.downcast::<Pairlist>() {
+            let Some(text) = constant_text(cell.head()) else {
+                return Ok(None);
+            };
+            if cell.tag().r_type() != SexpType::Nil {
+                return Ok(None);
+            }
+            count += text.len();
+            item = cell.rest();
+        }
+        (context.root(call), count)
+    };
+    if !calls_base_c(context, caller)? {
         return Ok(None);
     }
-    let choices = values::alloc(SexpType::String, count)?;
-    crate::heap().root(choices);
+    let mut choices = context.alloc::<Str>(count)?;
     let mut position = 0;
-    let mut item = default.cdr();
-    while item.kind() == SexpType::Pairlist {
-        let text = item.car();
-        for index in 0..length(text) {
-            crate::heap().set_element(choices, position, text.element(index));
-            position += 1;
+    let mut item = default.read(context).rest();
+    while let Some(cell) = item.downcast::<Pairlist>() {
+        if let Some(text) = constant_text(cell.head()) {
+            for &element in text.elements() {
+                choices.set(context, position, element);
+                position += 1;
+            }
         }
-        item = item.cdr();
+        item = cell.rest();
     }
-    Ok(Some(choices))
+    Ok(Some(choices.finish().value()))
+}
+
+/// `value` when it is a character constant: a character vector without attributes.
+fn constant_text(value: Gc<'_>) -> Option<Gc<'_, Str>> {
+    value
+        .standard::<Str>()
+        .filter(|_| !handles::has_attributes(value))
 }
 
 /// Whether `c` names base's `c` in the frame at `index`, found without making the frame's
 /// environment. A slot frame that has any local `c` declines, whatever the binding holds.
-unsafe fn calls_base_c(index: usize) -> R<bool> {
-    let heap = crate::heap();
-    let symbol = symbols().c;
-    let frame = &interp().frames[index];
-    let scope = if frame.env.raw() != nil() || frame.slots == crate::NO_SLOTS {
-        frame.env.raw()
-    } else {
-        let names = frame
-            .function
-            .raw()
-            .cdr()
-            .cdr()
-            .element(crate::bytecode::SLOTS)
-            .element(1);
-        let header = frame.slots as usize;
-        for slot in 0..length(names) {
-            if names.element(slot) == symbol
-                && *crate::bytecode::register_address(header + 1 + slot) != values::unbound()
-            {
+fn calls_base_c(context: &mut Cx<'_>, index: usize) -> R<bool> {
+    let symbol = handles::symbol(|symbols| symbols.c);
+    let scope = {
+        let frame = handles::live_frame(context, index);
+        let scope = if frame.in_slots() {
+            let local = frame
+                .slot_names()
+                .iter()
+                .enumerate()
+                .any(|(slot, name)| name.is(symbol) && !handles::is_unbound(frame.slot(slot)));
+            if local {
                 return Ok(false);
             }
+            frame.enclosure().value()
+        } else {
+            frame.recorded_environment()
+        };
+        let Some(scope) = scope.downcast::<Environment>() else {
+            return Ok(false);
+        };
+        context.root(scope)
+    };
+    let found = match eval::held_function(context, symbol, scope.read(context)) {
+        Some(found) => found.raw(),
+        None => {
+            let symbol = handles::permanent_symbol(|symbols| symbols.c);
+            eval::function_value(context, symbol, scope, None)?.raw()
         }
-        frame.function.raw().tag()
     };
-    if scope == nil() {
-        return Ok(false);
-    }
-    let Some(base) = heap.frame_cell(heap.known().base_env, symbol) else {
-        return Ok(false);
-    };
-    Ok(eval::find_fun(symbol, scope)? == base.cdr())
+    // Read after the lookup, which can run R code that rebinds base's `c`.
+    let base = handles::frame_binding(context, handles::base_environment(), symbol)
+        .map(|base| base.content().raw());
+    Ok(base == Some(found))
 }
 
 /// `stopifnot(...)` when every expression is all `TRUE`. The first that is not leaves the R body
 /// to build the error from its call.
-unsafe fn do_stopifnot(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    if is_supplied(frame, symbols().exprs)? || is_supplied(frame, symbols().expr_object)? {
+fn do_stopifnot<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    if is_supplied(context, frame, handles::symbol(|symbols| symbols.exprs))?
+        || is_supplied(
+            context,
+            frame,
+            handles::symbol(|symbols| symbols.expr_object),
+        )?
+    {
         return decline();
     }
-    let Some(items) = dots(frame)? else {
-        return decline();
-    };
-    for (_, item) in items {
-        let value = eval::value_of(item)?;
-        if value.kind() != SexpType::Logical || value.is_object() {
+    let mut items: SmallVec<[Local<'s>; 8]> = SmallVec::new();
+    let mut cell = dots_cells(context, frame);
+    while matches!(cell.r_type(), SexpType::Dots | SexpType::Pairlist)
+        && let Some((value, _, rest)) = handles::cell_fields(cell)
+    {
+        if handles::is_missing_argument(value) {
             return decline();
         }
-        let all_true = values::ints(value).iter().all(|&element| element == 1);
-        crate::unwind::raise_parked()?;
-        if !all_true {
+        items.push(context.root(value));
+        cell = rest;
+    }
+    for item in items {
+        let value = handles::force(context, item)?;
+        if value.r_type() != SexpType::Logical || handles::is_object(value) {
+            return decline();
+        }
+        let Some(value) = handles::dense::<Logical>(context, value)? else {
+            return decline();
+        };
+        if !value.as_slice(context).iter().all(|&element| element == 1) {
             return decline();
         }
     }
-    finish(frame, nil(), false)
+    finish(context, frame, handles::null(), false)
 }
 
 /// `Reduce(f, x, init, right, accumulate)` over a plain vector and with `f` a closure or a
@@ -1916,15 +2329,17 @@ unsafe fn do_stopifnot(call: &Call<'_>) -> R<Sexp> {
 /// call and evaluates `x[[i]]` through the evaluator each time; this loop reads the element
 /// directly and passes both arguments as forced promises of the same expressions, so `f` sees
 /// the same call, the same `substitute()` results and the same frame variables `init` and `i`.
-unsafe fn do_reduce(call: &Call<'_>) -> R<Sexp> {
-    let frame = call.env()?;
-    let missing_init = !is_supplied(ClosureFrame::Env(frame), symbols().init)?;
-    let Some(x) = argument(ClosureFrame::Env(frame), symbols().x)? else {
+fn do_reduce<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let init_symbol = handles::permanent_symbol(|symbols| symbols.init);
+    let missing_init = !is_supplied(context, frame, handles::symbol(|symbols| symbols.init))?;
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
     // `is.vector(x) && !is.object(x)`, and `length(x)` cannot dispatch.
     let plain = matches!(
-        x.kind(),
+        x.r_type(),
         SexpType::Logical
             | SexpType::Integer
             | SexpType::Real
@@ -1932,33 +2347,35 @@ unsafe fn do_reduce(call: &Call<'_>) -> R<Sexp> {
             | SexpType::String
             | SexpType::Raw
             | SexpType::List
-    ) && !x.is_object()
-        && (x.kind() != SexpType::List || !x.is_altrep())
-        && only_names(x);
-    let count = length(x);
+    ) && !handles::is_object(x)
+        && (x.r_type() != SexpType::List || !handles::is_altrep(x))
+        && only_names(context, x);
+    let count = handles::length(context, x);
     if !plain || count == 0 {
         return decline();
     }
     // `match.fun(f)` returns a function as it is.
-    let Some(function) = argument(ClosureFrame::Env(frame), symbols().f)? else {
+    let Some(function) = argument(context, frame, handles::symbol(|symbols| symbols.f))? else {
         return decline();
     };
-    if !matches!(function.kind(), SexpType::Closure | SexpType::Builtin) {
+    if !matches!(function.r_type(), SexpType::Closure | SexpType::Builtin) {
         return decline();
     }
     // The R body reads `right` before `accumulate` when `init` is missing, and after otherwise.
     // A flag that is not TRUE or FALSE stops the R body with an error before it reads the
     // other one, so the prologue declines before forcing it.
+    let right_symbol = handles::symbol(|symbols| symbols.right);
+    let accumulate_symbol = handles::symbol(|symbols| symbols.accumulate);
     let (right, accumulate) = if missing_init {
-        let Some(right) = flag(ClosureFrame::Env(frame), symbols().right)? else {
+        let Some(right) = flag(context, frame, right_symbol)? else {
             return decline();
         };
-        (right, flag(ClosureFrame::Env(frame), symbols().accumulate)?)
+        (right, flag(context, frame, accumulate_symbol)?)
     } else {
-        let Some(accumulate) = flag(ClosureFrame::Env(frame), symbols().accumulate)? else {
+        let Some(accumulate) = flag(context, frame, accumulate_symbol)? else {
             return decline();
         };
-        let Some(right) = flag(ClosureFrame::Env(frame), symbols().right)? else {
+        let Some(right) = flag(context, frame, right_symbol)? else {
             return decline();
         };
         (right, Some(accumulate))
@@ -1966,27 +2383,34 @@ unsafe fn do_reduce(call: &Call<'_>) -> R<Sexp> {
     let Some(accumulate) = accumulate else {
         return decline();
     };
-    let symbols = symbols();
-    let heap = crate::heap();
-    heap.root(x);
-    let init_symbol = symbols.init;
-    let i_symbol = symbols.i;
-    eval::define(
-        symbols.mis,
-        values::scalar_logical(missing_init as i32)?,
-        frame,
+    let i_symbol = handles::permanent_symbol(|symbols| symbols.i);
+    let f_symbol = handles::permanent_symbol(|symbols| symbols.f);
+    let len_symbol = handles::permanent_symbol(|symbols| symbols.len);
+    let out_symbol = handles::permanent_symbol(|symbols| symbols.out);
+    let missing = handles::logical_constant(context, missing_init as i32)?;
+    eval::define_variable(
+        context,
+        handles::permanent_symbol(|symbols| symbols.mis),
+        missing,
+        environment,
     )?;
-    eval::define(symbols.len, values::scalar_integer(count as i32)?, frame)?;
-    eval::define(symbols.f, function, frame)?;
-    let element_call = values::call(symbols.bracket2, &[symbols.x, i_symbol])?;
-    heap.root(element_call);
+    let length = handles::integer(context, count as i32)?;
+    eval::define_variable(context, len_symbol, length, environment)?;
+    eval::define_variable(context, f_symbol, function, environment)?;
+    let element_call = handles::call_of(
+        context,
+        handles::permanent_symbol(|symbols| symbols.bracket2).value(),
+        &[
+            handles::permanent_symbol(|symbols| symbols.x).value(),
+            i_symbol.value(),
+        ],
+    )?;
     let arguments = if right {
-        [element_call, init_symbol]
+        [element_call.value(), init_symbol.value()]
     } else {
-        [init_symbol, element_call]
+        [init_symbol.value(), element_call.value()]
     };
-    let inner_call = values::call(symbols.f, &arguments)?;
-    heap.root(inner_call);
+    let inner_call = handles::call_of(context, f_symbol.value(), &arguments)?;
     let positions = if !missing_init {
         0..count
     } else if right {
@@ -1996,264 +2420,325 @@ unsafe fn do_reduce(call: &Call<'_>) -> R<Sexp> {
     };
     if missing_init {
         let first = if right { count } else { 1 };
-        let index = values::scalar_integer(first as i32)?;
-        heap.root(index);
-        let value = crate::subset::subset2(x, &[index], Some(true), element_call)?;
-        eval::define(init_symbol, value, frame)?;
-    } else if argument(ClosureFrame::Env(frame), symbols.init)?.is_none() {
+        let index = handles::integer(context, first as i32)?;
+        let value = crate::subset::subset2_value(
+            context,
+            x,
+            &[index],
+            Some(true),
+            Some(element_call.value()),
+            None,
+            None,
+        )?;
+        eval::define_variable(context, init_symbol, value, environment)?;
+    } else if argument(context, frame, handles::symbol(|symbols| symbols.init))?.is_none() {
         return decline();
     }
     // With `accumulate`, `out` holds `len` slots and `out[[slot]] <- init` stores the running
-    // value. The store writes the slot directly while `out` is unshared and `init` is not NULL
-    // (which deletes the slot), and evaluates the assignment itself otherwise.
-    let out_symbol = values::install("out")?;
+    // value.
     let slots = positions.len() + 1;
-    let store = |slot: usize| -> R<()> {
-        let value = eval::value_of(eval::find_var_in_frame(init_symbol, frame)?)?;
-        let out = eval::value_of(eval::find_var_in_frame(out_symbol, frame)?)?;
-        if value != nil()
-            && out.kind() == SexpType::List
-            && !out.is_altrep()
-            && !values::maybe_shared(out)
-            && slot <= length(out)
-        {
-            crate::heap().set_element(out, slot - 1, value);
-            return Ok(());
-        }
-        let slot = values::scalar_integer(slot as i32)?;
-        crate::heap().root(slot);
-        let target = values::call(symbols.bracket2, &[out_symbol, slot])?;
-        crate::heap().root(target);
-        let assignment = values::call(symbols.assign, &[target, init_symbol])?;
-        crate::heap().root(assignment);
-        eval::eval(assignment, frame).map(drop)
-    };
     if accumulate {
-        eval::define(symbols.len, values::scalar_integer(slots as i32)?, frame)?;
-        eval::define(out_symbol, values::alloc(SexpType::List, slots)?, frame)?;
+        let length = handles::integer(context, slots as i32)?;
+        eval::define_variable(context, len_symbol, length, environment)?;
+        let out = context.alloc::<List>(slots)?.finish();
+        eval::define_variable(context, out_symbol, out.value(), environment)?;
         if right {
-            store(slots)?;
+            store_accumulated(context, environment, slots)?;
         } else if missing_init {
-            store(1)?;
+            store_accumulated(context, environment, 1)?;
         }
     }
     // `i` is bound to one integer updated in place, as `lapply` does, until `f` keeps or
     // rebinds it (its reference count changes), and a list's elements are read directly.
-    let mut index = values::scalar_integer(0)?;
-    heap.root(index);
-    eval::define(i_symbol, index, frame)?;
-    let mut bound_refcount = index.refcount();
-    let mut step = |position: usize| -> R<()> {
-        if index.refcount() != bound_refcount {
-            index = values::scalar_integer(0)?;
-            crate::heap().root(index);
-            eval::define(i_symbol, index, frame)?;
-            bound_refcount = index.refcount();
-        }
-        index.slice_mut::<i32>()[0] = position as i32 + 1;
-        // `f` can rebind or remove `x` in this frame, and the body reads `x[[i]]` on every step.
-        let bound = eval::find_var_in_frame(symbols.x, frame)?;
-        let element = if bound == values::unbound() || eval::value_of(bound)? != x {
-            eval::eval(element_call, frame)?
-        } else if x.kind() == SexpType::List {
-            x.element(position)
+    let counter = context.scalar::<Integer>(0)?.finish();
+    eval::define_variable(context, i_symbol, counter.value(), environment)?;
+    let mut references = handles::reference_count(counter);
+    let mut remaining = positions;
+    let store_before = accumulate && !missing_init && !right;
+    context.scope_loop(counter, |context, enclosing, counter| {
+        let next = if right {
+            remaining.next_back()
         } else {
-            crate::subset::subset2(x, &[index], Some(true), element_call)?
+            remaining.next()
         };
-        crate::heap().root(element);
+        let Some(position) = next else {
+            return Ok(Step::Done(handles::null()));
+        };
+        let environment = enclosing.pass(environment);
+        let x = enclosing.pass(x);
+        let init_symbol = handles::permanent_symbol(|symbols| symbols.init);
+        let counter = if handles::advance_counter(context, counter, references, position as i32 + 1)
+        {
+            counter
+        } else {
+            let fresh = context.scalar::<Integer>(0)?.finish();
+            eval::define_variable(context, i_symbol, fresh.value(), environment)?;
+            references = handles::reference_count(fresh);
+            if !handles::advance_counter(context, fresh, references, position as i32 + 1) {
+                return Err(error("internal error: Reduce lost its index variable"));
+            }
+            fresh
+        };
+        // `f` can rebind or remove `x` in this frame, and the body reads `x[[i]]` on every step.
+        let x_symbol = handles::permanent_symbol(|symbols| symbols.x);
+        let element = match frame_variable(context, environment, x_symbol)? {
+            Some(bound) if bound.is(x) && x.r_type() == SexpType::List => {
+                handles::item(context, x, position)?
+            }
+            Some(bound) if bound.is(x) => crate::subset::subset2_value(
+                context,
+                x,
+                &[counter.value()],
+                Some(true),
+                Some(enclosing.pass(element_call).value()),
+                None,
+                None,
+            )?,
+            _ => handles::evaluate(context, enclosing.pass(element_call).value(), environment)?,
+        };
         // `for (i in ind) { out[[i]] <- init; init <- f(init, x[[i]]) }` stores before calling.
-        let store_before = accumulate && !missing_init && !right;
         if store_before {
-            store(position + 1)?;
+            store_accumulated(context, environment, position + 1)?;
         }
-        let init = eval::find_var_in_frame(init_symbol, frame)?;
-        let init = eval::value_of(init)?;
+        let init = variable_value(context, environment, init_symbol)?;
         let values = if right {
             [element, init]
         } else {
             [init, element]
         };
-        let value = eval::call_with_values(inner_call, function, &values, frame)?;
-        eval::define(init_symbol, value, frame)?;
+        let value = handles::call_with_values(
+            context,
+            enclosing.pass(inner_call),
+            enclosing.pass(function),
+            &values,
+            environment,
+        )?;
+        eval::define_variable(context, init_symbol, value, environment)?;
         if accumulate && !store_before {
-            store(position + 1)?;
+            store_accumulated(context, environment, position + 1)?;
         }
-        Ok(())
-    };
-    if right {
-        for position in positions.rev() {
-            crate::scope(|| step(position))?;
-        }
-    } else {
-        for position in positions {
-            crate::scope(|| step(position))?;
-        }
-    }
+        Ok::<_, Unwind>(Step::Next(counter))
+    })?;
     if !accumulate {
-        let value = eval::value_of(eval::find_var_in_frame(init_symbol, frame)?)?;
-        return finish(ClosureFrame::Env(frame), value, true);
+        let value = variable_value(context, environment, init_symbol)?;
+        return finish(context, frame, value, true);
     }
-    if !missing_init && !right {
-        store(slots)?;
+    if store_before {
+        store_accumulated(context, environment, slots)?;
     }
-    let out = eval::value_of(eval::find_var_in_frame(out_symbol, frame)?)?;
     // `if (all(lengths(out) == 1L) && simplify) out <- unlist(out, recursive = FALSE)`: with no
     // element an object (whose `length` and `unlist` could dispatch) the test reads lengths
     // directly, and `simplify` is forced only when every length is one, as `&&` does.
-    let simplify_symbol = values::install("simplify")?;
-    let tail = |frame: Sexp| -> R<Sexp> {
-        let tail = crate::lower::parse_text(
-            "if (all(lengths(out) == 1L) && simplify) out <- unlist(out, recursive = FALSE)\nout",
-            "<Reduce>",
-        )?;
-        crate::heap().root(tail);
-        let mut value = nil();
-        for position in 0..length(tail) {
-            value = eval::eval(tail.element(position), frame)?;
-        }
-        Ok(value)
+    let out = frame_variable(context, environment, out_symbol)?;
+    let Some(list) = out.and_then(|out| out.standard::<List>()).filter(|&list| {
+        !handles::is_object(list.value())
+            && list.iter(context).all(|element| {
+                (element.r_type().is_atomic() || element.r_type() == SexpType::List)
+                    && !handles::is_object(element)
+            })
+    }) else {
+        let value = reduce_tail(context, environment)?;
+        return finish(context, frame, value, true);
     };
-    let plain = out.kind() == SexpType::List
-        && !out.is_object()
-        && (0..length(out)).all(|position| {
-            let element = out.element(position);
-            (element.kind().is_atomic() || element.kind() == SexpType::List) && !element.is_object()
-        });
-    if !plain {
-        return finish(ClosureFrame::Env(frame), tail(frame)?, true);
-    }
-    if (0..length(out)).all(|position| length(out.element(position)) == 1) {
-        match flag(ClosureFrame::Env(frame), simplify_symbol)? {
-            Some(true) => {}
-            Some(false) => return finish(ClosureFrame::Env(frame), out, true),
-            None => return finish(ClosureFrame::Env(frame), tail(frame)?, true),
+    let out = list.value();
+    for index in 0..list.len() {
+        let scalar = context.scope_reading(|context, enclosing| {
+            let element = context.root(enclosing.pass(list).get(context, index));
+            Ok::<_, Unwind>(handles::length(context, element) == 1)
+        })?;
+        if !scalar {
+            return finish(context, frame, out, true);
         }
-        let no = values::scalar_bool(false)?;
-        crate::heap().root(no);
-        let yes = values::scalar_bool(true)?;
-        crate::heap().root(yes);
-        let value = kernel(
-            crate::combine::do_unlist,
-            &[out, no, yes],
-            ClosureFrame::Env(frame),
-        )?;
-        eval::define(out_symbol, value, frame)?;
-        return finish(ClosureFrame::Env(frame), value, true);
     }
-    finish(ClosureFrame::Env(frame), out, true)
+    match flag(context, frame, handles::symbol(|symbols| symbols.simplify))? {
+        Some(true) => {}
+        Some(false) => return finish(context, frame, out, true),
+        None => {
+            let value = reduce_tail(context, environment)?;
+            return finish(context, frame, value, true);
+        }
+    }
+    let no = handles::logical_constant(context, 0)?;
+    let yes = handles::logical_constant(context, 1)?;
+    let value = kernel(context, crate::combine::do_unlist, &[out, no, yes], frame)?;
+    eval::define_variable(context, out_symbol, value, environment)?;
+    finish(context, frame, value, true)
+}
+
+/// Stores the frame's `init` in slot `slot` of its `out`, as `out[[slot]] <- init`: directly
+/// while `out` is an unshared list and `init` is not `NULL` (which deletes the slot), and by
+/// evaluating the assignment otherwise.
+fn store_accumulated<'s>(
+    context: &mut Cx<'s>,
+    environment: Local<'s, Environment>,
+    slot: usize,
+) -> R<()> {
+    let init_symbol = handles::permanent_symbol(|symbols| symbols.init);
+    let out_symbol = handles::permanent_symbol(|symbols| symbols.out);
+    let value = frame_variable(context, environment, init_symbol)?;
+    let out = frame_variable(context, environment, out_symbol)?;
+    if let (Some(value), Some(out)) = (value, out)
+        && value.r_type() != SexpType::Nil
+        && out
+            .standard::<List>()
+            .is_some_and(|list| !list.is_shared() && slot <= list.len())
+    {
+        // Ending a move copies a moved value, which the binding does not hold; the assignment
+        // below then stores as the R body would.
+        let owned = handles::unshared(context, out)?;
+        if owned.get().is(out)
+            && let Ok(mut list) = owned.standard::<List>()
+        {
+            let mut write = list.write(context);
+            let (mut stores, _) = write.split_elements();
+            stores.set(slot - 1, value);
+            return Ok(());
+        }
+    }
+    let slot = handles::integer(context, slot as i32)?;
+    let target = handles::call_of(
+        context,
+        handles::permanent_symbol(|symbols| symbols.bracket2).value(),
+        &[out_symbol.value(), slot],
+    )?;
+    let assignment = handles::call_of(
+        context,
+        handles::permanent_symbol(|symbols| symbols.assign).value(),
+        &[target.value(), init_symbol.value()],
+    )?;
+    handles::evaluate(context, assignment.value(), environment).map(drop)
+}
+
+/// The value `symbol` has in the frame of `environment` itself, its promise forced, or `None`
+/// when the frame does not bind it.
+fn frame_variable<'s>(
+    context: &mut Cx<'s>,
+    environment: Local<'s, Environment>,
+    symbol: Local<'_, Symbol>,
+) -> R<Option<Local<'s>>> {
+    match eval::frame_content(context, environment, symbol)? {
+        Some(value) => handles::force(context, value).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The value of the variable `symbol` as code in `environment` reads it: from the frame itself,
+/// or evaluated when `f` removed it there.
+fn variable_value<'s>(
+    context: &mut Cx<'s>,
+    environment: Local<'s, Environment>,
+    symbol: Local<'s, Symbol>,
+) -> R<Local<'s>> {
+    match frame_variable(context, environment, symbol)? {
+        Some(value) => Ok(value),
+        None => handles::evaluate(context, symbol.value(), environment),
+    }
+}
+
+/// The rest of the R body after its loop, for an `out` whose lengths or `simplify` the
+/// prologue does not read directly.
+fn reduce_tail<'s>(context: &mut Cx<'s>, environment: Local<'s, Environment>) -> R<Local<'s>> {
+    let tail = handles::parse_text(
+        context,
+        "if (all(lengths(out) == 1L) && simplify) out <- unlist(out, recursive = FALSE)\nout",
+        "<Reduce>",
+    )?;
+    let mut value = handles::null();
+    for position in 0..handles::length(context, tail) {
+        let expression = handles::item(context, tail, position)?;
+        value = handles::evaluate(context, expression, environment)?;
+    }
+    Ok(value)
 }
 
 /// Whether `value` has no attribute other than `names`, as `is.vector` requires.
-unsafe fn only_names(value: Sexp) -> bool {
-    let mut cell = value.attrib();
-    while cell.kind() == SexpType::Pairlist {
-        if cell.tag() != symbols().names {
-            return false;
-        }
-        cell = cell.cdr();
-    }
-    true
+fn only_names(context: &Cx<'_>, value: Local<'_>) -> bool {
+    let names = handles::symbol(|symbols| symbols.names);
+    handles::attribute_cells(context, value).all(|(tag, _)| tag.is(names))
 }
 
-/// The formal `name` forced as `if (name)` reads it, when it is a single `TRUE` or `FALSE`.
-unsafe fn flag(frame: ClosureFrame, symbol: Sexp) -> R<Option<bool>> {
-    let Some(value) = argument(frame, symbol)? else {
+/// The formal `symbol` forced as `if (symbol)` reads it, when it is a single `TRUE` or `FALSE`.
+fn flag(context: &mut Cx<'_>, frame: ClosureFrame, symbol: Gc<'_, Symbol>) -> R<Option<bool>> {
+    let Some(value) = argument(context, frame, symbol)? else {
         return Ok(None);
     };
-    if value.kind() != SexpType::Logical || length(value) != 1 || value.attrib() != nil() {
+    if handles::has_attributes(value) {
         return Ok(None);
     }
-    Ok(match values::ints(value)[0] {
-        NA_LOGICAL => None,
-        flag => Some(flag != 0),
+    let Some(value) = handles::dense::<Logical>(context, value)? else {
+        return Ok(None);
+    };
+    Ok(match value.as_slice(context) {
+        [NA_LOGICAL] => None,
+        &[flag] => Some(flag != 0),
+        _ => None,
     })
 }
 
 /// `setdiff(x, y)` of plain vectors: `unique(x)` without names, less the elements `y` has.
-unsafe fn do_setdiff(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(x) = argument(frame, symbols().x)? else {
+fn do_setdiff<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    if x == nil() {
-        return finish(frame, nil(), true);
+    if x.r_type() == SexpType::Nil {
+        return finish(context, frame, handles::null(), true);
     }
-    let Some(y) = argument(frame, symbols().y)? else {
+    let Some(y) = argument(context, frame, handles::symbol(|symbols| symbols.y))? else {
         return decline();
     };
-    if !is_plain_atomic(x) || !(y == nil() || is_plain_atomic(y)) {
+    if !is_plain_atomic(context, x) || !(y.r_type() == SexpType::Nil || is_plain_atomic(context, y))
+    {
         return decline();
     }
-    let no = values::scalar_bool(false)?;
-    crate::heap().root(no);
-    let none = values::logical_vector(&[NA_LOGICAL])?;
-    crate::heap().root(none);
-    let unique_x = kernel(sort::do_unique, &[x, no, no, none], frame)?;
-    values::set_attr(unique_x, symbols().names, nil())?;
-    let unique_y = kernel(sort::do_unique, &[y, no, no, none], frame)?;
-    let zero = values::scalar_integer(0)?;
-    crate::heap().root(zero);
-    let positions = kernel(sort::do_match, &[unique_x, unique_y, zero, nil()], frame)?;
-    let kept: Vec<usize> = values::ints(positions)
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &position)| (position == 0).then_some(index))
-        .collect();
-    let result = if kept.len() == length(unique_x) {
+    let Some((unique_x, kept)) = unique_matches(context, frame, x, y, |position| position == 0)?
+    else {
+        return decline();
+    };
+    let result = if kept.len() == handles::length(context, unique_x) {
         unique_x
     } else {
-        crate::subset::select_elements(unique_x, &kept)?
+        crate::subset::select(context, unique_x, &kept)?
     };
-    finish(frame, result, true)
+    finish(context, frame, result, true)
 }
 
 /// `intersect(x, y)` of plain vectors: the elements of `unique(x)` without names that `y` has,
 /// in the type `c()` gives `x` and `y` together. R's body asks `.set_ops_need_as_vector()`
 /// first, which costs two `tryCatch()` calls, and for plain vectors its answer cannot change the
 /// result because `unique()` drops every attribute.
-unsafe fn do_intersect(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(x) = argument(frame, symbols().x)? else {
+fn do_intersect<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    if x == nil() {
-        return finish(frame, nil(), true);
+    if x.r_type() == SexpType::Nil {
+        return finish(context, frame, handles::null(), true);
     }
-    let Some(y) = argument(frame, symbols().y)? else {
+    let Some(y) = argument(context, frame, handles::symbol(|symbols| symbols.y))? else {
         return decline();
     };
-    if y == nil() {
-        return finish(frame, nil(), true);
+    if y.r_type() == SexpType::Nil {
+        return finish(context, frame, handles::null(), true);
     }
-    if !is_plain_atomic(x) || !is_plain_atomic(y) {
+    if !is_plain_atomic(context, x) || !is_plain_atomic(context, y) {
         return decline();
     }
     // `c()` turns numbers into strings with its own formatting, and complex numbers have their
     // own rules; those mixes keep the R body.
-    let mixed = x.kind() != y.kind();
+    let mixed = x.r_type() != y.r_type();
     let text_or_complex = |kind: SexpType| matches!(kind, SexpType::String | SexpType::Complex);
-    if mixed && (text_or_complex(x.kind()) || text_or_complex(y.kind())) {
+    if mixed && (text_or_complex(x.r_type()) || text_or_complex(y.r_type())) {
         return decline();
     }
-    let no = values::scalar_bool(false)?;
-    crate::heap().root(no);
-    let none = values::logical_vector(&[NA_LOGICAL])?;
-    crate::heap().root(none);
-    let unique_x = kernel(sort::do_unique, &[x, no, no, none], frame)?;
-    values::set_attr(unique_x, symbols().names, nil())?;
-    let unique_y = kernel(sort::do_unique, &[y, no, no, none], frame)?;
-    let zero = values::scalar_integer(0)?;
-    crate::heap().root(zero);
-    let positions = kernel(sort::do_match, &[unique_x, unique_y, zero, nil()], frame)?;
-    let kept: Vec<usize> = values::ints(positions)
-        .iter()
-        .enumerate()
-        .filter_map(|(index, &position)| (position > 0).then_some(index))
-        .collect();
-    let mut result = if kept.len() == length(unique_x) {
+    let Some((unique_x, kept)) = unique_matches(context, frame, x, y, |position| position > 0)?
+    else {
+        return decline();
+    };
+    let mut result = if kept.len() == handles::length(context, unique_x) {
         unique_x
     } else {
-        crate::subset::select_elements(unique_x, &kept)?
+        crate::subset::select(context, unique_x, &kept)?
     };
     // Logical, integer and double rank in that order for `c()`.
     let rank = |kind: SexpType| match kind {
@@ -2261,133 +2746,224 @@ unsafe fn do_intersect(call: &Call<'_>) -> R<Sexp> {
         SexpType::Integer => 1,
         _ => 2,
     };
-    if mixed && rank(y.kind()) > rank(x.kind()) {
-        crate::heap().root(result);
-        result = crate::coerce::coerce_vector(result, y.kind())?;
+    if mixed && rank(y.r_type()) > rank(x.r_type()) {
+        result = handles::coerce(context, result, y.r_type())?;
     }
-    finish(frame, result, true)
+    finish(context, frame, result, true)
+}
+
+/// `unique(x)` without names, and the positions of its elements whose `match()` in
+/// `unique(y)` passes `keep`; `None` when `match()` gives no integer vector.
+fn unique_matches<'s>(
+    context: &mut Cx<'s>,
+    frame: ClosureFrame,
+    x: Local<'s>,
+    y: Local<'s>,
+    keep: impl Fn(i32) -> bool,
+) -> R<Option<(Local<'s>, Vec<usize>)>> {
+    let no = handles::logical_constant(context, 0)?;
+    let none = handles::logical_constant(context, NA_LOGICAL)?;
+    let unique_x = kernel(context, sort::do_unique, &[x, no, no, none], frame)?;
+    let mut unique_x = match handles::unreferenced(unique_x) {
+        Some(owned) => owned,
+        None => handles::unshared(context, unique_x)?,
+    };
+    handles::remove_attribute(
+        context,
+        &mut unique_x,
+        handles::symbol(|symbols| symbols.names),
+    );
+    let unique_x = unique_x.finish();
+    let unique_y = kernel(context, sort::do_unique, &[y, no, no, none], frame)?;
+    let zero = handles::integer(context, 0)?;
+    let positions = kernel(
+        context,
+        sort::do_match,
+        &[unique_x, unique_y, zero, handles::null()],
+        frame,
+    )?;
+    let Some(positions) = handles::dense::<Integer>(context, positions)? else {
+        return Ok(None);
+    };
+    let kept = positions
+        .as_slice(context)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &position)| keep(position).then_some(index))
+        .collect();
+    Ok(Some((unique_x, kept)))
 }
 
 /// `Sys.getenv(x, unset, names)` of a character vector `x`, a single string or `NA` for
 /// `unset`, and a single logical for `names`: the values, named by `x` when `names` asks for
 /// it, without the closure's `structure()` call.
-unsafe fn do_sys_getenv(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(x) = argument(frame, symbols.x)? else {
+fn do_sys_getenv<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
     // An empty `x` lists the whole environment, which `structure()` names with `NA`s.
-    if x.kind() != SexpType::String || x.attrib() != nil() || length(x) == 0 {
+    if x.r_type() != SexpType::String
+        || handles::has_attributes(x)
+        || handles::length(context, x) == 0
+    {
         return decline();
     }
-    let Some(unset) = argument(frame, symbols.unset)? else {
+    let Some(unset) = argument(context, frame, handles::symbol(|symbols| symbols.unset))? else {
         return decline();
     };
-    if length(unset) != 1 || unset.attrib() != nil() {
+    if handles::length(context, unset) != 1 || handles::has_attributes(unset) {
         return decline();
     }
-    let unset = match unset.kind() {
+    let unset = match unset.r_type() {
         SexpType::String => unset,
-        SexpType::Logical if values::ints(unset)[0] == NA_LOGICAL => {
-            let text = values::scalar_string_charsxp(values::na_string())?;
-            crate::heap().root(text);
-            text
+        SexpType::Logical if handles::logical_scalar(context, unset) == NA_LOGICAL => {
+            let mut text = context.alloc::<Str>(1)?;
+            text.set(context, 0, handles::na());
+            text.finish().value()
         }
         _ => return decline(),
     };
-    let Some(names) = argument(frame, symbols.names)? else {
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let Some(names) = argument(context, frame, names_symbol)? else {
         return decline();
     };
-    if names.kind() != SexpType::Logical || length(names) != 1 || names.attrib() != nil() {
+    if names.r_type() != SexpType::Logical
+        || handles::length(context, names) != 1
+        || handles::has_attributes(names)
+    {
         return decline();
     }
-    let named = match values::ints(names)[0] {
-        NA_LOGICAL => length(x) > 1,
+    let named = match handles::logical_scalar(context, names) {
+        NA_LOGICAL => handles::length(context, x) > 1,
         flag => flag != 0,
     };
-    let value = kernel(crate::system::do_sys_getenv, &[x, unset], frame)?;
-    if named {
-        values::set_attr(value, symbols.names, x)?;
+    let value = kernel(context, crate::system::do_sys_getenv, &[x, unset], frame)?;
+    if !named {
+        return finish(context, frame, value, true);
     }
-    finish(frame, value, true)
+    // The internal's result is new, so it is named where it is.
+    let mut value = match handles::unreferenced(value) {
+        Some(value) => value,
+        None => handles::unshared(context, value)?,
+    };
+    handles::set_attribute(context, &mut value, names_symbol, x)?;
+    finish(context, frame, value.finish(), true)
 }
 
 /// Unix `Sys.which(names)` for a character vector without attributes: each name's program as
 /// `which` reports it, or "", named by the names. Base R runs `which` through `system()` once per
 /// name, which costs a shell each and fails outright where `PATH` holds no `sh`, as when utils'
 /// `.onLoad` asks for `uname` on such a `PATH`.
-unsafe fn do_sys_which(call: &Call<'_>) -> R<Sexp> {
+fn do_sys_which<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !cfg!(unix) {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let Some(names) = argument(frame, install("names")?)? else {
+    let frame = args.closure_frame();
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let Some(names) = argument(context, frame, names_symbol)? else {
         return decline();
     };
-    if names.kind() != SexpType::String || names.attrib() != nil() || length(names) == 0 {
+    if names.r_type() != SexpType::String || handles::has_attributes(names) {
         return decline();
     }
-    let count = length(names);
-    let result = values::alloc(SexpType::String, count)?;
-    crate::heap().root(result);
+    let Some(texts) = handles::dense::<Str>(context, names)? else {
+        return decline();
+    };
+    let count = texts.len();
+    if count == 0 {
+        return decline();
+    }
+    let mut result = context.alloc::<Str>(count)?;
     for index in 0..count {
-        let found = match values::string_at(names, index) {
-            None => values::na_string(),
-            Some(name) => {
+        let path = {
+            let name = texts.get(context, index);
+            if handles::is_na(name) {
+                None
+            } else {
                 #[cfg(unix)]
-                let path = crate::system::which(&name);
+                let path = crate::system::which(&handles::text(name));
                 #[cfg(not(unix))]
                 let path: Option<std::path::PathBuf> = None;
-                values::mkchar(
-                    &path
-                        .map(|path| path.display().to_string())
+                Some(
+                    path.map(|path| path.display().to_string())
                         .unwrap_or_default(),
-                )?
+                )
             }
         };
-        values::set_elt(result, index, found);
+        match path {
+            Some(path) => handles::set_text(context, &mut result, index, &path)?,
+            None => result.set(context, index, handles::na()),
+        }
     }
-    values::set_attr(result, symbols().names, names)?;
-    finish(frame, result, true)
+    let mut result = result.owned();
+    handles::set_attribute(context, &mut result, names_symbol, names)?;
+    finish(context, frame, result.finish().value(), true)
 }
 
 /// `Sys.setenv(...)` where every argument is named and is a single string, so `unlist()` and
 /// `as.character()` leave the values as they are.
-unsafe fn do_sys_setenv(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(items) = dots(frame)? else {
+fn do_sys_setenv<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(items) = rooted_dots(context, frame) else {
         return decline();
     };
-    if items.is_empty() || items.iter().any(|&(tag, _)| tag == nil()) {
+    if items.is_empty() || items.iter().any(|&(tag, _)| tag.is_none()) {
         return decline();
     }
-    let mut new_values: SmallVec<[Sexp; 8]> = SmallVec::new();
     // `list(...)` forces every element before any is looked at.
+    let mut forced: SmallVec<[Local<'s>; 8]> = SmallVec::new();
     for &(_, item) in &items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        new_values.push(value);
+        forced.push(handles::force(context, item)?);
     }
-    if new_values.iter().any(|&value| {
-        value.kind() != SexpType::String || length(value) != 1 || value.attrib() != nil()
-    }) {
-        return decline();
+    let mut new_values: SmallVec<[Local<'s, Str>; 8]> = SmallVec::new();
+    for value in forced {
+        if value.r_type() != SexpType::String || handles::has_attributes(value) {
+            return decline();
+        }
+        match handles::dense::<Str>(context, value)? {
+            Some(string) if string.len() == 1 => new_values.push(string),
+            _ => return decline(),
+        }
     }
-    let names = values::alloc(SexpType::String, items.len())?;
-    crate::heap().root(names);
-    let strings = values::alloc(SexpType::String, items.len())?;
-    crate::heap().root(strings);
+    let mut names = context.alloc::<Str>(items.len())?;
+    let mut strings = context.alloc::<Str>(items.len())?;
     for (index, (&(tag, _), &value)) in items.iter().zip(&new_values).enumerate() {
-        let name = tag.car();
+        let Some(tag) = tag else {
+            return decline();
+        };
+        let name = tag.name();
         if name.bytes().is_empty() {
             return decline();
         }
-        values::set_elt(names, index, name);
-        values::set_elt(strings, index, value.element(0));
+        names.set(context, index, name);
+        strings.set(context, index, value.get(context, 0));
     }
-    let value = kernel(crate::system::do_sys_setenv, &[names, strings], frame)?;
-    finish(frame, value, false)
+    let value = kernel(
+        context,
+        crate::system::do_sys_setenv,
+        &[names.finish().value(), strings.finish().value()],
+        frame,
+    )?;
+    finish(context, frame, value, false)
+}
+
+/// The tags and elements of the frame's `...` as [`dots`] reads them, each element rooted so
+/// that forcing one leaves the others alive, and each tag a symbol, or `None` for none.
+fn rooted_dots<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+) -> Option<SmallVec<[(Option<Gc<'static, Symbol>>, Local<'s>); 8]>> {
+    let items = dots(context, frame)?;
+    Some(
+        items
+            .iter()
+            .map(|&(tag, value)| {
+                let tag = tag.downcast::<Symbol>().map(handles::permanent);
+                (tag, context.root(value))
+            })
+            .collect(),
+    )
 }
 
 /// Attribute names `structure()` sets through `attributes<-` with no check that could fail or
@@ -2413,51 +2989,56 @@ fn sets_unchecked(name: &[u8]) -> bool {
 
 /// `structure(.Data, ...)` when every attribute is named and is either a plain one, `names` that
 /// need no coercion, or a `class` that is a character vector without `"factor"`.
-unsafe fn do_structure(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(data) = argument(frame, symbols().dot_data)? else {
+fn do_structure<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(data) = argument(context, frame, handles::symbol(|symbols| symbols.dot_data))? else {
         return decline();
     };
-    if data == nil() {
+    if data.r_type() == SexpType::Nil {
         return decline();
     }
-    let Some(items) = dots(frame)? else {
+    let Some(items) = rooted_dots(context, frame) else {
         return decline();
     };
     if items.is_empty() {
-        return finish(frame, data, true);
+        return finish(context, frame, data, true);
     }
-    let mut attributes: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    for &(tag, _) in &items {
-        if tag == nil() {
-            return decline();
-        }
+    if items.iter().any(|&(tag, _)| tag.is_none()) {
+        return decline();
     }
     // `list(...)` forces every element before any is looked at.
+    let mut attributes: SmallVec<[(Gc<'static, Symbol>, Local<'s>); 8]> = SmallVec::new();
     for &(tag, item) in &items {
-        let value = eval::value_of(item)?;
-        attributes.push((tag, value));
+        let Some(tag) = tag else {
+            return decline();
+        };
+        attributes.push((tag, handles::force(context, item)?));
     }
     for &(tag, value) in &attributes {
-        let name = values::symbol_name(tag);
-        if name.as_bytes() == b"class" {
-            let factor = value.kind() == SexpType::String
-                && (0..length(value)).any(|index| value.element(index).bytes() == b"factor");
-            // The R body's `any(class == "factor")` fails on an NA element.
-            let na = value.kind() == SexpType::String
-                && (0..length(value)).any(|index| value.element(index) == values::na_string());
-            if value.kind() != SexpType::String || value.attrib() != nil() || factor || na {
+        let name = tag.name().bytes();
+        if name == b"class" {
+            if value.r_type() != SexpType::String || handles::has_attributes(value) {
                 return decline();
             }
-        } else if name.as_bytes() == b"names" {
+            let Some(class) = handles::dense::<Str>(context, value)? else {
+                return decline();
+            };
+            // The R body's `any(class == "factor")` fails on an NA element.
+            if class
+                .iter(context)
+                .any(|element| handles::is_na(element) || element.bytes() == b"factor")
+            {
+                return decline();
+            }
+        } else if name == b"names" {
             // `names<-` coerces, pads a shorter value with NA and rejects a longer one; a plain
             // character vector of the vector's own length needs none of that.
-            let plain = value == nil()
-                || (value.kind() == SexpType::String
-                    && value.attrib() == nil()
-                    && length(value) == length(data));
+            let plain = value.r_type() == SexpType::Nil
+                || (value.r_type() == SexpType::String
+                    && !handles::has_attributes(value)
+                    && handles::length(context, value) == handles::length(context, data));
             let vector = matches!(
-                data.kind(),
+                data.r_type(),
                 SexpType::Logical
                     | SexpType::Integer
                     | SexpType::Real
@@ -2470,111 +3051,114 @@ unsafe fn do_structure(call: &Call<'_>) -> R<Sexp> {
             if !plain || !vector {
                 return decline();
             }
-        } else if !sets_unchecked(name.as_bytes()) {
+        } else if !sets_unchecked(name) {
             return decline();
         }
     }
     // `attributes(.Data) <- c(attributes(.Data), list(...))` clears the attributes and adds them
     // back with `dim` first, so setting the new ones in place is the same unless that moves an
     // existing `dim`. `attributes()` lists `names` first, so its position cannot be observed.
-    let symbols = symbols();
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let dim_symbol = handles::symbol(|symbols| symbols.dim);
     let mut before_dim = false;
-    let mut cell = data.attrib();
-    while cell != nil() {
-        if cell.tag() == symbols.dim && before_dim {
+    for (tag, _) in handles::attribute_cells(context, data) {
+        if tag.is(dim_symbol) && before_dim {
             return decline();
         }
-        before_dim |= cell.tag() != symbols.names;
-        cell = cell.cdr();
+        before_dim |= !tag.is(names_symbol);
     }
     // The R body's `attributes(.Data) <- ...` copies a shared `.Data` under a wrapper.
-    let result = crate::subset::modifiable_attributes(data)?;
-    crate::heap().root(result);
+    let mut result = handles::attributes_unshared(context, data)?;
     // The R body reinstalls `dimnames` through `attributes<-`, and GNU R's `dimnamesgets` copies
     // a list that something else references, so the result always owns its dimnames list. C
     // code relies on that: xts's `dimnames<-` method clears the row names by writing into the
     // list it is given, which must not reach the object `structure()` was called on.
-    let dimnames = values::get_attr(result, symbols.dimnames);
-    if dimnames.kind() == SexpType::List {
-        values::set_attr(
-            result,
-            symbols.dimnames,
-            values::shallow_duplicate(dimnames)?,
-        )?;
+    let dimnames_symbol = handles::symbol(|symbols| symbols.dimnames);
+    let dimnames = handles::get_attribute(context, result.get(), dimnames_symbol);
+    if dimnames.r_type() == SexpType::List {
+        let dimnames = context.root(dimnames);
+        let copy = handles::shallow_copy(context, dimnames)?.finish();
+        handles::set_attribute(context, &mut result, dimnames_symbol, copy)?;
     }
+    let call = args.expression();
     for &(tag, value) in &attributes {
-        crate::subset::set_attribute_checked(result, tag, value, call.call)?;
+        crate::subset::assign_attribute(context, &mut result, tag, value, Some(call))?;
     }
-    finish(frame, result, true)
+    finish(context, frame, result.finish(), true)
 }
 
 /// `format.default(x, ...)` of a logical, numeric or complex `x` with every mark, `justify`,
 /// `zero.print` and `drop0trailing` left at its default, where `prettyNum()` returns what the
 /// `format` internal made unchanged.
-unsafe fn do_format_default(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
+fn do_format_default<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     for symbol in [
-        symbols.justify,
-        symbols.big_mark,
-        symbols.big_interval,
-        symbols.small_mark,
-        symbols.small_interval,
-        symbols.zero_print,
-        symbols.drop0trailing,
+        handles::symbol(|symbols| symbols.justify),
+        handles::symbol(|symbols| symbols.big_mark),
+        handles::symbol(|symbols| symbols.big_interval),
+        handles::symbol(|symbols| symbols.small_mark),
+        handles::symbol(|symbols| symbols.small_interval),
+        handles::symbol(|symbols| symbols.zero_print),
+        handles::symbol(|symbols| symbols.drop0trailing),
     ] {
-        if !is_default(frame, symbol)? {
+        if !is_default(context, frame, symbol) {
             return decline();
         }
     }
-    match dots(frame)? {
-        Some(items) if items.is_empty() => {}
-        _ => return decline(),
+    if !dots(context, frame).is_some_and(|items| items.is_empty()) {
+        return decline();
     }
-    let Some(x) = argument(frame, symbols.x)? else {
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
     if !matches!(
-        x.kind(),
+        x.r_type(),
         SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::Complex
     ) {
         return decline();
     }
-    let mut args: SmallVec<[Sexp; 9]> = SmallVec::new();
-    args.push(x);
-    for symbol in [symbols.trim, symbols.digits, symbols.nsmall, symbols.width] {
-        let Some(value) = argument(frame, symbol)? else {
+    let mut kernel_args: SmallVec<[Local<'s>; 9]> = SmallVec::new();
+    kernel_args.push(x);
+    for symbol in [
+        handles::symbol(|symbols| symbols.trim),
+        handles::symbol(|symbols| symbols.digits),
+        handles::symbol(|symbols| symbols.nsmall),
+        handles::symbol(|symbols| symbols.width),
+    ] {
+        let Some(value) = argument(context, frame, symbol)? else {
             return decline();
         };
-        args.push(value);
+        kernel_args.push(value);
     }
-    let justify_none = values::scalar_integer(3)?;
-    crate::heap().root(justify_none);
-    args.push(justify_none);
-    for symbol in [symbols.na_encode, symbols.scientific, symbols.decimal_mark] {
-        let Some(value) = argument(frame, symbol)? else {
+    kernel_args.push(handles::integer(context, 3)?);
+    for symbol in [
+        handles::symbol(|symbols| symbols.na_encode),
+        handles::symbol(|symbols| symbols.scientific),
+        handles::symbol(|symbols| symbols.decimal_mark),
+    ] {
+        let Some(value) = argument(context, frame, symbol)? else {
             return decline();
         };
-        args.push(value);
+        kernel_args.push(value);
     }
-    let decimal_mark = args[8];
+    let decimal_mark = kernel_args[8];
     // A mark other than one column warns, and the warning names `prettyNum()`'s call, which only
     // the R body has. An empty mark also makes `prettyNum()` warn that it equals the big mark.
-    if decimal_mark.kind() != SexpType::String
-        || decimal_mark.is_object()
-        || length(decimal_mark) != 1
-        || decimal_mark.element(0) == values::na_string()
-        || crate::format::display_width(&values::char_str(decimal_mark.element(0))) != 1
+    if decimal_mark.r_type() != SexpType::String
+        || handles::is_object(decimal_mark)
+        || handles::length(context, decimal_mark) != 1
+        || !handles::first_string(context, decimal_mark)
+            .is_some_and(|mark| crate::format::display_width(&mark) == 1)
     {
         return decline();
     }
     // A bad argument makes the internal fail; the R body then reports it from its own call.
-    let result = match kernel(crate::format::do_format, &args, frame) {
+    let result = match kernel(context, crate::format::do_format, &kernel_args, frame) {
         Ok(result) => result,
         Err(Unwind::Error(_)) => return decline(),
         Err(other) => return Err(other),
     };
-    finish(frame, result, true)
+    finish(context, frame, result, true)
 }
 
 /// `formatC()` on a plain integer or double vector, with no `mode`, a `flag` made of
@@ -2584,9 +3168,8 @@ unsafe fn do_format_default(call: &Call<'_>) -> R<Sexp> {
 /// the order the body and `prettyNum()` force them, computes the same `width` and `digits`,
 /// calls the same internal and inserts the mark itself. Every warning and error comes from the
 /// R body.
-unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
+fn do_format_c<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     let Some(
         [
             x,
@@ -2603,68 +3186,70 @@ unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
             zero_print,
             drop0trailing,
         ],
-    ) = formals(
+    ) = rooted_formals(
+        context,
         frame,
         [
-            symbols.x,
-            symbols.digits,
-            symbols.width,
-            symbols.format,
-            symbols.flag,
-            symbols.mode,
-            symbols.big_mark,
-            symbols.big_interval,
-            symbols.small_mark,
-            symbols.decimal_mark,
-            symbols.preserve_width,
-            symbols.zero_print,
-            symbols.drop0trailing,
+            handles::symbol(|symbols| symbols.x),
+            handles::symbol(|symbols| symbols.digits),
+            handles::symbol(|symbols| symbols.width),
+            handles::symbol(|symbols| symbols.format),
+            handles::symbol(|symbols| symbols.flag),
+            handles::symbol(|symbols| symbols.mode),
+            handles::symbol(|symbols| symbols.big_mark),
+            handles::symbol(|symbols| symbols.big_interval),
+            handles::symbol(|symbols| symbols.small_mark),
+            handles::symbol(|symbols| symbols.decimal_mark),
+            handles::symbol(|symbols| symbols.preserve_width),
+            handles::symbol(|symbols| symbols.zero_print),
+            handles::symbol(|symbols| symbols.drop0trailing),
         ],
     )
     else {
         return decline();
     };
-    let Formal::Given(x) = x else {
+    let RootedFormal::Given(x) = x else {
         return decline();
     };
-    let x = force_given(x)?;
-    if !matches!(x.kind(), SexpType::Integer | SexpType::Real) || x.attrib() != nil() {
+    let x = handles::force(context, x)?;
+    if !matches!(x.r_type(), SexpType::Integer | SexpType::Real) || handles::has_attributes(x) {
         return decline();
     }
-    let flag_text = match flag {
-        Formal::Default(_) => Cow::Borrowed(""),
-        Formal::Given(flag) => match string_scalar(force_given(flag)?) {
-            Some(text) => text,
-            None => return decline(),
-        },
+    let Some(flag) = given_text(context, flag)? else {
+        return decline();
     };
+    // The text came from a string, so it is valid UTF-8.
+    let flag_text = std::str::from_utf8(&flag).unwrap_or_default();
     if !flag_text.bytes().all(|byte| b"0+- #'I".contains(&byte)) {
         return decline();
     }
-    let count = length(x);
+    let count = handles::length(context, x);
     if count == 0 {
-        return finish(frame, values::alloc(SexpType::String, 0)?, true);
+        let empty = context.alloc::<Str>(0)?.finish();
+        return finish(context, frame, empty.value(), true);
     }
-    if let Formal::Given(mode) = mode
-        && force_given(mode)? != nil()
+    if let RootedFormal::Given(mode) = mode
+        && handles::force(context, mode)?.r_type() != SexpType::Nil
     {
         return decline();
     }
     // A format passed on from the caller's own missing formal makes the body's `is.null(format)`
     // fail, and the error is the body's to raise.
     let format = match format {
-        Formal::Default(_) => nil(),
-        Formal::Given(format) if eval::value_is_missing(format)? => return decline(),
-        Formal::Given(format) => force_given(format)?,
+        RootedFormal::Default(_) => handles::null(),
+        RootedFormal::Given(format) if eval::content_is_missing(context, format.read(context))? => {
+            return decline();
+        }
+        RootedFormal::Given(format) => handles::force(context, format)?,
     };
-    let format = if format == nil() {
-        if x.kind() == SexpType::Integer {
+    let format = if format.r_type() == SexpType::Nil {
+        if x.r_type() == SexpType::Integer {
             "d"
         } else {
             "g"
         }
     } else {
-        match string_scalar(format).as_deref() {
+        match string_scalar(format.read(context)).as_deref() {
             Some("d") => "d",
             Some("f") => "f",
             Some("e") => "e",
@@ -2676,14 +3261,16 @@ unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
         }
     };
     let integer = format == "d";
-    let Some(vector) = finite_copy(values::materialize(x)?, integer)? else {
+    let x = handles::materialize(context, x)?;
+    let Some(FiniteCopy { vector, specials }) = finite_copy(context, x, integer)? else {
         return decline();
     };
-    let FiniteCopy { vector, specials } = vector;
-    let Some(width) = optional_whole_number(given_or(width, nil())?) else {
+    let width = given_or(context, width, handles::null())?;
+    let Some(width) = optional_whole_number(width.read(context)) else {
         return decline();
     };
-    let Some(digits) = optional_whole_number(given_or(digits, nil())?) else {
+    let digits = given_or(context, digits, handles::null())?;
+    let Some(digits) = optional_whole_number(digits.read(context)) else {
         return decline();
     };
     let width = if width.is_none() && digits.is_none() {
@@ -2709,15 +3296,15 @@ unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
     } else {
         digits
     };
-    let result = crate::format::format_c_vector(
+    let mut result = handles::format_c_vector(
+        context,
         vector,
         if integer { "integer" } else { "double" },
         width,
         internal_digits,
         format,
-        &flag_text,
+        flag_text,
     )?;
-    crate::heap().root(result);
     if !specials.is_empty() {
         let left = width < 0 || flag_text == "-";
         let field = specials
@@ -2731,87 +3318,116 @@ unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
             } else {
                 format!("{padding}{label}")
             };
-            values::set_mkchar(result, index, &text)?;
+            handles::set_text(context, &mut result, index, &text)?;
         }
     }
-    let big_mark = match big_mark {
-        Formal::Default(_) => Cow::Borrowed(""),
-        Formal::Given(mark) => match string_scalar(force_given(mark)?) {
-            Some(mark) => mark,
-            None => return decline(),
-        },
+    let result = result.finish();
+    let Some(big_mark) = given_text(context, big_mark)? else {
+        return decline();
     };
-    let is_empty = |value: Sexp| unsafe { string_scalar(value).as_deref() == Some("") };
-    let is_null = |value: Sexp| value == nil();
-    let is_off = |value: Sexp| unsafe { is_false(value) };
+    let big_mark = std::str::from_utf8(&big_mark).unwrap_or_default();
+    let is_empty = |value: Gc<'_>| string_scalar(value).as_deref() == Some("");
+    let is_null = |value: Gc<'_>| value.r_type() == SexpType::Nil;
     if big_mark.is_empty() {
         // The body's `nzchar(big.mark) || nzchar(small.mark) || decimal.mark != "." ||
         // !is.null(zero.print) || drop0trailing`, forced in that order.
-        if !given_is(small_mark, is_empty)?
-            || !decimal_mark_is_point(decimal_mark)?
-            || !given_is(zero_print, is_null)?
-            || !given_is(drop0trailing, is_off)?
+        if !given_is(context, small_mark, is_empty)?
+            || !decimal_mark_is_point(context, decimal_mark)?
+            || !given_is(context, zero_print, is_null)?
+            || !given_is(context, drop0trailing, is_false)?
         {
             return decline();
         }
-        return finish(frame, result, true);
+        return finish(context, frame, result.value(), true);
     }
     // `prettyNum()` forces `decimal.mark` (warning when it equals the big mark), `zero.print`,
     // `drop0trailing`, `preserve.width`, `big.interval` and `small.mark`, in that order.
     if !big_mark.is_ascii()
         || big_mark == "."
-        || !decimal_mark_is_point(decimal_mark)?
-        || !given_is(zero_print, is_null)?
-        || !given_is(drop0trailing, is_off)?
+        || !decimal_mark_is_point(context, decimal_mark)?
+        || !given_is(context, zero_print, is_null)?
+        || !given_is(context, drop0trailing, is_false)?
     {
         return decline();
     }
     let keep_width = match preserve_width {
-        Formal::Default(_) => true,
-        Formal::Given(value) => match string_scalar(force_given(value)?).as_deref() {
-            Some("individual") => true,
-            Some("none") => false,
-            _ => return decline(),
-        },
+        RootedFormal::Default(_) => true,
+        RootedFormal::Given(value) => {
+            let value = handles::force(context, value)?;
+            match string_scalar(value.read(context)).as_deref() {
+                Some("individual") => true,
+                Some("none") => false,
+                _ => return decline(),
+            }
+        }
     };
     let interval = match big_interval {
-        Formal::Default(_) => 3,
-        Formal::Given(value) => match optional_whole_number(force_given(value)?) {
-            Some(Some(interval)) if (1..=1000).contains(&interval) => interval as usize,
-            _ => return decline(),
-        },
+        RootedFormal::Default(_) => 3,
+        RootedFormal::Given(value) => {
+            let value = handles::force(context, value)?;
+            match optional_whole_number(value.read(context)) {
+                Some(Some(interval)) if (1..=1000).contains(&interval) => interval as usize,
+                _ => return decline(),
+            }
+        }
     };
-    if !given_is(small_mark, is_empty)? {
+    if !given_is(context, small_mark, is_empty)? {
         return decline();
     }
-    let marked = values::alloc(SexpType::String, count)?;
-    crate::heap().root(marked);
+    let mut marked = context.alloc::<Str>(count)?;
     for index in 0..count {
-        let text = values::char_str(result.element(index));
-        let Some(text) = with_big_marks(&text, &big_mark, interval, keep_width) else {
+        let text = with_big_marks(
+            &handles::text(result.get(context, index)),
+            big_mark,
+            interval,
+            keep_width,
+        );
+        let Some(text) = text else {
             return decline();
         };
-        values::set_mkchar(marked, index, &text)?;
+        handles::set_text(context, &mut marked, index, &text)?;
     }
-    finish(frame, marked, true)
+    finish(context, frame, marked.finish().value(), true)
+}
+
+/// A formal as [`formals`] finds it, rooted so that a prologue may force one formal before it
+/// reads the next ([`Formal`]).
+#[derive(Clone, Copy)]
+enum RootedFormal<'s> {
+    Default(Local<'s>),
+    Given(Local<'s>),
+}
+
+/// [`formals`] with each formal rooted ([`RootedFormal`]).
+fn rooted_formals<'s, const N: usize>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+    symbols: [Gc<'_, Symbol>; N],
+) -> Option<[RootedFormal<'s>; N]> {
+    let found = formals(context, frame, symbols)?;
+    Some(found.map(|formal| match formal {
+        Formal::Default(value) => {
+            RootedFormal::Default(handles::root_unless_permanent(context, value))
+        }
+        Formal::Given(value) => RootedFormal::Given(handles::root_unless_permanent(context, value)),
+    }))
 }
 
 /// A vector `formatC()`'s internal can take, with the positions of the values that are not
 /// finite and the text the R body writes for each (`as.character()` of the value, `"NA"` for a
 /// missing one).
-struct FiniteCopy {
-    vector: Sexp,
+struct FiniteCopy<'s> {
+    vector: Local<'s>,
     specials: SmallVec<[(usize, &'static str); 4]>,
 }
 
 /// `x` as the body leaves it before the internal: converted to integer for format `"d"`
 /// (`None` when a value is out of the integer range, which warns), or else read as double, with
 /// every value that is not finite replaced by 0. `x` itself when nothing changes.
-unsafe fn finite_copy(x: Sexp, integer: bool) -> R<Option<FiniteCopy>> {
+fn finite_copy<'s>(context: &mut Cx<'s>, x: Local<'s>, integer: bool) -> R<Option<FiniteCopy<'s>>> {
     let mut specials = SmallVec::new();
-    let count = length(x);
-    if x.kind() == SexpType::Integer {
-        for (index, &value) in values::ints(x).iter().enumerate() {
+    if let Some(numbers) = x.standard::<Integer>() {
+        for (index, &value) in numbers.as_slice(context).iter().enumerate() {
             if value == NA_INTEGER {
                 specials.push((index, "NA"));
             }
@@ -2822,27 +3438,27 @@ unsafe fn finite_copy(x: Sexp, integer: bool) -> R<Option<FiniteCopy>> {
                 specials,
             }));
         }
-        let kind = if integer {
-            SexpType::Integer
+        let count = numbers.len();
+        let finite = |value: i32| if value == NA_INTEGER { 0 } else { value };
+        let vector = if integer {
+            let copy = context.alloc_unfilled::<Integer>(count)?;
+            let values = numbers.as_slice(context).iter();
+            copy.fill(values.map(|&value| finite(value)))
+                .finish()
+                .value()
         } else {
-            SexpType::Real
+            let copy = context.alloc_unfilled::<Real>(count)?;
+            let values = numbers.as_slice(context).iter();
+            copy.fill(values.map(|&value| f64::from(finite(value))))
+                .finish()
+                .value()
         };
-        let copy = values::alloc_uninit(kind, count)?;
-        crate::heap().root(copy);
-        for (index, &value) in values::ints(x).iter().enumerate() {
-            let value = if value == NA_INTEGER { 0 } else { value };
-            if integer {
-                values::ints_mut(copy)[index] = value;
-            } else {
-                values::reals_mut(copy)[index] = f64::from(value);
-            }
-        }
-        return Ok(Some(FiniteCopy {
-            vector: copy,
-            specials,
-        }));
+        return Ok(Some(FiniteCopy { vector, specials }));
     }
-    for (index, &value) in values::reals(x).iter().enumerate() {
+    let Some(numbers) = x.standard::<Real>() else {
+        return Ok(None);
+    };
+    for (index, &value) in numbers.as_slice(context).iter().enumerate() {
         if integer {
             if value.is_nan() {
                 specials.push((index, "NA"));
@@ -2868,25 +3484,22 @@ unsafe fn finite_copy(x: Sexp, integer: bool) -> R<Option<FiniteCopy>> {
             specials,
         }));
     }
-    let kind = if integer {
-        SexpType::Integer
+    let count = numbers.len();
+    let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+    let vector = if integer {
+        let copy = context.alloc_unfilled::<Integer>(count)?;
+        let values = numbers.as_slice(context).iter();
+        copy.fill(values.map(|&value| finite(value).trunc() as i32))
+            .finish()
+            .value()
     } else {
-        SexpType::Real
+        let copy = context.alloc_unfilled::<Real>(count)?;
+        let values = numbers.as_slice(context).iter();
+        copy.fill(values.map(|&value| finite(value)))
+            .finish()
+            .value()
     };
-    let copy = values::alloc_uninit(kind, count)?;
-    crate::heap().root(copy);
-    for (index, &value) in values::reals(x).iter().enumerate() {
-        let value = if value.is_finite() { value } else { 0.0 };
-        if integer {
-            values::ints_mut(copy)[index] = value.trunc() as i32;
-        } else {
-            values::reals_mut(copy)[index] = value;
-        }
-    }
-    Ok(Some(FiniteCopy {
-        vector: copy,
-        specials,
-    }))
+    Ok(Some(FiniteCopy { vector, specials }))
 }
 
 /// One element of `formatC()`'s result through `prettyNum(big.mark = mark, big.interval =
@@ -2948,55 +3561,88 @@ fn with_big_marks(text: &str, mark: &str, interval: usize, keep_width: bool) -> 
 }
 
 /// A string vector of length one that is no object and not `NA`.
-unsafe fn string_scalar<'a>(value: Sexp) -> Option<Cow<'a, str>> {
-    if value.kind() != SexpType::String || length(value) != 1 || value.attrib() != nil() {
+fn string_scalar(value: Gc<'_>) -> Option<Cow<'_, str>> {
+    if handles::has_attributes(value) {
         return None;
     }
-    let element = value.element(0);
-    (element != values::na_string()).then(|| values::char_str(element))
+    let strings = value.standard::<Str>()?;
+    if strings.len() != 1 {
+        return None;
+    }
+    let element = strings.get(0);
+    (!handles::is_na(element)).then(|| handles::text(element))
 }
 
 /// `None` when `value` is neither `NULL` nor a whole number of at most a million in a plain
 /// integer or double scalar; otherwise the number, if any.
-unsafe fn optional_whole_number(value: Sexp) -> Option<Option<i32>> {
-    if value == nil() {
+fn optional_whole_number(value: Gc<'_>) -> Option<Option<i32>> {
+    if value.r_type() == SexpType::Nil {
         return Some(None);
     }
-    if length(value) != 1 || value.attrib() != nil() {
+    if handles::has_attributes(value) {
         return None;
     }
-    let number = match value.kind() {
-        SexpType::Integer if values::ints(value)[0] != NA_INTEGER => {
-            f64::from(values::ints(value)[0])
+    let number = if let Some(numbers) = value.standard::<Integer>() {
+        match numbers.as_slice() {
+            &[number] if number != NA_INTEGER => f64::from(number),
+            _ => return None,
         }
-        SexpType::Real => values::reals(value)[0],
-        _ => return None,
+    } else {
+        match value.standard::<Real>()?.as_slice() {
+            &[number] => number,
+            _ => return None,
+        }
     };
     (number.fract() == 0.0 && number.abs() <= 1e6).then_some(Some(number as i32))
 }
 
-unsafe fn is_false(value: Sexp) -> bool {
-    value.kind() == SexpType::Logical
-        && length(value) == 1
-        && value.attrib() == nil()
-        && values::ints(value)[0] == 0
+fn is_false(value: Gc<'_>) -> bool {
+    !handles::has_attributes(value)
+        && value
+            .standard::<Logical>()
+            .is_some_and(|flags| flags.as_slice() == [0])
+}
+
+/// The text of `formal`, a string scalar ([`string_scalar`]) forced when the call gave it, or
+/// "" when it holds its own default; `None` when it is no string scalar. The text is copied so
+/// that it outlives the read, and a flag or a mark fits the copy's inline capacity.
+fn given_text<'s>(context: &mut Cx<'s>, formal: RootedFormal<'s>) -> R<Option<SmallVec<[u8; 16]>>> {
+    match formal {
+        RootedFormal::Default(_) => Ok(Some(SmallVec::new())),
+        RootedFormal::Given(value) => {
+            let value = handles::force(context, value)?;
+            let text = string_scalar(value.read(context));
+            Ok(text.map(|text| SmallVec::from_slice(text.as_bytes())))
+        }
+    }
 }
 
 /// The value of `formal`, forced when the call gave it, or `default` when it holds its own
 /// default, which must be a constant.
-unsafe fn given_or(formal: Formal, default: Sexp) -> R<Sexp> {
+fn given_or<'s>(
+    context: &mut Cx<'s>,
+    formal: RootedFormal<'s>,
+    default: Local<'s>,
+) -> R<Local<'s>> {
     match formal {
-        Formal::Default(_) => Ok(default),
-        Formal::Given(value) => force_given(value),
+        RootedFormal::Default(_) => Ok(default),
+        RootedFormal::Given(value) => handles::force(context, value),
     }
 }
 
 /// Whether `formal` passes `test`: forced when the call gave it, and true when it holds its own
 /// default, for a test its constant default passes.
-unsafe fn given_is(formal: Formal, test: impl FnOnce(Sexp) -> bool) -> R<bool> {
+fn given_is<'s>(
+    context: &mut Cx<'s>,
+    formal: RootedFormal<'s>,
+    test: impl FnOnce(Gc<'_>) -> bool,
+) -> R<bool> {
     match formal {
-        Formal::Default(_) => Ok(true),
-        Formal::Given(value) => Ok(test(force_given(value)?)),
+        RootedFormal::Default(_) => Ok(true),
+        RootedFormal::Given(value) => {
+            let value = handles::force(context, value)?;
+            Ok(test(value.read(context)))
+        }
     }
 }
 
@@ -3004,16 +3650,21 @@ unsafe fn given_is(formal: Formal, test: impl FnOnce(Sexp) -> bool) -> R<bool> {
 /// unforced, the answer is the `OutDec` option, read as `getOption("OutDec")` reads it, so the
 /// promise and the `getOption()` call it would make are skipped; that call has no side effect,
 /// and the fast path returns before the body could force the promise.
-unsafe fn decimal_mark_is_point(formal: Formal) -> R<bool> {
+fn decimal_mark_is_point<'s>(context: &mut Cx<'s>, formal: RootedFormal<'s>) -> R<bool> {
     let value = match formal {
-        Formal::Default(value)
-            if value.kind() == SexpType::Promise && value.car() == values::unbound() =>
-        {
-            crate::envir::option_value(symbols().out_dec.car())
+        RootedFormal::Default(value) => {
+            let Some(promise) = value.downcast::<Promise>() else {
+                return Ok(false);
+            };
+            let promise = promise.read(context);
+            if handles::is_unbound(promise.result()) {
+                let out_dec = handles::symbol(|symbols| symbols.out_dec).name();
+                crate::envir::option_of(context, out_dec)
+            } else {
+                promise.result()
+            }
         }
-        Formal::Default(value) if value.kind() == SexpType::Promise => value.car(),
-        Formal::Default(_) => return Ok(false),
-        Formal::Given(value) => force_given(value)?,
+        RootedFormal::Given(value) => handles::force(context, value)?.read(context),
     };
     Ok(string_scalar(value).as_deref() == Some("."))
 }
@@ -3024,76 +3675,84 @@ unsafe fn decimal_mark_is_point(formal: Formal) -> R<bool> {
 /// one element and no attributes, or is a function whose only attribute is its `srcref`. Only
 /// that branch is forced, as in the R body; whatever else declines after it, and the R body
 /// reads the forced promise.
-unsafe fn do_ifelse(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(test) = argument(frame, symbols.test)? else {
+fn do_ifelse<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(test) = argument(context, frame, handles::symbol(|symbols| symbols.test))? else {
         return decline();
     };
-    if !test.kind().is_atomic() || test.attrib() != nil() || test.is_altrep() || length(test) != 1 {
+    if !test.r_type().is_atomic()
+        || handles::has_attributes(test)
+        || handles::is_altrep(test)
+        || handles::length(context, test) != 1
+    {
         return decline();
     }
-    let truth = values::as_logical_scalar(test);
+    let truth = handles::logical_scalar(context, test);
     if truth == NA_LOGICAL {
-        let na = values::scalar_logical(NA_LOGICAL)?;
-        return finish(frame, na, true);
+        let na = handles::logical_constant(context, NA_LOGICAL)?;
+        return finish(context, frame, na, true);
     }
-    let branch = if truth != 0 { symbols.yes } else { symbols.no };
-    let Some(value) = argument(frame, branch)? else {
+    let branch = handles::symbol(|symbols| if truth != 0 { symbols.yes } else { symbols.no });
+    let Some(value) = argument(context, frame, branch)? else {
         return decline();
     };
-    if value.is_object() || value.has_gp(gp::S4_OBJECT) {
+    if handles::is_object(value) || handles::is_s4(value) {
         return decline();
     }
     let function = matches!(
-        value.kind(),
+        value.r_type(),
         SexpType::Closure | SexpType::Builtin | SexpType::Special
     );
-    let vector =
-        value.kind().is_atomic() || matches!(value.kind(), SexpType::List | SexpType::Expression);
-    let one = function || vector && length(value) == 1;
-    let attributes = value.attrib();
-    let plain = attributes == nil()
-        || function && attributes.tag() == symbols.srcref && attributes.cdr() == nil();
+    let vector = value.r_type().is_atomic()
+        || matches!(value.r_type(), SexpType::List | SexpType::Expression);
+    let one = function || vector && handles::length(context, value) == 1;
+    let srcref = handles::symbol(|symbols| symbols.srcref);
+    let plain = {
+        let mut attributes = handles::attribute_cells(context, value);
+        match (attributes.next(), attributes.next()) {
+            (None, _) => true,
+            (Some((tag, _)), None) => function && tag.is(srcref),
+            (Some(_), Some(_)) => false,
+        }
+    };
     if !one || !plain {
         return decline();
     }
-    finish(frame, value, true)
+    finish(context, frame, value, true)
 }
 
 /// `isTRUE(x)` once the frame has forced `x`, for a call whose argument is not a value yet.
-unsafe fn do_is_true(call: &Call<'_>) -> R<Sexp> {
-    with_forced_x(call, native_is_true)
+fn do_is_true<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    with_forced_x(context, args, native_is_true)
 }
 
 /// `isFALSE(x)` once the frame has forced `x`.
-unsafe fn do_is_false(call: &Call<'_>) -> R<Sexp> {
-    with_forced_x(call, native_is_false)
+fn do_is_false<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    with_forced_x(context, args, native_is_false)
 }
 
 /// `x %in% table` once the frame has forced `x` and then `table`. The compiler inlines the
 /// body's call of `match()` as its `.Internal`, so GNU R forces both in this frame too.
-unsafe fn do_in(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(x) = argument(frame, symbols.x)? else {
+fn do_in<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    let Some(table) = argument(frame, symbols.table)? else {
+    let Some(table) = argument(context, frame, handles::symbol(|symbols| symbols.table))? else {
         return decline();
     };
     let args = [
-        Arg {
-            tag: nil(),
+        Tagged {
+            tag: handles::null(),
             value: x,
         },
-        Arg {
-            tag: nil(),
+        Tagged {
+            tag: handles::null(),
             value: table,
         },
     ];
-    match native_in(&args)? {
-        Some(value) => finish(frame, value, true),
+    match native_in(context, &args)? {
+        Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
 }
@@ -3102,86 +3761,94 @@ unsafe fn do_in(call: &Call<'_>) -> R<Sexp> {
 /// dispatch, and is not a list of factors, forcing `recursive`, `x` and `use.names` in the
 /// order the R body does. A `recursive` or `use.names` that is not `TRUE` or `FALSE` declines,
 /// leaving the R body's checks to report it.
-unsafe fn do_unlist(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let flag = |value: Sexp| {
-        value.kind() == SexpType::Logical
-            && value.attrib() == nil()
-            && !value.is_altrep()
-            && length(value) == 1
-            && value.slice::<i32>()[0] != NA_LOGICAL
+fn do_unlist<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let flag = |context: &Cx<'_>, value: Local<'_>| {
+        !handles::has_attributes(value)
+            && value.standard::<Logical>().is_some_and(
+                |value| matches!(value.as_slice(context), &[element] if element != NA_LOGICAL),
+            )
     };
-    let Some(recursive) = argument(frame, symbols.recursive)? else {
+    let recursive_symbol = handles::symbol(|symbols| symbols.recursive);
+    let Some(recursive) = argument(context, frame, recursive_symbol)? else {
         return decline();
     };
-    if !flag(recursive) {
+    if !flag(context, recursive) {
         return decline();
     }
-    let Some(x) = argument(frame, symbols.x)? else {
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    if x.is_object() {
+    if handles::is_object(x) {
         return decline();
     }
     let factors = kernel(
-        crate::handles::safe!(crate::subset::do_is_list_factor),
+        context,
+        safe!(crate::subset::do_is_list_factor),
         &[x, recursive],
         frame,
     )?;
-    if values::as_logical_scalar(factors) != 0 {
+    if handles::logical_scalar(context, factors) != 0 {
         return decline();
     }
-    let Some(use_names) = argument(frame, symbols.use_names)? else {
+    let use_names_symbol = handles::symbol(|symbols| symbols.use_names);
+    let Some(use_names) = argument(context, frame, use_names_symbol)? else {
         return decline();
     };
-    if !flag(use_names) {
+    if !flag(context, use_names) {
         return decline();
     }
-    let value = kernel(crate::combine::do_unlist, &[x, recursive, use_names], frame)?;
-    finish(frame, value, true)
+    let value = kernel(
+        context,
+        crate::combine::do_unlist,
+        &[x, recursive, use_names],
+        frame,
+    )?;
+    finish(context, frame, value, true)
 }
 
 /// Finishes the call with what the native entry `code` answers for the frame's `x`, forced as
 /// the R body forces it first.
-unsafe fn with_forced_x(call: &Call<'_>, code: NativeEntry) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(x) = argument(frame, symbols().x)? else {
+// Inlined into each entry, which is a call layer of its own.
+#[inline(always)]
+fn with_forced_x<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>, code: NativeEntry) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    match code(&[Arg {
-        tag: nil(),
+    let args = [Tagged {
+        tag: handles::null(),
         value: x,
-    }])? {
-        Some(value) => finish(frame, value, true),
+    }];
+    match code(context, &args)? {
+        Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
 }
 
 /// `unname(obj, force)` once the frame has forced `obj`, with `force` left at its default.
-unsafe fn do_unname(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    if !is_default(frame, symbols.force)? {
+fn do_unname<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    if !is_default(context, frame, handles::symbol(|symbols| symbols.force)) {
         return decline();
     }
-    let Some(obj) = argument(frame, symbols.obj)? else {
+    let Some(obj) = argument(context, frame, handles::symbol(|symbols| symbols.obj))? else {
         return decline();
     };
-    match unnamed(obj)? {
-        Some(value) => finish(frame, value, true),
+    match unnamed(context, obj)? {
+        Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
 }
 
 /// `pmin(..., na.rm)`; see [`parallel_extreme`].
-unsafe fn do_pmin(call: &Call<'_>) -> R<Sexp> {
-    parallel_extreme(call, crate::arith::do_parallel_min)
+fn do_pmin<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    parallel_extreme(context, args, crate::arith::do_parallel_min)
 }
 
 /// `pmax(..., na.rm)`; see [`parallel_extreme`].
-unsafe fn do_pmax(call: &Call<'_>) -> R<Sexp> {
-    parallel_extreme(call, crate::arith::do_parallel_max)
+fn do_pmax<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    parallel_extreme(context, args, crate::arith::do_parallel_max)
 }
 
 /// `pmin` and `pmax` when every argument is `NULL` or an atomic vector that is no object, the
@@ -3189,24 +3856,28 @@ unsafe fn do_pmax(call: &Call<'_>) -> R<Sexp> {
 /// first argument's attributes with `mostattributes<-`, a closure of a dozen calls, around one
 /// call of the internal; here the check is a loop and the copy is [`most_attributes_from`].
 /// Fractional recycling declines, so its warning comes from the body's internal call.
-unsafe fn parallel_extreme(call: &Call<'_>, internal: BuiltinFn) -> R<Sexp> {
+fn parallel_extreme<'s>(
+    context: &mut Cx<'s>,
+    args: &Args<'_, 's>,
+    internal: BuiltinFn,
+) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let Some(items) = dots(frame)? else {
-        return decline();
+    let frame = args.closure_frame();
+    let items: SmallVec<[Local<'s>; 8]> = match dots(context, frame) {
+        Some(items) => items.iter().map(|&(_, item)| context.root(item)).collect(),
+        None => return decline(),
     };
     if items.is_empty() {
         return decline();
     }
-    let mut args: SmallVec<[Sexp; 9]> = SmallVec::new();
-    args.push(nil());
-    for (_, item) in items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
+    let mut values: SmallVec<[Local<'s>; 9]> = SmallVec::new();
+    values.push(handles::null());
+    for item in items {
+        let value = handles::force(context, item)?;
         let atomic = matches!(
-            value.kind(),
+            value.r_type(),
             SexpType::Logical
                 | SexpType::Integer
                 | SexpType::Real
@@ -3214,36 +3885,36 @@ unsafe fn parallel_extreme(call: &Call<'_>, internal: BuiltinFn) -> R<Sexp> {
                 | SexpType::String
                 | SexpType::Raw
         );
-        if value != nil() && !(atomic && !value.is_object()) {
+        if value.r_type() != SexpType::Nil && !(atomic && !handles::is_object(value)) {
             return decline();
         }
-        args.push(value);
+        values.push(value);
     }
-    let longest = args[1..]
+    let lengths: SmallVec<[usize; 8]> = values[1..]
         .iter()
-        .map(|&value| length(value))
-        .max()
-        .unwrap_or(0);
-    if args[1..]
+        .map(|&value| handles::length(context, value))
+        .collect();
+    let longest = lengths.iter().copied().max().unwrap_or(0);
+    if lengths
         .iter()
-        .any(|&value| length(value) != 0 && longest % length(value) != 0)
+        .any(|&length| length != 0 && longest % length != 0)
     {
         return decline();
     }
-    let Some(na_rm) = argument(frame, symbols().na_rm)? else {
+    let Some(na_rm) = argument(context, frame, handles::symbol(|symbols| symbols.na_rm))? else {
         return decline();
     };
-    args[0] = na_rm;
-    let result = match kernel(internal, &args, frame) {
+    values[0] = na_rm;
+    let result = match kernel(context, internal, &values, frame) {
         Ok(result) => result,
         Err(Unwind::Error(_)) => return decline(),
         Err(other) => return Err(other),
     };
     // One argument comes back as itself, whose attributes are already its own.
-    if result != args[1] && !most_attributes_from(args[1], result)? {
+    if !result.is(values[1]) && !most_attributes_from(context, values[1], result)? {
         return decline();
     }
-    finish(frame, result, true)
+    finish(context, frame, result, true)
 }
 
 /// `mostattributes(result) <- attributes(first)` for a fresh `result` without attributes, or
@@ -3251,81 +3922,102 @@ unsafe fn parallel_extreme(call: &Call<'_>, internal: BuiltinFn) -> R<Sexp> {
 /// `result` (`tsp`, `row.names`), or `names` beside `dim`. Every other attribute is copied in
 /// order; then `dim` when `result` has as many elements as it implies, `dimnames` when `dim` was
 /// set and each non-empty component matches its extent, and `names` when there is no `dim` and
-/// they are as long as `result`, in that order, as the R function sets them.
-unsafe fn most_attributes_from(first: Sexp, result: Sexp) -> R<bool> {
-    let symbols = symbols();
-    let (mut names, mut dim, mut dimnames) = (nil(), nil(), nil());
-    let mut attribute = first.attrib();
-    while attribute.kind() == SexpType::Pairlist {
-        let (tag, value) = (attribute.tag(), attribute.car());
-        if tag == symbols.names {
-            names = value;
-        } else if tag == symbols.dim {
-            dim = value;
-        } else if tag == symbols.dimnames {
-            dimnames = value;
-        } else if tag == symbols.tsp || tag == symbols.row_names {
-            return Ok(false);
-        } else {
-            values::set_attr(result, tag, value)?;
-        }
-        attribute = attribute.cdr();
+/// they are as long as `result`, in that order, as the R function sets them. A `result` that
+/// something refers to, or an S4 `first`, whose bit the copy would carry over, is `false` too.
+fn most_attributes_from<'s>(context: &mut Cx<'s>, first: Local<'s>, result: Local<'s>) -> R<bool> {
+    if !handles::has_attributes(first) {
+        return Ok(true);
     }
-    if names != nil() && dim != nil() {
+    let Some(mut result) = handles::unreferenced(result) else {
+        return Ok(false);
+    };
+    if handles::is_s4(first) {
         return Ok(false);
     }
-    let count = length(result);
-    let mut has_dim = false;
-    if dim != nil() {
-        if dim.kind() != SexpType::Integer {
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let dim_symbol = handles::symbol(|symbols| symbols.dim);
+    let dimnames_symbol = handles::symbol(|symbols| symbols.dimnames);
+    let tsp_symbol = handles::symbol(|symbols| symbols.tsp);
+    let row_names_symbol = handles::symbol(|symbols| symbols.row_names);
+    let (mut names, mut dim, mut dimnames) = (None, None, None);
+    for (tag, value) in handles::attribute_cells(context, first) {
+        if tag.is(names_symbol) {
+            names = Some(context.root(value));
+        } else if tag.is(dim_symbol) {
+            dim = Some(context.root(value));
+        } else if tag.is(dimnames_symbol) {
+            dimnames = Some(context.root(value));
+        } else if tag.is(tsp_symbol) || tag.is(row_names_symbol) {
             return Ok(false);
         }
-        let extent: f64 = values::ints(dim)
+    }
+    if names.is_some() && dim.is_some() {
+        return Ok(false);
+    }
+    handles::copy_most_attributes(context, first, &mut result, false)?;
+    let count = handles::length(context, result.get());
+    let mut extents = None;
+    if let Some(dim) = dim {
+        let Some(sizes) = handles::dense::<Integer>(context, dim)? else {
+            return Ok(false);
+        };
+        let extent: f64 = sizes
+            .as_slice(context)
             .iter()
             .map(|&size| f64::from(size))
             .product();
         if extent == count as f64 {
-            values::set_attr(result, symbols.dim, dim)?;
-            has_dim = true;
+            handles::set_attribute(context, &mut result, dim_symbol, dim)?;
+            extents = Some(sizes);
         }
     }
-    if has_dim && dimnames != nil() {
-        if dimnames.kind() != SexpType::List || length(dimnames) != length(dim) {
+    if let (Some(sizes), Some(dimnames)) = (extents, dimnames) {
+        let Some(components) = handles::dense::<List>(context, dimnames)? else {
+            return Ok(false);
+        };
+        if components.len() != sizes.len() {
             return Ok(false);
         }
-        let matches = values::ints(dim).iter().enumerate().all(|(axis, &size)| {
-            let component = length(dimnames.element(axis));
-            component == 0 || component == size as usize
-        });
+        let sizes: SmallVec<[i32; 4]> = SmallVec::from_slice(sizes.as_slice(context));
+        let mut matches = true;
+        for (axis, size) in sizes.into_iter().enumerate() {
+            let component = context.root(components.get(context, axis));
+            let component = handles::length(context, component);
+            if component != 0 && component != size as usize {
+                matches = false;
+                break;
+            }
+        }
         if matches {
-            values::set_attr(result, symbols.dimnames, dimnames)?;
+            handles::set_attribute(context, &mut result, dimnames_symbol, dimnames)?;
         }
     }
-    if names != nil() && length(names) == count {
-        values::set_attr(result, symbols.names, names)?;
+    if let Some(names) = names
+        && handles::length(context, names) == count
+    {
+        handles::set_attribute(context, &mut result, names_symbol, names)?;
     }
     Ok(true)
 }
 
 /// The value of the formal `symbol` when the call gave it and reading it runs no R code: a value,
-/// a forced promise, or a promise [`eval::settled_without_code`] settles. `as.Date.character`'s
+/// a forced promise, or a promise [`eval::settle_without_code`] settles. `as.Date.character`'s
 /// body forces its arguments inside the closures it calls (`charToDate`, `strptime`), whose
 /// frames code run by forcing could see in `sys.calls()`, so such an argument declines instead.
-unsafe fn given_without_code(frame: ClosureFrame, symbol: Sexp) -> R<Option<Sexp>> {
-    let Some([Formal::Given(value)]) = formals(frame, [symbol]) else {
-        return Ok(None);
+fn given_without_code<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+    symbol: Gc<'_, Symbol>,
+) -> Option<Local<'s>> {
+    let Some([Formal::Given(value)]) = formals(context, frame, [symbol]) else {
+        return None;
     };
-    if value.kind() != SexpType::Promise {
-        return Ok(Some(value));
-    }
-    if value.car() != values::unbound() {
-        return Ok(Some(value.car()));
-    }
-    let settled = eval::settled_without_code(value)?;
-    if let Some(settled) = settled {
-        crate::heap().root(settled);
-    }
-    Ok(settled)
+    let value = match value.downcast::<Promise>() {
+        None => value,
+        Some(promise) if !handles::is_unbound(promise.result()) => promise.result(),
+        Some(promise) => eval::settle_without_code(context, promise)?,
+    };
+    Some(context.root(value))
 }
 
 /// `as.Date.character(x, format, tryFormats, optional)` for a character vector `x` with no
@@ -3336,28 +4028,57 @@ unsafe fn given_without_code(frame: ClosureFrame, symbol: Sexp) -> R<Option<Sexp
 /// them: `x`, then `format` when it was given, or else `tryFormats` once a string is found. When
 /// no format matches, the call declines, so `optional` and the error are the body's. `...` is
 /// never forced, as the body never forces it.
-unsafe fn do_as_date_character(call: &Call<'_>) -> R<Sexp> {
+fn do_as_date_character<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(x) = given_without_code(frame, symbols.x)? else {
+    let frame = args.closure_frame();
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    let Some(x) = given_without_code(context, frame, handles::symbol(|symbols| symbols.x)) else {
         return decline();
     };
-    if x.kind() != SexpType::String {
+    if x.r_type() != SexpType::String
+        || handles::attribute_cells(context, x).any(|(tag, _)| !tag.is(names_symbol))
+    {
         return decline();
     }
-    let mut attribute = x.attrib();
-    while attribute.kind() == SexpType::Pairlist {
-        if attribute.tag() != symbols.names {
-            return decline();
-        }
-        attribute = attribute.cdr();
+    // Asked before the strings are read, since their text borrows the context; asking runs no
+    // R code, so the order is not observable.
+    let format_given = is_supplied(context, frame, handles::symbol(|symbols| symbols.format))?;
+    let Some(strings) = handles::dense::<Str>(context, x)? else {
+        return decline();
+    };
+    let Some(days) = date_days(context, frame, strings, format_given) else {
+        return decline();
+    };
+    let mut result = context
+        .alloc_unfilled::<Real>(days.len())?
+        .fill(days.into_iter())
+        .owned();
+    let names = handles::get_attribute(context, x, names_symbol);
+    if names.r_type() != SexpType::Nil {
+        let names = context.root(names);
+        handles::set_attribute(context, &mut result, names_symbol, names)?;
     }
-    let count = length(x);
-    let texts: SmallVec<[Option<Cow<'_, str>>; 4]> = (0..count)
-        .map(|index| values::string_at(x, index))
+    let class = handles::text_vector(context, &["Date"])?;
+    let class_symbol = handles::symbol(|symbols| symbols.class);
+    handles::set_attribute(context, &mut result, class_symbol, class.value())?;
+    finish(context, frame, result.finish().value(), true)
+}
+
+/// The day of each of `strings` for [`do_as_date_character`], read with the given `format` or
+/// with the first of `tryFormats` that reads the first string neither NA nor empty; `None` where
+/// the call declines.
+fn date_days(
+    context: &Cx<'_>,
+    frame: ClosureFrame,
+    strings: Local<'_, Str>,
+    format_given: bool,
+) -> Option<SmallVec<[f64; 4]>> {
+    let count = strings.len();
+    let texts: SmallVec<[Option<Cow<'_, str>>; 4]> = strings
+        .iter(context)
+        .map(|text| (!handles::is_na(text)).then(|| handles::text(text)))
         .collect();
     // `strptime()` turns these into infinite times.
     if texts
@@ -3365,111 +4086,90 @@ unsafe fn do_as_date_character(call: &Call<'_>) -> R<Sexp> {
         .flatten()
         .any(|text| text == "Inf" || text == "-Inf")
     {
-        return decline();
+        return None;
     }
     let mut days: SmallVec<[f64; 4]> = SmallVec::with_capacity(count);
-    if is_supplied(frame, symbols.format)? {
+    if format_given {
         // `strptime(x, format, tz = "GMT")`, which recycles `x` to a longer `format`.
-        let Some(format) = given_without_code(frame, symbols.format)? else {
-            return decline();
-        };
-        let formats = length(format);
-        if format.kind() != SexpType::String || formats == 0 || (count > 0 && formats > count) {
-            return decline();
+        let format_symbol = handles::symbol(|symbols| symbols.format);
+        let format = given_without_code(context, frame, format_symbol)?.standard::<Str>()?;
+        let formats = format.len();
+        if formats == 0 || (count > 0 && formats > count) {
+            return None;
         }
         for (index, text) in texts.iter().enumerate() {
-            let Some(format) = values::string_at(format, index % formats) else {
-                return decline();
-            };
+            let format = format.get(context, index % formats);
+            if handles::is_na(format) {
+                return None;
+            }
+            let format = handles::text(format);
             days.push(match text {
                 None => NA_REAL,
                 Some(text) => match date_from_text(text, &format, true) {
                     DateFromText::Day(day) => day,
                     DateFromText::Unmatched => NA_REAL,
-                    DateFromText::Unsupported => return decline(),
+                    DateFromText::Unsupported => return None,
                 },
             });
         }
-    } else {
-        // `is.na(x) <- !nzchar(x)`: an empty string counts as NA.
-        match texts
+        return Some(days);
+    }
+    // `is.na(x) <- !nzchar(x)`: an empty string counts as NA.
+    let Some(first) = texts
+        .iter()
+        .find_map(|text| text.as_deref().filter(|text| !text.is_empty()))
+    else {
+        days.resize(count, NA_REAL);
+        return Some(days);
+    };
+    let try_formats_symbol = handles::symbol(|symbols| symbols.try_formats);
+    let [try_formats] = formals(context, frame, [try_formats_symbol])?;
+    let value = match try_formats {
+        // While `tryFormats` holds its own unforced default promise, its value is base's
+        // constant `c("%Y-%m-%d", "%Y/%m/%d")`, so the promise and its `c()` call are skipped:
+        // the fast path returns, or declines with the promise still unforced for the body.
+        Formal::Default(value) => match value.downcast::<Promise>() {
+            Some(promise) if handles::is_unbound(promise.result()) => None,
+            Some(promise) => Some(promise.result()),
+            None => return None,
+        },
+        Formal::Given(_) => {
+            Some(given_without_code(context, frame, try_formats_symbol)?.read(context))
+        }
+    };
+    let formats: SmallVec<[Option<Cow<'_, str>>; 2]> = match value {
+        None => [Some("%Y-%m-%d".into()), Some("%Y/%m/%d".into())].into(),
+        Some(value) => value
+            .standard::<Str>()?
+            .elements()
             .iter()
-            .find_map(|text| text.as_deref().filter(|text| !text.is_empty()))
-        {
-            None => days.resize(count, NA_REAL),
-            Some(first) => {
-                let Some([try_formats]) = formals(frame, [symbols.try_formats]) else {
-                    return decline();
-                };
-                let value = match try_formats {
-                    // While `tryFormats` holds its own unforced default promise, its value is
-                    // base's constant `c("%Y-%m-%d", "%Y/%m/%d")`, so the promise and its `c()`
-                    // call are skipped: the fast path returns, or declines with the promise
-                    // still unforced for the body.
-                    Formal::Default(value)
-                        if value.kind() == SexpType::Promise
-                            && value.car() == values::unbound() =>
-                    {
-                        None
-                    }
-                    Formal::Default(value) if value.kind() == SexpType::Promise => {
-                        Some(value.car())
-                    }
-                    Formal::Default(_) => return decline(),
-                    Formal::Given(_) => {
-                        let Some(value) = given_without_code(frame, symbols.try_formats)? else {
-                            return decline();
-                        };
-                        Some(value)
-                    }
-                };
-                let formats: SmallVec<[Option<Cow<'_, str>>; 2]> = match value {
-                    None => [Some("%Y-%m-%d".into()), Some("%Y/%m/%d".into())].into(),
-                    Some(value) if value.kind() == SexpType::String => (0..length(value))
-                        .map(|index| values::string_at(value, index))
-                        .collect(),
-                    Some(_) => return decline(),
-                };
-                let mut chosen = None;
-                for format in formats {
-                    let Some(format) = format else {
-                        return decline();
-                    };
-                    match date_from_text(first, &format, true) {
-                        DateFromText::Day(_) => {
-                            chosen = Some(format);
-                            break;
-                        }
-                        DateFromText::Unmatched => {}
-                        DateFromText::Unsupported => return decline(),
-                    }
-                }
-                let Some(format) = chosen else {
-                    return decline();
-                };
-                for text in &texts {
-                    days.push(match text {
-                        Some(text) if !text.is_empty() => {
-                            match date_from_text(text, &format, false) {
-                                DateFromText::Day(day) => day,
-                                DateFromText::Unmatched => NA_REAL,
-                                DateFromText::Unsupported => return decline(),
-                            }
-                        }
-                        _ => NA_REAL,
-                    });
-                }
+            .map(|&format| (!handles::is_na(format)).then(|| handles::text(format)))
+            .collect(),
+    };
+    let mut chosen = None;
+    for format in formats {
+        let format = format?;
+        match date_from_text(first, &format, true) {
+            DateFromText::Day(_) => {
+                chosen = Some(format);
+                break;
             }
+            DateFromText::Unmatched => {}
+            DateFromText::Unsupported => return None,
         }
     }
-    let result = values::real_vector(&days)?;
-    crate::heap().root(result);
-    let names = values::get_attr(x, symbols.names);
-    if names != nil() {
-        values::set_attr(result, symbols.names, names)?;
+    let format = chosen?;
+    for text in &texts {
+        days.push(match text {
+            Some(text) if !text.is_empty() => match date_from_text(text, &format, false) {
+                DateFromText::Day(day) => day,
+                DateFromText::Unmatched => NA_REAL,
+                DateFromText::Unsupported => return None,
+            },
+            _ => NA_REAL,
+        });
     }
-    values::set_attr(result, symbols.class, values::scalar_string("Date")?)?;
-    finish(frame, result, true)
+    Some(days)
 }
 
 /// `deparse(expr, width.cutoff, backtick, control, nlines)`: the R body's default `backtick`
@@ -3477,48 +4177,48 @@ unsafe fn do_as_date_character(call: &Call<'_>) -> R<Sexp> {
 /// `sum()`, several closure calls that cost far more than the deparse itself. The arguments are
 /// forced in the order the body's `.Internal(deparse())` call forces them, a `backtick` left at
 /// its default is computed here, and `control` goes through [`deparse_options`].
-unsafe fn do_deparse(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(expr) = argument(frame, symbols.expr)? else {
+fn do_deparse<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(expr) = argument(context, frame, handles::symbol(|symbols| symbols.expr))? else {
         return decline();
     };
-    let Some(width_cutoff) = argument(frame, symbols.width_cutoff)? else {
+    let width_cutoff_symbol = handles::symbol(|symbols| symbols.width_cutoff);
+    let Some(width_cutoff) = argument(context, frame, width_cutoff_symbol)? else {
         return decline();
     };
-    let backtick = if is_default(frame, symbols.backtick)? {
+    let backtick_symbol = handles::symbol(|symbols| symbols.backtick);
+    let backtick = if is_default(context, frame, backtick_symbol) {
         // `mode(expr) %in% c("call", "expression", "(", "function")`: `mode()` answers "call"
         // or "(" for a call, and "function" for a closure, builtin or special.
         let backtick = matches!(
-            expr.kind(),
+            expr.r_type(),
             SexpType::Language
                 | SexpType::Expression
                 | SexpType::Closure
                 | SexpType::Builtin
                 | SexpType::Special
         );
-        let backtick = values::scalar_logical(i32::from(backtick))?;
-        crate::heap().root(backtick);
-        backtick
+        handles::logical_constant(context, i32::from(backtick))?
     } else {
-        let Some(backtick) = argument(frame, symbols.backtick)? else {
+        let Some(backtick) = argument(context, frame, backtick_symbol)? else {
             return decline();
         };
         backtick
     };
-    let Some(control) = argument(frame, symbols.control)? else {
+    let Some(control) = argument(context, frame, handles::symbol(|symbols| symbols.control))?
+    else {
         return decline();
     };
-    let Some(options) = deparse_options(control)? else {
+    let Some(options) = deparse_options(context, control)? else {
         return decline();
     };
-    let options = values::scalar_real(options)?;
-    crate::heap().root(options);
-    let Some(nlines) = argument(frame, symbols.nlines)? else {
+    let options = context.scalar::<Real>(options)?.finish().value();
+    let Some(nlines) = argument(context, frame, handles::symbol(|symbols| symbols.nlines))? else {
         return decline();
     };
     // A failing deparse is reported by the R body, from its own call.
     let lines = match kernel(
+        context,
         crate::deparse::do_deparse,
         &[expr, width_cutoff, backtick, options, nlines],
         frame,
@@ -3527,17 +4227,21 @@ unsafe fn do_deparse(call: &Call<'_>) -> R<Sexp> {
         Err(Unwind::Error(_)) => return decline(),
         Err(other) => return Err(other),
     };
-    finish(frame, lines, true)
+    finish(context, frame, lines, true)
 }
 
 /// `.deparseOpts(control)`, the bit set of deparse options named by `control`.
-unsafe fn do_deparse_opts(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(control) = argument(frame, symbols().control)? else {
+fn do_deparse_opts<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(control) = argument(context, frame, handles::symbol(|symbols| symbols.control))?
+    else {
         return decline();
     };
-    match deparse_options(control)? {
-        Some(options) => finish(frame, values::scalar_real(options)?, true),
+    match deparse_options(context, control)? {
+        Some(options) => {
+            let options = context.scalar::<Real>(options)?.finish().value();
+            finish(context, frame, options, true)
+        }
         None => decline(),
     }
 }
@@ -3547,32 +4251,39 @@ unsafe fn do_deparse_opts(call: &Call<'_>) -> R<Sexp> {
 /// or answers through partial matching. A bit's position is the option's 1-based position in
 /// `..deparseOpts`, as the R body counts them: 1 is "all", 10 "hexNumeric", 11 "digits17" and
 /// 13 "exact".
-unsafe fn deparse_options(control: Sexp) -> R<Option<f64>> {
-    if control == nil() {
+fn deparse_options<'s>(context: &mut Cx<'s>, control: Local<'s>) -> R<Option<f64>> {
+    if control.r_type() == SexpType::Nil {
         return Ok(Some(0.0));
     }
-    if control.kind() != SexpType::String || values::has_attributes(control) {
+    if control.r_type() != SexpType::String || handles::has_attributes(control) {
         return Ok(None);
     }
-    if length(control) == 0 {
+    let Some(control) = handles::dense::<Str>(context, control)? else {
+        return Ok(None);
+    };
+    if control.is_empty() {
         return Ok(Some(0.0));
     }
-    let table = eval::value_of(eval::find_var_in_frame(
-        symbols().deparse_options,
-        values::base_namespace(),
-    )?)?;
-    if table.kind() != SexpType::String || length(table) > 30 {
+    let table_symbol = handles::symbol(|symbols| symbols.deparse_options);
+    let table = match handles::frame_binding(context, handles::base_namespace(), table_symbol) {
+        Some(binding) if !binding.is_active() => context.root(binding.content()),
+        _ => return Ok(None),
+    };
+    let Some(table) = handles::force(context, table)?.standard::<Str>() else {
+        return Ok(None);
+    };
+    if table.len() > 30 {
         return Ok(None);
     }
     let bit = |position: u32| 1u32 << position;
     let mut named = 0u32;
-    for index in 0..length(control) {
-        let name = values::string_elt(control, index);
-        if name == values::na_string() {
+    for name in control.iter(context) {
+        if handles::is_na(name) {
             return Ok(None);
         }
-        let Some(position) = (0..length(table))
-            .find(|&entry| values::string_elt(table, entry).bytes() == name.bytes())
+        let Some(position) = table
+            .iter(context)
+            .position(|entry| entry.bytes() == name.bytes())
         else {
             return Ok(None);
         };
@@ -3616,115 +4327,173 @@ unsafe fn deparse_options(control: Sexp) -> R<Option<f64>> {
 /// calls, about a tenth of a package's load. It declines, before any effect, where the R body
 /// warns (a name already bound, or bound twice), and when the namespace file lists symbols by
 /// name, which `getNativeSymbolInfo()` resolves.
-unsafe fn do_assign_native_routines(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
-    let Some(native_routines) = argument(frame, install("nativeRoutines")?)? else {
+fn do_assign_native_routines<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let native_routines_symbol = handles::install_bytes(context, b"nativeRoutines")?;
+    let Some(native_routines) = argument(context, frame, native_routines_symbol)? else {
         return decline();
     };
     // `parseNamespaceFile()` makes it with the class `NativeRoutineMap`, which has no methods.
-    let class = values::class_attr(native_routines);
-    if native_routines.kind() != SexpType::List
-        || (class != nil()
-            && (length(class) != 1 || class.element(0).bytes() != b"NativeRoutineMap"))
-    {
+    let class_symbol = handles::symbol(|symbols| symbols.class);
+    let class = handles::get_attribute(context, native_routines, class_symbol);
+    let routine_map = class.r_type() == SexpType::Nil
+        || class
+            .standard::<Str>()
+            .is_some_and(|class| class.len() == 1 && class.get(0).bytes() == b"NativeRoutineMap");
+    let Some(native_routines) = native_routines.standard::<List>() else {
+        return decline();
+    };
+    if !routine_map {
         return decline();
     }
-    if length(native_routines) == 0 {
-        return finish(frame, values::alloc(SexpType::String, 0)?, true);
+    if native_routines.is_empty() {
+        let empty = context.alloc::<Str>(0)?.finish().value();
+        return finish(context, frame, empty, true);
     }
-    let use_registration = values::list_get(native_routines, "useRegistration");
-    if use_registration.kind() != SexpType::Logical
-        || length(use_registration) != 1
-        || values::ints(use_registration)[0] == NA_LOGICAL
-        || length(values::list_get(native_routines, "symbolNames")) != 0
-    {
-        return decline();
-    }
-    let mut variables: Vec<(Sexp, Sexp)> = Vec::new();
-    let mut routine_names: Vec<Sexp> = Vec::new();
-    if values::ints(use_registration)[0] != 0 {
-        let fixes = values::list_get(native_routines, "registrationFixes");
-        if fixes.kind() != SexpType::String
-            || length(fixes) != 2
-            || (0..2).any(|index| {
-                fixes.element(index) == values::na_string()
-                    || !fixes.element(index).bytes().is_ascii()
-            })
-        {
-            return decline();
-        }
-        let Some(dll) = argument(frame, install("dll")?)? else {
+    let registration = {
+        let routines = native_routines.read(context).value();
+        let Some(use_registration) = list_entry(context, routines, b"useRegistration") else {
             return decline();
         };
-        if dll.kind() != SexpType::List || !values::inherits(dll, "DLLInfo") {
+        match use_registration
+            .standard::<Logical>()
+            .map(|flag| flag.as_slice())
+        {
+            Some(&[flag]) if flag != NA_LOGICAL => flag != 0,
+            _ => return decline(),
+        }
+    };
+    let symbol_names = match list_entry(
+        context,
+        native_routines.read(context).value(),
+        b"symbolNames",
+    ) {
+        Some(symbol_names) => context.root(symbol_names),
+        None => return decline(),
+    };
+    if handles::length(context, symbol_names) != 0 {
+        return decline();
+    }
+    let mut variables: Vec<(Gc<'static, Symbol>, Local<'s>)> = Vec::new();
+    let mut routine_names: Vec<Local<'s, Chars>> = Vec::new();
+    if registration {
+        let fixes = list_entry(
+            context,
+            native_routines.read(context).value(),
+            b"registrationFixes",
+        )
+        .and_then(|fixes| fixes.standard::<Str>())
+        .filter(|fixes| {
+            fixes.len() == 2
+                && fixes
+                    .elements()
+                    .iter()
+                    .all(|&fix| !handles::is_na(fix) && fix.bytes().is_ascii())
+        })
+        .map(|fixes| context.root(fixes));
+        let Some(fixes) = fixes else {
+            return decline();
+        };
+        let dll_symbol = handles::install_bytes(context, b"dll")?;
+        let Some(dll) = argument(context, frame, dll_symbol)? else {
+            return decline();
+        };
+        if dll.r_type() != SexpType::List || !handles::inherits(context, dll, "DLLInfo") {
             return decline();
         }
-        let info = values::list_get(dll, "info");
+        let Some(info) = list_entry(context, dll.read(context), b"info") else {
+            return decline();
+        };
+        let info = context.root(info);
+        let registered_symbol = handles::install_bytes(context, b"getRegisteredRoutines")?;
         let Some(registered) =
-            crate::builtins::internal_function(install("getRegisteredRoutines")?)
+            handles::internal_function(context, handles::interned_symbol(registered_symbol))
         else {
             return decline();
         };
-        let routines = eval::call_builtin(
-            eval::builtin_def(registered)?,
-            nil(),
-            registered,
-            &[Arg {
-                tag: nil(),
-                value: info,
-            }],
-            values::global_env(),
+        let routines = handles::call_builtin(
+            context,
+            handles::builtin_definition(registered)?,
+            (handles::null(), registered),
+            &[info],
+            Some(handles::global_environment()),
         )?;
-        crate::heap().root(routines);
-        let Some(env) = argument(frame, install("env")?)? else {
+        let env_symbol = handles::install_bytes(context, b"env")?;
+        let Some(env) = argument(context, frame, env_symbol)? else {
             return decline();
         };
-        if env.kind() != SexpType::Environment || routines.kind() != SexpType::List {
+        let (Some(env), Some(routines)) =
+            (env.downcast::<Environment>(), routines.standard::<List>())
+        else {
             return decline();
-        }
-        let (prefix, suffix) = (fixes.element(0).bytes(), fixes.element(1).bytes());
-        for type_index in 0..length(routines) {
-            let routines_of_type = routines.element(type_index);
-            if routines_of_type.kind() != SexpType::List {
+        };
+        for type_index in 0..routines.len() {
+            let Some(routines_of_type) = routines.get(context, type_index).standard::<List>()
+            else {
                 return decline();
-            }
-            for index in 0..length(routines_of_type) {
-                let symbol_info = routines_of_type.element(index);
-                let name = values::list_get(symbol_info, "name");
-                if name.kind() != SexpType::String
-                    || length(name) != 1
-                    || name.element(0) == values::na_string()
-                    || !name.element(0).bytes().is_ascii()
-                {
+            };
+            let routines_of_type = context.root(routines_of_type);
+            for index in 0..routines_of_type.len() {
+                let symbol_info = routines_of_type.get(context, index);
+                let name = list_entry(context, symbol_info, b"name")
+                    .and_then(|name| name.standard::<Str>())
+                    .filter(|name| name.len() == 1)
+                    .map(|name| name.get(0))
+                    .filter(|&name| !handles::is_na(name) && name.bytes().is_ascii());
+                let Some(name) = name else {
                     return decline();
-                }
-                let mut variable = prefix.to_vec();
-                variable.extend_from_slice(name.element(0).bytes());
-                variable.extend_from_slice(suffix);
-                let variable = values::install_bytes(&variable)?;
-                if crate::heap().frame_cell(env, variable).is_some()
-                    || variables.iter().any(|&(bound, _)| bound == variable)
+                };
+                let mut variable = fixes.get(context, 0).bytes().to_vec();
+                variable.extend_from_slice(name.bytes());
+                variable.extend_from_slice(fixes.get(context, 1).bytes());
+                let (symbol_info, name) = (context.root(symbol_info), context.root(name));
+                let variable = handles::install_bytes(context, &variable)?;
+                if handles::frame_binding(context, env, variable).is_some()
+                    || variables.iter().any(|&(bound, _)| bound.is(variable))
                 {
                     return decline();
                 }
                 variables.push((variable, symbol_info));
-                routine_names.push(name.element(0));
+                routine_names.push(name);
             }
         }
         for &(variable, symbol_info) in &variables {
-            eval::define(variable, symbol_info, env)?;
+            let variable = handles::interned_symbol(variable);
+            eval::define_variable(context, variable, symbol_info, env)?;
         }
     }
-    let value = values::alloc(SexpType::String, routine_names.len())?;
-    crate::heap().root(value);
-    let names = values::alloc(SexpType::String, variables.len())?;
-    crate::heap().root(names);
-    for (index, (&name, &(variable, _))) in routine_names.iter().zip(&variables).enumerate() {
-        crate::heap().set_element(value, index, name);
-        crate::heap().set_element(names, index, variable.car());
+    let mut value = context.alloc::<Str>(routine_names.len())?;
+    for (index, &name) in routine_names.iter().enumerate() {
+        value.set(context, index, name);
     }
-    values::set_attr(value, symbols().names, names)?;
-    finish(frame, value, true)
+    let mut names = context.alloc::<Str>(variables.len())?;
+    for (index, &(variable, _)) in variables.iter().enumerate() {
+        names.set(context, index, variable.name());
+    }
+    let mut value = value.owned();
+    let names_symbol = handles::symbol(|symbols| symbols.names);
+    handles::set_attribute(context, &mut value, names_symbol, names.finish().value())?;
+    finish(context, frame, value.finish().value(), true)
+}
+
+/// The element of `list` named `name`, or `NULL` when it has none, as `list$name` reads a list
+/// without a class; `None` when the list or its names cannot be read without expanding them.
+fn list_entry<'a>(context: &'a Cx<'_>, list: Gc<'a>, name: &[u8]) -> Option<Gc<'a>> {
+    let null = handles::null().read(context);
+    let Some(list) = list.standard::<List>() else {
+        return (list.r_type() != SexpType::List).then_some(null);
+    };
+    match handles::names(context, list) {
+        handles::Names::Standard(names) => Some(
+            names
+                .elements()
+                .iter()
+                .position(|entry| entry.bytes() == name)
+                .map_or(null, |index| list.get(index)),
+        ),
+        handles::Names::None => Some(null),
+        handles::Names::Other => None,
+    }
 }
 
 /// `message(...)` that no handler takes, with arguments that are plain vectors: the text goes
@@ -3733,68 +4502,37 @@ unsafe fn do_assign_native_routines(call: &Call<'_>) -> R<Sexp> {
 /// code runs while it is signalled, so none of those frames can be observed. A handler, an
 /// argument that needs evaluating, or a `conditionMessage` method of the user's own sends the
 /// call to the R body.
-unsafe fn do_message(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
+fn do_message<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     if !fast_paths_enabled()
-        || crate::conditions::handled(&[b"simpleMessage", b"message", b"condition"])
-        || !is_default(frame, symbols().domain)?
+        || handled(context, &[b"simpleMessage", b"message", b"condition"])
+        || !is_default(context, frame, handles::symbol(|symbols| symbols.domain))
     {
         return decline();
     }
-    let Some(items) = dots(frame)? else {
+    let Some(parts) = message_parts(context, frame) else {
         return decline();
     };
-    let mut parts: SmallVec<[Sexp; 8]> = SmallVec::new();
-    for &(_, item) in &items {
-        let Some(value) = resolved(item)? else {
-            return decline();
-        };
-        let plain = matches!(
-            value.kind(),
-            SexpType::Nil
-                | SexpType::Logical
-                | SexpType::Integer
-                | SexpType::Real
-                | SexpType::String
-        ) && !value.is_object()
-            && !values::has_attributes(value);
-        if !plain {
-            return decline();
-        }
-        parts.push(value);
-    }
-    let Some(append_lf) = flag(frame, symbols().append_lf)? else {
+    let Some(append_lf) = condition_flag(context, frame, handles::symbol(|s| s.append_lf))? else {
         return decline();
     };
+    let base = handles::base_namespace();
     for name in [
-        symbols().condition_message_simple_message,
-        symbols().condition_message_message,
+        handles::symbol(|symbols| symbols.condition_message_simple_message),
+        handles::symbol(|symbols| symbols.condition_message_message),
     ] {
-        let base = values::base_namespace();
-        if crate::dispatch::lookup_method(name, base, base)?.is_some() {
+        if handles::lookup_method(context, name, base, base)?.is_some() {
             return decline();
         }
     }
-    let mut text = Vec::new();
-    for value in parts {
-        let strings = crate::coerce::coerce_vector(value, SexpType::String)?;
-        crate::heap().root(strings);
-        for index in 0..length(strings) {
-            let string = values::string_elt(strings, index);
-            if string == values::na_string() {
-                text.extend_from_slice(b"NA");
-            } else if string.has_gp(gp::LATIN1 | gp::BYTES) {
-                return decline();
-            } else {
-                text.extend_from_slice(string.bytes());
-            }
-        }
-    }
+    let Some(mut text) = message_bytes(context, &parts)? else {
+        return decline();
+    };
     if append_lf {
         text.push(b'\n');
     }
-    crate::connections::cat_text(crate::connections::stderr_connection()?, &text)?;
-    finish(frame, nil(), false)
+    handles::write_stderr(context, &text)?;
+    finish(context, frame, handles::null(), false)
 }
 
 /// `warning(...)` with arguments that are plain vectors: the message is built here instead of by
@@ -3802,569 +4540,888 @@ unsafe fn do_message(call: &Call<'_>) -> R<Sexp> {
 /// method could observe for such values, and the warning is signalled as
 /// `.Internal(warning())` signals it, from the same frame. A condition object, an argument that
 /// needs evaluating, a non-default `domain` or an unusual flag sends the call to the R body.
-unsafe fn do_warning(call: &Call<'_>) -> R<Sexp> {
-    let frame = ClosureFrame::of(call);
+fn do_warning<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
     // Skipping `gettext()` is exact only because ry's `.Internal(gettext())` returns its
     // argument unchanged; once messages are translated, this must decline outside a C or
     // English locale.
-    if !fast_paths_enabled() || !is_default(frame, symbols().domain)? {
+    if !fast_paths_enabled()
+        || !is_default(context, frame, handles::symbol(|symbols| symbols.domain))
+    {
         return decline();
     }
-    let Some(items) = dots(frame)? else {
+    let Some(parts) = message_parts(context, frame) else {
         return decline();
     };
-    let mut parts: SmallVec<[Sexp; 8]> = SmallVec::new();
+    let (Some(use_call), Some(immediate)) = (
+        condition_flag(context, frame, handles::symbol(|symbols| symbols.call_dot))?,
+        condition_flag(
+            context,
+            frame,
+            handles::symbol(|symbols| symbols.immediate_dot),
+        )?,
+    ) else {
+        return decline();
+    };
+    let Some(text) = message_bytes(context, &parts)? else {
+        return decline();
+    };
+    let Ok(message) = String::from_utf8(text) else {
+        return decline();
+    };
+    conditions::issue_warning(context, args.frame_index(), use_call, immediate, &message)?;
+    let value = handles::text_vector(context, &[message.as_str()])?;
+    finish(context, frame, value.value(), false)
+}
+
+/// Whether a handler on the stack takes a condition of one of `classes`. When none does,
+/// signalling such a condition runs no R code, so nothing can observe the frames GNU R pushes to
+/// signal it, and a fast path may skip them and go straight to the default handler.
+fn handled(context: &Cx<'_>, classes: &[&[u8]]) -> bool {
+    handles::handler_entries(context).any(|view| {
+        view.class
+            .downcast::<Chars>()
+            .is_some_and(|class| classes.contains(&class.bytes()))
+    })
+}
+
+/// The values of the frame's `...` when each is a plain vector that reading runs no R code
+/// for; `None` otherwise.
+fn message_parts<'s>(context: &Cx<'s>, frame: ClosureFrame) -> Option<SmallVec<[Local<'s>; 8]>> {
+    let items = dots(context, frame)?;
+    let mut parts = SmallVec::new();
     for &(_, item) in &items {
-        let Some(value) = resolved(item)? else {
-            return decline();
-        };
+        let value = resolved(context, context.root(item))?;
         let plain = matches!(
-            value.kind(),
+            value.r_type(),
             SexpType::Nil
                 | SexpType::Logical
                 | SexpType::Integer
                 | SexpType::Real
                 | SexpType::String
-        ) && !value.is_object()
-            && !values::has_attributes(value);
+        ) && !handles::is_object(value)
+            && !handles::has_attributes(value);
         if !plain {
-            return decline();
+            return None;
         }
         parts.push(value);
     }
-    let (Some(use_call), Some(immediate)) = (
-        flag(frame, symbols().call_dot)?,
-        flag(frame, symbols().immediate_dot)?,
-    ) else {
-        return decline();
-    };
+    Some(parts)
+}
+
+/// The text of `parts` pasted together as `as.character()` gives each, or `None` when an element
+/// is marked latin1 or bytes, which the fast paths leave to the R body.
+fn message_bytes<'s>(context: &mut Cx<'s>, parts: &[Local<'s>]) -> R<Option<Vec<u8>>> {
     let mut text = Vec::new();
-    for value in parts {
-        let strings = crate::coerce::coerce_vector(value, SexpType::String)?;
-        crate::heap().root(strings);
-        for index in 0..length(strings) {
-            let string = values::string_elt(strings, index);
-            if string == values::na_string() {
+    for &value in parts {
+        let strings = handles::coerce(context, value, SexpType::String)?;
+        let Some(strings) = handles::dense::<Str>(context, strings)? else {
+            return Ok(None);
+        };
+        for string in strings.iter(context) {
+            if handles::is_na(string) {
                 text.extend_from_slice(b"NA");
-            } else if string.has_gp(gp::LATIN1 | gp::BYTES) {
-                return decline();
+            } else if string.has_mark(gp::LATIN1 | gp::BYTES) {
+                return Ok(None);
             } else {
                 text.extend_from_slice(string.bytes());
             }
         }
     }
-    let Ok(message) = String::from_utf8(text) else {
-        return decline();
+    Ok(Some(text))
+}
+
+/// The formal `symbol` forced as `if (symbol)` reads it, when it is a single `TRUE` or `FALSE`.
+fn condition_flag(
+    context: &mut Cx<'_>,
+    frame: ClosureFrame,
+    symbol: Gc<'_, Symbol>,
+) -> R<Option<bool>> {
+    let Some(value) = argument(context, frame, symbol)? else {
+        return Ok(None);
     };
-    crate::conditions::signal_warning(call, use_call, immediate, &message)?;
-    finish(frame, crate::values::scalar_string(&message)?, false)
+    if value.r_type() != SexpType::Logical || handles::has_attributes(value) {
+        return Ok(None);
+    }
+    let Some(value) = handles::dense::<Logical>(context, value)? else {
+        return Ok(None);
+    };
+    Ok(match value.as_slice(context) {
+        [NA_LOGICAL] => None,
+        &[flag] => Some(flag != 0),
+        _ => None,
+    })
 }
 
 /// `signalCondition(cond)` for a condition list whose message and call come from base's
 /// `conditionMessage.condition` and `conditionCall.condition`. The R body reaches them through
 /// `inherits()`, two generics and their methods, which all return before any handler runs, so
 /// only the variables they leave in the frame, `msg` and `call`, can be observed.
-unsafe fn do_signal_condition(call: &Call<'_>) -> R<Sexp> {
+fn do_signal_condition<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = call.env()?;
-    let Some(condition) = argument(ClosureFrame::Env(frame), symbols().cond)? else {
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(condition) = argument(context, frame, handles::symbol(|symbols| symbols.cond))? else {
         return decline();
     };
-    let class = values::get_attr(condition, symbols().class);
-    if condition.kind() != SexpType::List
-        || class.kind() != SexpType::String
-        || !(0..length(class)).any(|index| class.element(index).bytes() == b"condition")
-    {
+    let class = handles::get_attribute(context, condition, handles::symbol(|s| s.class));
+    let class = context.root(class);
+    if condition.r_type() != SexpType::List {
+        return decline();
+    }
+    let Some(class) = handles::dense::<Str>(context, class)? else {
+        return decline();
+    };
+    if !class.iter(context).any(|name| name.bytes() == b"condition") {
         return decline();
     }
     let (Some(message), Some(condition_call)) = (
-        list_field(condition, b"message"),
-        list_field(condition, b"call"),
+        list_field(context, condition, b"message"),
+        list_field(context, condition, b"call"),
     ) else {
         return decline();
     };
     // `conditionMessage(cond)` and `conditionCall(cond)` dispatch on the class, and the base
     // methods read the fields with `$`, which dispatches too: only base's `condition` methods
     // may apply.
-    let base = values::base_namespace();
-    let mut method_name: SmallVec<[u8; 64]> = SmallVec::new();
-    for index in 0..length(class) {
-        let name = class.element(index).bytes();
-        if name == b"condition" {
+    let base = handles::base_namespace();
+    let mut method_name = [0; 96];
+    for index in 0..class.len() {
+        if class.get(context, index).bytes() == b"condition" {
             break;
         }
         for generic in [&b"conditionMessage"[..], b"conditionCall", b"$"] {
-            method_name.clear();
-            method_name.extend_from_slice(generic);
-            method_name.push(b'.');
-            method_name.extend_from_slice(name);
-            let method = values::install_bytes(&method_name)?;
-            if crate::dispatch::lookup_method(method, frame, base)?.is_some() {
+            let length = {
+                let name = class.get(context, index).bytes();
+                let length = generic.len() + 1 + name.len();
+                // A class name too long for the buffer leaves the lookups to the R body.
+                let Some(target) = method_name.get_mut(..length) else {
+                    return decline();
+                };
+                let (head, tail) = target.split_at_mut(generic.len());
+                head.copy_from_slice(generic);
+                tail[0] = b'.';
+                tail[1..].copy_from_slice(name);
+                length
+            };
+            let method = handles::install_bytes(context, &method_name[..length])?;
+            if handles::lookup_method(context, method, environment, base)?.is_some() {
                 return decline();
             }
         }
     }
-    eval::define(symbols().msg, message, frame)?;
-    eval::define(symbols().call, condition_call, frame)?;
-    let value = crate::conditions::signal_condition(condition, condition_call)?;
-    finish(ClosureFrame::Env(frame), value, true)
+    let names = (
+        handles::permanent_symbol(|symbols| symbols.msg),
+        handles::permanent_symbol(|symbols| symbols.call),
+    );
+    eval::define_variable(context, names.0, message, environment)?;
+    eval::define_variable(context, names.1, condition_call, environment)?;
+    let value = conditions::signal(context, condition, condition_call)?;
+    finish(context, frame, value, true)
 }
 
 /// `list$name` for a list without a `$` method: the element named exactly `name`, or `NULL`
 /// when no name begins with `name`. `None` when only a partial match could find it, which the R
-/// body resolves (and may warn about under `warnPartialMatchDollar`).
-unsafe fn list_field(list: Sexp, name: &[u8]) -> Option<Sexp> {
-    let names = values::get_attr(list, symbols().names);
-    if names.kind() != SexpType::String {
-        return Some(nil());
+/// body resolves (and may warn about under `warnPartialMatchDollar`), and for a list or names
+/// without element storage of their own.
+fn list_field<'s>(context: &Cx<'s>, list: Local<'s>, name: &[u8]) -> Option<Local<'s>> {
+    let names = handles::get_attribute(context, list, handles::symbol(|symbols| symbols.names));
+    if names.r_type() != SexpType::String {
+        return Some(handles::null());
     }
-    let count = length(names).min(length(list));
-    if let Some(index) = (0..count).find(|&index| names.element(index).bytes() == name) {
-        return Some(list.element(index));
+    let names = names.standard::<Str>()?;
+    let list = list.read(context).standard::<List>()?;
+    let count = names.len().min(list.len());
+    if let Some(index) = (0..count).find(|&index| names.get(index).bytes() == name) {
+        return Some(context.root(list.get(index)));
     }
-    if (0..count).any(|index| names.element(index).bytes().starts_with(name)) {
+    if (0..count).any(|index| names.get(index).bytes().starts_with(name)) {
         return None;
     }
-    Some(nil())
+    Some(handles::null())
+}
+
+/// The pairlist or call `list` without its first `count` cells, `NULL` past its end.
+fn tail<'a>(context: &'a Cx<'_>, list: Gc<'a>, count: usize) -> Gc<'a> {
+    let mut rest = list;
+    for _ in 0..count {
+        rest = match handles::cell_fields(rest) {
+            Some((_, _, next)) => next,
+            None => return handles::null().read(context),
+        };
+    }
+    rest
+}
+
+/// The element at `position` of the pairlist or call `list`, `NULL` past its end.
+fn nth<'a>(context: &'a Cx<'_>, list: Gc<'a>, position: usize) -> Gc<'a> {
+    match handles::cell_fields(tail(context, list, position)) {
+        Some((element, _, _)) => element,
+        None => handles::null().read(context),
+    }
 }
 
 /// The statements of the R body behind the prologue of the closure running in frame `index`,
 /// which is `{ .Internal(ryX()); original }`, so a fast path can run some of them as they are.
-unsafe fn original_statements(index: usize) -> Sexp {
-    let body = crate::bytecode::closure_body(interp().frames[index].function.raw());
-    body.cdr().cdr().car().cdr()
+fn original_statements<'s>(context: &Cx<'s>, index: usize) -> R<Local<'s>> {
+    let Some(body) = handles::closure_source(handles::live_frame(context, index).function()) else {
+        return Err(error("internal error: a fast path's closure has no source"));
+    };
+    Ok(context.root(tail(context, nth(context, body, 2), 1)))
 }
 
-/// Runs the R body's `name <- function(...) ...` statement in the frame at `index` as the
-/// compiled body does, and returns the closure: it shares the compiled code the outer closure
-/// holds for that `function` expression, where a closure made from the expression alone would
-/// be compiled again on every call of the outer function.
-unsafe fn define_inner_closure(index: usize, statement: Sexp) -> R<Sexp> {
-    // `name <- function(formals, body, srcref)`
-    let definition = nth(statement, 2);
-    let formals = nth(definition, 1);
-    let body = nth(definition, 2);
-    let srcref = match definition.cdr().cdr().cdr() {
-        rest if rest.kind() == SexpType::Pairlist => rest.car(),
-        _ => nil(),
-    };
-    let closure = crate::bytecode::inner_closure(index, formals, body, srcref)?;
-    crate::heap().root(closure);
-    bind_local(index, nth(statement, 1), closure)?;
+/// Runs the R body's `name <- function(...) ...` statement at `position` of `statements` in the
+/// frame at `index` as the compiled body does, and returns the closure.
+fn define_inner_closure<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    statements: Local<'s>,
+    position: usize,
+) -> R<Local<'s, Closure>> {
+    let (name, closure) = handles::inner_closure(context, index, statements, position, None)?;
+    bind_local(context, index, name, closure.value())?;
     Ok(closure)
 }
 
 /// Binds the variable `symbol` of the frame at `index` to `value` as an assignment in its body
 /// does: in its slot while the frame keeps its variables there, in its environment otherwise.
-unsafe fn bind_local(index: usize, symbol: Sexp, value: Sexp) -> R<()> {
-    if let Some(register) = eval::slot_register(index, symbol) {
-        crate::heap().store_slot(&mut *crate::bytecode::register_address(register), value);
-        return Ok(());
-    }
-    let env = eval::frame_env(index, Reify::Site(Site::Assignment))?;
-    eval::define(symbol, value, env)
+fn bind_local(
+    context: &mut Cx<'_>,
+    index: usize,
+    symbol: Local<'_, Symbol>,
+    value: Local<'_>,
+) -> R<()> {
+    bind_locals(context, index, [(symbol, value)])
 }
 
-/// The argument a call made from the frame at `index` passes for its variable `symbol`, for a
-/// callee that takes its arguments into slots: an argument reference, which is unforced and
+/// [`bind_local`] for several variables, which no R code runs between, so binding them together
+/// is invisible.
+fn bind_locals<const N: usize>(
+    context: &mut Cx<'_>,
+    index: usize,
+    bindings: [(Local<'_, Symbol>, Local<'_>); N],
+) -> R<()> {
+    let frame = handles::frame_if_live(context, index)
+        .filter(|frame| frame.in_slots() && frame.role() != crate::FrameRole::Inlined);
+    if let Some(frame) = frame {
+        let names = frame.slot_names();
+        let mut slots = [0; N];
+        let mut start = 0;
+        let found = slots.iter_mut().zip(&bindings).all(|(slot, &(symbol, _))| {
+            // A body's slots list its variables in the order it first assigns them, which is
+            // the order the fast paths bind them in, so each search resumes after the last.
+            let position = names
+                .get(start..)
+                .and_then(|rest| rest.iter().position(|name| name.is(symbol)))
+                .map(|position| start + position)
+                .or_else(|| names.iter().position(|name| name.is(symbol)));
+            position
+                .inspect(|&position| {
+                    *slot = position;
+                    start = position + 1;
+                })
+                .is_some()
+        });
+        if found {
+            for (slot, (_, value)) in slots.into_iter().zip(bindings) {
+                frame.store_slot(slot, value);
+            }
+            return Ok(());
+        }
+    }
+    for (symbol, value) in bindings {
+        let environment = eval::frame_environment(context, index, Reify::Site(Site::Assignment))?;
+        eval::define_variable(context, symbol, value, environment)?;
+    }
+    Ok(())
+}
+
+/// The argument a call made from the frame at `index` passes for `expression`, a variable, for
+/// a callee that takes its arguments into slots: an argument reference, which is unforced and
 /// allocates nothing.
-unsafe fn variable_reference(index: usize, symbol: Sexp) -> R<Sexp> {
-    let frame = &interp().frames[index];
-    if frame.env.raw() != nil() || frame.slots == crate::NO_SLOTS {
-        return eval::env_reference(frame.env.raw(), symbol);
+fn variable_reference<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    expression: Local<'_>,
+) -> R<Local<'s>> {
+    let frame = handles::live_frame(context, index);
+    let recorded = frame.recorded_environment();
+    if !recorded.is(handles::null()) || !frame.has_slots() {
+        let Some(environment) = recorded.downcast::<Environment>() else {
+            return Err(error(
+                "internal error: a frame of tryCatch has no environment",
+            ));
+        };
+        let environment = context.root(environment);
+        let (context, reference) = eval::environment_reference(context, environment, expression)?;
+        return Ok(context.root(reference).value());
     }
-    let first = frame.slots as usize + 1;
-    let slot = eval::slot_register(index, symbol).map_or(eval::NO_REFERENCE_SLOT, |register| {
-        (register - first) as u32
-    });
-    eval::argument_reference(index, slot, symbol)
-}
-
-/// The element at `position` of the pairlist or call `list`.
-unsafe fn nth(list: Sexp, position: usize) -> Sexp {
-    let mut rest = list;
-    for _ in 0..position {
-        rest = rest.cdr();
-    }
-    rest.car()
+    let first = frame.header() + 1;
+    let slot = expression
+        .read(context)
+        .downcast::<Symbol>()
+        .and_then(|symbol| eval::variable_register(context, index, symbol))
+        .map_or(eval::NO_REFERENCE_SLOT, |register| {
+            (register - first) as u32
+        });
+    let (context, reference) = eval::slot_reference(context, index, slot, expression)?;
+    Ok(context.root(reference).value())
 }
 
 /// `list(...)` over values already forced, in order, with names when any element has a tag.
-unsafe fn tagged_list(items: &[(Sexp, Sexp)]) -> R<Sexp> {
-    let heap = crate::heap();
-    let list = values::alloc(SexpType::List, items.len())?;
-    heap.root(list);
+fn tagged_list<'s>(context: &mut Cx<'s>, items: &[(Local<'s>, Local<'s>)]) -> R<Local<'s, List>> {
+    let mut list = context.alloc::<List>(items.len())?;
     for (position, &(_, value)) in items.iter().enumerate() {
-        heap.set_element(list, position, value);
+        list.set(context, position, value);
     }
-    if items.iter().any(|&(tag, _)| tag != nil()) {
-        let names = values::alloc(SexpType::String, items.len())?;
+    let mut list = list.owned();
+    if items.iter().any(|(tag, _)| tag.r_type() != SexpType::Nil) {
+        let mut names = context.alloc::<Str>(items.len())?;
         for (position, &(tag, _)) in items.iter().enumerate() {
-            let name = if tag == nil() {
-                values::mkchar("")?
-            } else {
-                tag.car()
-            };
-            heap.set_element(names, position, name);
+            if let Some(tag) = tag.downcast::<Symbol>() {
+                names.set(context, position, tag.read(context).name());
+            }
         }
-        values::set_attr(list, symbols().names, names)?;
+        let names = names.finish();
+        let label = handles::symbol(|symbols| symbols.names);
+        handles::set_attribute(context, &mut list, label, names.value())?;
     }
-    Ok(list)
+    Ok(list.finish())
+}
+
+/// Roots the handlers in the frame's `...` into `items`: their tags, each a symbol or `NULL`,
+/// and their values, unforced. False when one is an empty argument.
+fn rooted_handlers<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+    items: &mut SmallVec<[(Local<'s>, Local<'s>); 8]>,
+) -> bool {
+    let mut item = dots_cells(context, frame);
+    while matches!(item.r_type(), SexpType::Dots | SexpType::Pairlist)
+        && let Some((value, tag, rest)) = handles::cell_fields(item)
+    {
+        if handles::is_missing_argument(value) {
+            return false;
+        }
+        items.push((
+            handles::root_unless_permanent(context, tag),
+            context.root(value),
+        ));
+        item = rest;
+    }
+    true
 }
 
 /// `tryCatch(expr, ..., finally)` as one native call that leaves GNU R's frames on the stack.
 /// The prologue runs the body's statements itself: it defines `tryCatchList` and `tryCatchOne`,
 /// registers `finally` with `on.exit`, forces the handlers in order as `list(...)` does, and
-/// binds `handlers`, `classes` and `parentenv`. Then [`try_catch_chain`] stands for the body's
+/// binds `handlers`, `classes` and `parentenv`. Then [`chain_level`] stands for the body's
 /// `tryCatchList(expr, classes, parentenv, handlers)` call.
-unsafe fn do_try_catch(call: &Call<'_>) -> R<Sexp> {
+fn do_try_catch<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let Some(index) = call.frame_index() else {
+    let Some(index) = args.frame_index() else {
         return decline();
     };
-    let frame = ClosureFrame::of(call);
-    let names = symbols();
-    let Some(items) = dots(frame)? else {
+    let frame = args.closure_frame();
+    let mut items = SmallVec::new();
+    if !rooted_handlers(context, frame, &mut items) {
         return decline();
-    };
+    }
     // The R body raises the missing-argument error from inside `doTryCatch`.
-    if is_default(frame, names.expr)? {
+    if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
         return decline();
     }
-    let statements = original_statements(index);
-    let list_function = define_inner_closure(index, nth(statements, 0))?;
-    let one_function = define_inner_closure(index, nth(statements, 1))?;
-    if is_supplied(frame, names.finally)? {
-        let on_exit = &mut interp().frames[index].on_exit;
-        on_exit.clear();
-        on_exit.push(Held::adopt(names.finally));
-    }
-    let mut forced: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        forced.push((tag, value));
-    }
-    let handlers = tagged_list(&forced)?;
-    let classes = values::get_attr(handlers, names.names);
-    let parent_env = eval::frame_sys_parent(index, Reify::Site(Site::ParentFrame))?;
-    bind_local(index, names.handlers, handlers)?;
-    bind_local(index, names.classes, classes)?;
-    bind_local(index, names.parentenv, parent_env)?;
-    if length(classes) != forced.len() {
-        // `stop("condition handlers must be specified with a condition class")`
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(statements, 6), env)?;
-    }
-    let chain = Chain {
+    let statements = original_statements(context, index)?;
+    let list_function = handles::inner_closure(context, index, statements, 0, None)?;
+    let one_function = handles::inner_closure(context, index, statements, 1, None)?;
+    bind_locals(
+        context,
         index,
+        [
+            (list_function.0, list_function.1.value()),
+            (one_function.0, one_function.1.value()),
+        ],
+    )?;
+    if is_supplied(context, frame, handles::symbol(|symbols| symbols.finally))? {
+        let finally = handles::permanent_symbol(|symbols| symbols.finally);
+        args.register_on_exit(context, finally.value(), false, true);
+    }
+    let (handlers, classes, parent_env) = bind_handlers(context, index, &mut items)?;
+    if class_count(classes) != items.len() {
+        // `stop("condition handlers must be specified with a condition class")`
+        run_statement(context, index, statements, 6)?;
+    }
+    let list_call = context.root(nth(context, statements.read(context), 7));
+    let chain = try_catch_chain(
+        context,
+        frame,
+        (list_function.1, one_function.1),
+        parent_env,
+        items.len(),
+    );
+    let value = match chain {
+        Some(chain) => {
+            let mark = interp().references_used;
+            let result = chain_level(context, &chain, list_call, index, classes, handlers);
+            eval::return_references(context, mark);
+            result?
+        }
+        None => {
+            let site = Reify::Site(Site::UncompiledExpression);
+            let environment = eval::frame_environment(context, index, site)?;
+            handles::evaluate(context, list_call, environment)?
+        }
+    };
+    finish(context, frame, value, interp().visible)
+}
+
+/// Forces the handlers `items` in order as `list(...)` does and binds `handlers`, `classes` and
+/// `parentenv` in the frame at `index`, as the first statements of `tryCatch` and
+/// `withCallingHandlers` do.
+fn bind_handlers<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    items: &mut [(Local<'s>, Local<'s>)],
+) -> R<(Local<'s, List>, Local<'s>, Local<'s>)> {
+    for item in items.iter_mut() {
+        item.1 = handles::force(context, item.1)?;
+    }
+    let handlers = tagged_list(context, items)?;
+    let label = handles::symbol(|symbols| symbols.names);
+    let classes = context.root(handles::get_attribute(context, handlers, label));
+    let parent_env = handles::frame_sys_parent(context, index, Reify::Site(Site::ParentFrame))?;
+    bind_locals(
+        context,
+        index,
+        [
+            (
+                handles::permanent_symbol(|symbols| symbols.handlers),
+                handlers.value(),
+            ),
+            (
+                handles::permanent_symbol(|symbols| symbols.classes),
+                classes,
+            ),
+            (
+                handles::permanent_symbol(|symbols| symbols.parentenv),
+                parent_env,
+            ),
+        ],
+    )?;
+    Ok((handlers, classes, parent_env))
+}
+
+/// `length(classes)` for the names of a handler list: a character vector or `NULL`.
+fn class_count(classes: Local<'_>) -> usize {
+    classes.standard::<Str>().map_or(0, |classes| classes.len())
+}
+
+/// Evaluates the statement at `position` of `statements` in the frame at `index`.
+fn run_statement<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    statements: Local<'_>,
+    position: usize,
+) -> R<Local<'s>> {
+    let site = Reify::Site(Site::UncompiledExpression);
+    let environment = eval::frame_environment(context, index, site)?;
+    let statement = context.root(nth(context, statements.read(context), position));
+    handles::evaluate(context, statement, environment)
+}
+
+/// What every level of one `tryCatch` call's chain shares: the `tryCatch` frame, its two
+/// closures, its `parentenv`, the branches of `tryCatchList`'s body, which hold the calls a
+/// level makes, and with a handler what a level reads from `tryCatchOne`.
+struct Chain<'s> {
+    frame: ClosureFrame,
+    list_function: Local<'s, Closure>,
+    one_function: Local<'s, Closure>,
+    parent_env: Local<'s>,
+    list_branches: Local<'s>,
+    one: Option<OneLevel<'s>>,
+}
+
+/// What a level with a handler reads from `tryCatchOne`: its statements, the `doTryCatch(...)`
+/// call in `value <- doTryCatch(return(expr), name, parentenv, handler)`, and the compiled code
+/// of `doTryCatch`.
+#[derive(Clone, Copy)]
+struct OneLevel<'s> {
+    statements: Local<'s>,
+    run_call: Local<'s>,
+    run_code: Local<'s>,
+}
+
+/// The chain's handles as handles of a scope it encloses.
+fn pass_chain<'s, 'inner>(chain: &Chain<'s>, enclosing: Enclosing<'s, 'inner>) -> Chain<'inner> {
+    Chain {
+        frame: chain.frame,
+        list_function: enclosing.pass(chain.list_function),
+        one_function: enclosing.pass(chain.one_function),
+        parent_env: enclosing.pass(chain.parent_env),
+        list_branches: enclosing.pass(chain.list_branches),
+        one: chain.one.map(|one| OneLevel {
+            statements: enclosing.pass(one.statements),
+            run_call: enclosing.pass(one.run_call),
+            run_code: enclosing.pass(one.run_code),
+        }),
+    }
+}
+
+/// The chain of the `tryCatch` call whose frame is `frame`, for `count` handlers, once the
+/// closures it pushes frames of have compiled code that runs on slot frames: `tryCatchList`,
+/// and with a handler `tryCatchOne` and `doTryCatch` too. `None` while a frame would need the
+/// general call path, or before `doTryCatch` has compiled code, which the R body that then
+/// runs gives it.
+fn try_catch_chain<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+    (list_function, one_function): (Local<'s, Closure>, Local<'s, Closure>),
+    parent_env: Local<'s>,
+    count: usize,
+) -> Option<Chain<'s>> {
+    let list = list_function.read(context);
+    if !eval::enters_slot_frames() {
+        return None;
+    }
+    let list_body = handles::closure_source(list)?;
+    handles::slot_table(context, list)?;
+    // `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`
+    let list_branches = context.root(nth(context, list_body, 2));
+    let mut level = None;
+    if count > 0 {
+        let one = one_function.read(context);
+        handles::slot_table(context, one)?;
+        let statements = tail(context, handles::closure_source(one)?, 1);
+        // `doTryCatch <- function(expr, name, parentenv, handler) ...`
+        let run_body = nth(context, nth(context, nth(context, statements, 0), 2), 2);
+        let run_code = handles::shared_slot_code(context, one.body(), run_body)?;
+        level = Some(OneLevel {
+            statements: context.root(statements),
+            run_call: context.root(nth(context, nth(context, statements, 1), 2)),
+            run_code: context.root(run_code),
+        });
+    }
+    Some(Chain {
         frame,
         list_function,
         one_function,
         parent_env,
-    };
-    let value = match try_catch_chain(&chain, nth(statements, 7), classes, handlers)? {
-        Some(value) => value,
-        None => {
-            let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-            eval::eval(nth(statements, 7), env)?
-        }
-    };
-    finish(frame, value, interp().visible)
+        list_branches,
+        one: level,
+    })
 }
 
-/// What every level of one `tryCatch` call's chain shares: the `tryCatch` frame, its two
-/// closures and its `parentenv`.
-struct Chain {
-    index: usize,
-    frame: ClosureFrame,
-    list_function: Sexp,
-    one_function: Sexp,
-    parent_env: Sexp,
-}
-
-/// The frames one `tryCatchList` call pushed, each as the depth [`eval::leave`] takes, or zero
-/// for a frame the level does not have: a call with no handler has `tryCatchList` alone.
-#[derive(Clone, Copy)]
-struct Level {
-    list: usize,
-    one: usize,
-    run: usize,
-    /// The target of the level's exiting handler: the `return(expr)` promise `doTryCatch` got,
-    /// which only this level holds, so the frame needs no environment to be a target.
-    token: Sexp,
-}
-
-/// The body's `tryCatchList(expr, classes, parentenv, handlers)` call without running R code
-/// for it. GNU R's chain is `tryCatchList`, `tryCatchOne` and `doTryCatch` for the last
-/// handler, and under `doTryCatch` the same three again for the handlers before it. Each of
-/// those frames is pushed as the call that makes it would push it, a slot frame whose
-/// arguments are bound, and its body's work is done here: `nh`, the `doTryCatch` closure, the
-/// exiting handler. Then `expr` is forced under the innermost frame, so `sys.calls()` and a
-/// condition's call read as in GNU R. An argument the body forces before the frame below it
-/// runs (`names`, `parentenv`, the handler) is bound to its value, so `substitute` on it in
-/// one of these frames gives the value where GNU R gives the argument's code.
+/// The `tryCatchList(expr, classes, parentenv, handlers)` call `call`, made from the frame at
+/// `caller`, without running R code for it. GNU R's chain is `tryCatchList`, `tryCatchOne` and
+/// `doTryCatch` for the last handler, and under `doTryCatch` the same three again for the
+/// handlers before it. Each of those frames is pushed as the call that makes it would push it,
+/// a slot frame whose arguments are bound, and its body's work is done here: `nh`, the
+/// `doTryCatch` closure, the exiting handler. Then `expr` is forced under the innermost frame,
+/// so `sys.calls()` and a condition's call read as in GNU R. An argument the body forces before
+/// the frame below it runs (`names`, `parentenv`, the handler) is bound to its value, so
+/// `substitute` on it in one of these frames gives the value where GNU R gives the argument's
+/// code.
 ///
-/// `None`, with nothing pushed, while a frame would need the general call path, or before
-/// `doTryCatch` has compiled code, which the R body that then runs gives it.
-unsafe fn try_catch_chain(
-    chain: &Chain,
-    call: Sexp,
-    classes: Sexp,
-    handlers: Sexp,
-) -> R<Option<Sexp>> {
-    let one_statements = crate::bytecode::closure_body(chain.one_function).cdr();
-    // `doTryCatch <- function(expr, name, parentenv, handler) ...`
-    let run_body = nth(nth(nth(one_statements, 0), 2), 2);
-    if !eval::enters_slot_frames()
-        || !crate::bytecode::has_slot_table(chain.list_function.cdr())
-        || !crate::bytecode::has_slot_table(chain.one_function.cdr())
-        || crate::bytecode::shared_slot_code(chain.one_function.cdr(), run_body).is_none()
-    {
-        return Ok(None);
-    }
-    let mark = interp().references_used;
-    let mut levels: SmallVec<[Level; 2]> = SmallVec::new();
-    let result = match push_levels(chain, &mut levels, call, classes, handlers) {
-        Ok(()) => {
-            // `doTryCatch`'s body reads `expr` as a variable, which is visible unless the
-            // code it forces says otherwise.
-            interp().visible = true;
-            match argument(chain.frame, symbols().expr) {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => Err(error("argument \"expr\" is missing, with no default")),
-                Err(unwind) => Err(unwind),
-            }
-        }
-        Err(unwind) => Err(unwind),
-    };
-    let result = leave_levels(&levels, result, one_statements);
-    eval::release_references(mark);
-    result.map(Some)
-}
-
-/// Pushes the frames of the chain for `handlers`, whose classes are `classes`, outermost level
-/// first, recording each in `levels` as soon as it is pushed so that a failure on the way
-/// leaves through [`leave_levels`] too. `call` is the `tryCatchList` call of the first level.
-unsafe fn push_levels(
-    chain: &Chain,
-    levels: &mut SmallVec<[Level; 2]>,
-    mut call: Sexp,
-    mut classes: Sexp,
-    mut handlers: Sexp,
-) -> R<()> {
-    let names = symbols();
-    let heap = crate::heap();
-    let list_statements = crate::bytecode::closure_body(chain.list_function).cdr();
-    let one_statements = crate::bytecode::closure_body(chain.one_function).cdr();
-    // `if (nh > 1L) <several> else if (nh == 1L) <single> else expr`
-    let branches = nth(list_statements, 1);
-    let several = nth(branches, 2);
-    let single = nth(nth(branches, 3), 2);
-    // `value <- doTryCatch(return(expr), name, parentenv, handler)`
-    let run_call = nth(nth(one_statements, 1), 2);
-    let mut caller = chain.index;
-    loop {
-        let count = length(handlers);
-        // `tryCatchList(expr, names, parentenv, handlers)`
-        let args = [
-            variable_reference(caller, nth(call, 1))?,
-            classes,
-            chain.parent_env,
-            handlers,
-        ];
-        let list = push_frame(call, chain.list_function, caller, args)?;
-        levels.push(Level {
-            list,
-            one: 0,
-            run: 0,
-            token: nil(),
-        });
-        let position = levels.len() - 1;
-        let handler_count = values::scalar_integer(count as i32)?;
-        heap.root(handler_count);
-        bind_local(list - 1, names.nh, handler_count)?;
-        if count == 0 {
-            return Ok(());
-        }
-        let handler = handlers.element(count - 1);
-        // `tryCatchOne(expr, names, parentenv, handlers[[1L]])`, or with the handlers before
-        // the last one as its `expr`:
-        // `tryCatchOne(tryCatchList(expr, names[-nh], parentenv, handlers[-nh]), names[nh],
-        // parentenv, handlers[[nh]])`
-        let (one_call, expr, name) = if count == 1 {
-            (single, variable_reference(list - 1, names.expr)?, classes)
-        } else {
-            let inner = eval::slot_promise(list - 1, nth(several, 1))?;
-            heap.root(inner);
-            let name = values::scalar_string_charsxp(classes.element(count - 1))?;
-            heap.root(name);
-            (several, inner, name)
-        };
-        let args = [expr, name, chain.parent_env, handler];
-        let one = push_frame(one_call, chain.one_function, list - 1, args)?;
-        levels[position].one = one;
-        let run_function = define_inner_closure(one - 1, nth(one_statements, 0))?;
-        let token = eval::slot_promise(one - 1, nth(run_call, 1))?;
-        heap.root(token);
-        let args = [token, name, chain.parent_env, handler];
-        let run = push_frame(run_call, run_function, one - 1, args)?;
-        levels[position].run = run;
-        levels[position].token = token;
-        // `doTryCatch` forces `return(expr)`, which never returns to it, so the promise reads as
-        // under evaluation while the level runs and as interrupted afterwards.
-        token.set_gp_bits(eval::PROMISE_SEEN, true);
-        // `.Internal(.addCondHands(name, list(handler), parentenv, environment(), FALSE))`
-        activity::count(Counter::HandlersEstablished);
-        let state = interp();
-        let below = state.handlers.clone();
-        state.handlers = Some(new_handler(Handler {
-            class: name.element(0),
-            handler,
-            calling: false,
-            calling_below: calling_established(&below),
-            parent_env: chain.parent_env,
-            target: token,
-            next: below,
-        }));
-        if count == 1 {
-            return Ok(());
-        }
-        // `names[-nh]` and `handlers[-nh]`
-        let rest_classes = values::alloc(SexpType::String, count - 1)?;
-        heap.root(rest_classes);
-        let rest_handlers = values::alloc(SexpType::List, count - 1)?;
-        heap.root(rest_handlers);
-        for item in 0..count - 1 {
-            heap.set_element(rest_classes, item, classes.element(item));
-            heap.set_element(rest_handlers, item, handlers.element(item));
-        }
-        values::set_attr(rest_handlers, names.names, rest_classes)?;
-        (classes, handlers) = (rest_classes, rest_handlers);
-        call = nth(several, 1);
-        caller = list - 1;
-    }
-}
-
-/// Pushes the slot frame of `call`, a call of `function` made from the frame at `caller` with
-/// `args`, without running its body, and returns the depth [`eval::leave`] takes.
-/// [`try_catch_chain`] has checked that such a call gets a slot frame.
-unsafe fn push_frame(call: Sexp, function: Sexp, caller: usize, args: [Sexp; 4]) -> R<usize> {
-    let args = args.map(|value| Arg { tag: nil(), value });
-    let Some(frame) = eval::bind_slots(call, function, &args)? else {
-        return Err(error("internal error: a frame of tryCatch got no slots"));
-    };
-    let (header, missing, promised) = frame.parts();
-    let state = interp();
-    let sys_parent = state.frames[caller].env.raw();
-    if sys_parent == nil() {
-        state.slot_owner = caller as u32;
-    }
-    let entered = eval::enter(
+/// The frames are left innermost first as `expr` ends. A condition that a level's exiting
+/// handler caught arrives as a jump to the level's token: `doTryCatch` returns the jump's value,
+/// and `tryCatchOne` goes on to call the handler. Every other result passes through the level,
+/// as the `return(expr)` that `doTryCatch` was given returns it from `tryCatchOne`.
+fn chain_level<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    call: Local<'s>,
+    caller: usize,
+    classes: Local<'s>,
+    handlers: Local<'s, List>,
+) -> R<Local<'s>> {
+    let count = handlers.len();
+    let expression = handles::root_unless_permanent(context, nth(context, call.read(context), 1));
+    let reference = variable_reference(context, caller, expression)?;
+    let arguments = [reference, classes, chain.parent_env, handlers.value()];
+    let list_function = chain.list_function;
+    handles::in_slot_frame(
+        context,
         call,
-        function,
-        sys_parent,
-        &args,
-        &[],
-        header,
-        missing,
-        promised,
-        Entering::Start,
-    )?;
-    if entered.header == crate::NO_SLOTS {
-        return Err(error("internal error: a frame of tryCatch ran its body"));
-    }
-    Ok(entered.depth as usize)
-}
-
-/// Leaves the frames of `levels`, innermost first, as `expr` ends with `result`. A condition
-/// that a level's exiting handler caught arrives as a jump to the level's token: `doTryCatch`
-/// returns the jump's value, and `tryCatchOne` goes on to call the handler. Every other result
-/// passes through the level, as the `return(expr)` that `doTryCatch` was given returns it from
-/// `tryCatchOne`.
-unsafe fn leave_levels(levels: &[Level], mut result: R<Sexp>, one_statements: Sexp) -> R<Sexp> {
-    for level in levels.iter().rev() {
-        let mut caught = None;
-        if level.run != 0 {
-            level.token.set_gp_bits(eval::PROMISE_SEEN, false);
-            level.token.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
-            result = match result {
-                Err(Unwind::Jump(Jump::Return { env, value })) if env == level.token => {
-                    caught = Some(value);
-                    Ok(value)
-                }
-                other => other,
-            };
-            result = eval::leave(level.run, result);
-        }
-        if level.one != 0 {
-            if let Some(value) = caught
-                && result.is_ok()
-            {
-                result = call_exiting_handler(level.one - 1, value, one_statements);
+        list_function,
+        caller,
+        arguments,
+        |context, enclosing, list| {
+            let handler_count = handles::integer(context, count as i32)?;
+            let nh = handles::permanent_symbol(|symbols| symbols.nh);
+            bind_local(context, list, nh, handler_count)?;
+            if count == 0 {
+                return chain_expression(context, chain.frame);
             }
-            result = eval::leave(level.one, result);
-        }
-        result = eval::leave(level.list, result);
-    }
-    result
+            let chain = &pass_chain(chain, enclosing);
+            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+            let Some(names) = classes
+                .standard::<Str>()
+                .filter(|names| names.len() >= count)
+            else {
+                return Err(error("internal error: a tryCatch handler has no class"));
+            };
+            let handler = context.root(handlers.get(context, count - 1));
+            let branches = chain.list_branches.read(context);
+            let (one_call, expression, name) = if count == 1 {
+                let single = context.root(nth(context, nth(context, branches, 3), 2));
+                let expr = handles::permanent_symbol(|symbols| symbols.expr);
+                let expression = variable_reference(context, list, expr.value())?;
+                (single, expression, classes)
+            } else {
+                let several = context.root(nth(context, branches, 2));
+                let inner_call = context.root(nth(context, several.read(context), 1));
+                let inner = eval::frame_promise(context, list, inner_call)?;
+                let mut name = context.alloc::<Str>(1)?;
+                name.set(context, 0, names.get(context, count - 1));
+                (several, inner.value(), name.finish().value())
+            };
+            let arguments = [expression, name, chain.parent_env, handler];
+            let one_function = chain.one_function;
+            handles::in_slot_frame(
+                context,
+                one_call,
+                one_function,
+                list,
+                arguments,
+                |context, enclosing, one| {
+                    let chain = &pass_chain(chain, enclosing);
+                    let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+                    let (name, handler) = (enclosing.pass(name), enclosing.pass(handler));
+                    run_level(
+                        context,
+                        chain,
+                        (list, one),
+                        (classes, handlers),
+                        name,
+                        handler,
+                    )
+                },
+            )
+        },
+    )
 }
 
-/// The rest of `tryCatchOne`'s body in the frame at `index` once `doTryCatch` has returned
-/// `caught`, the condition, its call and the handler: it rebuilds the condition from
-/// `value[[1L]]` (an error message when that is `NULL` or a string) and calls
-/// `value[[3L]](cond)`.
-unsafe fn call_exiting_handler(index: usize, caught: Sexp, statements: Sexp) -> R<Sexp> {
-    let names = symbols();
-    bind_local(index, names.value, caught)?;
-    let statement = nth(statements, 3);
+/// The `tryCatchOne` level in the frame at `one`, whose `tryCatchList` frame is at `list`: it
+/// defines `doTryCatch`, pushes its frame with the exiting handler for `name` established,
+/// runs the levels below it, and calls the handler when the condition it takes arrives.
+fn run_level<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    (list, one): (usize, usize),
+    (classes, handlers): (Local<'s>, Local<'s, List>),
+    name: Local<'s>,
+    handler: Local<'s>,
+) -> R<Local<'s>> {
+    let Some(level) = chain.one else {
+        return Err(error("internal error: a tryCatch level has no handler"));
+    };
+    let (run_name, run_function) =
+        handles::inner_closure(context, one, level.statements, 0, Some(level.run_code))?;
+    bind_local(context, one, run_name, run_function.value())?;
+    let call = level.run_call;
+    // The target of the level's exiting handler: the `return(expr)` promise `doTryCatch` gets,
+    // which only this level holds, so the frame needs no environment to be a target.
+    let token_expression = context.root(nth(context, call.read(context), 1));
+    let token = eval::frame_promise(context, one, token_expression)?;
+    let mut caught = false;
+    let arguments = [token.value(), name, chain.parent_env, handler];
+    let value = handles::in_slot_frame(
+        context,
+        call,
+        run_function,
+        one,
+        arguments,
+        |context, enclosing, _| {
+            let chain = &pass_chain(chain, enclosing);
+            let token = enclosing.pass(token);
+            let (classes, handlers) = (enclosing.pass(classes), enclosing.pass(handlers));
+            let (name, handler) = (enclosing.pass(name), enclosing.pass(handler));
+            // `doTryCatch` forces `return(expr)`, which never returns to it, so the promise
+            // reads as under evaluation while the level runs and as interrupted afterwards.
+            token.read(context).set_flags(eval::PROMISE_SEEN, true);
+            let result = match establish_exiting_handler(context, chain, name, handler, token) {
+                Ok(()) if handlers.len() == 1 => chain_expression(context, chain.frame),
+                Ok(()) => inner_levels(context, chain, list, classes, handlers),
+                Err(unwind) => Err(unwind),
+            };
+            let promise = token.read(context);
+            promise.set_flags(eval::PROMISE_SEEN, false);
+            promise.set_flags(eval::PROMISE_INTERRUPTED, true);
+            match result {
+                Err(unwind) => match handles::returned_value(context, &unwind, token.value()) {
+                    Some(value) => {
+                        caught = true;
+                        Ok(value)
+                    }
+                    None => Err(unwind),
+                },
+                value => value,
+            }
+        },
+    )?;
+    if caught {
+        return call_exiting_handler(context, one, value, level.statements);
+    }
+    Ok(value)
+}
+
+/// `.Internal(.addCondHands(name, list(handler), parentenv, environment(), FALSE))` in
+/// `doTryCatch`'s frame, whose target is the level's `token`.
+fn establish_exiting_handler<'s>(
+    context: &Cx<'s>,
+    chain: &Chain<'s>,
+    name: Local<'s>,
+    handler: Local<'s>,
+    token: Local<'s, Promise>,
+) -> R<()> {
+    let Some(class) = name.standard::<Str>().filter(|name| !name.is_empty()) else {
+        return Err(error("internal error: a tryCatch handler has no class"));
+    };
+    activity::count(Counter::HandlersEstablished);
+    let state = interp();
+    let below = state.handlers.clone();
+    // The stack is traced, so the entry keeps what it holds once it is on it.
+    state.handlers = Some(conditions::new_handler(conditions::Handler {
+        class: class.get(context, 0).raw(),
+        handler: handler.raw(),
+        calling: false,
+        calling_below: conditions::calling_established(&below),
+        parent_env: chain.parent_env.raw(),
+        target: token.raw(),
+        next: below,
+    }));
+    Ok(())
+}
+
+/// The levels for the handlers before the last one, `names[-nh]` and `handlers[-nh]`, called
+/// from the `tryCatchList` frame at `list`.
+fn inner_levels<'s>(
+    context: &mut Cx<'s>,
+    chain: &Chain<'s>,
+    list: usize,
+    classes: Local<'s>,
+    handlers: Local<'s, List>,
+) -> R<Local<'s>> {
+    let Some(classes) = classes.standard::<Str>() else {
+        return Err(error("internal error: a tryCatch handler has no class"));
+    };
+    let count = handlers.len() - 1;
+    let mut rest_classes = context.alloc::<Str>(count)?;
+    let mut rest_handlers = context.alloc::<List>(count)?;
+    for item in 0..count {
+        rest_classes.set(context, item, classes.get(context, item));
+        rest_handlers.set(context, item, handlers.get(context, item));
+    }
+    let rest_classes = rest_classes.finish();
+    let mut rest_handlers = rest_handlers.owned();
+    let label = handles::symbol(|symbols| symbols.names);
+    handles::set_attribute(context, &mut rest_handlers, label, rest_classes.value())?;
+    let rest_handlers = rest_handlers.finish();
+    // `tryCatchList(expr, names[-nh], parentenv, handlers[-nh])` in `<several>`
+    let branches = chain.list_branches.read(context);
+    let call = context.root(nth(context, nth(context, branches, 2), 1));
+    chain_level(
+        context,
+        chain,
+        call,
+        list,
+        rest_classes.value(),
+        rest_handlers,
+    )
+}
+
+/// `expr` forced in the `tryCatch` frame `frame`, as `doTryCatch`'s body reads it at the
+/// bottom of the chain.
+fn chain_expression<'s>(context: &mut Cx<'s>, frame: ClosureFrame) -> R<Local<'s>> {
+    // `doTryCatch`'s body reads `expr` as a variable, which is visible unless the code it
+    // forces says otherwise.
+    interp().visible = true;
+    match argument(context, frame, handles::symbol(|symbols| symbols.expr))? {
+        Some(value) => Ok(value),
+        None => Err(error("argument \"expr\" is missing, with no default")),
+    }
+}
+
+/// The rest of `tryCatchOne`'s body, whose statements are `statements`, in the frame at `index`
+/// once `doTryCatch` has returned `caught`, the condition, its call and the handler: it
+/// rebuilds the condition from `value[[1L]]` (an error message when that is `NULL` or a
+/// string) and calls `value[[3L]](cond)`.
+fn call_exiting_handler<'s>(
+    context: &mut Cx<'s>,
+    index: usize,
+    caught: Local<'s>,
+    statements: Local<'s>,
+) -> R<Local<'s>> {
+    let value = handles::permanent_symbol(|symbols| symbols.value);
+    bind_local(context, index, value, caught)?;
     // The R statements take every shape this code does not: a message in place of the
     // condition, and a frame with an environment, which may bind its own `simpleError`.
-    let simple = caught.kind() == SexpType::List
-        && length(caught) == 3
-        && caught.element(0).kind() != SexpType::String
-        && (caught.element(0) != nil() || interp().frames[index].env.raw() == nil());
-    if !simple {
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(statements, 2), env)?;
-        return eval::eval(statement, env);
-    }
-    let mut condition = caught.element(0);
-    if condition == nil() {
-        let message = values::scalar_string(&interp().error_message)?;
-        crate::heap().root(message);
-        let call = caught.element(1);
-        bind_local(index, names.msg, message)?;
-        bind_local(index, names.call, call)?;
-        condition = make_condition(
-            &interp().error_message.clone(),
-            call,
-            &["simpleError", "error", "condition"],
+    let parts = caught.standard::<List>().filter(|parts| {
+        parts.len() == 3 && {
+            let first = parts.get(context, 0);
+            first.r_type() != SexpType::String
+                && (!first.is(handles::null())
+                    || handles::live_frame(context, index)
+                        .recorded_environment()
+                        .is(handles::null()))
+        }
+    });
+    let Some(parts) = parts else {
+        run_statement(context, index, statements, 2)?;
+        return run_statement(context, index, statements, 3);
+    };
+    let mut condition = context.root(parts.get(context, 0));
+    if condition.is(handles::null()) {
+        let text = interp().error_message.clone();
+        let message = handles::text_vector(context, &[text.as_str()])?;
+        let call = context.root(parts.get(context, 1));
+        bind_locals(
+            context,
+            index,
+            [
+                (
+                    handles::permanent_symbol(|symbols| symbols.msg),
+                    message.value(),
+                ),
+                (handles::permanent_symbol(|symbols| symbols.call), call),
+            ],
         )?;
-        crate::heap().root(condition);
+        let classes = conditions::Classes::SimpleError;
+        condition = conditions::condition_object(context, &text, call, classes, &[])?;
     }
-    bind_local(index, names.cond, condition)?;
-    let handler = caught.element(2);
-    if handler.kind() != SexpType::Closure {
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        return eval::eval(statement, env);
+    let cond = handles::permanent_symbol(|symbols| symbols.cond);
+    bind_local(context, index, cond, condition)?;
+    let handler = context.root(parts.get(context, 2));
+    if handler.r_type() != SexpType::Closure {
+        return run_statement(context, index, statements, 3);
     }
+    let statement = nth(context, statements.read(context), 3);
+    let Some(handler_call) = statement.downcast::<Language>() else {
+        return Err(error("internal error: tryCatchOne calls no handler"));
+    };
+    let handler_call = context.root(handler_call);
     let mark = interp().references_used;
-    let args = [Arg {
-        tag: nil(),
-        value: variable_reference(index, names.cond)?,
-    }];
-    let state = interp();
-    let sys_parent = state.frames[index].env.raw();
-    if sys_parent == nil() {
-        state.slot_owner = index as u32;
-    }
-    let result = eval::apply_closure(statement, handler, &args, sys_parent, None);
-    eval::release_references(mark);
+    let argument = variable_reference(context, index, cond.value())?;
+    let recorded = handles::live_frame(context, index).recorded_environment();
+    let caller = match recorded.downcast::<Environment>() {
+        Some(environment) => Some(context.root(environment)),
+        None => {
+            interp().slot_owner = index as u32;
+            None
+        }
+    };
+    let result = handles::apply_closure(
+        context,
+        handler_call,
+        handler,
+        std::iter::once(argument),
+        caller,
+    );
+    eval::return_references(context, mark);
     result
 }
 
@@ -4372,49 +5429,45 @@ unsafe fn call_exiting_handler(index: usize, caught: Sexp, statements: Sexp) -> 
 /// it forces the handlers in order as `list(...)` does, binds `handlers`, `classes` and
 /// `parentenv` in the frame, and establishes the handlers. Then it forces `expr`, as the R
 /// body's last statement does, so the frame and its contents read as in GNU R.
-unsafe fn do_with_calling_handlers(call: &Call<'_>) -> R<Sexp> {
+fn do_with_calling_handlers<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let Some(index) = call.frame_index() else {
+    let Some(index) = args.frame_index() else {
         return decline();
     };
-    let frame = ClosureFrame::of(call);
-    let names = symbols();
-    let Some(items) = dots(frame)? else {
+    let frame = args.closure_frame();
+    let mut items = SmallVec::new();
+    if !rooted_handlers(context, frame, &mut items) {
         return decline();
-    };
+    }
     // The R body raises the missing-argument error with the handlers established.
-    if is_default(frame, names.expr)? {
+    if is_default(context, frame, handles::symbol(|symbols| symbols.expr)) {
         return decline();
     }
-    let mut forced: SmallVec<[(Sexp, Sexp); 8]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        forced.push((tag, value));
-    }
-    let handlers = tagged_list(&forced)?;
-    let classes = values::get_attr(handlers, names.names);
-    let parent_env = eval::frame_sys_parent(index, Reify::Site(Site::ParentFrame))?;
-    bind_local(index, names.handlers, handlers)?;
-    bind_local(index, names.classes, classes)?;
-    bind_local(index, names.parentenv, parent_env)?;
-    if length(classes) != forced.len() {
+    let (handlers, classes, parent_env) = bind_handlers(context, index, &mut items)?;
+    if class_count(classes) != items.len() {
         // `stop("condition handlers must be specified with a condition class")`
-        let env = eval::frame_env(index, Reify::Site(Site::UncompiledExpression))?;
-        eval::eval(nth(original_statements(index), 3), env)?;
+        let statements = original_statements(context, index)?;
+        run_statement(context, index, statements, 3)?;
     }
-    let calling = values::scalar_logical(1)?;
+    let calling = handles::logical_constant(context, 1)?;
     kernel(
-        crate::conditions::ADD_HANDLERS,
-        &[classes, handlers, parent_env, nil(), calling],
+        context,
+        conditions::ADD_HANDLERS,
+        &[
+            classes,
+            handlers.value(),
+            parent_env,
+            handles::null(),
+            calling,
+        ],
         frame,
     )?;
-    let Some(value) = argument(frame, names.expr)? else {
+    let Some(value) = argument(context, frame, handles::symbol(|symbols| symbols.expr))? else {
         return Err(error("argument \"expr\" is missing, with no default"));
     };
-    finish(frame, value, interp().visible)
+    finish(context, frame, value, interp().visible)
 }
 
 /// `withRestarts(expr, ...)` for restarts given as functions or descriptions, as the warning
@@ -4422,159 +5475,209 @@ unsafe fn do_with_calling_handlers(call: &Call<'_>) -> R<Sexp> {
 /// restart list `makeRestartList(...)` would: its frame returns before `expr` runs, and
 /// forcing a spec written as a `function` expression runs no code, so nothing sees the
 /// difference. `withOneRestart` and the frames below run as in GNU R.
-unsafe fn do_with_restarts(call: &Call<'_>) -> R<Sexp> {
+fn do_with_restarts<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let Some(index) = call.frame_index() else {
+    let Some(index) = args.frame_index() else {
         return decline();
     };
-    let frame = call.env()?;
-    let Some(items) = dots(ClosureFrame::Env(frame))? else {
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(mut specs) = restart_specs(context, frame) else {
         return decline();
     };
-    let runs_no_code = |item: Sexp| {
-        item.kind() != SexpType::Promise
-            || item.car() != values::unbound()
-            || (item.cdr().kind() == SexpType::Language && item.cdr().car() == symbols().function)
-    };
-    if items
-        .iter()
-        .any(|&(tag, item)| tag == nil() || tag.car().bytes().is_empty() || !runs_no_code(item))
-    {
-        return decline();
-    }
-    let mut specs: SmallVec<[(Sexp, Sexp); 4]> = SmallVec::new();
-    for &(tag, item) in &items {
-        let spec = eval::value_of(item)?;
-        crate::heap().root(spec);
+    for spec in specs.iter_mut() {
+        spec.1 = handles::force(context, spec.1)?;
         let is_function = matches!(
-            spec.kind(),
+            spec.1.r_type(),
             SexpType::Closure | SexpType::Builtin | SexpType::Special
         );
-        if !is_function && spec.kind() != SexpType::String {
+        if !is_function && spec.1.r_type() != SexpType::String {
             return decline();
         }
-        specs.push((tag, spec));
     }
-    let statements = original_statements(index);
+    let statements = original_statements(context, index)?;
     for position in 0..5 {
-        define_inner_closure(index, nth(statements, position))?;
+        define_inner_closure(context, index, statements, position)?;
     }
-    let make_restart = eval::value_of(eval::find_var_in_frame(install("makeRestart")?, frame)?)?;
-    if make_restart.kind() != SexpType::Closure {
+    let make_restart = handles::symbol(|symbols| symbols.make_restart);
+    let make_restart = eval::frame_value(context, environment, make_restart)?;
+    let Some(make_restart) = make_restart.and_then(|value| value.downcast::<Closure>()) else {
         return decline();
+    };
+    let mut restarts = context.alloc::<List>(specs.len())?;
+    for (position, &(name, spec)) in specs.iter().enumerate() {
+        let restart = make_restart_for(context, make_restart, name, spec)?;
+        restarts.set(context, position, restart);
     }
-    let heap = crate::heap();
-    let restarts = values::alloc(SexpType::List, specs.len())?;
-    for (position, &(tag, spec)) in specs.iter().enumerate() {
-        let restart = make_restart_for(make_restart, tag.car(), spec)?;
-        heap.set_element(restarts, position, restart);
+    let restarts_name = handles::permanent_symbol(|symbols| symbols.restarts);
+    eval::define_variable(
+        context,
+        restarts_name,
+        restarts.finish().value(),
+        environment,
+    )?;
+    let statement = context.root(nth(context, statements.read(context), 6));
+    let value = handles::evaluate(context, statement, environment)?;
+    finish(context, frame, value, interp().visible)
+}
+
+/// The names and the unforced specs of the frame's `...`, when each has a name and forcing it
+/// runs no code: it is a value, a forced promise or a promise of a `function` expression.
+fn restart_specs<'s>(
+    context: &Cx<'s>,
+    frame: ClosureFrame,
+) -> Option<SmallVec<[(Local<'s, Symbol>, Local<'s>); 4]>> {
+    let function = handles::symbol(|symbols| symbols.function);
+    let runs_no_code = |item: Gc<'_>| {
+        item.downcast::<Promise>().is_none_or(|promise| {
+            !handles::is_unbound(promise.result())
+                || promise
+                    .code()
+                    .downcast::<Language>()
+                    .is_some_and(|code| code.head().is(function))
+        })
+    };
+    let mut specs = SmallVec::new();
+    for &(tag, item) in &dots(context, frame)? {
+        let name = tag.downcast::<Symbol>()?;
+        if name.name().bytes().is_empty() || !runs_no_code(item) {
+            return None;
+        }
+        specs.push((handles::interned_symbol(name), context.root(item)));
     }
-    eval::define(symbols().restarts, restarts, frame)?;
-    let value = eval::eval(nth(statements, 6), frame)?;
-    finish(ClosureFrame::Env(frame), value, interp().visible)
+    Some(specs)
 }
 
 /// `makeRestart(handler = spec)` or `makeRestart(description = spec)` with its `name` set to
 /// `name`: the frame `makeRestart` would leave holds its arguments, and the defaults it forces,
 /// `function(...) NULL` and `function(c) TRUE`, are closures over that frame.
-unsafe fn make_restart_for(make_restart: Sexp, name: Sexp, spec: Sexp) -> R<Sexp> {
-    let names = symbols();
-    let heap = crate::heap();
-    let env = values::new_env(make_restart.tag())?;
-    let mut fields: [Sexp; 6] = [nil(); 6];
-    let mut formal = make_restart.car();
+fn make_restart_for<'s>(
+    context: &mut Cx<'s>,
+    make_restart: Local<'s, Closure>,
+    name: Local<'s, Symbol>,
+    spec: Local<'s>,
+) -> R<Local<'s>> {
+    let enclosure = context.root(make_restart.read(context).environment());
+    let environment = handles::new_environment(context, enclosure)?;
     // name, handler, description, test, interactive
-    let mut position = 0;
-    while formal.kind() == SexpType::Pairlist {
-        let symbol = formal.tag();
-        let value = if (symbol == names.handler && spec.kind() != SexpType::String)
-            || (symbol == names.description && spec.kind() == SexpType::String)
-        {
-            spec
-        } else {
-            eval::eval(formal.car(), env)?
+    let mut formals: SmallVec<[(Local<'s, Symbol>, Local<'s>); 6]> = SmallVec::new();
+    let mut formal = make_restart.read(context).formals();
+    while formal.r_type() == SexpType::Pairlist
+        && let Some((default, tag, rest)) = handles::cell_fields(formal)
+    {
+        let Some(symbol) = tag.downcast::<Symbol>() else {
+            return Err(error("makeRestart has unexpected formals"));
         };
-        heap.root(value);
-        eval::define(symbol, value, env)?;
+        let default = handles::root_unless_permanent(context, default);
+        formals.push((handles::interned_symbol(symbol), default));
+        formal = rest;
+    }
+    let spec_is_text = spec.r_type() == SexpType::String;
+    let (handler, description) = (
+        handles::symbol(|symbols| symbols.handler),
+        handles::symbol(|symbols| symbols.description),
+    );
+    let mut fields = [handles::null(); 6];
+    for (position, &(symbol, default)) in formals.iter().enumerate() {
+        let value =
+            if (symbol.is(handler) && !spec_is_text) || (symbol.is(description) && spec_is_text) {
+                spec
+            } else {
+                handles::evaluate(context, default, environment)?
+            };
+        eval::define_variable(context, symbol, value, environment)?;
         let field = if position == 0 { 0 } else { position + 1 };
         if field >= fields.len() {
-            return Err(crate::unwind::error("makeRestart has unexpected formals"));
+            return Err(error("makeRestart has unexpected formals"));
         }
         fields[field] = value;
-        position += 1;
-        formal = formal.cdr();
     }
-    fields[0] = values::scalar_string_charsxp(name)?;
-    let restart = values::list_vector(&fields)?;
-    let field_names = values::alloc(SexpType::String, fields.len())?;
-    for (position, label) in [
-        "name",
-        "exit",
-        "handler",
-        "description",
-        "test",
-        "interactive",
-    ]
-    .iter()
-    .enumerate()
-    {
-        heap.set_element(field_names, position, values::mkchar(label)?);
+    let mut label = context.alloc::<Str>(1)?;
+    label.set(context, 0, name.read(context).name());
+    fields[0] = label.finish().value();
+    let mut restart = context.alloc::<List>(fields.len())?;
+    for (position, &field) in fields.iter().enumerate() {
+        restart.set(context, position, field);
     }
-    values::set_attr(restart, names.names, field_names)?;
-    values::set_attr(restart, names.class, values::scalar_string("restart")?)?;
-    Ok(restart)
+    let mut restart = restart.owned();
+    let field_names = handles::text_vector(
+        context,
+        &[
+            "name",
+            "exit",
+            "handler",
+            "description",
+            "test",
+            "interactive",
+        ],
+    )?;
+    let names = handles::symbol(|symbols| symbols.names);
+    handles::set_attribute(context, &mut restart, names, field_names.value())?;
+    let class = handles::text_vector(context, &["restart"])?;
+    let class_name = handles::symbol(|symbols| symbols.class);
+    handles::set_attribute(context, &mut restart, class_name, class.value())?;
+    Ok(restart.finish().value())
 }
 
 /// `doWithOneRestart(expr, restart)`: sets the restart's `exit` to the frame, establishes it
 /// and evaluates `expr`, whose `return(expr)` returns from `withOneRestart`.
-unsafe fn do_do_with_one_restart(call: &Call<'_>) -> R<Sexp> {
+fn do_do_with_one_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = call.env()?;
-    let names = symbols();
-    let Some(restart) = argument(ClosureFrame::Env(frame), names.restart)? else {
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let Some(restart) = argument(context, frame, handles::symbol(|s| s.restart))? else {
         return decline();
     };
-    if restart.kind() != SexpType::List
-        || !is_plain_restart(restart, frame)?
-        || values::get_attr(restart, names.names).kind() != SexpType::String
-    {
+    let Some(list) = restart.standard::<List>() else {
+        return decline();
+    };
+    if !is_plain_restart(context, restart, environment)? {
         return decline();
     }
-    let field_names = values::get_attr(restart, names.names);
-    let Some(exit) = (0..length(field_names).min(length(restart)))
-        .find(|&position| field_names.element(position).bytes() == b"exit")
-    else {
+    let label = handles::symbol(|symbols| symbols.names);
+    let field_names = handles::get_attribute(context, restart, label);
+    let exit = field_names.standard::<Str>().and_then(|field_names| {
+        (0..field_names.len().min(list.len()))
+            .find(|&position| field_names.get(position).bytes() == b"exit")
+    });
+    let Some(exit) = exit else {
         return decline();
     };
-    let copy = values::shallow_duplicate(restart)?;
-    crate::heap().set_element(copy, exit, frame);
-    eval::define(names.restart, copy, frame)?;
-    kernel(
-        crate::conditions::ADD_RESTART,
-        &[copy],
-        ClosureFrame::Env(frame),
-    )?;
-    let value = eval::eval(names.expr, frame)?;
-    finish(ClosureFrame::Env(frame), value, interp().visible)
+    let mut copy = handles::shallow_duplicate(context, list)?;
+    copy.set(context, exit, environment.value());
+    let copy = copy.finish().value();
+    let restart_name = handles::permanent_symbol(|symbols| symbols.restart);
+    eval::define_variable(context, restart_name, copy, environment)?;
+    kernel(context, conditions::ADD_RESTART, &[copy], frame)?;
+    let expr = handles::permanent_symbol(|symbols| symbols.expr);
+    let value = handles::evaluate(context, expr.value(), environment)?;
+    finish(context, frame, value, interp().visible)
 }
 
 /// Whether `restart` is a list of class `restart` alone, whose `$` and `$<-` no method
-/// visible from `frame` takes over.
-unsafe fn is_plain_restart(restart: Sexp, frame: Sexp) -> R<bool> {
-    let class = values::get_attr(restart, symbols().class);
-    if class.kind() != SexpType::String
-        || length(class) != 1
-        || class.element(0).bytes() != b"restart"
-    {
+/// visible from `environment` takes over.
+fn is_plain_restart<'s>(
+    context: &mut Cx<'s>,
+    restart: Local<'s>,
+    environment: Local<'s, Environment>,
+) -> R<bool> {
+    let class = handles::get_attribute(context, restart, handles::symbol(|s| s.class));
+    let plain = class
+        .standard::<Str>()
+        .is_some_and(|class| class.len() == 1 && class.get(0).bytes() == b"restart");
+    if !plain {
         return Ok(false);
     }
-    let base = values::base_namespace();
-    for method in [&b"$.restart"[..], b"$<-.restart"] {
-        if crate::dispatch::lookup_method(values::install_bytes(method)?, frame, base)?.is_some() {
+    let base = handles::base_namespace();
+    for method in [
+        handles::symbol(|symbols| symbols.dollar_restart),
+        handles::symbol(|symbols| symbols.dollar_assign_restart),
+    ] {
+        if handles::lookup_method(context, method, environment, base)?.is_some() {
             return Ok(false);
         }
     }
@@ -4584,121 +5687,137 @@ unsafe fn is_plain_restart(restart: Sexp, frame: Sexp) -> R<bool> {
 /// `withOneRestart(expr, restart)`. After the restart is invoked, a handler that takes no
 /// arguments and whose body is a constant, as `muffleWarning`'s `function() NULL`, returns
 /// that constant without the `docall()` and `do.call()` frames, where no code would run.
-unsafe fn do_with_one_restart(call: &Call<'_>) -> R<Sexp> {
+fn do_with_one_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let Some(index) = call.frame_index() else {
+    let Some(index) = args.frame_index() else {
         return decline();
     };
-    let frame = call.env()?;
-    let names = symbols();
-    let statements = original_statements(index);
-    define_inner_closure(index, nth(statements, 0))?;
+    let environment = args.environment(context)?;
+    let frame = args.closure_frame();
+    let statements = original_statements(context, index)?;
+    define_inner_closure(context, index, statements, 0)?;
     // Returns from this frame unless the restart is invoked.
-    eval::eval(nth(statements, 1), frame)?;
-    let restart_args = eval::value_of(eval::find_var_in_frame(names.restart_args, frame)?)?;
-    let Some(restart) = argument(ClosureFrame::Env(frame), names.restart)? else {
-        return decline_after(statements, 2, frame);
+    let statement = context.root(nth(context, statements.read(context), 1));
+    handles::evaluate(context, statement, environment)?;
+    let restart_args = handles::symbol(|symbols| symbols.restart_args);
+    let restart_args = eval::frame_value(context, environment, restart_args)?;
+    let Some(restart) = argument(context, frame, handles::symbol(|s| s.restart))? else {
+        return decline_after(context, frame, statements, 2, environment);
     };
-    if restart_args.kind() != SexpType::List
-        || length(restart_args) != 0
-        || restart.kind() != SexpType::List
-        || !is_plain_restart(restart, frame)?
+    let no_arguments = restart_args
+        .and_then(|arguments| arguments.standard::<List>())
+        .is_some_and(|arguments| arguments.is_empty());
+    if !no_arguments
+        || restart.r_type() != SexpType::List
+        || !is_plain_restart(context, restart, environment)?
     {
-        return decline_after(statements, 2, frame);
+        return decline_after(context, frame, statements, 2, environment);
     }
-    let handler = match list_field(restart, b"handler") {
-        Some(handler) if handler.kind() == SexpType::Closure && handler.car() == nil() => handler,
-        _ => return decline_after(statements, 2, frame),
+    let body = list_field(context, restart, b"handler")
+        .and_then(|handler| handler.downcast::<Closure>())
+        .map(|handler| handler.read(context))
+        .filter(|handler| handler.formals().is(handles::null()))
+        .and_then(handles::closure_source)
+        .filter(|body| {
+            !matches!(
+                body.r_type(),
+                SexpType::Language | SexpType::Symbol | SexpType::Promise | SexpType::Bytecode
+            )
+        })
+        .map(|body| context.root(body));
+    let Some(body) = body else {
+        return decline_after(context, frame, statements, 2, environment);
     };
-    let body = crate::bytecode::closure_body(handler);
-    if matches!(
-        body.kind(),
-        SexpType::Language | SexpType::Symbol | SexpType::Promise | SexpType::Bytecode
-    ) {
-        return decline_after(statements, 2, frame);
-    }
-    finish(ClosureFrame::Env(frame), body, true)
+    finish(context, frame, body, true)
 }
 
 /// Runs the R body's statements from `position` on, for a fast path that has done the ones
 /// before it exactly as the R body would, and finishes the call with the last value.
-unsafe fn decline_after(statements: Sexp, position: usize, frame: Sexp) -> R<Sexp> {
-    let mut rest = statements;
-    for _ in 0..position {
-        rest = rest.cdr();
+fn decline_after<'s>(
+    context: &mut Cx<'s>,
+    frame: ClosureFrame,
+    statements: Local<'s>,
+    position: usize,
+    environment: Local<'s, Environment>,
+) -> R<Local<'s>> {
+    let mut value = handles::null();
+    for position in position.. {
+        let rest = tail(context, statements.read(context), position);
+        let Some((statement, _, _)) = handles::cell_fields(rest) else {
+            break;
+        };
+        let statement = context.root(statement);
+        value = handles::evaluate(context, statement, environment)?;
     }
-    let mut value = nil();
-    while rest.kind() == SexpType::Pairlist {
-        value = eval::eval(rest.car(), frame)?;
-        crate::heap().root(value);
-        rest = rest.cdr();
-    }
-    finish(ClosureFrame::Env(frame), value, interp().visible)
+    finish(context, frame, value, interp().visible)
 }
 
 /// `tryInvokeRestart(r)` and `invokeRestart(r)` for a restart named by a string and given no
 /// arguments, as `suppressWarnings()` and `suppressMessages()` call them. `findRestart()`
 /// would scan the restarts with no condition to test, so its frames run no other code and the
 /// restart is invoked from the same frame as in GNU R.
-unsafe fn invoke_restart_by_name(call: &Call<'_>, quiet_when_missing: bool) -> R<Sexp> {
+fn invoke_restart_by_name<'s>(
+    context: &mut Cx<'s>,
+    args: &Args<'_, 's>,
+    quiet_when_missing: bool,
+) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let Some(name) = argument(frame, symbols().r)? else {
+    let frame = args.closure_frame();
+    let Some(name) = argument(context, frame, handles::symbol(|symbols| symbols.r))? else {
         return decline();
     };
-    if name.kind() != SexpType::String
-        || name.is_object()
-        || length(name) != 1
-        || name.element(0) == values::na_string()
-    {
+    let Some(name) = name.standard::<Str>().filter(|text| {
+        !handles::is_object(name) && text.len() == 1 && !handles::is_na(text.get(context, 0))
+    }) else {
+        return decline();
+    };
+    if dots(context, frame).is_none_or(|items| !items.is_empty()) {
         return decline();
     }
-    match dots(frame)? {
-        Some(items) if items.is_empty() => {}
-        _ => return decline(),
-    }
-    let wanted = name.element(0).bytes();
-    let mut entry = interp().restarts.clone();
-    while let Some(candidate) = entry {
-        let restart = candidate.restart;
-        if restart.kind() != SexpType::List || length(restart) < 2 {
+    let wanted = name.get(context, 0).bytes();
+    let mut chosen = None;
+    for (_, restart) in handles::restart_entries(context) {
+        let Some(restart_name) = restart
+            .standard::<List>()
+            .filter(|restart| restart.len() >= 2)
+            .and_then(|restart| restart.get(0).standard::<Str>())
+            .filter(|text| text.len() == 1 && !handles::is_na(text.get(0)))
+        else {
             return decline();
+        };
+        if restart_name.get(0).bytes() == wanted {
+            chosen = Some(context.root(restart));
+            break;
         }
-        let restart_name = restart.element(0);
-        if restart_name.kind() != SexpType::String
-            || length(restart_name) != 1
-            || restart_name.element(0) == values::na_string()
-        {
-            return decline();
-        }
-        if restart_name.element(0).bytes() == wanted {
-            let arguments = values::alloc(SexpType::List, 0)?;
-            return kernel(
-                crate::conditions::INVOKE_RESTART,
-                &[restart, arguments],
-                frame,
-            );
-        }
-        entry = candidate.next.clone();
     }
     // Below the established restarts sits top level's `abort`, and a missing restart is an
     // error for `invokeRestart()`; the R body handles both.
-    if !quiet_when_missing || wanted == b"abort" {
+    let is_abort = wanted == b"abort";
+    if let Some(restart) = chosen {
+        let arguments = context.alloc::<List>(0)?.finish().value();
+        return kernel(
+            context,
+            conditions::INVOKE_RESTART,
+            &[restart, arguments],
+            frame,
+        );
+    }
+    if !quiet_when_missing || is_abort {
         return decline();
     }
-    finish(frame, nil(), false)
+    finish(context, frame, handles::null(), false)
 }
 
-unsafe fn do_try_invoke_restart(call: &Call<'_>) -> R<Sexp> {
-    invoke_restart_by_name(call, true)
+fn do_try_invoke_restart<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    invoke_restart_by_name(context, args, true)
 }
 
-unsafe fn do_invoke_restart_named(call: &Call<'_>) -> R<Sexp> {
-    invoke_restart_by_name(call, false)
+fn do_invoke_restart_named<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    invoke_restart_by_name(context, args, false)
 }
 
 /// The algorithm `match.arg(method)` picks in `order` and `sort.int`.
@@ -4718,72 +5837,94 @@ enum SortMethod {
 /// `match.arg`'s frame, so it must be left out or read without running code. An `na.last = NA`
 /// outside the radix sort, a `decreasing` the internals would reject, keys of differing lengths
 /// or of a type a kernel reports, and any kernel error decline, so the body reports them.
-unsafe fn do_order_prologue(call: &Call<'_>) -> R<Sexp> {
+fn do_order_prologue<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(items) = dots(frame)? else {
-        return decline();
+    let frame = args.closure_frame();
+    let items: SmallVec<[Local<'s>; 4]> = match dots(context, frame) {
+        Some(items) => items.iter().map(|&(_, item)| context.root(item)).collect(),
+        None => return decline(),
     };
-    let mut keys: SmallVec<[Sexp; 4]> = SmallVec::new();
-    for (_, item) in items {
-        let value = eval::value_of(item)?;
-        crate::heap().root(value);
-        keys.push(value);
+    let mut keys: SmallVec<[Local<'s>; 4]> = SmallVec::new();
+    for item in items {
+        keys.push(handles::force(context, item)?);
     }
-    let Some(decreasing) = argument(frame, symbols.decreasing)? else {
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let Some(decreasing) = argument(context, frame, decreasing_symbol)? else {
         return decline();
     };
-    let Some(directions) = plain_logicals(decreasing) else {
+    if plain_logicals(decreasing.read(context)).is_none() {
         return decline();
-    };
-    let numeric = |key: Sexp| matches!(key.kind(), SexpType::Integer | SexpType::Real);
+    }
+    let numeric = |key: Local<'_>| matches!(key.r_type(), SexpType::Integer | SexpType::Real);
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
     let mut na_last = None;
-    if keys.len() == 1 && numeric(keys[0]) && !keys[0].is_object() && length(keys[0]) > 0 {
-        na_last = argument(frame, symbols.na_last)?;
+    if keys.len() == 1
+        && numeric(keys[0])
+        && !handles::is_object(keys[0])
+        && handles::length(context, keys[0]) > 0
+    {
+        na_last = argument(context, frame, na_last_symbol)?;
         if na_last.is_none() {
             return decline();
         }
     }
-    let Some(method) = sort_method(frame)? else {
+    let Some(method) = sort_method(context, frame) else {
         return decline();
     };
-    if keys.iter().any(|key| key.is_object()) {
+    if keys.iter().any(|&key| handles::is_object(key)) {
         return decline();
     }
     let radix = match method {
         SortMethod::Radix => true,
-        SortMethod::Auto => keys.iter().all(|&key| {
-            (numeric(key) || key.kind() == SexpType::Logical) && length(key) <= i32::MAX as usize
-        }),
+        SortMethod::Auto => {
+            let mut all = true;
+            for &key in &keys {
+                if !(numeric(key) || key.r_type() == SexpType::Logical)
+                    || handles::length(context, key) > i32::MAX as usize
+                {
+                    all = false;
+                    break;
+                }
+            }
+            all
+        }
         SortMethod::Shell => false,
         // `order` has no quick sort, so `match.arg` reports the choice.
         SortMethod::Quick => return decline(),
     };
     let na_last = match na_last {
         Some(value) => value,
-        None => match argument(frame, symbols.na_last)? {
+        None => match argument(context, frame, na_last_symbol)? {
             Some(value) => value,
             None => return decline(),
         },
     };
-    let Some(na_last_flag) = plain_flag_or_na(na_last) else {
+    let Some(na_last_flag) = plain_flag_or_na(na_last.read(context)) else {
         return decline();
     };
-    let readable = |key: Sexp| match key.kind() {
+    let readable = |key: Local<'_>| match key.r_type() {
         SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::String => true,
         SexpType::Complex => !radix,
         _ => false,
     };
-    if !keys.iter().all(|&key| readable(key))
-        || keys.iter().any(|&key| length(key) != length(keys[0]))
-    {
+    if !keys.iter().all(|&key| readable(key)) {
         return decline();
     }
-    let mut args: SmallVec<[Sexp; 8]> = SmallVec::new();
+    if let Some(&first) = keys.first() {
+        let extent = handles::length(context, first);
+        for &key in &keys {
+            if handles::length(context, key) != extent {
+                return decline();
+            }
+        }
+    }
+    let mut kernel_args: SmallVec<[Local<'s>; 8]> = SmallVec::new();
     let value = if radix {
+        let Some(directions) = plain_logicals(decreasing.read(context)) else {
+            return decline();
+        };
         // `rep_len(decreasing, length(z))` pads an empty `decreasing` with NA.
         if directions.is_empty() && !keys.is_empty() {
             return decline();
@@ -4794,26 +5935,30 @@ unsafe fn do_order_prologue(call: &Call<'_>) -> R<Sexp> {
         if recycled.contains(&NA_LOGICAL) {
             return decline();
         }
-        let recycled = values::logical_vector(&recycled)?;
-        crate::heap().root(recycled);
-        args.extend([
+        let recycled = context
+            .alloc_unfilled::<Logical>(recycled.len())?
+            .fill(recycled.iter().copied())
+            .finish()
+            .value();
+        kernel_args.extend([
             na_last,
             recycled,
-            values::scalar_bool(false)?,
-            values::scalar_bool(true)?,
+            handles::logical_constant(context, 0)?,
+            handles::logical_constant(context, 1)?,
         ]);
-        args.extend(keys.iter().copied());
-        kernel(sort::do_radixsort, &args, frame)
+        kernel_args.extend(keys.iter().copied());
+        kernel(context, sort::do_radixsort, &kernel_args, frame)
     } else {
+        let directions = plain_logicals(decreasing.read(context)).unwrap_or_default();
         if na_last_flag == NA_LOGICAL || directions != [0] && directions != [1] {
             return decline();
         }
-        args.extend([na_last, decreasing]);
-        args.extend(keys.iter().copied());
-        kernel(sort::do_order, &args, frame)
+        kernel_args.extend([na_last, decreasing]);
+        kernel_args.extend(keys.iter().copied());
+        kernel(context, sort::do_order, &kernel_args, frame)
     };
     match value {
-        Ok(value) => finish(frame, value, true),
+        Ok(value) => finish(context, frame, value, true),
         Err(Unwind::Error(_)) => decline(),
         Err(other) => Err(other),
     }
@@ -4823,65 +5968,69 @@ unsafe fn do_order_prologue(call: &Call<'_>) -> R<Sexp> {
 /// [`sorted_vector`]. The body forces `decreasing`, `partial`, `index.return` and `x` in that
 /// order, `method` inside `match.arg`, and `na.last` in its own frame except on the radix path
 /// of a vector that is not numeric without `index.return`, where `order()` forces it.
-unsafe fn do_sort_int(call: &Call<'_>) -> R<Sexp> {
+fn do_sort_int<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(decreasing) = argument(frame, symbols.decreasing)? else {
+    let frame = args.closure_frame();
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let Some(decreasing) = argument(context, frame, decreasing_symbol)? else {
         return decline();
     };
-    let Some(decreasing) = plain_flag(decreasing) else {
+    let Some(decreasing) = plain_flag(decreasing.read(context)) else {
         return decline();
     };
-    if argument(frame, symbols.partial)? != Some(nil()) {
+    let partial = argument(context, frame, handles::symbol(|symbols| symbols.partial))?;
+    if !partial.is_some_and(|partial| partial.r_type() == SexpType::Nil) {
         return decline();
     }
-    let Some(index_return) = argument(frame, symbols.index_return)? else {
+    let index_return_symbol = handles::symbol(|symbols| symbols.index_return);
+    let Some(index_return) = argument(context, frame, index_return_symbol)? else {
         return decline();
     };
-    let Some(index_return) = plain_flag(index_return) else {
+    let Some(index_return) = plain_flag(index_return.read(context)) else {
         return decline();
     };
-    let Some(method) = sort_method(frame)? else {
+    let Some(method) = sort_method(context, frame) else {
         return decline();
     };
     if !matches!(method, SortMethod::Auto | SortMethod::Radix) {
         return decline();
     }
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
     // With `index.return` and an explicit radix method, `is.na(na.last)` comes before `x`.
     let mut na_last = None;
     if index_return && method == SortMethod::Radix {
-        na_last = argument(frame, symbols.na_last)?;
+        na_last = argument(context, frame, na_last_symbol)?;
         if na_last.is_none() {
             return decline();
         }
     }
-    let Some(x) = argument(frame, symbols.x)? else {
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    if x == nil() && method == SortMethod::Auto {
-        return finish(frame, nil(), true);
+    if x.r_type() == SexpType::Nil && method == SortMethod::Auto {
+        return finish(context, frame, handles::null(), true);
     }
-    if !is_sortable_vector(x) {
+    if !is_sortable_vector(context, x) {
         return decline();
     }
-    let numeric = matches!(x.kind(), SexpType::Integer | SexpType::Real);
+    let numeric = matches!(x.r_type(), SexpType::Integer | SexpType::Real);
     let na_last = match na_last {
-        Some(value) => Some(value),
+        Some(value) => plain_flag_or_na(value.read(context)),
         None if index_return || numeric || method_is_shell(method, x) => {
-            argument(frame, symbols.na_last)?
+            match argument(context, frame, na_last_symbol)? {
+                Some(value) => plain_flag_or_na(value.read(context)),
+                None => None,
+            }
         }
-        None => quiet_formal(frame, symbols.na_last, || {
-            values::scalar_logical(NA_LOGICAL)
-        })?,
+        None => quiet_flag(context, frame, na_last_symbol, NA_LOGICAL),
     };
-    let Some(na_last) = na_last.and_then(|value| plain_flag_or_na(value)) else {
+    let Some(na_last) = na_last else {
         return decline();
     };
-    match sorted_vector(frame, x, decreasing, na_last, method, index_return)? {
-        Some(value) => finish(frame, value, true),
+    match sorted_vector(context, frame, x, decreasing, na_last, method, index_return)? {
+        Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
 }
@@ -4890,44 +6039,45 @@ unsafe fn do_sort_int(call: &Call<'_>) -> R<Sexp> {
 /// passes to `sort.int()` with its other arguments; see [`sorted_vector`]. `sort.int` forces
 /// them in its own frame, so each must be left out or read without running code, and `...`
 /// may name only `partial` (as `NULL`), `method` and `index.return`, each once and in full.
-unsafe fn do_sort_default(call: &Call<'_>) -> R<Sexp> {
+fn do_sort_default<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     if !fast_paths_enabled() {
         return decline();
     }
-    let frame = ClosureFrame::of(call);
-    let symbols = symbols();
-    let Some(x) = argument(frame, symbols.x)? else {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
         return decline();
     };
-    if x.is_object() {
+    if handles::is_object(x) {
         return decline();
     }
-    let decreasing = quiet_formal(frame, symbols.decreasing, || values::scalar_bool(false))?;
-    let Some(decreasing) = decreasing.and_then(|value| plain_flag(value)) else {
-        return decline();
+    let decreasing_symbol = handles::symbol(|symbols| symbols.decreasing);
+    let decreasing = match quiet_flag(context, frame, decreasing_symbol, 0) {
+        Some(NA_LOGICAL) | None => return decline(),
+        Some(flag) => flag != 0,
     };
-    let na_last = quiet_formal(frame, symbols.na_last, || {
-        values::scalar_logical(NA_LOGICAL)
-    })?;
-    let Some(na_last) = na_last.and_then(|value| plain_flag_or_na(value)) else {
-        return decline();
-    };
-    let Some(items) = dots(frame)? else {
+    let na_last_symbol = handles::symbol(|symbols| symbols.na_last);
+    let Some(na_last) = quiet_flag(context, frame, na_last_symbol, NA_LOGICAL) else {
         return decline();
     };
     let (mut method, mut index_return, mut partial) = (None, None, false);
-    for (tag, item) in items {
-        let Some(value) = quiet_value(item)? else {
+    {
+        let Some(items) = dots(context, frame) else {
             return decline();
         };
-        if tag == symbols.method && method.is_none() {
-            method = Some(method_choice(value));
-        } else if tag == symbols.index_return && index_return.is_none() {
-            index_return = Some(plain_flag(value));
-        } else if tag == symbols.partial && !partial && value == nil() {
-            partial = true;
-        } else {
-            return decline();
+        let symbols = values::symbols();
+        for &(tag, item) in &items {
+            let Some(value) = quiet_value(context, item) else {
+                return decline();
+            };
+            if tag.raw() == symbols.method && method.is_none() {
+                method = Some(method_choice(value));
+            } else if tag.raw() == symbols.index_return && index_return.is_none() {
+                index_return = Some(plain_flag(value));
+            } else if tag.raw() == symbols.partial && !partial && value.r_type() == SexpType::Nil {
+                partial = true;
+            } else {
+                return decline();
+            }
         }
     }
     let Some(method) = method.unwrap_or(Some(SortMethod::Auto)) else {
@@ -4936,14 +6086,14 @@ unsafe fn do_sort_default(call: &Call<'_>) -> R<Sexp> {
     let Some(index_return) = index_return.unwrap_or(Some(false)) else {
         return decline();
     };
-    if x == nil() && method == SortMethod::Auto {
-        return finish(frame, nil(), true);
+    if x.r_type() == SexpType::Nil && method == SortMethod::Auto {
+        return finish(context, frame, handles::null(), true);
     }
-    if !matches!(method, SortMethod::Auto | SortMethod::Radix) || !is_sortable_vector(x) {
+    if !matches!(method, SortMethod::Auto | SortMethod::Radix) || !is_sortable_vector(context, x) {
         return decline();
     }
-    match sorted_vector(frame, x, decreasing, na_last, method, index_return)? {
-        Some(value) => finish(frame, value, true),
+    match sorted_vector(context, frame, x, decreasing, na_last, method, index_return)? {
+        Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
 }
@@ -4954,78 +6104,84 @@ unsafe fn do_sort_default(call: &Call<'_>) -> R<Sexp> {
 /// sorted by `.Internal(sort())`, or with names `x[order(x)]`, and then the NAs where `na.last`
 /// puts them. Only names survive either way. `None` where the body would report an error, and
 /// for `index.return` on the shell path.
-unsafe fn sorted_vector(
+fn sorted_vector<'s>(
+    context: &mut Cx<'s>,
     frame: ClosureFrame,
-    x: Sexp,
+    x: Local<'s>,
     decreasing: bool,
     na_last: i32,
     method: SortMethod,
     index_return: bool,
-) -> R<Option<Sexp>> {
-    let attempt = |result: R<Sexp>| match result {
+) -> R<Option<Local<'s>>> {
+    let attempt = |result: R<Local<'s>>| match result {
         Ok(value) => Ok(Some(value)),
         Err(Unwind::Error(_)) => Ok(None),
         Err(other) => Err(other),
     };
     if !method_is_shell(method, x) {
-        if x.kind() == SexpType::Complex {
+        if x.r_type() == SexpType::Complex {
             return Ok(None);
         }
         // `x[!is.na(x)]` with `na.last = TRUE`, so that `ix` indexes the vector without NAs.
         let (source, na_last) = if index_return && na_last == NA_LOGICAL {
-            let missing = na_positions(x)?;
+            let missing = na_positions(context, x)?;
             if missing.is_empty() {
                 (x, 1)
             } else {
-                (take(x, &without(length(x), &missing))?, 1)
+                let extent = handles::length(context, x);
+                (take(context, x, &without(extent, &missing))?, 1)
             }
         } else {
             (x, na_last)
         };
         let args = [
-            values::scalar_logical(na_last)?,
-            values::scalar_bool(decreasing)?,
-            values::scalar_bool(false)?,
-            values::scalar_bool(true)?,
+            handles::logical_constant(context, na_last)?,
+            handles::logical_constant(context, i32::from(decreasing))?,
+            handles::logical_constant(context, 0)?,
+            handles::logical_constant(context, 1)?,
             source,
         ];
-        let Some(order) = attempt(kernel(sort::do_radixsort, &args, frame))? else {
+        let Some(order) = attempt(kernel(context, sort::do_radixsort, &args, frame))? else {
             return Ok(None);
         };
-        let positions: Vec<usize> = values::ints(order)
+        let Some(order) = handles::dense::<Integer>(context, order)? else {
+            return Ok(None);
+        };
+        let positions: Vec<usize> = order
+            .as_slice(context)
             .iter()
             .map(|&position| position as usize - 1)
             .collect();
-        let sorted = take(source, &positions)?;
+        let sorted = take(context, source, &positions)?;
         if !index_return {
             return Ok(Some(sorted));
         }
-        let result = values::list_vector(&[sorted, order])?;
-        crate::heap().root(result);
-        values::set_attr(
-            result,
-            symbols().names,
-            values::string_vector(&["x", "ix"])?,
-        )?;
-        return Ok(Some(result));
+        let result = handles::named_list(context, &[("x", sorted), ("ix", order.value())])?;
+        return Ok(Some(result.finish().value()));
     }
     if index_return {
         return Ok(None);
     }
-    let missing = na_positions(x)?;
-    let present = without(length(x), &missing);
+    let missing = na_positions(context, x)?;
+    let extent = handles::length(context, x);
+    let present = without(extent, &missing);
     let rest = if missing.is_empty() {
         x
     } else {
-        take(x, &present)?
+        take(context, x, &present)?
     };
-    let decreasing = values::scalar_bool(decreasing)?;
-    if values::names(x) != nil() {
-        let yes = values::scalar_bool(true)?;
-        let Some(order) = attempt(kernel(sort::do_order, &[yes, decreasing, rest], frame))? else {
+    let decreasing = handles::logical_constant(context, i32::from(decreasing))?;
+    if handles::names_attribute(context, x).r_type() != SexpType::Nil {
+        let yes = handles::logical_constant(context, 1)?;
+        let order = kernel(context, sort::do_order, &[yes, decreasing, rest], frame);
+        let Some(order) = attempt(order)? else {
             return Ok(None);
         };
-        let mut positions: Vec<usize> = values::ints(order)
+        let Some(order) = handles::dense::<Integer>(context, order)? else {
+            return Ok(None);
+        };
+        let mut positions: Vec<usize> = order
+            .as_slice(context)
             .iter()
             .map(|&position| present[position as usize - 1])
             .collect();
@@ -5036,36 +6192,28 @@ unsafe fn sorted_vector(
             }
             _ => positions.extend(missing.iter().copied()),
         }
-        return take(x, &positions).map(Some);
+        return take(context, x, &positions).map(Some);
     }
-    let Some(sorted) = attempt(kernel(sort::do_sort, &[rest, decreasing], frame))? else {
+    let Some(sorted) = attempt(kernel(context, sort::do_sort, &[rest, decreasing], frame))? else {
         return Ok(None);
     };
     if missing.is_empty() || na_last == NA_LOGICAL {
         return Ok(Some(sorted));
     }
-    let missing = take(x, &missing)?;
-    let (first, second) = if na_last == 0 {
-        (missing, sorted)
+    let missing = take(context, x, &missing)?;
+    if na_last == 0 {
+        concatenated(context, missing, sorted)
     } else {
-        (sorted, missing)
-    };
-    let combined = values::alloc(x.kind(), length(first) + length(second))?;
-    for index in 0..length(first) {
-        copy_element(first, index, combined, index);
+        concatenated(context, sorted, missing)
     }
-    for index in 0..length(second) {
-        copy_element(second, index, combined, length(first) + index);
-    }
-    Ok(Some(combined))
 }
 
 /// Whether `sort.int` takes the shell path for `x` under `method`: `"auto"` for a vector that is
 /// neither numeric nor logical.
-unsafe fn method_is_shell(method: SortMethod, x: Sexp) -> bool {
+fn method_is_shell(method: SortMethod, x: Local<'_>) -> bool {
     method == SortMethod::Auto
         && !matches!(
-            x.kind(),
+            x.r_type(),
             SexpType::Logical | SexpType::Integer | SexpType::Real
         )
 }
@@ -5073,47 +6221,48 @@ unsafe fn method_is_shell(method: SortMethod, x: Sexp) -> bool {
 /// A vector `sort.int` sorts without dispatch or a step the port leaves to the body: atomic of
 /// a sortable type, no object, no attribute but names, and of a length `is.integer(length(x))`
 /// accepts.
-unsafe fn is_sortable_vector(x: Sexp) -> bool {
-    if !matches!(
-        x.kind(),
+fn is_sortable_vector(context: &mut Cx<'_>, x: Local<'_>) -> bool {
+    matches!(
+        x.r_type(),
         SexpType::Logical
             | SexpType::Integer
             | SexpType::Real
             | SexpType::String
             | SexpType::Complex
-    ) || x.is_object()
-        || length(x) > i32::MAX as usize
-    {
-        return false;
-    }
-    let attributes = x.attrib();
-    attributes == nil() || (attributes.tag() == symbols().names && attributes.cdr() == nil())
+    ) && !handles::is_object(x)
+        && handles::length(context, x) <= i32::MAX as usize
+        && handles::has_only_names(context, x)
 }
 
 /// The zero-based positions where `is.na(x)` is true, in order.
-unsafe fn na_positions(x: Sexp) -> R<Vec<usize>> {
-    let x = values::materialize(x)?;
-    let positions = match x.kind() {
-        SexpType::Logical | SexpType::Integer => values::ints(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, &value)| (value == NA_INTEGER).then_some(position))
-            .collect(),
-        SexpType::Real => values::reals(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, value)| value.is_nan().then_some(position))
-            .collect(),
-        SexpType::Complex => values::complexes(x)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, value)| {
-                (value.r.is_nan() || value.i.is_nan()).then_some(position)
-            })
-            .collect(),
-        SexpType::String => (0..length(x))
-            .filter(|&position| x.element(position) == values::na_string())
-            .collect(),
+fn na_positions<'s>(context: &mut Cx<'s>, x: Local<'s>) -> R<Vec<usize>> {
+    fn positions_where<T: Atomic>(
+        context: &Cx<'_>,
+        x: Local<'_>,
+        missing: impl Fn(&T::Element) -> bool,
+    ) -> Vec<usize> {
+        x.standard::<T>().map_or_else(Vec::new, |x| {
+            x.as_slice(context)
+                .iter()
+                .enumerate()
+                .filter_map(|(position, value)| missing(value).then_some(position))
+                .collect()
+        })
+    }
+    let x = handles::materialize(context, x)?;
+    let positions = match x.r_type() {
+        SexpType::Logical => positions_where::<Logical>(context, x, |&value| value == NA_LOGICAL),
+        SexpType::Integer => positions_where::<Integer>(context, x, |&value| value == NA_INTEGER),
+        SexpType::Real => positions_where::<Real>(context, x, |value| value.is_nan()),
+        SexpType::Complex => {
+            positions_where::<Complex>(context, x, |value| value.r.is_nan() || value.i.is_nan())
+        }
+        SexpType::String => x.standard::<Str>().map_or_else(Vec::new, |x| {
+            x.iter(context)
+                .enumerate()
+                .filter_map(|(position, text)| handles::is_na(text).then_some(position))
+                .collect()
+        }),
         _ => Vec::new(),
     };
     Ok(positions)
@@ -5127,56 +6276,85 @@ fn without(count: usize, excluded: &[usize]) -> Vec<usize> {
 }
 
 /// `x[positions + 1]` for in-range positions: the elements and, when `x` has them, their names.
-unsafe fn take(x: Sexp, positions: &[usize]) -> R<Sexp> {
-    let result = crate::subset::select_elements(x, positions)?;
-    crate::heap().root(result);
-    let names = values::names(x);
-    if names != nil() {
-        let selected = crate::subset::select_elements(names, positions)?;
-        values::set_attr(result, symbols().names, selected)?;
+fn take<'s>(context: &mut Cx<'s>, x: Local<'s>, positions: &[usize]) -> R<Local<'s>> {
+    let result = crate::subset::select(context, x, positions)?;
+    let names = handles::names_attribute(context, x);
+    if names.r_type() == SexpType::Nil {
+        return Ok(result);
     }
-    Ok(result)
+    let selected = crate::subset::select(context, names, positions)?;
+    let mut result = match handles::unreferenced(result) {
+        Some(result) => result,
+        None => handles::shallow_copy(context, result)?,
+    };
+    handles::set_attribute(
+        context,
+        &mut result,
+        handles::symbol(|symbols| symbols.names),
+        selected,
+    )?;
+    Ok(result.finish())
 }
 
-/// Copies element `index` of `source` into slot `slot` of `target`, a fresh vector of the same
-/// atomic type.
-unsafe fn copy_element(source: Sexp, index: usize, target: Sexp, slot: usize) {
-    match source.kind() {
-        SexpType::Logical | SexpType::Integer => {
-            values::ints_mut(target)[slot] = values::ints(source)[index];
+/// The elements of `first` and then those of `second`, two plain vectors of the same atomic
+/// type, in a new vector; `None` for a vector without element storage.
+fn concatenated<'s>(
+    context: &mut Cx<'s>,
+    first: Local<'s>,
+    second: Local<'s>,
+) -> R<Option<Local<'s>>> {
+    fn joined<'s, T: Atomic>(
+        context: &mut Cx<'s>,
+        first: Local<'s>,
+        second: Local<'s>,
+    ) -> R<Option<Local<'s>>> {
+        let (Some(first), Some(second)) = (first.standard::<T>(), second.standard::<T>()) else {
+            return Ok(None);
+        };
+        let result = context.alloc_unfilled::<T>(first.len() + second.len())?;
+        let elements = first
+            .as_slice(context)
+            .iter()
+            .chain(second.as_slice(context));
+        Ok(Some(result.fill(elements.copied()).finish().value()))
+    }
+    match first.r_type() {
+        SexpType::Logical => joined::<Logical>(context, first, second),
+        SexpType::Integer => joined::<Integer>(context, first, second),
+        SexpType::Real => joined::<Real>(context, first, second),
+        SexpType::Complex => joined::<Complex>(context, first, second),
+        SexpType::String => {
+            let (Some(first), Some(second)) = (first.standard::<Str>(), second.standard::<Str>())
+            else {
+                return Ok(None);
+            };
+            let mut result = context.alloc::<Str>(first.len() + second.len())?;
+            for (index, text) in first.iter(context).chain(second.iter(context)).enumerate() {
+                result.set(context, index, text);
+            }
+            Ok(Some(result.finish().value()))
         }
-        SexpType::Real => values::reals_mut(target)[slot] = values::reals(source)[index],
-        SexpType::Complex => {
-            values::complexes_mut(target)[slot] = values::complexes(source)[index];
-        }
-        _ => values::set_elt(target, slot, source.element(index)),
+        _ => Ok(None),
     }
 }
 
 /// The `method` formal as `match.arg` resolves it, when the call left it out or gave one of the
 /// choices in full in a value read without running code; `None` otherwise.
-unsafe fn sort_method(frame: ClosureFrame) -> R<Option<SortMethod>> {
-    let method = symbols().method;
-    match formals(frame, [method]) {
-        Some([Formal::Default(_)]) => Ok(Some(SortMethod::Auto)),
-        Some([Formal::Given(_)]) => {
-            Ok(given_without_code(frame, method)?.and_then(|value| method_choice(value)))
-        }
-        None => Ok(None),
+fn sort_method(context: &Cx<'_>, frame: ClosureFrame) -> Option<SortMethod> {
+    match formals(context, frame, [handles::symbol(|symbols| symbols.method)])? {
+        [Formal::Default(_)] => Some(SortMethod::Auto),
+        [Formal::Given(value)] => method_choice(quiet_value(context, value)?),
     }
 }
 
 /// The method a string names in full; `None` for anything `match.arg` would complete, reject
 /// or take as the whole vector of choices.
-unsafe fn method_choice(value: Sexp) -> Option<SortMethod> {
-    if value.kind() != SexpType::String
-        || value.attrib() != nil()
-        || length(value) != 1
-        || value.element(0) == values::na_string()
-    {
+fn method_choice(value: Gc<'_>) -> Option<SortMethod> {
+    let text = value.standard::<Str>()?;
+    if handles::has_attributes(value) || text.len() != 1 || handles::is_na(text.get(0)) {
         return None;
     }
-    match value.element(0).bytes() {
+    match text.get(0).bytes() {
         b"auto" => Some(SortMethod::Auto),
         b"shell" => Some(SortMethod::Shell),
         b"quick" => Some(SortMethod::Quick),
@@ -5185,43 +6363,42 @@ unsafe fn method_choice(value: Sexp) -> Option<SortMethod> {
     }
 }
 
-/// The formal `symbol` when the body forces it inside a closure it calls: `default()` when the
-/// call left it out, else its value when reading it runs no code; `None` otherwise.
-unsafe fn quiet_formal(
+/// The formal `symbol` as [`plain_flag_or_na`] reads it, when the body forces it inside a
+/// closure it calls: `default` when the call left it out, else its flag when reading it runs no
+/// code; `None` otherwise.
+fn quiet_flag(
+    context: &Cx<'_>,
     frame: ClosureFrame,
-    symbol: Sexp,
-    default: impl FnOnce() -> R<Sexp>,
-) -> R<Option<Sexp>> {
-    match formals(frame, [symbol]) {
-        Some([Formal::Default(_)]) => default().map(Some),
-        Some([Formal::Given(_)]) => given_without_code(frame, symbol),
-        None => Ok(None),
+    symbol: Gc<'_, Symbol>,
+    default: i32,
+) -> Option<i32> {
+    match formals(context, frame, [symbol])? {
+        [Formal::Default(_)] => Some(default),
+        [Formal::Given(value)] => plain_flag_or_na(quiet_value(context, value)?),
     }
 }
 
-/// The value of a `...` element when reading it runs no code.
-unsafe fn quiet_value(item: Sexp) -> R<Option<Sexp>> {
-    if item.kind() != SexpType::Promise {
-        return Ok(Some(item));
+/// The value of a formal or a `...` element when reading it runs no code: a value, a forced
+/// promise's, or that of a promise [`eval::settle_without_code`] settles.
+fn quiet_value<'c>(context: &'c Cx<'_>, item: Gc<'c>) -> Option<Gc<'c>> {
+    let Some(promise) = item.downcast::<Promise>() else {
+        return Some(item);
+    };
+    let result = promise.result();
+    if !handles::is_unbound(result) {
+        return Some(result);
     }
-    if item.car() != values::unbound() {
-        return Ok(Some(item.car()));
-    }
-    let settled = eval::settled_without_code(item)?;
-    if let Some(settled) = settled {
-        crate::heap().root(settled);
-    }
-    Ok(settled)
+    eval::settle_without_code(context, promise)
 }
 
 /// The elements of a logical vector without attributes, as `as.logical()` leaves it.
-unsafe fn plain_logicals<'a>(value: Sexp) -> Option<&'a [i32]> {
-    (value.kind() == SexpType::Logical && value.attrib() == nil() && !value.is_altrep())
-        .then(|| values::ints(value))
+fn plain_logicals(value: Gc<'_>) -> Option<&[i32]> {
+    let logicals = value.standard::<Logical>()?;
+    (!handles::has_attributes(value)).then(|| logicals.as_slice())
 }
 
 /// `TRUE` or `FALSE` as a logical vector of length one without attributes.
-unsafe fn plain_flag(value: Sexp) -> Option<bool> {
+fn plain_flag(value: Gc<'_>) -> Option<bool> {
     match plain_flag_or_na(value)? {
         NA_LOGICAL => None,
         flag => Some(flag != 0),
@@ -5229,7 +6406,7 @@ unsafe fn plain_flag(value: Sexp) -> Option<bool> {
 }
 
 /// `TRUE`, `FALSE` or `NA` as a logical vector of length one without attributes.
-unsafe fn plain_flag_or_na(value: Sexp) -> Option<i32> {
+fn plain_flag_or_na(value: Gc<'_>) -> Option<i32> {
     match plain_logicals(value)? {
         [flag] => Some(*flag),
         _ => None,
