@@ -68,6 +68,7 @@ base_r() {
 	local directory=$1 rcmd=$2 runtime=$3
 	if [ -n "${RY_LAYOUT_BASE:-}" ]; then
 		rm -rf "$directory"
+		mkdir -p "$(dirname "$directory")"
 		cp -a "$RY_LAYOUT_BASE" "$directory"
 		"$rcmd" start-image "$directory" --libr "$runtime" > /dev/null
 	else
