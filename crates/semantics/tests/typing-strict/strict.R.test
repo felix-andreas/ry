@@ -596,3 +596,28 @@ spend <- function(moves: List<Move>) -> F64 {
 #++++
 spend: fn(moves: List<Move>) -> F64
 250..253 error[type-mismatch] this literal does not fit `I64`, which cannot hold its value exactly
+
+#---- a_later_statement_names_the_literal_that_settled_a_binding
+# A top-level literal binding settles in its own statement, so a later statement that needs
+# another number type points at the binding and says how to write it.
+#~~~~ script.R
+total <- 0
+xs <- [1.5, 2.5]
+total <- List.walk(xs, total, \(sum, x) sum + x)
+rate <- 2.0
+twice <- function(n: I64) -> I64 n * 2
+doubled <- twice(rate)
+#++++
+== script.R
+total: I64
+xs: List<F64>
+total: Unknown
+rate: F64
+twice: fn(n: I64) -> I64
+doubled: Unknown
+28..33 warning[unused] `total` is assigned but never used
+68..75 error[type-mismatch] `+` is not defined between `I64` and `F64`. Number types are never converted into each other: convert one side, as in `Num.to_i64(x)`. To make `total` an `F64`, write `0.0`, or annotate `total: F64 <- 0`
+  = 0..10 `total` was settled as `I64` here, by the literal `0`
+128..135 warning[unused] `doubled` is assigned but never used
+145..149 error[type-mismatch] expected `I64`, found `F64`. To make `rate` an `I64`, write `2`
+  = 77..88 `rate` was settled as `F64` here, by the literal `2.0`

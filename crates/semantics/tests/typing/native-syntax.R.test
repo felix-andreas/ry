@@ -544,7 +544,8 @@ total <- List.walk([1.5, 2.5], total, \(acc, v) acc + v)
 #++++
 total: I64
 total: Unknown
-59..66 error[type-mismatch] `+` is not defined between `I64` and `F64`. Number types are never converted into each other: convert one side, as in `Num.to_i64(x)`
+59..66 error[type-mismatch] `+` is not defined between `I64` and `F64`. Number types are never converted into each other: convert one side, as in `Num.to_i64(x)`. To make `total` an `F64`, write `0.0`, or annotate `total: F64 <- 0`
+  = 0..10 `total` was settled as `I64` here, by the literal `0`
 
 #---- a_literal_past_the_i64_range_is_an_f64
 w <- [1]

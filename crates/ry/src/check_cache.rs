@@ -31,6 +31,7 @@ use {
     },
     serde::{Deserialize, Serialize},
     std::{
+        borrow::Cow,
         collections::BTreeSet,
         fmt::Debug,
         fs,
@@ -552,7 +553,7 @@ fn recorded(
                 file: *positions.get(&related.file)?,
                 start: related.range.start().into(),
                 end: related.range.end().into(),
-                message: related.message.to_owned(),
+                message: related.message.to_string(),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -586,7 +587,7 @@ fn restore(
             Some(RelatedLocation {
                 file: file_at(related.file as usize)?,
                 range: range(related.start, related.end)?,
-                message: static_text(&related.message),
+                message: Cow::Owned(related.message.clone()),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -629,8 +630,8 @@ pub fn build_identity(executable: &Path) -> String {
     }
 }
 
-/// Diagnostic codes and related-location labels are static text in a finding, and a run reads
-/// only a few dozen distinct ones back, so each is leaked once and shared.
+/// Diagnostic codes are static text in a finding, and a run reads only a few dozen distinct ones
+/// back, so each is leaked once and shared.
 fn static_text(text: &str) -> &'static str {
     static TEXTS: LazyLock<Mutex<FxHashMap<String, &'static str>>> =
         LazyLock::new(|| Mutex::new(FxHashMap::default()));
