@@ -64,7 +64,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("zstdfile", 4, |call| unsafe {
         compressed_file(call, Compressed::Zstd)
     }),
-    internal("fifo", 4, |_| Err(unsupported("fifo"))),
+    internal("fifo", 4, do_fifo),
     internal("url", 6, do_url),
     internal("pipe", 3, do_pipe),
     internal("rawConnection", 3, do_raw_connection),
@@ -1172,10 +1172,6 @@ unsafe fn socket_read(con: Rconnection, socket: &mut SocketDevice, buffer: &mut 
 /// How much one receive asks the operating system for.
 const SOCKET_READ_SIZE: usize = 64 * 1024;
 
-fn unsupported(class: &str) -> Unwind {
-    error(format!("ry does not support {class} connections yet"))
-}
-
 /// `pipe(description, open, encoding)`: the command's standard output to read, or its input to
 /// write.
 unsafe fn do_pipe(call: &Call<'_>) -> R<Sexp> {
@@ -1190,6 +1186,32 @@ unsafe fn do_pipe(call: &Call<'_>) -> R<Sexp> {
     // A pipe's reader may be waiting on the command, so an unfinished last line is kept back.
     new_builtin("pipe", command.as_bytes(), &open, "r", device, |con| {
         (*con).blocking = 0;
+    })
+}
+
+/// `fifo(description, open, blocking, encoding)`: a named pipe, created when it opens for
+/// writing. `fifo("")` is an anonymous one, opened `"w+"` and unlinked once open.
+unsafe fn do_fifo(call: &Call<'_>) -> R<Sexp> {
+    let description = values::require_str(call.arg(0), "description")?;
+    let mut open = values::require_str(call.arg(1), "open")?.into_owned();
+    let blocking = values::require_flag(call.arg(2), "blocking")?;
+    if description.is_empty() {
+        if open.is_empty() {
+            "w+".clone_into(&mut open);
+        }
+        if open != "w+" && open != "w+b" {
+            "w+".clone_into(&mut open);
+            crate::conditions::warning(
+                "fifo(\"\") only supports open = \"w+\" and open = \"w+b\": using the former",
+            )?;
+        }
+    }
+    let device = Device::Fifo(FifoDevice {
+        path: (!description.is_empty()).then(|| PathBuf::from(expand_path(&description))),
+        file: None,
+    });
+    new_builtin("fifo", description.as_bytes(), &open, "r", device, |con| {
+        (*con).blocking = blocking as Rboolean;
     })
 }
 
@@ -1246,8 +1268,8 @@ unsafe fn do_unz(call: &Call<'_>) -> R<Sexp> {
     })
 }
 
-/// `url(description, open, blocking, encoding, method, headers)`. A `file://` URL reads the
-/// file; any other URL is fetched whole when the connection opens.
+/// `url(description, open, blocking, encoding, method, headers)`. A `file://` URL is a file
+/// connection; any other URL is fetched whole when the connection opens.
 unsafe fn do_url(call: &Call<'_>) -> R<Sexp> {
     let description = values::require_str(call.arg(0), "description")?;
     let open = values::require_str(call.arg(1), "open")?;
@@ -1266,30 +1288,42 @@ unsafe fn do_url(call: &Call<'_>) -> R<Sexp> {
         }));
     }
     let headers = header_lines(call.arg(5));
+    if let Some(path) = description.strip_prefix("file://") {
+        // GNU R opens the path as a plain file: seekable, writable and never decompressed.
+        let device = Device::File(FileDevice {
+            path: PathBuf::from(expand_path(path)),
+            temporary: false,
+            encoding: None,
+            text_encoding: text_encoding(call.arg(3)),
+            output_converter: None,
+            invalid_input: false,
+            raw: true,
+            compression: 6,
+            stream: None,
+        });
+        return new_builtin("file", path.as_bytes(), &open, "r", device, |_| {});
+    }
     url_connection(&description, &open, headers)
 }
 
-/// A connection reading `url`, with class `file` for a `file://` URL and `url-libcurl`
-/// otherwise, as GNU R names them.
+/// A connection reading a remote `url`. The struct's class is `url-libcurl`, which
+/// `summary()` and `getConnection()` report, but the object the constructor returns is
+/// classed `url`, as in GNU R.
 unsafe fn url_connection(url: &str, open: &str, headers: Vec<String>) -> R<Sexp> {
-    let (class, source) = match url.strip_prefix("file://") {
-        Some(path) => ("file", LoadSource::File(PathBuf::from(expand_path(path)))),
-        None => (
-            "url-libcurl",
-            LoadSource::Url {
-                url: url.to_owned(),
-                headers,
-            },
-        ),
-    };
     let device = Device::Loaded(LoadedDevice {
-        source,
+        source: LoadSource::Url {
+            url: url.to_owned(),
+            headers,
+        },
         data: Vec::new(),
         position: 0,
     });
-    new_builtin(class, url.as_bytes(), open, "r", device, |con| {
+    let object = new_builtin("url-libcurl", url.as_bytes(), open, "r", device, |con| {
         (*con).canwrite = 0;
-    })
+    })?;
+    let class = values::get_attr(object, symbols().class);
+    crate::heap().set_element(class, 0, values::mkchar_bytes(b"url", Encoding::Native)?);
+    Ok(object)
 }
 
 /// Request header lines from `url()`'s or `download.file()`'s `headers`: NULL, or strings that
@@ -2975,9 +3009,96 @@ fn temporary_path() -> PathBuf {
     std::env::temp_dir().join(format!("ry-connection-{}-{count}", std::process::id()))
 }
 
+/// Opens the named pipe at `path`, or an anonymous one, with GNU R's warnings when it cannot.
+/// A writing mode creates a missing pipe and refuses a path that is not one.
+#[cfg(unix)]
+unsafe fn fifo_open(
+    path: Option<&std::path::Path>,
+    read: bool,
+    write: bool,
+    mode: &[u8],
+    blocking: bool,
+) -> R<Option<File>> {
+    use std::os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, OpenOptionsExt},
+    };
+    let anonymous = path.is_none();
+    static ANONYMOUS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = match path {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let directory = crate::system::session_temp_dir().map_err(error)?;
+            let count = ANONYMOUS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            PathBuf::from(directory).join(format!("Rf{:x}{count:x}", std::process::id()))
+        }
+    };
+    let name = path.to_string_lossy().into_owned();
+    if write {
+        match std::fs::metadata(&path) {
+            Ok(metadata) if !metadata.file_type().is_fifo() => {
+                crate::conditions::warning(format!("'{name}' exists but is not a fifo"))?;
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let text = CString::new(path.as_os_str().as_bytes())
+                    .map_err(|_| error("embedded nul in a fifo path"))?;
+                if libc::mkfifo(text.as_ptr(), 0o644) != 0 {
+                    let failure = std::io::Error::last_os_error();
+                    crate::conditions::warning(format!(
+                        "cannot create fifo '{name}', reason '{}'",
+                        os_message(&failure)
+                    ))?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let mut flags = 0;
+    if !blocking {
+        flags |= libc::O_NONBLOCK;
+    }
+    let opened = std::fs::OpenOptions::new()
+        .read(read)
+        .write(write && mode.first() != Some(&b'a'))
+        .append(mode.first() == Some(&b'a'))
+        .custom_flags(flags)
+        .open(&path);
+    match opened {
+        Ok(file) => {
+            if anonymous {
+                // The open descriptor keeps the pipe alive, and no one else may find it.
+                std::fs::remove_file(&path).map_err(io_error)?;
+            }
+            Ok(Some(file))
+        }
+        Err(failure) => {
+            crate::conditions::warning(if failure.raw_os_error() == Some(libc::ENXIO) {
+                format!("fifo '{name}' is not ready")
+            } else {
+                format!("cannot open fifo '{name}'")
+            })?;
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(not(unix))]
+unsafe fn fifo_open(
+    _path: Option<&std::path::Path>,
+    _read: bool,
+    _write: bool,
+    _mode: &[u8],
+    _blocking: bool,
+) -> R<Option<File>> {
+    Err(error("fifo connections are not available on this system"))
+}
+
 unsafe fn open_con(con: Rconnection) -> R<()> {
     if !method_open(con)? {
-        if class_of(con) == "url-libcurl" {
+        let writes = parse_mode(&mode_of(con)).is_some_and(|mode| mode.write);
+        if class_of(con) == "url-libcurl" && !writes {
             return Err(error(format!(
                 "cannot open the connection to '{}'",
                 description_of(con)
@@ -4160,6 +4281,7 @@ enum Device {
     TextInput(TextInput),
     TextOutput(TextOutput),
     Pipe(PipeDevice),
+    Fifo(FifoDevice),
     Loaded(LoadedDevice),
     Gzcon(GzconDevice),
     Socket(SocketDevice),
@@ -4294,7 +4416,6 @@ struct LoadedDevice {
 enum LoadSource {
     ZipMember { archive: PathBuf, member: String },
     Url { url: String, headers: Vec<String> },
-    File(PathBuf),
 }
 
 struct TextInput {
@@ -4315,6 +4436,13 @@ struct TextOutput {
 struct PipeDevice {
     command: CString,
     stream: *mut libc::FILE,
+}
+
+/// `fifo()`: the named pipe's path, `None` for `fifo("")`, and its descriptor while open.
+/// Reads and writes go straight to the descriptor, as in GNU R, because a pipe cannot seek.
+struct FifoDevice {
+    path: Option<PathBuf>,
+    file: Option<File>,
 }
 
 impl Drop for PipeDevice {
@@ -4522,6 +4650,33 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
             (*con).text = (!mode.binary) as Rboolean;
             return Ok(true);
         }
+        Device::Fifo(fifo) => {
+            if fifo.file.is_some() {
+                return Ok(true);
+            }
+            // As in GNU R, only a writing mode creates the pipe, and `"r+"` reads only.
+            let write = mode_bytes
+                .first()
+                .is_some_and(|first| matches!(first, b'w' | b'a'));
+            let read = !write || mode_bytes.get(1) == Some(&b'+');
+            let Some(file) = fifo_open(
+                fifo.path.as_deref(),
+                read,
+                write,
+                &mode_bytes,
+                (*con).blocking != 0,
+            )?
+            else {
+                return Ok(false);
+            };
+            fifo.file = Some(file);
+            (*con).canseek = 0;
+            (*con).isopen = 1;
+            (*con).canread = read as Rboolean;
+            (*con).canwrite = write as Rboolean;
+            (*con).text = (!mode.binary) as Rboolean;
+            return Ok(true);
+        }
         Device::Socket(socket) => {
             if socket.stream.is_none() && !socket_open(socket)? {
                 return Ok(false);
@@ -4552,14 +4707,16 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
         }
         Device::Loaded(loaded) => {
             if mode.write {
-                return Err(error(match loaded.source {
+                match loaded.source {
                     LoadSource::ZipMember { .. } => {
-                        "can only open zip file connections for reading"
+                        return Err(error("can only open zip file connections for reading"));
                     }
-                    LoadSource::Url { .. } | LoadSource::File(_) => {
-                        "can only open URLs for reading"
+                    // GNU R prints this without a line break and then fails the open.
+                    LoadSource::Url { .. } => {
+                        cat_text(stderr_connection()?, b"can only open URLs for reading")?;
+                        return Ok(false);
                     }
-                }));
+                }
             }
             let data = match &loaded.source {
                 LoadSource::ZipMember { archive, member } => {
@@ -4578,17 +4735,6 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
                     };
                     data
                 }
-                LoadSource::File(path) => match std::fs::read(path) {
-                    Ok(data) => data,
-                    Err(failure) => {
-                        crate::conditions::warning(format!(
-                            "cannot open file '{}': {}",
-                            path.to_string_lossy(),
-                            os_message(&failure)
-                        ))?;
-                        return Ok(false);
-                    }
-                },
                 LoadSource::Url { url, headers } => match http::fetch(url, headers) {
                     Ok(fetched) => fetched.body,
                     Err(FetchError::Status(status)) => {
@@ -4861,6 +5007,12 @@ unsafe fn device_close(con: Rconnection) -> R<()> {
             }
             finished.map_err(io_error)
         }
+        Device::Fifo(fifo) => {
+            if fifo.file.take().is_some() {
+                (*con).status = 0;
+            }
+            Ok(())
+        }
         Device::Pipe(pipe) => {
             if !pipe.stream.is_null() {
                 let status = libc::pclose(pipe.stream);
@@ -4978,6 +5130,18 @@ unsafe fn device_read(con: Rconnection, buffer: &mut [u8]) -> R<usize> {
                 buffer.len(),
                 pipe.stream,
             ))
+        }
+        Device::Fifo(fifo) => {
+            let file = fifo
+                .file
+                .as_mut()
+                .ok_or_else(|| error("connection is not open"))?;
+            match file.read(buffer) {
+                Ok(count) => Ok(count),
+                // A non-blocking pipe with nothing written yet has nothing to read.
+                Err(failure) if failure.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+                Err(failure) => Err(io_error(failure)),
+            }
         }
         Device::Socket(socket) => socket_read(con, socket, buffer),
         // A server socket has no reading or printing methods in GNU R.
@@ -5161,6 +5325,14 @@ unsafe fn device_write(con: Rconnection, bytes: &[u8], printing: bool) -> R<usiz
                 pipe.stream,
             ))
         }
+        Device::Fifo(fifo) => {
+            let file = fifo
+                .file
+                .as_mut()
+                .ok_or_else(|| error("connection is not open"))?;
+            file.write_all(bytes).map_err(io_error)?;
+            Ok(bytes.len())
+        }
         Device::Socket(socket) => {
             let stream = socket
                 .stream
@@ -5243,6 +5415,7 @@ unsafe fn device_seek(
     match device(con)? {
         Device::Standard(_)
         | Device::Pipe(_)
+        | Device::Fifo(_)
         | Device::Loaded(_)
         | Device::Gzcon(_)
         | Device::Socket(_)

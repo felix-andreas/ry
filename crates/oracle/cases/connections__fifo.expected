@@ -1,0 +1,42 @@
+[stdout]
+| [1] "fifo"       "connection"
+|     class      mode      text    opened  can read can write 
+|    "fifo"       "r"    "text"  "closed"     "yes"     "yes" 
+| [1] FALSE
+| [1] "W: cannot open fifo 'TMP/FILE'"
+| [1] "W: fifo 'TMP/FILE' is not ready"
+| [1] TRUE
+| [1] "644"
+|     class      mode      text    opened  can read can write 
+|    "fifo"       "r"    "text"  "opened"     "yes"      "no" 
+| character(0)
+|     class      mode      text    opened  can read can write 
+|    "fifo"       "w"    "text"  "opened"      "no"     "yes" 
+| [1] "x" "y"
+| character(0)
+| [1] TRUE
+| [1] "partial"
+| [1] "E: 'seek' not enabled for this connection"
+| [1] FALSE
+| [1] "E: can only write to a binary connection"
+| character(0)
+|     class      mode      text    opened  can read can write 
+|    "fifo"      "r+"    "text"  "opened"     "yes"      "no" 
+| [1] "W: 'TMP/FILE' exists but is not a fifo"
+| [1] "x"
+|     class      mode      text    opened  can read can write 
+|    "fifo"      "w+"    "text"  "opened"     "yes"     "yes" 
+| [1] "z"
+| [1] "w+"
+| [1] "W: fifo(\"\") only supports open = \"w+\" and open = \"w+b\": using the former"
+| [1] "W: cannot create fifo 'TMP/no/such', reason 'No such file or directory'"
+| [1] 1 2 3
+| [1] "binary"
+| [1] "W: connection is already open"
+| [1] "W: fifo 'TMP/FILE' is not ready"
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 0L

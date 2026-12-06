@@ -2907,8 +2907,11 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **Connections gaps:** `fifo()` and non-file URL connections are not implemented. `xzfile()`'s
-  negative (extreme) compression levels use the ordinary preset.
+- **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
+  connection fetches the whole body when it opens instead of streaming it. `seek()` on a file
+  connection read through `readLines` reports the logical position, where GNU R reports the
+  operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
+  `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
 - **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
 - **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
