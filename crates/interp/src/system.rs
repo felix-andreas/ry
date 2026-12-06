@@ -4045,7 +4045,10 @@ unsafe fn curl_version() -> R<Sexp> {
 
 /// `curlDownload(url, destfile, quiet, mode, cacheOK, headers)`: fetches each URL into its
 /// destination file. A single URL reports its progress the way GNU R's libcurl method does and
-/// errors when the transfer fails; several URLs only announce themselves and warn per failure.
+/// errors when the transfer fails; several URLs only announce themselves, warn per failure and
+/// error when none arrived. Several URLs give `0` with attribute `retvals`, one status per URL
+/// (`0` or `1`), which `download.packages` reads to tell which packages it has: without it,
+/// `install.packages` of several packages downloads them and installs none.
 unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
     let urls = call.arg(0);
     let destinations = call.arg(1);
@@ -4053,18 +4056,18 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
     let headers = crate::connections::header_lines(call.arg(5));
     let count = length(urls);
     if count == 0 {
-        return Err(call.error("no URL supplied"));
+        return Err(error("no URL supplied"));
     }
     if length(destinations) != count {
-        return Err(call.error("lengths of 'url' and 'destfile' must match"));
+        return Err(error("lengths of 'url' and 'destfile' must match"));
     }
-    let mut failed = 0;
+    let mut statuses = vec![0; count];
     for index in 0..count {
         let (Some(url), Some(destination)) = (
             values::string_at(urls, index),
             values::string_at(destinations, index),
         ) else {
-            return Err(call.error("invalid 'url' argument"));
+            return Err(error("invalid 'url' argument"));
         };
         if !quiet {
             crate::write_console(format!("trying URL '{url}'\n").as_bytes(), true);
@@ -4084,15 +4087,15 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
                 };
                 crate::conditions::warning(message)?;
                 if count == 1 {
-                    return Err(call.error(format!("cannot open URL '{url}'")));
+                    return Err(error(format!("cannot open URL '{url}'")));
                 }
-                failed += 1;
+                statuses[index] = 1;
                 continue;
             }
         };
         let path = crate::connections::expand_path(&destination);
         std::fs::write(&path, &fetched.body).map_err(|failure| {
-            call.error(format!(
+            error(format!(
                 "cannot open destfile '{destination}', reason '{failure}'"
             ))
         })?;
@@ -4118,10 +4121,22 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
             crate::write_console(report.as_bytes(), true);
         }
     }
-    if failed > 0 {
+    if count == 1 {
+        return scalar_integer(0);
+    }
+    if statuses.iter().all(|&status| status != 0) {
+        return Err(error("cannot download any files"));
+    }
+    if statuses.contains(&1) {
         crate::conditions::warning("some files were not downloaded")?;
     }
-    scalar_integer(0)
+    let result = scalar_integer(0)?;
+    values::set_attr(
+        result,
+        values::install("retvals")?,
+        values::integer_vector(&statuses)?,
+    )?;
+    Ok(result)
 }
 
 /// A transfer size the way GNU R's download progress prints it.

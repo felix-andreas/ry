@@ -1,6 +1,11 @@
 # A user installs two source packages from a local repository in one `install.packages()` call,
 # on two cores, where one imports the other. Both install in dependency order, and the options
 # `install.packages()` passes to `R CMD INSTALL` raise no warning.
+#
+# The same repository served over HTTP installs a package together with the dependency it lacks,
+# which downloads both in one `download.file()` call: that call reports one status per URL in
+# attribute `retvals`, which `download.packages()` reads to tell which packages arrived. A failed
+# URL warns, and an error names the `download.file()` call when no URL arrived, as in GNU R.
 
 requires ry-runtime
 
@@ -48,3 +53,54 @@ expect exit 0
 expect stdout "[1] \"pkga\" \"pkgb\""
 expect stdout "[1] 2"
 expect stderr lacks "unknown option"
+
+file serve.R
+| # Serves the files under `repo` over HTTP on a free port, which it writes to `port`, until a
+| # request for `/quit`.
+| for (attempt in 1:20) {
+|   port <- sample(20000:40000, 1)
+|   server <- tryCatch(serverSocket(port), error = function(e) NULL)
+|   if (!is.null(server)) break
+| }
+| writeLines(as.character(port), "port.tmp")
+| file.rename("port.tmp", "port")
+| repeat {
+|   client <- socketAccept(server, blocking = TRUE, open = "r+b", timeout = 60)
+|   request <- readLines(client, n = 1)
+|   while (length(line <- readLines(client, n = 1)) && nzchar(sub("\r$", "", line))) {}
+|   path <- file.path("repo", sub("^GET /([^ ?]*).*", "\\1", request))
+|   if (endsWith(path, "/quit")) break
+|   if (file_test("-f", path)) {
+|     body <- readBin(path, "raw", file.size(path))
+|     status <- "200 OK"
+|   } else {
+|     body <- charToRaw("not found")
+|     status <- "404 Not Found"
+|   }
+|   header <- sprintf("HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", status, length(body))
+|   writeBin(c(charToRaw(header), body), client)
+|   close(client)
+| }
+| close(client)
+| close(server)
+file http.R
+| system2(file.path(R.home("bin"), "Rscript"), "serve.R", wait = FALSE)
+| while (!file.exists("port")) Sys.sleep(0.05)
+| url <- paste0("http://127.0.0.1:", readLines("port"))
+| dir.create("http-library")
+| install.packages("pkgb", lib = "http-library", type = "source", repos = url)
+| print(sort(list.files("http-library")))
+| files <- c("one", "two")
+| status <- download.file(paste0(url, c("/src/contrib/PACKAGES", "/missing")), files, "libcurl", quiet = TRUE)
+| print(attr(status, "retvals"))
+| try(download.file(paste0(url, c("/missing", "/absent")), files, "libcurl", quiet = TRUE))
+| try(readLines(url(paste0(url, "/quit"))), silent = TRUE)
+
+run ry run --runtime ry http.R
+expect exit 0
+expect stdout "[1] \"pkga\" \"pkgb\""
+expect stdout "[1] 0 1"
+expect stderr "cannot open URL 'http://127.0.0.1:"
+expect stderr "some files were not downloaded"
+expect stderr "Error in download.file(paste0(url, c(\"/missing\", \"/absent\")), files,"
+expect stderr "cannot download any files"
