@@ -228,7 +228,7 @@ With the JIT on, thirteen of the fifteen `just bench applications` programs run 
 - **Folds that settle `double` instead of staying generic.** A fold over an open init gives `Promoted<U>` or `Subtracted<U>` only through a direct callback parameter of one signature (`decisions/type-checker.md`, "A fold over an open accumulator gives `Promoted<T>`"): a callback inside a record, list or union settles `init: double`, and an open init through `purrr::reduce` takes the `Any` overload.
 - **A read after branches that set a name to unjoinable types refuses.** It needs one variable per type with a type test at the read.
 - **Function-local literals in a file that holds ry values keep R's types.** In a file with a record literal, `top <- 3` at top level and `[1, 2]` anywhere hold `I64`s, and so does `local <- 3` in a function annotated `-> I64`, but in `f <- function() { local <- 3; local }` the `3` is an R double. The checker types the literal as `I64` in both places, so `ry check` accepts `z: I64 <- f()` while `typeof(z)` is `"double"` at run time. Lower the literals of untyped functions in such a file as the checker types them.
-- **Typed code with the JIT off.** Tier 0 runs typed code when `RY_JIT=off`, as PGO training does, and its fast paths cover `I64` arithmetic, `I64` positions into ry lists and loops over `List<I64>` (`decisions/interp.md`, "Typed code with the JIT off runs in tier 0"). What remains, largest first: typed closures run on heap frames, and slot frames halved `spectralnorm_math`'s time in a trial, but `annotations::enter`'s argument checks, the self tail call and `is_typed_frame` must first work on a slot frame; `I64` arithmetic has no quickened form, so each operation enters the generic handler before `fast_number_arithmetic`; and on a heap frame `GetFun` and `xs[[i]] <- v` take the generic paths (`lookup_function`, `complex_assign`), because `sub_assign_fast` needs a slot. Writing `NaN` into a `List<F64>` with an `I64` position reports "invalid subscript type 'I64'" instead of the ry list's own error, and `xs[[0i64]]` "not a double vector of length 1".
+- **Typed code with the JIT off.** Tier 0 runs typed code when `RY_JIT=off`, as PGO training does, and its fast paths cover `I64` arithmetic, `I64` positions into ry lists and loops over `List<I64>` (`decisions/interp.md`, "Typed code with the JIT off runs in tier 0"). What remains, largest first: typed closures run on heap frames, and slot frames halved `spectralnorm_math`'s time in a trial, but `annotations::enter`'s argument checks, the self tail call and `is_typed_frame` must first work on a slot frame; `I64` arithmetic has no quickened form, so each operation enters the generic handler before `fast_number_arithmetic`; and on a heap frame `GetFun` and `xs[[i]] <- v` take the generic paths (`lookup_function`, `complex_assign`), because `sub_assign_fast` needs a slot.
 
 ### Typed ry against Rust: where the next steps are
 
@@ -2684,13 +2684,6 @@ The end-to-end guard rests on the corpus suites.
 
 What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pressing first.
 
-- **`install.packages` with more than one package installs nothing and reports no error.** On
-  ry's runtime, `install.packages(c("praise", "R6"), lib = "lib", verbose = TRUE, repos =
-  "https://cloud.r-project.org")` prints only `system (cmd0): <ry home>/bin/R CMD INSTALL` and
-  the two `trying URL` lines, then `list.files("lib")` is `character(0)` and the script exits 0.
-  `install.packages("praise", ...)` alone installs and prints `* DONE (praise)`, and so does a
-  loop that installs one package per call. A package whose dependencies are missing goes the
-  same way, since its dependencies join the list.
 - **stringi was last seen to segfault on load in the cloud containers, even with `RY_JIT=off`** (unverified), which stops the `strings` benchmark and stringr there. Reproduce with `library(stringi)` under `ry run` before relying on either.
 - **Audit `libr` entry points for arguments C code passes as `NULL`.** `R_getVarEx`'s default
   was the one found (`decisions/libr-rcmd.md`, "A C API argument that may be a C `NULL` is typed
@@ -2912,22 +2905,17 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   inside promise code (`f(g(x + 1))` compiles `g(x + 1)` but not `x + 1`, because promise code
   does not know its closure), and every promise made outside compiled code (`delayedAssign`, the
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
-- **Missing internals.** Several `.Internal`s still raise "not supported" (`prmatrix`,
-  `format.Date`, `stem`, ...);
-  `grep -n 'not supported' crates/interp/src` lists them.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **`R -f` and `R CMD BATCH` do not echo input.** `ry_run` runs a file like `Rscript`, so
-  `R -f` without `--no-echo` and `BATCH` output omit the `> ` echoed code GNU R prints.
-- **`exists(name, registry)` on the namespace registry segfaults** (its enclosure is NULL, as in
-  GNU R, where the lookup errors "use of NULL environment is defunct" instead).
-- **`lazyLoad()` returns visibly** (prints `NULL` at top level); GNU R's result is invisible.
+- **A lookup that inherits past the namespace registry finds nothing instead of failing.** The
+  registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)`, `get`,
+  `get0` and `eval` error "use of NULL environment is defunct"; ry gives `FALSE` and "object 'x'
+  not found", because the variable walk (`eval::find_variable`) is infallible and stops at any
+  enclosure that is not an environment.
 - **Connections gaps:** `fifo()` and non-file URL connections are not implemented. `xzfile()`'s
   negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
 - **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
-- **A task callback's warnings print under the plain "Warning message" header.** GNU R prints them
-  under "warning messages from top-level task callback 'name'", with the call shown as `cb(...)`.
 - **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
   least 2^20 elements are compact ALTREP objects (`sequence` in `crates/interp/src/arith.rs`;
   doubles past `INT_MAX`), but `x[i]` and `x[[i]]` on one expand the whole vector once, keeping
@@ -2975,7 +2963,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     composes `win2fig` and `fig2dev`, so an antialiased vertex can round differently in the last
     bit. The others are not yet diagnosed.
   - GNU R's `R_pretty`
-    warnings on subnormal axis ranges are missing, and `stem()` only handles the empty case.
+    warnings on subnormal axis ranges are missing.
   - Matrix is not in the corpus library; its image methods match GNU R pixel for pixel with the archived Matrix 1.6-5 (the current release needs R 4.4).
   - Rendering speed (release build, `ORACLE_RY=target/release/ry oracle gallery --repeats 4`):
     the whole gallery takes 23.7 s on GNU R and 29.1 s on ry. Base graphics (2.8 s against 2.2 s)

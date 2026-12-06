@@ -555,9 +555,13 @@ fn do_parent_env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     // `as.environment` does.
     let environment = simple_as_environment(context, arguments.value(0))
         .ok_or_else(|| error("argument is not an environment"))?;
+    if environment.is(handles::empty_environment()) {
+        return Err(arguments.error("the empty environment has no parent"));
+    }
+    // The namespace registry's enclosure is `NULL`, as in GNU R, which returns it as is.
     match environment.read(context).enclosure() {
         Some(enclosure) => Ok(context.root(enclosure).value()),
-        None => Err(arguments.error("the empty environment has no parent")),
+        None => Ok(handles::null()),
     }
 }
 

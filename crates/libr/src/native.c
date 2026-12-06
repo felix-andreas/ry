@@ -1171,9 +1171,12 @@ RY_EXPORT Rboolean Rf_removeTaskCallbackByName(const char *name)
     return FALSE;
 }
 
-/* Runs every task callback once; one that returns FALSE is removed. A callback that raises an
-   error ends the run with status 1, after the removed nodes are freed. Callbacks added during
-   the run first run after the next task. */
+void ry_print_task_callback_warnings(const char *name);
+
+/* Runs every task callback once; one that returns FALSE is removed. The warnings a callback
+   leaves print after it, under a heading that names it, as GNU R prints them. A callback that
+   raises an error ends the run with status 1, after the removed nodes are freed. Callbacks added
+   during the run first run after the next task. */
 void ry_run_task_callbacks(SEXP expr, SEXP value, Rboolean succeeded, Rboolean visible,
                            int *status)
 {
@@ -1200,9 +1203,11 @@ void ry_run_task_callbacks(SEXP expr, SEXP value, Rboolean succeeded, Rboolean v
     }
     for (;;) {
         RyToplevelCallback *current = callback;
-        if (!current->removed &&
-            !current->cb(expr, value, succeeded, visible, current->data))
-            current->removed = 1;
+        if (!current->removed) {
+            if (!current->cb(expr, value, succeeded, visible, current->data))
+                current->removed = 1;
+            ry_print_task_callback_warnings(current->name);
+        }
         if (current == end)
             break;
         callback = current->next;
@@ -1213,43 +1218,43 @@ void ry_run_task_callbacks(SEXP expr, SEXP value, Rboolean succeeded, Rboolean v
 }
 
 /* A task callback that `addTaskCallback()` registered from R. Its data is a preserved list of
-   the R function, the user data, and whether the function takes the data. The call quotes the
-   expression and the value so that evaluating the call does not evaluate them again. */
+   the R function, the user data, and whether the function takes the data. As in GNU R, the
+   call is `cb(expr, value, succeeded, visible)`, evaluated in a new environment over the global
+   one that binds those names, so a warning or error names that call. */
 static Rboolean ry_r_task_callback(SEXP expr, SEXP value, Rboolean succeeded, Rboolean visible,
                                    void *data)
 {
     SEXP state = (SEXP) data;
     int use_data = Rf_asLogical(VECTOR_ELT(state, 2)) == TRUE;
-    SEXP call = PROTECT(Rf_allocVector(LANGSXP, use_data ? 6 : 5));
-    SEXP quote = Rf_install("quote");
-    SEXP cell = call;
-    SETCAR(cell, VECTOR_ELT(state, 0));
-    cell = CDR(cell);
-    SETCAR(cell, Rf_lang2(quote, expr));
-    cell = CDR(cell);
-    SEXP quoted_value = Rf_lang2(quote, value);
-    SETCAR(cell, quoted_value);
-    cell = CDR(cell);
-    SETCAR(cell, Rf_ScalarLogical(succeeded));
-    cell = CDR(cell);
-    SETCAR(cell, Rf_ScalarLogical(visible));
+    SEXP names[] = {Rf_install("cb"), Rf_install("expr"), Rf_install("value"),
+                    Rf_install("succeeded"), Rf_install("visible"), Rf_install("data")};
+    int count = use_data ? 6 : 5;
+    SEXP rho = PROTECT(R_NewEnv(R_GlobalEnv, FALSE, 0));
+    Rf_defineVar(names[0], VECTOR_ELT(state, 0), rho);
+    Rf_defineVar(names[1], expr, rho);
+    Rf_defineVar(names[2], value, rho);
+    Rf_defineVar(names[3], Rf_ScalarLogical(succeeded), rho);
+    Rf_defineVar(names[4], Rf_ScalarLogical(visible), rho);
     if (use_data)
-        SETCAR(CDR(cell), VECTOR_ELT(state, 1));
+        Rf_defineVar(names[5], VECTOR_ELT(state, 1), rho);
+    SEXP call = PROTECT(Rf_allocVector(LANGSXP, count));
+    SEXP cell = call;
+    for (int index = 0; index < count; index++, cell = CDR(cell))
+        SETCAR(cell, names[index]);
     int failed = 0;
-    SEXP result = R_tryEval(call, R_GlobalEnv, &failed);
-    /* Dropping the call's reference now keeps the callback from raising the value's reference
-       count until the next collection, which would make the next modification copy it. */
-    SETCADR(quoted_value, R_NilValue);
+    SEXP result = PROTECT(R_tryEval(call, rho, &failed));
+    /* Unbinding now keeps the callback from raising the value's reference count until the next
+       collection, which would make the next modification copy it. */
+    for (int index = 0; index < count; index++)
+        Rf_defineVar(names[index], R_NilValue, rho);
     Rboolean again = FALSE;
     if (!failed) {
-        PROTECT(result);
         if (TYPEOF(result) != LGLSXP)
             Rf_warning("top-level task callback did not return a logical value");
         /* NA keeps the callback, because only an explicit FALSE removes it. */
         again = Rf_asLogical(result) != FALSE;
-        UNPROTECT(1);
     }
-    UNPROTECT(1);
+    UNPROTECT(3);
     return again;
 }
 

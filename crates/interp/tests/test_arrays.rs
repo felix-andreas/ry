@@ -263,7 +263,24 @@ const ERRORS: &[(&str, &str)] = &[
     ),
     ("xs[NA_integer_]", "position NA is out of bounds"),
     ("xs[c(-1, 2)]", "cannot mix positive and negative positions"),
-    ("xs[[0]]", "takes one whole-number position"),
+    (
+        "xs[[0]]",
+        "position 0 is out of bounds for a list of 3 items; positions start at 1",
+    ),
+    (
+        "xs[[0i64]]",
+        "position 0 is out of bounds for a list of 3 items; positions start at 1",
+    ),
+    (
+        "xs[[NA_real_]]",
+        "position NA is out of bounds for a list of 3 items",
+    ),
+    ("ys <- xs; ys[[1i64]] <- 0 / 0", "a list cannot hold NaN"),
+    ("ys <- xs; ys[[1i64]] <- NA_real_", "a list cannot hold NA;"),
+    (
+        "ys <- xs; ys[[1i64]] <- \"a\"",
+        "a `List<F64>` holds only `F64` items, not a character vector of length 1",
+    ),
     (
         "xs[[3.5]]",
         "position 3.5 is out of bounds for a list of 3 items",

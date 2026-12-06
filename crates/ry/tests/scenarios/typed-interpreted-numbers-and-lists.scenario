@@ -1,7 +1,8 @@
 # A typed program run with the JIT off runs in tier 0, which reads and computes `I64`s and ry
 # lists on fast paths: index arithmetic, comparisons, `xs[[i]]` and `xs[[i]] <- v` with an `I64`
 # position, and a loop over a `List<I64>`. The fast paths take only what cannot fail, so every
-# error below comes from the builtin, word for word as the typed core's native code reports it.
+# error below comes from the builtin, word for word as the typed core's native code reports it,
+# and names what is wrong with the item or the position, never the R subscript rules underneath.
 
 requires ry-runtime
 
@@ -35,6 +36,9 @@ file numbers.R
 | }
 | print(write([1.5, 2.5], 1, 9))
 | print(tryCatch(write([1.5, 2.5], 3, 9), error = function(e) conditionMessage(e)))
+| nan <- function() -> F64 0 / 0
+| print(tryCatch(write([1.5, 2.5], 1, nan()), error = function(e) conditionMessage(e)))
+| print(tryCatch(read([1.5, 2.5], 0), error = function(e) conditionMessage(e)))
 | total <- function(xs: List<I64>) -> I64 {
 |   s <- 0i64
 |   for (x in xs) s <- s + x
@@ -67,6 +71,8 @@ expect stdout "[1] TRUE"
 expect stdout "[1] 2.5"
 expect stdout "[1] \"position 3 is out of bounds for a list of 2 items\""
 expect stdout "[9, 2.5]"
+expect stdout "[1] \"a list cannot hold NaN, which only an undefined computation such as `0 / 0` produces; mark an item that has no value with a tag instead, as in `[:Some(1.5), :None]`\""
+expect stdout "[1] \"position 0 is out of bounds for a list of 2 items; positions start at 1\""
 expect stdout "5050i64"
 expect stdout "[7i64, 8i64, 9i64]"
 
@@ -79,5 +85,7 @@ expect stdout "[1] \"integer division by zero in `%/%`\""
 expect stdout "[1] \"`^` on I64 needs an exponent of zero or more\""
 expect stdout "[1] \"position 3 is out of bounds for a list of 2 items\""
 expect stdout "[9, 2.5]"
+expect stdout "[1] \"a list cannot hold NaN, which only an undefined computation such as `0 / 0` produces; mark an item that has no value with a tag instead, as in `[:Some(1.5), :None]`\""
+expect stdout "[1] \"position 0 is out of bounds for a list of 2 items; positions start at 1\""
 expect stdout "5050i64"
 expect stdout "[7i64, 8i64, 9i64]"

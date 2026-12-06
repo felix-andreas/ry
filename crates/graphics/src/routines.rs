@@ -41,6 +41,7 @@ use {
             symbols,
         },
     },
+    numeric::rmath::r_pow_di,
     std::{
         cell::{Cell, RefCell},
         ffi::{c_int, c_uint},
@@ -7884,12 +7885,152 @@ unsafe fn do_bin_count(call: &NativeCall<'_>) -> R<Sexp> {
     values::integer_vector(&counts)
 }
 
+/// `stem(x, scale, width, atom)`'s display, a port of GNU R's `stem_leaf` (graphics' `stem.c`),
+/// whose arithmetic, integer truncations included, decides every stem and leaf. `stem()` has
+/// already dropped the values that are not finite.
 unsafe fn do_stem_leaf(call: &NativeCall<'_>) -> R<Sexp> {
-    // A single value has no spread to split into stems, so GNU R prints nothing for it.
-    if length(call.arg(0)) <= 1 {
+    let x = call.arg(0);
+    let scale = call.arg(1);
+    if x.kind() != SexpType::Real || scale.kind() != SexpType::Real {
+        return Err(error("invalid input"));
+    }
+    let width = values::as_integer_scalar(call.arg(2));
+    if width == NA_INTEGER {
+        return Err(error("invalid 'width' argument"));
+    }
+    let scale = values::as_real_scalar(scale);
+    if !scale.is_finite() {
+        return Err(error("invalid 'scale' argument"));
+    }
+    let atom = values::as_real_scalar(call.arg(3));
+    if !atom.is_finite() {
+        return Err(error("invalid 'atom' argument"));
+    }
+    let mut x = values::reals(x).to_vec();
+    x.sort_by(f64::total_cmp);
+    // R 4.5.0 prints a single value, which earlier releases left without output.
+    let single_prints = interp::system::r_at_least(4, 5);
+    if x.is_empty() || (x.len() == 1 && !single_prints) {
         return Ok(nil());
     }
-    Err(error("stem() is not supported in ry yet"))
+    let text = stem_leaf(&x, scale, width, atom, single_prints);
+    interp::write_console(text.as_bytes(), false);
+    Ok(nil())
+}
+
+/// The display of the sorted, finite, non-empty `x`. `rounded_width` takes the stem width from
+/// the rounded extremes, as R 4.5.0 and later do.
+fn stem_leaf(x: &[f64], scale: f64, width: i32, atom: f64, rounded_width: bool) -> String {
+    let n = x.len();
+    let first = x[0];
+    let last = x[n - 1];
+    let mut text = String::from("\n");
+    let mut mu = 10.0;
+    let mut c;
+    if last > first {
+        let r = atom + (last - first) / scale;
+        c = r_pow_di(10.0, (1.0 - r.log10().floor()) as i32);
+        let mm = ((r * c / 25.0) as i32).clamp(0, 2);
+        let k = 3 * mm + 2 - 150 / (n as i32 + 50);
+        if (k - 1) * (k - 2) * (k - 5) == 0 {
+            c *= 10.0;
+        }
+        let largest = first.abs().max(last.abs());
+        while largest * c > f64::from(i32::MAX) {
+            c /= 10.0;
+        }
+        if k * (k - 4) * (k - 8) == 0 {
+            mu = 5.0;
+        }
+        if (k - 1) * (k - 5) * (k - 6) == 0 {
+            mu = 20.0;
+        }
+    } else {
+        let r = atom + first.abs() / scale;
+        c = r_pow_di(10.0, (1.0 - r.log10().floor()) as i32);
+    }
+    let rounded = |value: f64| {
+        if value < 0.0 {
+            value * c - 0.5
+        } else {
+            value * c + 0.5
+        }
+    };
+    let (low_stem, high_stem) = if rounded_width {
+        (rounded(first), rounded(last))
+    } else {
+        (first * c, last * c)
+    };
+    let low_stem = (low_stem / mu).floor() * mu;
+    let high_stem = (high_stem / mu).floor() * mu;
+    let low_digits = if low_stem < 0.0 {
+        (-low_stem).log10().floor() as i32 + 1
+    } else {
+        0
+    };
+    let high_digits = if high_stem > 0.0 {
+        high_stem.log10().floor() as i32
+    } else {
+        0
+    };
+    let digits = low_digits.max(high_digits) as usize;
+    let mut lo = (first * c / mu).floor() * mu;
+    if lo < 0.0 && (first * c).floor() == lo {
+        lo -= mu;
+    }
+    let mut hi = lo + mu;
+    if (first * c + 0.5).floor() > hi {
+        lo = hi;
+        hi = lo + mu;
+    }
+    let point = 1 - (c.log10() + 0.5).floor() as i32;
+    text.push_str("  The decimal point is ");
+    match point.cmp(&0) {
+        std::cmp::Ordering::Equal => text.push_str("at the |\n\n"),
+        order => text.push_str(&format!(
+            "{} digit(s) to the {} of the |\n\n",
+            point.abs(),
+            if order.is_gt() { "right" } else { "left" }
+        )),
+    }
+    let mut index = 0;
+    loop {
+        let (close, distant) = if lo < 0.0 { (hi, lo) } else { (lo, hi) };
+        let (close, distant) = (close as i32, distant as i32);
+        if close / 10 == 0 && distant < 0 {
+            text.push_str(&format!("  {:>digits$} | ", "-0"));
+        } else {
+            text.push_str(&format!("  {:>digits$} | ", close / 10));
+        }
+        let mut leaves = 0;
+        while index < n {
+            let value = x[index];
+            let leaf = rounded(value) as i32;
+            let leaf_value = f64::from(leaf);
+            if (hi == 0.0 && value >= 0.0)
+                || (lo < 0.0 && leaf_value > hi)
+                || (lo >= 0.0 && leaf_value >= hi)
+            {
+                break;
+            }
+            leaves += 1;
+            if leaves <= width - 12 {
+                text.push(char::from(b'0' + (leaf.unsigned_abs() % 10) as u8));
+            }
+            index += 1;
+        }
+        if leaves > width {
+            text.push_str(&format!("+{}", leaves - width));
+        }
+        text.push('\n');
+        if index >= n {
+            break;
+        }
+        hi += mu;
+        lo += mu;
+    }
+    text.push('\n');
+    text
 }
 
 /// GNU R's colour names and their values (red in the low byte), in the order `colors()`
