@@ -1158,7 +1158,7 @@ pub(crate) unsafe fn owner(speculation: &analysis::Speculation) -> Option<Sexp> 
         let heap = heap();
         let empty = heap.known().empty_env;
         let mut env = speculation.env;
-        while env != empty {
+        while env != empty && env != heap.known().nil {
             if heap.frame_cell(env, speculation.symbol) == Some(speculation.cell) {
                 return Some(env);
             }

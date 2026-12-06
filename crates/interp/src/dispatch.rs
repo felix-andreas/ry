@@ -317,9 +317,10 @@ pub(crate) fn basic_class(object: Gc<'_>, for_dispatch: bool) -> &'static str {
 // Method lookup.
 
 /// `topenv`: the nearest enclosing global environment, base environment, namespace or package
-/// environment.
+/// environment, or the global environment when the walk ends without one, at the empty
+/// environment or at the namespace registry's `NULL` enclosure.
 pub unsafe fn top_env(mut env: Sexp) -> Sexp {
-    while env != values::empty_env() {
+    while env != values::empty_env() && env != values::nil() {
         if is_top_env(env) {
             return env;
         }
@@ -687,23 +688,26 @@ unsafe fn method_scope(call_env: Sexp, def_env: Sexp) -> R<MethodScope> {
     })
 }
 
-unsafe fn scope_walk(call_env: Sexp) -> ScopeWalk {
+unsafe fn scope_walk(call_env: Sexp) -> Result<ScopeWalk, eval::NullEnvironment> {
     let mut env = call_env;
     let mut frames = SmallVec::new();
     loop {
+        if env == values::nil() {
+            return Err(eval::NullEnvironment);
+        }
         if env == values::empty_env() {
-            return ScopeWalk {
+            return Ok(ScopeWalk {
                 frames,
                 top: values::global_env(),
                 search_top: false,
-            };
+            });
         }
         if is_top_env(env) {
-            return ScopeWalk {
+            return Ok(ScopeWalk {
                 frames,
                 top: env,
                 search_top: true,
-            };
+            });
         }
         frames.push(env);
         env = env.enclosure();
@@ -734,7 +738,7 @@ unsafe fn lookup_in_scope(name: Sexp, scope: &mut MethodScope) -> R<Option<Sexp>
             && !active(values::base_env())
             && !scope.table.is_some_and(active)
         {
-            let walk = scope_walk(scope.call_env);
+            let walk = scope_walk(scope.call_env)?;
             let walked = walked_method(name, &walk, scope.table)?;
             assert!(
                 found == walked,
@@ -745,7 +749,10 @@ unsafe fn lookup_in_scope(name: Sexp, scope: &mut MethodScope) -> R<Option<Sexp>
         }
         return Ok(found);
     }
-    let walk = scope.walk.get_or_insert_with(|| scope_walk(scope.call_env));
+    let walk = match &mut scope.walk {
+        Some(walk) => walk,
+        walk => walk.insert(scope_walk(scope.call_env)?),
+    };
     for &env in &walk.frames {
         if let Some(function) = function_in_frame(name, env)? {
             return Ok(Some(function));
@@ -1288,6 +1295,9 @@ unsafe fn lookup_generic_definition(
     for start in [enclosure, caller] {
         let mut frame = start;
         while frame != values::empty_env() {
+            if frame == values::nil() {
+                return Err(eval::NullEnvironment.into());
+            }
             if let Some(function) = function_in_frame(symbol, frame)? {
                 return Ok(Some(function));
             }

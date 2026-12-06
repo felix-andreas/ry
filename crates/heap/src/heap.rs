@@ -3344,7 +3344,8 @@ impl Heap {
         let mut old_chain: SmallVec<[Sexp; 16]> = SmallVec::new();
         let mut env = old;
         while env != empty {
-            if old_chain.len() == MAX_CHAIN || env == reparented {
+            // A chain through the namespace registry ends at its `NULL` enclosure.
+            if old_chain.len() == MAX_CHAIN || env == reparented || env == self.known.nil {
                 return false;
             }
             old_chain.push(env);
@@ -3359,7 +3360,7 @@ impl Heap {
             if let Some(position) = old_chain.iter().position(|&shared| shared == env) {
                 break position;
             }
-            if new_segment.len() == MAX_CHAIN || env == reparented {
+            if new_segment.len() == MAX_CHAIN || env == reparented || env == self.known.nil {
                 return false;
             }
             new_segment.push(env);

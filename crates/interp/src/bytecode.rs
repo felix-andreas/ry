@@ -363,7 +363,7 @@ unsafe fn compile_environment(function: Sexp) -> (Sexp, Box<[Sexp]>) {
         formal = formal.cdr();
     }
     let mut env = function.tag();
-    while env != top && env != values::empty_env() {
+    while env != top && env != values::empty_env() && env != nil() {
         names.extend(heap.frame_symbols(env));
         env = env.enclosure();
     }
@@ -388,7 +388,7 @@ unsafe fn binds_like(function: Sexp, top: Sexp, locals: &[Sexp]) -> bool {
         formal = formal.cdr();
     }
     let mut frame = env;
-    while frame != top && frame != values::empty_env() {
+    while frame != top && frame != values::empty_env() && frame != nil() {
         let bound = crate::heap().frame_symbols(frame);
         if bound.iter().any(|&name| !binds_name(locals, name)) {
             return false;
@@ -1669,7 +1669,7 @@ unsafe fn compile_time_frame(symbol: Sexp, enclosure: Sexp) -> Option<(Sexp, Fra
     let in_namespace = crate::envir::is_namespace(top);
     let mut kind = FrameKind::Local;
     let mut env = enclosure;
-    while env != heap.known().empty_env {
+    while env != heap.known().empty_env && env != heap.known().nil {
         if env == top {
             kind = if in_namespace {
                 FrameKind::Namespace
@@ -5130,7 +5130,7 @@ impl Compiler {
     unsafe fn enclosing_function(&self, symbol: Sexp) -> Option<Sexp> {
         let heap = crate::heap();
         let mut env = self.enclosure;
-        while env != heap.known().empty_env {
+        while env != heap.known().empty_env && env != heap.known().nil {
             if let Some(cell) = heap.frame_cell(env, symbol) {
                 let value = forced_value(cell.cdr());
                 if cell.has_gp(gp::ACTIVE_BINDING) || value.kind() == SexpType::Promise {
@@ -14510,7 +14510,8 @@ fn assign_enclosed_element<'s>(
     (whole, setter_call): (Local<'s>, Local<'s>),
 ) -> R<bool> {
     let enclosure = frame.enclosure(context);
-    let Some((home, binding)) =
+    // A walk past the namespace registry fails in the general assignment.
+    let Ok(Some((home, binding))) =
         eval::enclosing_binding(context, variable.read(context), enclosure.read(context))
     else {
         return Ok(false);
@@ -14548,7 +14549,7 @@ fn assign_enclosed_element<'s>(
         let held = match slot.map(|slot| frame.read(context, slot)) {
             Some(held) if held.raw() != unbound() => held,
             _ => match eval::visible_binding(context, symbol.read(context), from.read(context)) {
-                Some(cell) if !cell.is_active() => cell.content(),
+                Ok(Some(cell)) if !cell.is_active() => cell.content(),
                 _ => return Ok(false),
             },
         };
@@ -14566,8 +14567,9 @@ fn assign_enclosed_element<'s>(
                         variable.read(context),
                         enclosure.read(context),
                     )
-                    .is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
-                        || !binding.read(context).content().is(current));
+                    .is_ok_and(|found| {
+                        found.is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
+                    }) || !binding.read(context).content().is(current));
                 read
             }
             None => context.root(held),
@@ -16323,7 +16325,8 @@ unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> R<Option<Sexp>
     let heap = crate::heap();
     let empty = heap.known().empty_env;
     while env != empty {
-        if env.has_gp(gp::FUNCTION_FRAME) {
+        // A walk past the namespace registry fails, which the uncached lookup reports.
+        if env.has_gp(gp::FUNCTION_FRAME) || env == heap.known().nil {
             return Ok(None);
         }
         let cell = if env == heap.known().global_env {

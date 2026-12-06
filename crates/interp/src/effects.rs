@@ -269,7 +269,7 @@ pub unsafe fn resolve_function(symbol: Sexp, start: Sexp) -> Option<Speculation>
     let heap = crate::heap();
     let known = heap.known();
     let mut env = start;
-    while env != known.empty_env {
+    while env != known.empty_env && env != known.nil {
         // From the global environment on, the walk is the search path, whose first binding the
         // heap keeps per symbol under a stamp: walking the attached packages' frames costs about
         // 2,000 instructions, and the typed core's argument reads resolve a head on every call.
@@ -493,7 +493,7 @@ pub fn eager_value<'a>(
     symbol: Gc<'_, Symbol>,
     environment: Gc<'_, Environment>,
 ) -> Option<Gc<'a>> {
-    let binding = eval::visible_binding(context, symbol, environment)?;
+    let binding = eval::visible_binding(context, symbol, environment).ok()??;
     if binding.is_active() {
         return None;
     }

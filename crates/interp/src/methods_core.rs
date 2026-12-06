@@ -6819,7 +6819,7 @@ fn quiet_binding<'s>(
         let Some(environment) = environment.downcast::<Environment>() else {
             return Ok(None);
         };
-        let Some(inner) = eval::visible_binding(context, variable, environment.read(context))
+        let Ok(Some(inner)) = eval::visible_binding(context, variable, environment.read(context))
         else {
             return Ok(None);
         };
@@ -7464,7 +7464,8 @@ fn default_where<'s>(
     };
     let target = handles::option(context, "topLevelEnvironment");
     Ok(Some(
-        crate::envir::top_environment(context, caller, target).value(),
+        crate::envir::top_environment(context, caller, target)?
+            .map_or_else(handles::null, Local::value),
     ))
 }
 

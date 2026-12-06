@@ -319,6 +319,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Small combines skip the naming walk, and a lookup forces the promise it found (settled)
 - A closure's free variable in an enclosing function frame is read by the generic lookup (settled)
 - Typed code with the JIT off runs in tier 0, which has fast paths for `I64`s and ry lists (settled)
+- A lookup that inherits past the namespace registry fails through a typed walk error (settled)
 
 ## Builtins and base R
 

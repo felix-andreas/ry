@@ -1267,7 +1267,7 @@ unsafe fn peek_variable(activation: &mut Activation, slot: i64) -> i32 {
                 env = machine.enclosure();
                 local = false;
             }
-            while env != empty {
+            while env != empty && env != heap.known().nil {
                 if let Some(cell) = heap.frame_cell(env, symbol) {
                     if cell.has_gp(gp::ACTIVE_BINDING) {
                         return outcome::LOAD_FAILED;
@@ -2145,7 +2145,7 @@ pub unsafe extern "C" fn jit_load_free(activation: *mut Activation, slot: i64) -
         let empty = heap.known().empty_env;
         let mut env = activation.enclosure;
         let mut position = hint.get();
-        while env != empty {
+        while env != empty && env != heap.known().nil {
             if let Some(cell) = heap.frame_cell_hinted(env, symbol, &mut position) {
                 hint.set(position);
                 if cell.has_gp(gp::ACTIVE_BINDING) {
