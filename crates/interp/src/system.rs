@@ -338,9 +338,6 @@ pub const BUILTINS: &[BuiltinDef] = &[
     builtin("retracemem", -1, |_| Ok(nil())).invisible(),
     builtin(".primTrace", 1, |call| Ok(call.arg(0))).invisible(),
     builtin(".primUntrace", 1, |call| Ok(call.arg(0))).invisible(),
-    internal("format.Date", 2, |call| {
-        Err(call.error("format.Date is not supported"))
-    }),
     internal("tzone_name", 0, |_| unsafe {
         scalar_string(&session_zone_name())
     }),

@@ -1454,6 +1454,7 @@ dependencies = [
  "interp",
  "jpeg-encoder",
  "libc",
+ "numeric",
  "syntax",
  "tiny-skia",
 ]

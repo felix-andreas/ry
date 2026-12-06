@@ -2905,16 +2905,14 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   inside promise code (`f(g(x + 1))` compiles `g(x + 1)` but not `x + 1`, because promise code
   does not know its closure), and every promise made outside compiled code (`delayedAssign`, the
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
-- **Missing internals.** Several `.Internal`s still raise "not supported" (`prmatrix`,
-  `format.Date`, `stem`, ...);
-  `grep -n 'not supported' crates/interp/src` lists them.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
 - **`R -f` and `R CMD BATCH` do not echo input.** `ry_run` runs a file like `Rscript`, so
   `R -f` without `--no-echo` and `BATCH` output omit the `> ` echoed code GNU R prints.
-- **`exists(name, registry)` on the namespace registry segfaults** (its enclosure is NULL, as in
-  GNU R, where the lookup errors "use of NULL environment is defunct" instead).
-- **`lazyLoad()` returns visibly** (prints `NULL` at top level); GNU R's result is invisible.
+- **A lookup that inherits past the namespace registry finds nothing instead of failing.** The
+  registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)` and
+  `get("x", envir = registry)` error "use of NULL environment is defunct"; ry gives `FALSE` and
+  "object 'x' not found".
 - **Connections gaps:** `fifo()` and non-file URL connections are not implemented. `xzfile()`'s
   negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
@@ -2968,7 +2966,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     composes `win2fig` and `fig2dev`, so an antialiased vertex can round differently in the last
     bit. The others are not yet diagnosed.
   - GNU R's `R_pretty`
-    warnings on subnormal axis ranges are missing, and `stem()` only handles the empty case.
+    warnings on subnormal axis ranges are missing.
   - Matrix is not in the corpus library; its image methods match GNU R pixel for pixel with the archived Matrix 1.6-5 (the current release needs R 4.4).
   - Rendering speed (release build, `ORACLE_RY=target/release/ry oracle gallery --repeats 4`):
     the whole gallery takes 23.7 s on GNU R and 29.1 s on ry. Base graphics (2.8 s against 2.2 s)

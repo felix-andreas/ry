@@ -1,0 +1,20 @@
+# `stem()` prints a stem-and-leaf display whose stems, leaf digits, cell width and decimal-point
+# note follow GNU R's arithmetic: positive, negative and mixed values, one value, ties, tiny and
+# huge magnitudes, `scale`, and a `width` that truncates a row of leaves to a `+n` count.
+stem(c(10, 11, 22, 23, 35, 41))
+stem(islands)
+stem(log10(islands))
+stem(faithful$eruptions)
+stem(faithful$eruptions, scale = 2)
+stem(precip, width = 30)
+stem(c(-5.2, -3.1, -0.4, 0.2, 1.7, 2.9))
+stem(c(-12, -3, 0, 4, 18))
+stem(7)
+stem(c(3, 3, 3))
+stem(c(0.001, 0.0025, 0.004))
+stem(1e6 * c(1.2, 3.4, 5.6, 2.2))
+stem(rep(1:3, 40), width = 20)
+stem(mtcars$mpg); stem(rivers); stem(-rivers)
+set.seed(1); stem(rnorm(200)); stem(runif(37) * 1000, scale = 0.5)
+print(tryCatch(stem(c(1, 2), scale = -1), error = conditionMessage))
+print(tryCatch(stem(numeric()), error = conditionMessage))

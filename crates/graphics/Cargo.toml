@@ -13,6 +13,7 @@ path = "src/graphics.rs"
 [dependencies]
 heap = { path = "../heap" }
 interp = { path = "../interp" }
+numeric = { path = "../numeric" }
 syntax = { path = "../syntax" }
 libc = "0.2"
 flate2 = "1"
