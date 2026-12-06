@@ -191,6 +191,9 @@ unsafe fn item_kind(value: Sexp) -> Result<Items, String> {
         ));
     }
     if !missing_positions(value, 1).is_empty() {
+        if kind == Items::Double && !values::is_na(values::reals(value)[0]) {
+            return Err("a list cannot hold NaN, which only an undefined computation such as `0 / 0` produces; mark an item that has no value with a tag instead, as in `[:Some(1.5), :None]`".to_owned());
+        }
         return Err("a list cannot hold NA; mark an item that may be missing with a tag instead, as in `[:Some(1), :None]`".to_owned());
     }
     Ok(kind)
@@ -638,7 +641,7 @@ pub unsafe fn subset2(array: Sexp, indices: &[Sexp], call: Sexp) -> R<Sexp> {
 pub unsafe fn subassign(array: Sexp, indices: &[Sexp], value: Sexp, call: Sexp) -> R<Option<Sexp>> {
     let kind = items(array);
     if !fits(kind, value, false) {
-        return refuse_mixed(kind, call);
+        return refuse_mixed(kind, indices, value, call);
     }
     let positions = match indices {
         [] => (0..length(array)).collect(),
@@ -682,7 +685,7 @@ pub unsafe fn subassign2(
 ) -> R<Option<Sexp>> {
     let kind = items(array);
     if !fits(kind, value, true) {
-        return refuse_mixed(kind, call);
+        return refuse_mixed(kind, indices, value, call);
     }
     let position = single_position(array, indices, call, "[[<-")?;
     let target = writable(array)?;
@@ -804,13 +807,26 @@ pub fn indexes_by_numbers(builtin: &str) -> bool {
 }
 
 /// The fallback for a value an Array cannot hold. An R vector takes it, but a `List<I64>` has no
-/// R vector to fall back to, because its items cross into R only by an explicit conversion.
-unsafe fn refuse_mixed(kind: Items, call: Sexp) -> R<Option<Sexp>> {
+/// R vector to fall back to, because its items cross into R only by an explicit conversion, and
+/// an `I64` position is no R subscript, so the assignment typed code makes cannot fall back either.
+unsafe fn refuse_mixed(kind: Items, indices: &[Sexp], value: Sexp, call: Sexp) -> R<Option<Sexp>> {
     if kind == Items::I64 {
         return Err(error_in(
             call,
             "a `List<I64>` holds only `I64` items; convert it with `List.to_r()` to assign anything else",
         ));
+    }
+    if indices.iter().any(|index| index.kind() == SexpType::I64) {
+        let reason = match item_kind(value) {
+            Err(reason) => reason,
+            Ok(_) => format!(
+                "a `List<{}>` holds only `{}` items, not {}",
+                kind.item_type(),
+                kind.item_type(),
+                describe(value)
+            ),
+        };
+        return Err(error_in(call, reason));
     }
     Ok(None)
 }
@@ -855,16 +871,31 @@ unsafe fn single_position(array: Sexp, indices: &[Sexp], call: Sexp, operator: &
     {
         return Ok(position as usize - 1);
     }
-    let converted = native_positions(*index)?;
-    let index = &converted;
     let single = match index.kind() {
+        SexpType::I64 if length(*index) == 1 => Some(index.slice::<i64>()[0] as f64),
         SexpType::Integer if length(*index) == 1 => Some(f64::from(values::ints(*index)[0])),
         SexpType::Real if length(*index) == 1 => Some(values::reals(*index)[0]),
         _ => None,
     };
     match single {
         Some(number) if number >= 1.0 => Ok(positions(array, *index, call)?[0]),
-        _ => Err(error_in(
+        // Zero and negative numbers select nothing or leave items out in R, which is never the
+        // one item `[[` reads.
+        Some(number) if number < 1.0 => Err(error_in(
+            call,
+            format!(
+                "position {number} is out of bounds for a list of {} items; positions start at 1",
+                length(array)
+            ),
+        )),
+        Some(_) => Err(error_in(
+            call,
+            format!(
+                "position NA is out of bounds for a list of {} items",
+                length(array)
+            ),
+        )),
+        None => Err(error_in(
             call,
             format!(
                 "`{operator}` on a list takes one whole-number position, not {}",
