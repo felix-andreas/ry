@@ -848,6 +848,13 @@ unsafe fn single_position(array: Sexp, indices: &[Sexp], call: Sexp, operator: &
             format!("`{operator}` on a list takes one position"),
         ));
     };
+    // The usual position, an `I64` in bounds, needs no conversion.
+    if let Some(position) = numbers::read(*index)
+        && position >= 1
+        && position as u64 <= length(array) as u64
+    {
+        return Ok(position as usize - 1);
+    }
     let converted = native_positions(*index)?;
     let index = &converted;
     let single = match index.kind() {

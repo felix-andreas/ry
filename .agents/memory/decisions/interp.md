@@ -1300,3 +1300,17 @@ without cells, promise forcing in the loop, and one observer word on the general
 - **Decision.** The fast handlers decline such a read, and the generic lookup answers it. `Heap::frame_cell_hinted` is inlined into `walk_function_frames`, so a frame's filter and the site's hint answer there without a call into the frame search.
 - **If it is tried again**, the walk is a handler of its own that the fast handler reaches with `become` (`crates/interp/AGENTS.md`, "a tier-0 fast path makes no calls"), so the fast handler keeps no frame. Check `objdump -d --disassemble=fast_get_var libR.so` for pushes before measuring anything else.
 - Tests: oracle case `closures__enclosing_frame_reads`; `just bench-mechanisms` rows "method of a closure object".
+
+## Typed code with the JIT off runs in tier 0, which has fast paths for `I64`s and ry lists
+
+**Status:** settled.
+
+- **Context.** `RY_JIT=off` turns off the typed core's native entry as well as the JIT, so a typed program runs in tier 0 (crates/typed/AGENTS.md; `typed_scripts_agree_however_they_compile` runs an "interpreted" tiering). PGO training runs every benchmark program in that mode, and the typed `spectralnorm_math` at n = 1000 outlasted its 900 s limit, because every operation on a typed value took tier 0's slowest path: each `I64` operation called the arithmetic builtin, each `xs[[i]]` on a `List<F64>` went through `arrays::subset2` and allocated, each `xs[[i]] <- v` through `complex_assign`, each step of a loop over a `List<I64>` allocated its item, and each variable read of a typed closure ran `lookup_variable`.
+- **Decision.** Tier 0 handles typed values on its fast paths, taking only what cannot fail so that every error still comes from the builtin, word for word as native code reports it:
+  - `fast_number_arithmetic` (`bytecode.rs`) computes `+ - * %/% %% ^` and comparisons when either operand is an `I64` and both are plain scalars that convert exactly, and declines `/`, overflow and every other error.
+  - `xs[[i]]` and `xs[[i]] <- v` with an `I64` position in bounds read and write a ry list (a vector with the ARRAY flag) directly; the write takes only a single item that is not `NA` or `NaN` (`element_access::number_position`, `array_item_fits`). `arrays::single_position` reads an in-bounds `I64` position without converting it.
+  - A `for` loop over a `List<I64>` overwrites its unshared `I64` loop variable in place (`overwrite_loop_variable`).
+  - `fast_get_var` reads a heap frame's binding at the site's position hint (`Heap::frame_cell_at_hint`), which is where calls of one function keep it; a miss goes to the generic lookup. The branch adds no frame to the handler.
+- **Not changed: typed closures run on heap frames.** Letting them take slot frames halved the program's time again, but three things read a typed frame's environment: the argument checks and conversions of `annotations::enter`, the self tail call that reuses the frame (decisions/typed-native.md, "A typed self tail call runs without a new frame in every tier"), and `is_typed_frame`. The redesign is in the backlog.
+- **Effect.** With the JIT off on an `iterate` build, the program takes 2.1 s at n = 200 against 5.7 s without these paths, and 244 s at training's n = 1000, where the time grows as n³ from 5.7 s to about 700 s without them.
+- **Tests.** Scenario `typed-interpreted-numbers-and-lists` runs the same `I64`, list and loop operations, with their errors, with the JIT off and on.

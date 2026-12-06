@@ -552,6 +552,14 @@ impl Frame {
         self.bindings.get(position).map(|binding| binding.cell)
     }
 
+    /// The cell at position `hint` when it binds `symbol`, without a search: the part of
+    /// [`Frame::find_hinted`] an interpreter fast path repeats, leaving a miss to the search.
+    #[inline(always)]
+    pub fn at_hint(&self, symbol: Sexp, hint: u32) -> Option<Sexp> {
+        let binding = self.bindings.get(hint as usize)?;
+        (binding.symbol == symbol && self.formals & SHADOWED == 0).then_some(binding.cell)
+    }
+
     /// [`crate::Heap::probe`] for this frame.
     pub fn probe(&self, symbol: Sexp) -> Probe {
         if self.filter & filter_bit(symbol) == 0 {

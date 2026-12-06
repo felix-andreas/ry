@@ -2801,6 +2801,18 @@ impl Heap {
         (*bindings_for(env, symbol)).find_hinted(symbol, hint)
     }
 
+    /// The binding cell of `symbol` in the function frame `env` at a lookup site's position
+    /// hint ([`Frame::at_hint`]), and `None` for a miss or for a frame whose bindings live
+    /// elsewhere (the base frames, the empty environment, a slot frame's environment).
+    #[inline(always)]
+    pub unsafe fn frame_cell_at_hint(&self, env: Sexp, symbol: Sexp, hint: u32) -> Option<Sexp> {
+        if self.is_symbol_frame(env) || env == self.known.empty_env || env.has_gp(gp::SLOT_FRAME)
+        {
+            return None;
+        }
+        (*env.frame_ptr()).at_hint(symbol, hint)
+    }
+
     /// How a lookup of `symbol` in `env`'s own frame goes, for machine code that repeats it
     /// inline against the frame's fields ([`crate::env::layout`]).
     pub unsafe fn probe(&self, env: Sexp, symbol: Sexp) -> Probe {

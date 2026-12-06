@@ -318,6 +318,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - String equality is a kernel, and the fast return asks what outlives the frame (settled)
 - Small combines skip the naming walk, and a lookup forces the promise it found (settled)
 - A closure's free variable in an enclosing function frame is read by the generic lookup (settled)
+- Typed code with the JIT off runs in tier 0, which has fast paths for `I64`s and ry lists (settled)
 
 ## Builtins and base R
 

@@ -45,7 +45,7 @@
 use {
     crate::{
         Frame, Interp, Signalling,
-        arith::{MATHS, math_index},
+        arith::{self, MATHS, math_index},
         builtins::{Arg, BuiltinDef, Call, DirectNames, Generic, Replacement, internal},
         conditions, deparse,
         dispatch::{self, Caller},
@@ -59,7 +59,7 @@ use {
         },
         interp,
         kernels::{self, Element, MAX_NODES, Node, Reduction},
-        moves,
+        moves, numbers,
         subset::{self, Growable},
         unwind::{ArgumentReader, Jump, R, Unwind, error, error_in, missing_argument},
         values::{self, length, missing_arg, nil, symbol_name, symbols, unbound},
@@ -7114,6 +7114,19 @@ unsafe fn overwrite_loop_variable(sequence: Sexp, index: usize, value: Sexp) -> 
         kind @ (SexpType::Integer | SexpType::Logical) => {
             overwrite_scalar(value, kind, f64::from(sequence.slice::<i32>()[index]))
         }
+        // A typed loop over a `List<I64>`, whose items are not exact in a double.
+        SexpType::I64 => {
+            let reusable = value.kind() == SexpType::I64
+                && !value.is_array()
+                && !value.is_altrep()
+                && value.refcount() == 1
+                && value.length() == 1
+                && !values::has_attributes(value);
+            if reusable {
+                value.slice_mut::<i64>()[0] = sequence.slice::<i64>()[index];
+            }
+            reusable
+        }
         _ => false,
     }
 }
@@ -9500,13 +9513,22 @@ unsafe fn pool_constant(state: &Activation<'_, '_>, index: usize) -> Sexp {
 #[inline(always)]
 unsafe fn get_var_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
     let known = (*state.heap).known();
-    if *state.header != known.nil {
-        return None;
-    }
     let code = state.code;
     let cache_slot = *code.add(at + 3) as usize;
-    let slot = *state.slot_map.add(cache_slot);
-    let mut value = if slot >= 0 {
+    let env = *state.header;
+    let mut value = if env != known.nil {
+        // A frame in an environment, such as a typed closure's: the binding where this site
+        // found it in the last call, which is where calls of one function keep it.
+        let symbol = pool_constant(state, *code.add(at + 2) as usize);
+        let cell =
+            (*state.heap).frame_cell_at_hint(env, symbol, *state.cache.hints.add(cache_slot))?;
+        if cell.has_gp(gp::ACTIVE_BINDING) {
+            return None;
+        }
+        cell.cdr()
+    } else if let slot = *state.slot_map.add(cache_slot)
+        && slot >= 0
+    {
         *state.header.add(1 + slot as usize)
     } else {
         let heap = &*state.heap;
@@ -9998,13 +10020,19 @@ unsafe fn sub_assign_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<u
     }
     // The subscript is checked first: one past the end, which appends, is the common decline.
     let index = *registers.add(*code.add(at + 3) as usize);
-    let position = if index.kind() == SexpType::String {
-        element_access::name_position(heap, target, index)?
-    } else {
-        element_access::scalar_position(index, target.length() as usize)?
+    let position = match index.kind() {
+        SexpType::String => element_access::name_position(heap, target, index)?,
+        SexpType::I64 if target.is_array() => {
+            element_access::number_position(index, target.length() as usize)?
+        }
+        SexpType::I64 => return None,
+        _ => element_access::scalar_position(index, target.length() as usize)?,
     };
     let plain_scalar =
         |value: Sexp| value.length() == 1 && value.attrib() == known.nil && !value.is_altrep();
+    if target.is_array() && !array_item_fits(target, value, element_kind) {
+        return None;
+    }
     let element = match (kind, element_kind) {
         (SexpType::Real | SexpType::Integer | SexpType::Logical, 0 | 1) => {
             (value.kind() == kind && plain_scalar(value)).then_some(value)?
@@ -10027,7 +10055,6 @@ unsafe fn sub_assign_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<u
         || element == target
         || target.refcount() != 1
         || target.is_object()
-        || target.is_array()
         || target.is_altrep()
     {
         return None;
@@ -10051,6 +10078,23 @@ unsafe fn sub_assign_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<u
     *registers.add(*code.add(at + 1) as usize) = value;
     (*state.interp).visible = false;
     Some(at + 1 + operand_count(Op::SubAssign))
+}
+
+/// Whether [`sub_assign_fast`] may store `value` into the ry list `target` as `target[[i]] <-
+/// value` does (`arrays::subassign2`): a single number or logical of the list's own storage that
+/// is not `NA` (or `NaN`), which no list holds. A list of ry values, `[` and `$` take the
+/// builtin, and so does an `I64` index on anything but a ry list.
+#[inline(always)]
+unsafe fn array_item_fits(target: Sexp, value: Sexp, element_kind: i32) -> bool {
+    if element_kind != 1 || value.is_array() {
+        return false;
+    }
+    match target.kind() {
+        SexpType::Real => !(*value.data().cast::<f64>()).is_nan(),
+        SexpType::Integer => *value.data().cast::<i32>() != NA_INTEGER,
+        SexpType::Logical => *value.data().cast::<i32>() != NA_LOGICAL,
+        _ => false,
+    }
 }
 
 /// The cell of the slot frame that holds the variable `SubAssign` at `at` assigns, when the
@@ -15720,6 +15764,9 @@ unsafe fn fast_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<
             && !value.is_array()
     };
     if !scalar(left) || !scalar(right) {
+        if left.kind() == SexpType::I64 || right.kind() == SexpType::I64 {
+            return fast_number_arithmetic(operator, left, right);
+        }
         return Ok(None);
     }
     let both_integer = left.kind() == SexpType::Integer && right.kind() == SexpType::Integer;
@@ -15796,6 +15843,60 @@ unsafe fn fast_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<
         }
         Arith::Modulo => Ok(None),
         Arith::IntegerDivide => real(crate::long_double::real_integer_divide(a, b)),
+    }
+}
+
+/// [`fast_arithmetic`] with a single `I64` among the operands, which typed code run by tier 0
+/// meets in every index computation: what `numbers::arithmetic` and `numbers::comparison`
+/// compute for two single numbers, an R operand converting exactly. `None` for anything else,
+/// and for every operand or result that is an error there (overflow, `/`, a fractional or `NA`
+/// R operand), so the builtin raises it.
+#[inline(never)]
+unsafe fn fast_number_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<Sexp>> {
+    let operand = |value: Sexp| -> Option<i64> {
+        if value.attrib() != nil() || value.is_altrep() || value.is_array() || value.length() != 1
+        {
+            return None;
+        }
+        match value.kind() {
+            SexpType::I64 => Some(*value.data().cast::<i64>()),
+            SexpType::Integer => match *value.data().cast::<i32>() {
+                NA_INTEGER => None,
+                number => Some(i64::from(number)),
+            },
+            // `NA` and `NaN` are not finite, so they do not convert.
+            SexpType::Real => numbers::convert(numbers::Source::F64(*value.data().cast::<f64>())),
+            _ => None,
+        }
+    };
+    let (Some(a), Some(b)) = (operand(left), operand(right)) else {
+        return Ok(None);
+    };
+    let compared = |holds: bool| -> R<Option<Sexp>> {
+        Ok(Some(values::scalar_logical(i32::from(holds))?))
+    };
+    let result = match operator {
+        Arith::Equal => return compared(a == b),
+        Arith::NotEqual => return compared(a != b),
+        Arith::Less => return compared(a < b),
+        Arith::Greater => return compared(a > b),
+        Arith::LessEqual => return compared(a <= b),
+        Arith::GreaterEqual => return compared(a >= b),
+        Arith::Add => a.checked_add(b),
+        Arith::Subtract => a.checked_sub(b),
+        Arith::Multiply => a.checked_mul(b),
+        Arith::Divide => None,
+        Arith::Power => numbers::binary("", arith::Op::Power, a, b).ok(),
+        Arith::Modulo => numbers::binary("", arith::Op::Modulo, a, b).ok(),
+        Arith::IntegerDivide => numbers::binary("", arith::Op::IntegerDivide, a, b).ok(),
+    };
+    let Some(result) = result else {
+        return Ok(None);
+    };
+    // Nothing collects before the result reaches its register, so it needs no root.
+    match crate::heap().try_alloc_scalar(SexpType::I64, [result as u64, 0]) {
+        Some(value) => Ok(Some(value)),
+        None => Ok(Some(numbers::alloc(result)?)),
     }
 }
 

@@ -8,7 +8,7 @@ use {
         attribute_access::same_text,
         builtins::is_native_value,
         eval::reuse_permitted,
-        moves,
+        moves, numbers,
         subset::{int_to_real, vector_element},
         unwind::R,
         values::{self, length, na_string, nil, symbols},
@@ -44,22 +44,32 @@ pub(crate) unsafe fn element_position<const STRING: bool>(
     if !taken {
         return None;
     }
-    let position = if index.kind() == SexpType::String {
-        if !double {
-            return None;
+    let position = match index.kind() {
+        SexpType::String if double => name_position(heap, subject, index)?,
+        SexpType::String => return None,
+        SexpType::I64 if double && subject.is_array() => {
+            number_position(index, subject.length() as usize)?
         }
-        name_position(heap, subject, index)?
-    } else {
-        scalar_position(index, subject.length() as usize)?
+        _ => scalar_position(index, subject.length() as usize)?,
     };
+    // A ry list's `[[` reads the item exactly as R's does, and the positions it takes are the
+    // ones in bounds, which is all `arrays::subset2` adds; its `[` gives a list, not a scalar.
     if subject.is_object()
-        || subject.is_array()
+        || (subject.is_array() && !double)
         || subject.is_altrep()
         || (!double && subject.attrib() != heap.known().nil)
     {
         return None;
     }
     Some(position)
+}
+
+/// The zero-based position a single `I64` selects among `count` items of a ry list, or `None`
+/// when it is out of bounds or not a single `I64`.
+#[inline(always)]
+pub(crate) unsafe fn number_position(index: Sexp, count: usize) -> Option<usize> {
+    let position = numbers::read(index)?;
+    (position >= 1 && position as u64 <= count as u64).then(|| position as usize - 1)
 }
 
 /// The element at `position` of a subject [`element_position`] took: a list's element itself,
