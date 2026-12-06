@@ -1,0 +1,12 @@
+[stdout]
+| NULL
+| [1] ""
+| [1] "the empty environment has no parent"
+| [1] TRUE
+| [1] TRUE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| TRUE

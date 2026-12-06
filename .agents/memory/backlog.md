@@ -2908,9 +2908,10 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
 - **A lookup that inherits past the namespace registry finds nothing instead of failing.** The
-  registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)` and
-  `get("x", envir = registry)` error "use of NULL environment is defunct"; ry gives `FALSE` and
-  "object 'x' not found".
+  registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)`, `get`,
+  `get0` and `eval` error "use of NULL environment is defunct"; ry gives `FALSE` and "object 'x'
+  not found", because the variable walk (`eval::find_variable`) is infallible and stops at any
+  enclosure that is not an environment.
 - **Connections gaps:** `fifo()` and non-file URL connections are not implemented. `xzfile()`'s
   negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
