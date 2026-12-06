@@ -189,6 +189,9 @@ fn raise(flag: &AtomicPtr<c_int>) {
 
 #[cfg(unix)]
 pub fn load() -> Result<RApi, ReplError> {
+    // ry's `main` restarts before any output; this covers every other embedder.
+    #[cfg(target_os = "linux")]
+    restart_with_r_library_path()?;
     let r_home = discover_r_home()?;
     let library_path = shared_library_path(&r_home)?;
     // Compiled R packages link libR themselves; RTLD_GLOBAL lets our loaded symbols
@@ -683,6 +686,45 @@ pub fn discover_r_home() -> Result<PathBuf, ReplError> {
         } else {
             searched.join(", ")
         }
+    )))
+}
+
+/// Restarts ry with GNU R's `lib` directory first on `LD_LIBRARY_PATH`, as R's launcher puts it
+/// there from `etc/ldpaths`. A `libR.so` built with R's own BLAS or LAPACK finds `libRblas.so`
+/// and `libRlapack.so` only through that variable, because they have no soname and its run path
+/// omits their directory, and the dynamic loader reads the variable once, at process start. Call
+/// it before anything is printed or read ([`load`] calls it too, a no-op once the directory is
+/// there).
+#[cfg(target_os = "linux")]
+pub fn restart_with_r_library_path() -> Result<(), ReplError> {
+    use std::os::unix::process::CommandExt;
+    // An R home that cannot be found is reported by `load`, with the same message.
+    let Ok(r_home) = discover_r_home() else {
+        return Ok(());
+    };
+    let directory = r_home.join("lib");
+    let current = env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+    if !directory.is_dir() || env::split_paths(&current).any(|entry| entry == directory) {
+        return Ok(());
+    }
+    let entries = env::split_paths(&current).filter(|entry| !entry.as_os_str().is_empty());
+    let path = env::join_paths(std::iter::once(directory).chain(entries))
+        .map_err(|error| ReplError(format!("cannot extend LD_LIBRARY_PATH for GNU R: {error}")))?;
+    let executable = env::current_exe()
+        .map_err(|error| ReplError(format!("cannot restart ry for GNU R: {error}")))?;
+    let mut arguments = env::args_os();
+    let name = arguments
+        .next()
+        .unwrap_or_else(|| executable.clone().into_os_string());
+    // `R_HOME` spares the new process a second `R RHOME`; `load` exports it before R starts.
+    let error = Command::new(&executable)
+        .arg0(name)
+        .args(arguments)
+        .env("LD_LIBRARY_PATH", path)
+        .env("R_HOME", &r_home)
+        .exec();
+    Err(ReplError(format!(
+        "cannot restart ry with GNU R's libraries on LD_LIBRARY_PATH: {error}"
     )))
 }
 

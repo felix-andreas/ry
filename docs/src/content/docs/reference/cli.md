@@ -814,7 +814,10 @@ those a running `ry` still uses.
 
 `ry R` and `--runtime gnu-r` run GNU R itself: the R in `R_HOME` if it is set, and otherwise the one
 `R RHOME` reports on your `PATH`. It must be built as a shared library, as the CRAN builds are, and
-on Windows it must be R 4.2 or newer.
+on Windows it must be R 4.2 or newer. On Linux, ry puts that R's `lib` directory first on
+`LD_LIBRARY_PATH`, as GNU R's own `R` script does, so a GNU R built with its own BLAS and LAPACK
+finds `libRblas.so` and `libRlapack.so`; ry restarts itself once to do so, because the system loader
+reads the variable only when a process starts.
 
 Linear algebra (`solve`, `qr`, `chol`, `svd` and the rest) loads the system's BLAS and LAPACK on
 first use: `libblas.so.3` and `liblapack.so.3` on Linux, Accelerate on macOS. With `R_HOME` set, ry
