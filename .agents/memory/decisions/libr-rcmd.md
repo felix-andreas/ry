@@ -486,7 +486,7 @@ User page: `reference/package-loading.md`; design: `development/design/r-runtime
 
 **Status:** built (not taken; the measurement stands).
 
-- Inflating whole records with one `libdeflate_zlib_decompress` call in `serialize::decompress_record` (a record states its decompressed length) saves 1.1% of testthat (41.5M to 18.3M Ir), under the 2% bar. Only GNU R-installed packages benefit (ry-installed ones read records uncompressed from the code image), and it adds a C dependency. The branch `perf/libdeflate-records` holds the change, a size check against deflate's 1032:1 expansion, and a bounded fuzz test.
+- Inflating whole records with one `libdeflate_zlib_decompress` call in `serialize::decompress_record` (a record states its decompressed length) saves 1.1% of testthat (41.5M to 18.3M Ir), under the 2% bar. Only GNU R-installed packages benefit (ry-installed ones read records uncompressed from the code image), and it adds a C dependency. Building it needs a size check against deflate's 1032:1 expansion and a bounded fuzz test.
 
 ## Extracted runtimes and base trees are pruned by a ledger and held by locks
 

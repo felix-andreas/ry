@@ -883,18 +883,18 @@ without cells, promise forcing in the loop, and one observer word on the general
 
 ## Parked: cheaper restart setup in `withRestarts`
 
-**Status:** planned, parked on its branch until a workload clears the bar.
+**Status:** planned, parked until a workload clears the bar.
 
-- Branch `perf/restart-setup`: the native `withRestarts` prologue shares one `names` and `"restart"`
-  class vector, looks up `makeRestart` and `$` methods through pre-installed symbols, builds
-  handler closures without `eval`, and calls `withOneRestart` directly for one restart
-  (`conditions__restart_objects` passes on four engines). team_scores warm Ir fell 1.98%
+- **Design.** The native `withRestarts` prologue shares one `names` and `"restart"` class vector,
+  looks up `makeRestart` and `$` methods through pre-installed symbols, builds handler closures
+  without `eval`, and calls `withOneRestart` directly for one restart. A prototype passed
+  `conditions__restart_objects` on four engines and cut team_scores warm Ir by 1.98%
   (`make_restart_for` 55M to 22M).
 - **Parked because** the native muffle in `warning_call` (`conditions.rs`) skips
   `.signalSimpleWarning`, `withRestarts` and the handler when `suppressWarnings`'s own handler
   applies, which removed this path from team_scores; what is left matters only for the conditions
-  workload, estimated at 1.5 to 2%, below the bar. To revive, merge main and re-measure the
-  conditions workload.
+  workload, estimated at 1.5 to 2%, below the bar. To revive, build it and measure the conditions
+  workload.
 
 ## Replacement calls and `lapply`/`vapply` element calls run on a slot frame's slots
 

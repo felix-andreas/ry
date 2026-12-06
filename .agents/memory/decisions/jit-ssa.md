@@ -402,11 +402,11 @@ Why one body compiled up to four times, each fixed at its source:
 
 ## Tier-0 superinstructions do not pay
 
-**Status:** built.
+**Status:** built (not taken; the measurement stands).
 
 - Eight fused pairs covering 38.8% of dispatches moved nothing measurable (+0.08% instructions; the dispatch group fell only from 11.68% to 11.50%; wall +2.86% ± 3.46% on `testthat_full`): tier-0 dispatch is already threaded, so fusing saves one indirect jump while both fast paths run in full. The lever is work per instruction, not dispatch count.
 - **Guard dedup is not worth building:** guard is about 19% of dispatches, but a repeat guard with no impure op since is 1.5% of guards (3.9% counting variable reads and writes as pure), the same symbol guarded anywhere earlier in the frame only 27.5%, and no guard is loop-invariant because every loop body makes a call; hence the cheap guard instead ("Tier-0 global guards read two bits and the base binding").
-- The design is kept on branch `perf/tier0-superinstructions`: one `superinstructions!` table, a rewrite of only each pair's first word so every pc and deopt point is unchanged, and a fuzz check against the unfused pairs.
+- **The measured design**, should a workload change the verdict: one `superinstructions!` table, a rewrite of only each pair's first word so every pc and deopt point is unchanged, and a fuzz check against the unfused pairs.
 
 ## Closures over one body expression share its compiled code
 
@@ -552,9 +552,9 @@ Why one body compiled up to four times, each fixed at its source:
 
 ## Parked: cheaper global bindings in top-level loops (tier 0)
 
-**Status:** planned, parked on its branch until a workload clears the bar.
+**Status:** planned, parked until a workload clears the bar.
 
-- Branch `perf/global-loop-tier0`: global reads and writes through the site's cached cell, validated by `Heap::lookup_stamp`; every fast path reads the cell's flags because `lockBinding` and `makeActiveBinding` move no stamp; `x <- left op right` on an unshared scalar global overwrites in place. Its oracle case `base__global_loop_bindings` lives on the branch. `s <- s + i` falls from 856 to 495 instructions (GNU R 249).
+- **Design.** Global reads and writes go through the site's cached cell, validated by `Heap::lookup_stamp`; every fast path reads the cell's flags because `lockBinding` and `makeActiveBinding` move no stamp; `x <- left op right` on an unshared scalar global overwrites in place. A prototype cut `s <- s + i` from 856 to 495 instructions (GNU R 249). It needs an oracle case for locked and active global bindings in a top-level loop.
 - **Why parked.** Top-level loops may be rare in the workloads, and compile cost and RSS are unmeasured. The bar is 3% on a named workload (2% on testthat).
 
 ## A compiled replacement probes the target before any subscript runs
