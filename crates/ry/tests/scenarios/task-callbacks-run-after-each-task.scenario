@@ -1,0 +1,25 @@
+# `ry run` runs each top-level expression as a task, so callbacks that `addTaskCallback()`
+# registered run after it, as `cb(expr, value, succeeded, visible[, data])` in an environment of
+# their own. The warnings a callback leaves print after it, under a heading that names it, and a
+# result that is not logical warns but keeps the callback.
+
+requires ry-runtime
+
+file callbacks.R
+| id <- addTaskCallback(function(...) { warning("from callback"); TRUE }, name = "cb")
+| x <- 1
+| removeTaskCallback(id)
+| f <- function(expr, value, ok, visible, data) { cat("data:", data, "visible:", visible, "\n"); NA }
+| id <- addTaskCallback(f, data = "d")
+| invisible(2)
+| removeTaskCallback(id)
+| id <- addTaskCallback(function(...) 3)
+| y <- 2
+| removeTaskCallback(id)
+
+run ry run --runtime ry callbacks.R
+expect exit 0
+expect stderr "warning messages from top-level task callback 'cb'"
+expect stderr "In cb(expr, value, succeeded, visible) : from callback"
+expect stdout "data: d visible: FALSE"
+expect stderr "top-level task callback did not return a logical value"

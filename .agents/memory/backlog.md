@@ -2907,8 +2907,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **`R -f` and `R CMD BATCH` do not echo input.** `ry_run` runs a file like `Rscript`, so
-  `R -f` without `--no-echo` and `BATCH` output omit the `> ` echoed code GNU R prints.
 - **A lookup that inherits past the namespace registry finds nothing instead of failing.** The
   registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)` and
   `get("x", envir = registry)` error "use of NULL environment is defunct"; ry gives `FALSE` and
@@ -2917,8 +2915,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
 - **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
-- **A task callback's warnings print under the plain "Warning message" header.** GNU R prints them
-  under "warning messages from top-level task callback 'name'", with the call shown as `cb(...)`.
 - **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
   least 2^20 elements are compact ALTREP objects (`sequence` in `crates/interp/src/arith.rs`;
   doubles past `INT_MAX`), but `x[i]` and `x[[i]]` on one expand the whole vector once, keeping

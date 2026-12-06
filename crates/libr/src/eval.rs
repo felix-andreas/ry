@@ -424,6 +424,18 @@ pub unsafe fn run_task_callbacks(
     })
 }
 
+/// Prints the warnings a task callback left, under GNU R's heading that names the callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ry_print_task_callback_warnings(name: *const c_char) {
+    enter(|| {
+        let name = std::ffi::CStr::from_ptr(name).to_string_lossy();
+        interp::conditions::print_warnings(&format!(
+            "warning messages from top-level task callback '{name}'\n"
+        ))?;
+        Ok(())
+    })
+}
+
 unsafe extern "C" {
     fn ry_add_r_task_callback(function: Sexp, data: Sexp, use_data: Sexp, name: Sexp) -> Sexp;
     fn R_removeTaskCallback(id: Sexp) -> Sexp;
