@@ -15856,8 +15856,7 @@ unsafe fn fast_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<
 #[inline(never)]
 unsafe fn fast_number_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<Sexp>> {
     let operand = |value: Sexp| -> Option<i64> {
-        if value.attrib() != nil() || value.is_altrep() || value.is_array() || value.length() != 1
-        {
+        if value.attrib() != nil() || value.is_altrep() || value.is_array() || value.length() != 1 {
             return None;
         }
         match value.kind() {
@@ -15874,9 +15873,8 @@ unsafe fn fast_number_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<
     let (Some(a), Some(b)) = (operand(left), operand(right)) else {
         return Ok(None);
     };
-    let compared = |holds: bool| -> R<Option<Sexp>> {
-        Ok(Some(values::scalar_logical(i32::from(holds))?))
-    };
+    let compared =
+        |holds: bool| -> R<Option<Sexp>> { Ok(Some(values::scalar_logical(i32::from(holds))?)) };
     let result = match operator {
         Arith::Equal => return compared(a == b),
         Arith::NotEqual => return compared(a != b),
