@@ -2806,8 +2806,7 @@ impl Heap {
     /// elsewhere (the base frames, the empty environment, a slot frame's environment).
     #[inline(always)]
     pub unsafe fn frame_cell_at_hint(&self, env: Sexp, symbol: Sexp, hint: u32) -> Option<Sexp> {
-        if self.is_symbol_frame(env) || env == self.known.empty_env || env.has_gp(gp::SLOT_FRAME)
-        {
+        if self.is_symbol_frame(env) || env == self.known.empty_env || env.has_gp(gp::SLOT_FRAME) {
             return None;
         }
         (*env.frame_ptr()).at_hint(symbol, hint)
