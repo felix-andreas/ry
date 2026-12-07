@@ -464,6 +464,19 @@ impl Command {
         };
         Some(session)
     }
+
+    /// The runtime a command loads into its own process, or `None` for one that loads none.
+    /// `ry test` and `ry document` are absent: they start R's own front end.
+    pub fn embedded_runtime(&self, runtime_variable: Option<&str>) -> Option<Runtime> {
+        match self {
+            Command::Load { runtime, .. } => {
+                Some(resolve_runtime(*runtime, runtime_variable, Runtime::Ry))
+            }
+            _ => self
+                .session(runtime_variable)
+                .map(|session| session.runtime),
+        }
+    }
 }
 
 /// The flag wins, then `RY_RUNTIME`, then the command's default. An unknown `RY_RUNTIME`

@@ -537,7 +537,9 @@ fn trace_context<'s>(
         }));
     }
     let target = handles::option(context, "topLevelEnvironment");
-    let top = envir::top_environment(context, environment, target);
+    let Some(top) = envir::top_environment(context, environment, target)? else {
+        return Ok(Some(no_context()));
+    };
     if !envir::is_namespace_environment(context, top.read(context).value()) {
         return Ok(Some(no_context()));
     }

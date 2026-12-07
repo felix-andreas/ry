@@ -363,7 +363,7 @@ unsafe fn compile_environment(function: Sexp) -> (Sexp, Box<[Sexp]>) {
         formal = formal.cdr();
     }
     let mut env = function.tag();
-    while env != top && env != values::empty_env() {
+    while env != top && env != values::empty_env() && env != nil() {
         names.extend(heap.frame_symbols(env));
         env = env.enclosure();
     }
@@ -388,7 +388,7 @@ unsafe fn binds_like(function: Sexp, top: Sexp, locals: &[Sexp]) -> bool {
         formal = formal.cdr();
     }
     let mut frame = env;
-    while frame != top && frame != values::empty_env() {
+    while frame != top && frame != values::empty_env() && frame != nil() {
         let bound = crate::heap().frame_symbols(frame);
         if bound.iter().any(|&name| !binds_name(locals, name)) {
             return false;
@@ -1669,7 +1669,7 @@ unsafe fn compile_time_frame(symbol: Sexp, enclosure: Sexp) -> Option<(Sexp, Fra
     let in_namespace = crate::envir::is_namespace(top);
     let mut kind = FrameKind::Local;
     let mut env = enclosure;
-    while env != heap.known().empty_env {
+    while env != heap.known().empty_env && env != heap.known().nil {
         if env == top {
             kind = if in_namespace {
                 FrameKind::Namespace
@@ -5130,7 +5130,7 @@ impl Compiler {
     unsafe fn enclosing_function(&self, symbol: Sexp) -> Option<Sexp> {
         let heap = crate::heap();
         let mut env = self.enclosure;
-        while env != heap.known().empty_env {
+        while env != heap.known().empty_env && env != heap.known().nil {
             if let Some(cell) = heap.frame_cell(env, symbol) {
                 let value = forced_value(cell.cdr());
                 if cell.has_gp(gp::ACTIVE_BINDING) || value.kind() == SexpType::Promise {
@@ -10023,15 +10023,30 @@ unsafe fn sub_assign_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<u
     let position = match index.kind() {
         SexpType::String => element_access::name_position(heap, target, index)?,
         SexpType::I64 if target.is_array() => {
-            element_access::number_position(index, target.length() as usize)?
+            let position = numbers::read(index)?;
+            (position >= 1 && position as u64 <= target.length() as u64)
+                .then(|| position as usize - 1)?
         }
         SexpType::I64 => return None,
         _ => element_access::scalar_position(index, target.length() as usize)?,
     };
     let plain_scalar =
         |value: Sexp| value.length() == 1 && value.attrib() == known.nil && !value.is_altrep();
-    if target.is_array() && !array_item_fits(target, value, element_kind) {
-        return None;
+    // A ry list takes, as `target[[i]] <- value` does (`arrays::subassign2`), a single number or
+    // logical of its own storage that is not `NA` (or `NaN`), which no list holds. A list of ry
+    // values, `[` and `$` take the builtin.
+    if target.is_array() {
+        let fits = element_kind == 1
+            && !value.is_array()
+            && match target.kind() {
+                SexpType::Real => !(*value.data().cast::<f64>()).is_nan(),
+                SexpType::Integer => *value.data().cast::<i32>() != NA_INTEGER,
+                SexpType::Logical => *value.data().cast::<i32>() != NA_LOGICAL,
+                _ => false,
+            };
+        if !fits {
+            return None;
+        }
     }
     let element = match (kind, element_kind) {
         (SexpType::Real | SexpType::Integer | SexpType::Logical, 0 | 1) => {
@@ -10078,23 +10093,6 @@ unsafe fn sub_assign_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<u
     *registers.add(*code.add(at + 1) as usize) = value;
     (*state.interp).visible = false;
     Some(at + 1 + operand_count(Op::SubAssign))
-}
-
-/// Whether [`sub_assign_fast`] may store `value` into the ry list `target` as `target[[i]] <-
-/// value` does (`arrays::subassign2`): a single number or logical of the list's own storage that
-/// is not `NA` (or `NaN`), which no list holds. A list of ry values, `[` and `$` take the
-/// builtin, and so does an `I64` index on anything but a ry list.
-#[inline(always)]
-unsafe fn array_item_fits(target: Sexp, value: Sexp, element_kind: i32) -> bool {
-    if element_kind != 1 || value.is_array() {
-        return false;
-    }
-    match target.kind() {
-        SexpType::Real => !(*value.data().cast::<f64>()).is_nan(),
-        SexpType::Integer => *value.data().cast::<i32>() != NA_INTEGER,
-        SexpType::Logical => *value.data().cast::<i32>() != NA_LOGICAL,
-        _ => false,
-    }
 }
 
 /// The cell of the slot frame that holds the variable `SubAssign` at `at` assigns, when the
@@ -14510,7 +14508,8 @@ fn assign_enclosed_element<'s>(
     (whole, setter_call): (Local<'s>, Local<'s>),
 ) -> R<bool> {
     let enclosure = frame.enclosure(context);
-    let Some((home, binding)) =
+    // A walk past the namespace registry fails in the general assignment.
+    let Ok(Some((home, binding))) =
         eval::enclosing_binding(context, variable.read(context), enclosure.read(context))
     else {
         return Ok(false);
@@ -14548,7 +14547,7 @@ fn assign_enclosed_element<'s>(
         let held = match slot.map(|slot| frame.read(context, slot)) {
             Some(held) if held.raw() != unbound() => held,
             _ => match eval::visible_binding(context, symbol.read(context), from.read(context)) {
-                Some(cell) if !cell.is_active() => cell.content(),
+                Ok(Some(cell)) if !cell.is_active() => cell.content(),
                 _ => return Ok(false),
             },
         };
@@ -14566,8 +14565,9 @@ fn assign_enclosed_element<'s>(
                         variable.read(context),
                         enclosure.read(context),
                     )
-                    .is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
-                        || !binding.read(context).content().is(current));
+                    .is_ok_and(|found| {
+                        found.is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
+                    }) || !binding.read(context).content().is(current));
                 read
             }
             None => context.root(held),
@@ -15764,10 +15764,46 @@ unsafe fn fast_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<
             && !value.is_array()
     };
     if !scalar(left) || !scalar(right) {
-        if left.kind() == SexpType::I64 || right.kind() == SexpType::I64 {
-            return fast_number_arithmetic(operator, left, right);
+        if left.kind() != SexpType::I64 && right.kind() != SexpType::I64 {
+            return Ok(None);
         }
-        return Ok(None);
+        let operand = |value: Sexp| -> Option<i64> {
+            if value.attrib() != nil()
+                || value.is_altrep()
+                || value.is_array()
+                || value.length() != 1
+            {
+                return None;
+            }
+            match value.kind() {
+                SexpType::I64 => Some(*value.data().cast::<i64>()),
+                SexpType::Integer => match *value.data().cast::<i32>() {
+                    NA_INTEGER => None,
+                    number => Some(i64::from(number)),
+                },
+                // `NA` and `NaN` are not finite, so they do not convert.
+                SexpType::Real => {
+                    numbers::convert(numbers::Source::F64(*value.data().cast::<f64>()))
+                }
+                _ => None,
+            }
+        };
+        let (Some(a), Some(b)) = (operand(left), operand(right)) else {
+            return Ok(None);
+        };
+        return match number_arithmetic(operator, a, b) {
+            Some(NumberResult::Logical(holds)) => {
+                Ok(Some(values::scalar_logical(i32::from(holds))?))
+            }
+            // Nothing collects before the result reaches its register, so it needs no root.
+            Some(NumberResult::Number(result)) => {
+                match crate::heap().try_alloc_scalar(SexpType::I64, [result as u64, 0]) {
+                    Some(value) => Ok(Some(value)),
+                    None => Ok(Some(numbers::alloc(result)?)),
+                }
+            }
+            None => Ok(None),
+        };
     }
     let both_integer = left.kind() == SexpType::Integer && right.kind() == SexpType::Integer;
     let as_real = |value: Sexp| match value.kind() {
@@ -15848,31 +15884,11 @@ unsafe fn fast_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<
 
 /// [`fast_arithmetic`] with a single `I64` among the operands, which typed code run by tier 0
 /// meets in every index computation: what `numbers::arithmetic` and `numbers::comparison`
-/// compute for two single numbers, an R operand converting exactly. `None` for anything else,
-/// and for every operand or result that is an error there (overflow, `/`, a fractional or `NA`
-/// R operand), so the builtin raises it.
+/// compute for two single numbers, an R operand converting exactly. `None` for every result
+/// that is an error there (overflow, `/`), so the builtin raises it.
 #[inline(never)]
-unsafe fn fast_number_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<Option<Sexp>> {
-    let operand = |value: Sexp| -> Option<i64> {
-        if value.attrib() != nil() || value.is_altrep() || value.is_array() || value.length() != 1 {
-            return None;
-        }
-        match value.kind() {
-            SexpType::I64 => Some(*value.data().cast::<i64>()),
-            SexpType::Integer => match *value.data().cast::<i32>() {
-                NA_INTEGER => None,
-                number => Some(i64::from(number)),
-            },
-            // `NA` and `NaN` are not finite, so they do not convert.
-            SexpType::Real => numbers::convert(numbers::Source::F64(*value.data().cast::<f64>())),
-            _ => None,
-        }
-    };
-    let (Some(a), Some(b)) = (operand(left), operand(right)) else {
-        return Ok(None);
-    };
-    let compared =
-        |holds: bool| -> R<Option<Sexp>> { Ok(Some(values::scalar_logical(i32::from(holds))?)) };
+fn number_arithmetic(operator: Arith, a: i64, b: i64) -> Option<NumberResult> {
+    let compared = |holds: bool| Some(NumberResult::Logical(holds));
     let result = match operator {
         Arith::Equal => return compared(a == b),
         Arith::NotEqual => return compared(a != b),
@@ -15888,14 +15904,13 @@ unsafe fn fast_number_arithmetic(operator: Arith, left: Sexp, right: Sexp) -> R<
         Arith::Modulo => numbers::binary("", arith::Op::Modulo, a, b).ok(),
         Arith::IntegerDivide => numbers::binary("", arith::Op::IntegerDivide, a, b).ok(),
     };
-    let Some(result) = result else {
-        return Ok(None);
-    };
-    // Nothing collects before the result reaches its register, so it needs no root.
-    match crate::heap().try_alloc_scalar(SexpType::I64, [result as u64, 0]) {
-        Some(value) => Ok(Some(value)),
-        None => Ok(Some(numbers::alloc(result)?)),
-    }
+    result.map(NumberResult::Number)
+}
+
+/// What [`number_arithmetic`] computes: a comparison's logical or an arithmetic `I64`.
+enum NumberResult {
+    Logical(bool),
+    Number(i64),
 }
 
 // Inline caches.
@@ -16321,7 +16336,8 @@ unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> R<Option<Sexp>
     let heap = crate::heap();
     let empty = heap.known().empty_env;
     while env != empty {
-        if env.has_gp(gp::FUNCTION_FRAME) {
+        // A walk past the namespace registry fails, which the uncached lookup reports.
+        if env.has_gp(gp::FUNCTION_FRAME) || env == heap.known().nil {
             return Ok(None);
         }
         let cell = if env == heap.known().global_env {

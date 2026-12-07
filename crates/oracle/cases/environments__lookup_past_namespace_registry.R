@@ -1,0 +1,25 @@
+# The namespace registry's enclosure is NULL, so a lookup that inherits past it fails.
+registry <- .Internal(getNamespaceRegistry())
+show <- function(expr) print(tryCatch(expr, error = conditionMessage))
+show(exists("zzz_x", envir = registry))
+show(exists("zzz_x", envir = registry, mode = "function"))
+show(exists("zzz_x", envir = registry, inherits = FALSE))
+show(get("zzz_x", envir = registry))
+show(get0("zzz_x", envir = registry))
+show(mget("zzz_x", envir = registry, ifnotfound = list(1)))
+show(mget("zzz_x", envir = registry, ifnotfound = list(1), inherits = TRUE))
+show(eval(quote(zzz_x), registry))
+show(eval(quote(zzz_f()), registry))
+show(exists("stats", envir = registry))
+e <- new.env(parent = registry)
+show(eval(quote(zzz_x), e))
+show(local(zzz_x <<- 1, e))
+show(topenv(e))
+show(topenv(e, matchThisEnv = new.env()))
+f <- function() zzz_y
+environment(f) <- e
+show(f())
+show(f())
+g <- function() sum(1)
+environment(g) <- e
+show(g())

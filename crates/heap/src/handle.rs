@@ -1044,8 +1044,8 @@ const _: () = {
 };
 
 impl<'a> Gc<'a, Environment> {
-    /// The environment that encloses this one, which lookups continue in, or `None` for the
-    /// empty environment, whose enclosure is `NULL`.
+    /// The environment that encloses this one, which lookups continue in, or `None` when the
+    /// enclosure is `NULL`, as it is for the empty environment and the namespace registry.
     #[inline]
     pub fn enclosure(self) -> Option<Gc<'a, Environment>> {
         // SAFETY: the environment is live for `'a` and keeps its enclosure alive, and every

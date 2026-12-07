@@ -160,6 +160,16 @@ fn main() -> ExitCode {
 
     let cli = Cli::parse();
     cli::check_experimental_features(cli.experimental_features.as_deref().unwrap_or_default());
+    #[cfg(target_os = "linux")]
+    if cli
+        .command
+        .embedded_runtime(env::var("RY_RUNTIME").ok().as_deref())
+        == Some(Runtime::GnuR)
+        && let Err(error) = repl::libr::restart_with_r_library_path()
+    {
+        cli::error(&error.to_string());
+        return ExitCode::from(2);
+    }
 
     if let Command::Run {
         profile_summary: Some(path),

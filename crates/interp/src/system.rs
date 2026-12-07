@@ -1467,6 +1467,7 @@ fn is_leap(year: i64) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
+#[derive(Clone, Copy)]
 struct BrokenDown {
     second: f64,
     minute: i64,
@@ -2370,6 +2371,13 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
         Column::of(context, list, 10)?,
     );
     let second_column = Column::of(context, list, 0)?;
+    let utc = match tzone
+        .filter(|tzone| !tzone.is_empty())
+        .and_then(|tzone| string_text(tzone.get(context, 0)))
+    {
+        Some(name) if !name.is_empty() => name == "UTC" || name == "GMT",
+        _ => matches!(session_zone_name().as_str(), "UTC" | "GMT"),
+    };
     // The format of element `index`, `None` for `NA`.
     let format_at = |context: &Cx<'_>, index: usize| -> Option<String> {
         let chars = formats.get(context, index % formats.len());
@@ -2502,8 +2510,21 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
             (None, 0)
         };
         let zone = zone.as_deref().unwrap_or("");
+        let mut time = broken_down(value);
+        if (60.0..61.0).contains(&second_column.at(context, index)) {
+            // A leap second prints as second 60 of its minute. GNU R's own `mktime` for UTC
+            // keeps its date's weekday and day of the year, and the system `mktime` used for
+            // other zones takes them from the next minute.
+            let next = time;
+            time = broken_down(value - 1.0);
+            time.second += 1.0;
+            if !utc {
+                time.weekday = next.weekday;
+                time.yearday = next.yearday;
+            }
+        }
         text.clear();
-        write_pieces(&broken_down(value), format, pieces, zone, offset, &mut text);
+        write_pieces(&time, format, pieces, zone, offset, &mut text);
         if use_tz && !zone.is_empty() {
             text.push(' ');
             text.push_str(zone);
@@ -2548,6 +2569,8 @@ struct ParsedTime {
     offset: Option<i64>,
     /// A `%s` filled the fields from an instant, so its UTC offset is known.
     from_instant: bool,
+    /// The text names second 60 of a minute, which the fields keep without rolling over.
+    leap_second: bool,
 }
 
 /// Parses `text` with a `strptime` format, where `tz` is the zone a `%s` breaks its instant down
@@ -2666,6 +2689,7 @@ fn resolve_fields(mut fields: Parsed, warnings: &mut Vec<String>) -> Option<Pars
         fraction: fields.second - whole_second,
         offset: fields.offset,
         from_instant: fields.from_instant,
+        leap_second: whole_second == 60.0,
     })
 }
 
@@ -2973,6 +2997,24 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
     for (index, time) in parsed.iter().enumerate() {
         let Some(time) = time else { continue };
         values::reals_mut(fields[0])[index] += time.fraction;
+        // GNU R builds the fields from the parsed text unless an offset made it convert through
+        // an instant, so a leap second keeps second 60 of its own minute. Outside UTC, `mktime`
+        // normalizes it into the next minute, so the weekday and day of the year are the next
+        // minute's, and the DST flag and zone are unknown because the minute changed.
+        let leap_second = time.leap_second && time.offset.is_none() && !time.from_instant;
+        if leap_second {
+            let wall = broken_down(time.whole - 1.0);
+            values::reals_mut(fields[0])[index] = 60.0 + time.fraction;
+            values::ints_mut(fields[1])[index] = wall.minute as i32;
+            values::ints_mut(fields[2])[index] = wall.hour as i32;
+            values::ints_mut(fields[3])[index] = wall.day as i32;
+            values::ints_mut(fields[4])[index] = wall.month as i32 - 1;
+            values::ints_mut(fields[5])[index] = wall.year as i32 - 1900;
+            if utc {
+                values::ints_mut(fields[6])[index] = wall.weekday as i32;
+                values::ints_mut(fields[7])[index] = wall.yearday as i32;
+            }
+        }
         if utc {
             continue;
         }
@@ -2984,6 +3026,11 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
         }
         values::ints_mut(fields[10])[index] = NA_INTEGER;
         if time.offset.is_some() {
+            values::set_elt(fields[9], index, values::mkchar("")?);
+            continue;
+        }
+        if leap_second {
+            values::ints_mut(fields[8])[index] = -1;
             values::set_elt(fields[9], index, values::mkchar("")?);
             continue;
         }
@@ -3065,10 +3112,14 @@ unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
 fn do_posixlt_to_date<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let list = posixlt_list(context, arguments.value(0))?;
     let seconds = posixlt_seconds(context, list)?;
+    let second_column = Column::of(context, list, 0)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
-    for (day, &value) in result.as_mut_slice().iter_mut().zip(&seconds) {
-        *day = if value.is_finite() {
-            (value / 86400.0).floor()
+    for (index, &value) in seconds.iter().enumerate() {
+        // GNU R's `validate_tm` carries whole seconds past 60 into the minute but keeps a leap
+        // second, so second 60 belongs to its own minute's date.
+        let leap = (60.0..61.0).contains(&second_column.at(context, index));
+        result.as_mut_slice()[index] = if value.is_finite() {
+            ((value - f64::from(u8::from(leap))) / 86400.0).floor()
         } else {
             value
         };
@@ -3110,6 +3161,8 @@ pub(crate) fn date_from_text(text: &str, format: &str, gmt: bool) -> DateFromTex
         return DateFromText::Unmatched;
     };
     let wall = match time.offset {
+        // A leap second keeps its own date in the fields `POSIXlt2Date` reads.
+        None if time.leap_second => time.whole - 1.0,
         None => time.whole,
         Some(offset) if gmt => time.whole - offset as f64,
         Some(_) => return DateFromText::Unsupported,

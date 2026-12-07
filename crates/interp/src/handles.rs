@@ -3327,11 +3327,22 @@ pub fn tail_call<'s>(
     }
 }
 
+/// The continuation a `Tailcall()` carries once it has landed in the frame it replaces, rooted,
+/// or `None` when `unwind` is no such jump ([`crate::unwind::Jump::Continue`]).
+#[inline]
+pub fn continuation<'s>(context: &Cx<'s>, unwind: &Unwind) -> Option<Local<'s>> {
+    match landing(context, unwind, null()) {
+        Some((Landing::Continue, continuation)) => Some(continuation),
+        _ => None,
+    }
+}
+
 /// What a jump that lands at a frame carries there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Landing {
     Return,
     TailCall,
+    Continue,
 }
 
 /// What `unwind` carries to the frame of `environment`, rooted, or `None` when it carries
@@ -3350,6 +3361,7 @@ fn landing<'s>(
         Unwind::Jump(Jump::TailCall { env, call }) if env == environment.raw() => {
             (Landing::TailCall, call)
         }
+        Unwind::Jump(Jump::Continue { continuation }) => (Landing::Continue, continuation),
         _ => return None,
     };
     // SAFETY: an unwind holds what it carries alive, and nothing allocates before the root.

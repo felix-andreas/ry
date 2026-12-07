@@ -1314,3 +1314,22 @@ without cells, promise forcing in the loop, and one observer word on the general
 - **Not changed: typed closures run on heap frames.** Letting them take slot frames halved the program's time again, but three things read a typed frame's environment: the argument checks and conversions of `annotations::enter`, the self tail call that reuses the frame (decisions/typed-native.md, "A typed self tail call runs without a new frame in every tier"), and `is_typed_frame`. The redesign is in the backlog.
 - **Effect.** With the JIT off on an `iterate` build, the program takes 2.1 s at n = 200 against 5.7 s without these paths, and 244 s at training's n = 1000, where the time grows as n³ from 5.7 s to about 700 s without them.
 - **Tests.** Scenario `typed-interpreted-numbers-and-lists` runs the same `I64`, list and loop operations, with their errors, with the JIT off and on.
+
+## A lookup that inherits past the namespace registry fails through a typed walk error
+
+**Status:** settled.
+
+- **Context.** The namespace registry's enclosure is `NULL`, as in GNU R, so a chain can end there as well as at the empty environment. GNU R errors "use of NULL environment is defunct" for every inheriting lookup past it (`exists`, `get`, `get0`, `mget`, `eval`, function lookup, `<<-`, S3 dispatch). ry's walks were infallible: the handle walks stopped at any `None` and reported "not found", and raw walks of the form `while env != empty` read `NULL` as an environment and crashed.
+- **Decision.** The authoritative walks (`eval::find_variable`, `visible_binding`, `enclosing_binding`, `function_walk`, `envir::top_environment` and the `get`/`exists`/`rm` walks) return `Result<_, eval::NullEnvironment>` and step through `eval::outer_scope`. `NullEnvironment` is zero-sized and converts into the R error, so the hot path carries no message. Fast paths and peeks (bytecode `resolve`, `find_cell`, the effect and capture analyses, the JIT's runtime loads) decline at `NULL`, and the slow path they fall back to raises the error. Raw speculation walks in `jit`, `typed` and `heap` stop at `nil()`. The libR C API walks (`Rf_findVar`, `Rf_findFun`, `Rf_setVar`, `Rf_topenv`) error the same way.
+- **`topenv`** past the registry returns `NULL` when its target is `NULL` (the default) and errors when given a target environment, as GNU R does. `rm(inherits = TRUE)` past the registry errors, where GNU R loops forever.
+- **Tests.** Oracle case `environments__lookup_past_namespace_registry`, on tier 0 and the JIT.
+
+## `Tailcall` and `Exec` replace the frame through a continuation its popper runs
+
+**Status:** built.
+
+- **When:** as in GNU R 4.4.0 to 4.6.2, only when the innermost frame is the closure frame of the calling environment, lists no `on.exit` code, and the `Tailcall`/`Exec` call is, by identity, its body itself, the last expression of a `{` or a branch of an `if` (`replaces_frame`, `gnu_tail_position` in `eval.rs`). Anywhere else, a promise forced in another frame or `return(Tailcall(...))` included, the call is evaluated in place. GNU R's development sources search outward for the frame instead; follow them once a release does.
+- **How:** `tail_call` resolves the function first (so `Tailcall(sys.function(), ...)` names the frame's own) and raises `Jump::Exec`. `finish_frame` turns the jump that reaches its frame into `Jump::Continue`, and the code that pops a closure frame (`run_general` and `leave`) runs it through `continued`, so every tier gets it from the two places that pop.
+- **Constant depth:** `run_continuations` applies the closure with promises of the call's arguments in the replaced frame's environment, which is also the new caller, as in GNU R. While it runs, `Interp::continuation_frame` names the frame it applied by depth and call, and a continuation that lands there goes back to the loop instead of nesting another. A function that is not a closure is evaluated as a call in that environment.
+- **Typed self tail calls keep their own jump** (`Jump::TailCall`, `self_tail_call`): they reuse a typed closure's matched arguments and caller, which a continuation of unevaluated arguments cannot express.
+

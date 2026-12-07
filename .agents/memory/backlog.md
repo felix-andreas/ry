@@ -2684,12 +2684,6 @@ The end-to-end guard rests on the corpus suites.
 
 What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pressing first.
 
-- **stringi was last seen to segfault on load in the cloud containers, even with `RY_JIT=off`** (unverified), which stops the `strings` benchmark and stringr there. Reproduce with `library(stringi)` under `ry run` before relying on either.
-- **Audit `libr` entry points for arguments C code passes as `NULL`.** `R_getVarEx`'s default
-  was the one found (`decisions/libr-rcmd.md`, "A C API argument that may be a C `NULL` is typed
-  `Option<Sexp>`"); a `Sexp` parameter that receives `NULL` is undefined behaviour, not an error.
-  Grep the corpus's `src/` for calls with a literal `NULL` in a `SEXP` position and type each as
-  `Option<Sexp>`.
 - **Install-time native code: the gaps.** The image's native section is written
   (`crates/jit/src/ahead.rs`), but it compiles only scalar numeric closures for guessed argument
   types (annotations, constant defaults, then double, integer and logical shapes), not the
@@ -2741,17 +2735,9 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   (most of stats and utils) are fetched and compiled when a session first calls them. Forcing them
   all at image write would move that cost to the build, at the price of a larger image; measure
   the image size and a full collection's page touches before doing it.
-- **Inline annotation checks have known holes** (typing reference, "Annotations at run time").
-  A promise that escapes its frame unforced (returned inside a closure, or stored) is never checked,
-  because the pending check is dropped at exit. A function without parameters whose body is a
-  constant or a symbol is not checked. The `ry run` preflight analyzes the
-  script alone, so in strict mode `ry run R/b.R` inside a package refuses a name another package
-  file defines, which `ry check` accepts.
 - **Windows `parallel` is unverified.** GNU R for Windows registers routines of its own there
   (probably `ncpus`, behind `detectCores()`), which `WINDOWS_ROUTINES` in `builtin_libraries.rs`
   lacks, so the namespace may not load. Check against a Windows R home's `parallel` and add them.
-- **`Tailcall` does not reuse the caller's frame** (`do_tailcall` in `crates/interp/src/eval.rs`), so
-  a deep tail-recursive loop written with it still grows the stack. GNU R 4.6 replaces the frame.
 - **R 4.4 and 4.5 are supported by reading GNU R's sources, not by running them.** Install both and
   run the oracle and the interp and ry suites under each (`ORACLE_R`, `R_HOME`). Under 4.6.1 seven
   oracle cases differ, mostly for build reasons (OpenBLAS digits, glibc `mktime` state, a NaN
@@ -2907,13 +2893,11 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **A lookup that inherits past the namespace registry finds nothing instead of failing.** The
-  registry's enclosure is `NULL`, as in GNU R, where `exists("x", envir = registry)`, `get`,
-  `get0` and `eval` error "use of NULL environment is defunct"; ry gives `FALSE` and "object 'x'
-  not found", because the variable walk (`eval::find_variable`) is infallible and stops at any
-  enclosure that is not an environment.
-- **Connections gaps:** `fifo()` and non-file URL connections are not implemented. `xzfile()`'s
-  negative (extreme) compression levels use the ordinary preset.
+- **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
+  connection fetches the whole body when it opens instead of streaming it. `seek()` on a file
+  connection read through `readLines` reports the logical position, where GNU R reports the
+  operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
+  `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
 - **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
 - **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
@@ -2927,9 +2911,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   Move them onto `ApproximateRegex`, which already has TRE's cost model (`aregexec` runs on it).
   Ties between equally costly paths follow the POSIX subexpression rule over the capture slots
   rather than TRE's tag order.
-- **`strptime` drops a leap second.** `strptime("2020-01-01 10:59:60.5", "%Y-%m-%d %H:%M:%OS")`
-  gives 11:00:00.5 where GNU R keeps `sec = 60.5`, because the parsed time is stored as epoch
-  seconds before the `POSIXlt` fields are built.
 - **Deparse differences left by `tests/eval-etc.R`:** line breaking of `if`/`else` inside function
   bodies, `example()` echo without `keep.source` (GNU R shows the original text and comments), and
   the "deparse may be incomplete" warning.

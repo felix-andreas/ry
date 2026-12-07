@@ -1,0 +1,39 @@
+[stdout]
+| List of 9
+|  $ sec   : num 60.5
+|  $ min   : int 59
+|  $ hour  : int 10
+|  $ mday  : int 1
+|  $ wday  : int 3
+|  $ yday  : int 0
+|  $ isdst : int 0
+|  $ zone  : chr "UTC"
+|  $ gmtoff: int 0
+| [1] "2020-01-01 10:59:60 UTC"
+| [1] "10:59:60.500"
+| [1] "2020-01-01 11:00:00 UTC"
+| [1] "2016-12-31 23:59:60 UTC"
+| [1] "366 Sat 1483228800"
+| [1] 1483228800
+| [1] "2016-12-31"
+| [1] "2016-12-31"
+| [1] "2016-12-31 23:59:60 UTC"
+| [1] TRUE
+| List of 9
+|  $ sec   : num 60
+|  $ min   : int 59
+|  $ hour  : int 23
+|  $ mday  : int 31
+|  $ wday  : int 0
+|  $ yday  : int 0
+|  $ isdst : int -1
+|  $ zone  : chr ""
+|  $ gmtoff: int NA
+| [1] "2016-12-31 23:59:60 001"
+| [1] "2016-12-31"
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| structure(17166, class = "Date")

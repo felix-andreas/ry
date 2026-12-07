@@ -584,7 +584,9 @@ fn do_topenv<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         Some(environment) => environment,
         None => arguments.environment(context)?,
     };
-    Ok(top_environment(context, environment, arguments.value(1)).value())
+    // Past the namespace registry GNU R's walk ends at its `NULL` enclosure and returns it.
+    Ok(top_environment(context, environment, arguments.value(1))?
+        .map_or_else(handles::null, Local::value))
 }
 
 /// `topenv(env, target)` for raw callers.
@@ -595,17 +597,21 @@ pub unsafe fn top_env(env: Sexp, target: Sexp) -> R<Sexp> {
         let Some(env) = env.downcast::<Environment>() else {
             return Ok(global_env());
         };
-        Ok(top_environment(context, env, target).raw())
+        Ok(top_environment(context, env, target)?.map_or_else(values::nil, |top| top.raw()))
     })
 }
 
 /// `topenv(env, target)`: the first environment from `env` outward that is `target`, the global
-/// or base environment, a namespace, a package environment, or one that binds `.packageName`.
+/// or base environment, a namespace, a package environment, or one that binds `.packageName`;
+/// the global environment when the walk reaches the empty environment. Past the namespace
+/// registry the walk reaches its `NULL` enclosure, which is `target` when that is `NULL`, the
+/// default, so the answer is `None` (`topenv()` gives `NULL`), and an error otherwise, as in
+/// GNU R.
 pub fn top_environment<'s>(
     context: &mut Cx<'s>,
     environment: Local<'s, Environment>,
     target: Local<'_>,
-) -> Local<'s, Environment> {
+) -> Result<Option<Local<'s, Environment>>, eval::NullEnvironment> {
     let mut current = environment;
     while !current.is(handles::empty_environment()) {
         if current.is(target)
@@ -621,14 +627,17 @@ pub fn top_environment<'s>(
             )
             .is_some()
         {
-            return current;
+            return Ok(Some(current));
         }
         let Some(enclosure) = current.read(context).enclosure() else {
-            break;
+            return match target.r_type() {
+                SexpType::Nil => Ok(None),
+                _ => Err(eval::NullEnvironment),
+            };
         };
         current = context.root(enclosure);
     }
-    handles::global_environment()
+    Ok(Some(handles::global_environment()))
 }
 
 /// Whether `env` is a namespace, for raw callers.
@@ -836,9 +845,7 @@ fn lookup<'s>(
         if !inherits {
             break;
         }
-        let Some(enclosure) = frame.read(context).enclosure() else {
-            break;
-        };
+        let enclosure = eval::outer_scope(frame.read(context))?;
         frame = context.root(enclosure);
     }
     Ok(None)
@@ -989,10 +996,10 @@ fn do_exists<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         {
             break true;
         }
-        match frame.enclosure() {
-            Some(enclosure) if inherits => frame = enclosure,
-            _ => break false,
+        if !inherits {
+            break false;
         }
+        frame = eval::outer_scope(frame)?;
     };
     handles::logical_constant(context, found as i32)
 }
@@ -1024,9 +1031,7 @@ fn do_remove<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
             if !inherits {
                 break;
             }
-            let Some(enclosure) = frame.read(context).enclosure() else {
-                break;
-            };
+            let enclosure = eval::outer_scope(frame.read(context))?;
             frame = context.root(enclosure);
         }
         if !done {

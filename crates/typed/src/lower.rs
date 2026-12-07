@@ -2466,7 +2466,7 @@ impl Lowering<'_> {
         let heap = interp::heap();
         let known = heap.known();
         let mut env = self.env;
-        while env != known.empty_env {
+        while env != known.empty_env && env != known.nil {
             if heap.frame_cell(env, symbol).is_some() {
                 return env == known.base_env || env == known.base_namespace;
             }
@@ -13833,7 +13833,7 @@ pub unsafe fn resolve_function(symbol: Sexp, start: Sexp) -> Option<Speculation>
     let heap = interp::heap();
     let mut env = start;
     let empty = heap.known().empty_env;
-    while env != empty {
+    while env != empty && env != heap.known().nil {
         if let Some(cell) = heap.frame_cell(env, symbol) {
             if cell.has_gp(heap::object::gp::ACTIVE_BINDING) {
                 return None;
@@ -13903,7 +13903,7 @@ pub unsafe fn global_binding(symbol: Sexp, start: Sexp) -> Global {
     let mut env = start;
     // A namespace's parent is its imports environment, which binds what the package imports.
     let mut imports = false;
-    while env != known.empty_env {
+    while env != known.empty_env && env != known.nil {
         let namespace = interp::envir::is_namespace(env);
         if let Some(cell) = heap.frame_cell(env, symbol) {
             if env != known.global_env && !namespace && !imports && !on_search_path(env) {
@@ -13958,7 +13958,7 @@ pub unsafe fn resolve_value(symbol: Sexp, start: Sexp) -> Option<Speculation> {
     let heap = interp::heap();
     let mut env = start;
     let empty = heap.known().empty_env;
-    while env != empty {
+    while env != empty && env != heap.known().nil {
         if let Some(cell) = heap.frame_cell(env, symbol) {
             let value = cell.cdr();
             if cell.has_gp(heap::object::gp::ACTIVE_BINDING) || value.kind() == SexpType::Promise {

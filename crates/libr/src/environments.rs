@@ -95,7 +95,7 @@ pub unsafe fn find_var(symbol: Sexp, env: Sexp) -> ApiResult<Sexp> {
         if let Some(cell) = runtime.heap.frame_cell(env, symbol) {
             return cell_value(cell);
         }
-        env = env.enclosure();
+        env = environment(env.enclosure(), "findVar")?;
     }
     Ok(runtime.heap.known().unbound)
 }
@@ -136,7 +136,7 @@ pub unsafe fn find_fun(symbol: Sexp, env: Sexp) -> ApiResult<Sexp> {
                 symbol_name(symbol)
             )));
         }
-        env = env.enclosure();
+        env = environment(env.enclosure(), "findFun")?;
     }
     Err(error(format!(
         "could not find function \"{}\"",
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn Rf_setVar(symbol: Sexp, value: Sexp, env: Sexp) {
             if let Some(cell) = runtime.heap.frame_cell(env, symbol) {
                 return assign_cell(cell, value);
             }
-            env = env.enclosure();
+            env = environment(env.enclosure(), "setVar")?;
         }
         define_var(symbol, value, known.global_env)
     })
@@ -264,7 +264,7 @@ pub unsafe extern "C" fn R_findVarLoc(symbol: Sexp, env: Sexp) -> VarLoc {
             if let Some(cell) = runtime.heap.frame_cell(env, symbol) {
                 return Ok(VarLoc { cell: Some(cell) });
             }
-            env = env.enclosure();
+            env = environment(env.enclosure(), "R_findVarLoc")?;
         }
         Ok(VarLoc { cell: None })
     })
@@ -910,7 +910,7 @@ pub unsafe extern "C" fn R_findDotsEnv(env: Sexp) -> Sexp {
             if dots_in_frame(env)?.is_some() {
                 return Ok(env);
             }
-            env = env.enclosure();
+            env = environment(env.enclosure(), "R_findDotsEnv")?;
         }
         Ok(empty)
     })
@@ -1063,6 +1063,14 @@ pub unsafe extern "C" fn Rf_topenv(target: Sexp, env: Sexp) -> Sexp {
                 return Ok(env);
             }
             env = env.enclosure();
+            // Past the namespace registry the walk reaches its `NULL` enclosure, the answer
+            // when that is the target, as in GNU R, and an error otherwise.
+            if env == known.nil {
+                return match target == known.nil {
+                    true => Ok(env),
+                    false => Err(error("use of NULL environment is defunct")),
+                };
+            }
         }
         Ok(known.global_env)
     })

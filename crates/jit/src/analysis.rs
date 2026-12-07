@@ -5254,7 +5254,7 @@ unsafe fn resolve_variable(symbol: Sexp, start: Sexp) -> Option<Speculation> {
     let heap = interp::heap();
     let mut env = start;
     let empty = heap.known().empty_env;
-    while env != empty {
+    while env != empty && env != heap.known().nil {
         if let Some(cell) = heap.frame_cell(env, symbol) {
             if cell.has_gp(gp::ACTIVE_BINDING) {
                 return None;

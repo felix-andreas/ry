@@ -947,7 +947,7 @@ pub extern "C" fn Rf_utf8ToLatin1AdobeSymbol2utf8(
 /// device a graphics error names.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Rf_eval_with_gd(expression: Sexp, env: Sexp, _dd: *mut GEDevDesc) -> Sexp {
-    crate::eval::Rf_eval(expression, env)
+    crate::eval::Rf_eval(expression, Some(env))
 }
 
 macro_rules! units {

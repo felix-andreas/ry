@@ -922,7 +922,7 @@ unsafe fn resolve_function(symbol: Sexp, heads: Heads) -> Option<Sexp> {
             interp().frames[owner].function.raw().tag()
         }
     };
-    while env != known.empty_env {
+    while env != known.empty_env && env != known.nil {
         if env == known.global_env {
             let (cell, _) = heap.global_cell(symbol)?;
             if cell.has_gp(gp::ACTIVE_BINDING) {

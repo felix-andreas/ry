@@ -1277,7 +1277,7 @@ unsafe fn inspect(free: &FreeNames, sys_parent: Sexp) -> R<Inspection> {
     for &symbol in &free.symbols {
         let mut scope = env;
         let mut found = None;
-        while scope != top && scope != values::empty_env() {
+        while scope != top && scope != values::empty_env() && scope != values::nil() {
             if let Some(cell) = heap.frame_cell(scope, symbol) {
                 found = Some((cell, Place::Local));
                 break;
@@ -1303,7 +1303,7 @@ unsafe fn inspect(free: &FreeNames, sys_parent: Sexp) -> R<Inspection> {
                 // wins, a function or not.
                 let mut scope = top.enclosure();
                 let imports = (top != global_env()).then_some(scope);
-                while scope != values::empty_env() {
+                while scope != values::empty_env() && scope != values::nil() {
                     if let Some(cell) = heap.frame_cell(scope, symbol) {
                         if scope != base_env() && scope != base_namespace() {
                             let place = if Some(scope) == imports {

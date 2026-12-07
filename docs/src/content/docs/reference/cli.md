@@ -152,7 +152,9 @@ only what the script prints, with no startup banner.
 Before anything runs, both commands check the script, and the console checks each command, against
 the project's `ry.toml`. They print the [inline annotation](/guide#inline-annotations)
 warnings, and in [strict mode](/guide#strict-mode) they print every error and refuse code
-that has one.
+that has one. The check sees the script and the files it `source()`s, as R runs it, so a file in a
+package's `R/` run on its own does not see what the package's other files define; `ry load` runs
+package code.
 
 The runtimes differ in what they do with the annotations. ry's runtime turns them into [checks at
 function boundaries](/reference/type-system#annotations-at-run-time), and GNU R runs the
@@ -814,7 +816,10 @@ those a running `ry` still uses.
 
 `ry R` and `--runtime gnu-r` run GNU R itself: the R in `R_HOME` if it is set, and otherwise the one
 `R RHOME` reports on your `PATH`. It must be built as a shared library, as the CRAN builds are, and
-on Windows it must be R 4.2 or newer.
+on Windows it must be R 4.2 or newer. On Linux, ry puts that R's `lib` directory first on
+`LD_LIBRARY_PATH`, as GNU R's own `R` script does, so a GNU R built with its own BLAS and LAPACK
+finds `libRblas.so` and `libRlapack.so`; ry restarts itself once to do so, because the system loader
+reads the variable only when a process starts.
 
 Linear algebra (`solve`, `qr`, `chol`, `svd` and the rest) loads the system's BLAS and LAPACK on
 first use: `libblas.so.3` and `liblapack.so.3` on Linux, Accelerate on macOS. With `R_HOME` set, ry

@@ -103,12 +103,15 @@ pub unsafe fn eval_symbol_reporting(
         {
             return None;
         }
-        match find_variable(context, symbol, Gc::adopt(env), true) {
-            Found::Value(value) if !handles::is_missing_argument(value) => match settled(value) {
-                Some(value) => Some((value.raw(), false)),
-                None => Some((value.raw(), true)),
-            },
-            _ => None,
+        let Ok(Found::Value(value)) = find_variable(context, symbol, Gc::adopt(env), true) else {
+            return None;
+        };
+        if handles::is_missing_argument(value) {
+            return None;
+        }
+        match settled(value) {
+            Some(value) => Some((value.raw(), false)),
+            None => Some((value.raw(), true)),
         }
     });
     match read {
@@ -172,7 +175,7 @@ pub fn symbol_value_reporting<'s>(
     // evaluating it is a missing argument without a name where the lookup reaches base, and
     // an unbound object below an environment that does not (rlang's empty quosure).
     let value = if symbol.is(handles::missing_argument()) {
-        if reaches_base(environment.read(context)) {
+        if reaches_base(environment.read(context))? {
             return Err(missing_argument(lexical(context).raw(), "", reader));
         }
         None
@@ -182,7 +185,7 @@ pub fn symbol_value_reporting<'s>(
             symbol.read(context),
             environment.read(context),
             true,
-        );
+        )?;
         match found {
             // A plain value or a forced promise needs no code run, so it is rooted once, as
             // the result.
@@ -215,20 +218,20 @@ pub fn symbol_value_reporting<'s>(
 
 /// Whether a lookup from `environment` reaches the global environment or base before it reaches
 /// the empty environment.
-fn reaches_base(environment: Gc<'_, Environment>) -> bool {
+fn reaches_base(environment: Gc<'_, Environment>) -> Result<bool, NullEnvironment> {
     let known = [
         handles::global_environment(),
         handles::base_environment(),
         handles::base_namespace(),
     ];
-    let mut scope = Some(environment);
-    while let Some(environment) = scope {
-        if known.iter().any(|&known| environment.is(known)) {
-            return true;
+    let mut scope = environment;
+    while !scope.is(handles::empty_environment()) {
+        if known.iter().any(|&known| scope.is(known)) {
+            return Ok(true);
         }
-        scope = environment.enclosure();
+        scope = outer_scope(scope)?;
     }
-    false
+    Ok(false)
 }
 
 /// `..N`'s position, for the symbols that name one.
@@ -304,10 +307,32 @@ pub enum Found<'a> {
     Active(Gc<'a, Binding>),
 }
 
-/// The binding cell for `symbol` from `env` outward.
+/// A walk outward reached an enclosure that is `NULL` rather than an environment. Only the
+/// empty environment and the namespace registry have one, so a lookup that inherits past the
+/// registry fails, as in GNU R.
+#[derive(Clone, Copy, Debug)]
+pub struct NullEnvironment;
+
+impl From<NullEnvironment> for Unwind {
+    fn from(_: NullEnvironment) -> Unwind {
+        error("use of NULL environment is defunct")
+    }
+}
+
+/// The environment a walk outward continues in after `scope`, which is not the empty
+/// environment.
+#[inline]
+pub fn outer_scope(scope: Gc<'_, Environment>) -> Result<Gc<'_, Environment>, NullEnvironment> {
+    scope.enclosure().ok_or(NullEnvironment)
+}
+
+/// The binding cell for `symbol` from `env` outward, for a reader that only peeks: a walk that
+/// reaches a `NULL` enclosure finds none, where evaluating the name fails.
 pub unsafe fn find_cell(symbol: Sexp, env: Sexp) -> Option<Sexp> {
     handles::reading(|context| {
-        visible_binding(context, Gc::adopt(symbol), Gc::adopt(env)).map(|binding| binding.raw())
+        visible_binding(context, Gc::adopt(symbol), Gc::adopt(env))
+            .unwrap_or(None)
+            .map(|binding| binding.raw())
     })
 }
 
@@ -316,19 +341,19 @@ pub fn visible_binding<'a>(
     context: &'a Cx<'_>,
     symbol: Gc<'_, Symbol>,
     environment: Gc<'_, Environment>,
-) -> Option<Gc<'a, Binding>> {
+) -> Result<Option<Gc<'a, Binding>>, NullEnvironment> {
     let (global, empty) = (handles::global_environment(), handles::empty_environment());
-    let mut scope = Some(environment);
-    while let Some(environment) = scope.filter(|scope| !scope.is(empty)) {
-        if environment.is(global) {
-            return handles::global_binding(context, symbol);
+    let mut scope = environment;
+    while !scope.is(empty) {
+        if scope.is(global) {
+            return Ok(handles::global_binding(context, symbol));
         }
-        if let Some(binding) = handles::frame_binding(context, environment, symbol) {
-            return Some(binding);
+        if let Some(binding) = handles::frame_binding(context, scope, symbol) {
+            return Ok(Some(binding));
         }
-        scope = environment.enclosure();
+        scope = outer_scope(scope)?;
     }
-    None
+    Ok(None)
 }
 
 /// The binding `<<-` assigns `symbol` through, searching from `enclosure`, and the environment
@@ -338,16 +363,16 @@ pub fn enclosing_binding<'a>(
     context: &'a Cx<'_>,
     symbol: Gc<'_, Symbol>,
     enclosure: Gc<'a, Environment>,
-) -> Option<(Gc<'a, Environment>, Gc<'a, Binding>)> {
+) -> Result<Option<(Gc<'a, Environment>, Gc<'a, Binding>)>, NullEnvironment> {
     let empty = handles::empty_environment();
-    let mut scope = Some(enclosure);
-    while let Some(environment) = scope.filter(|scope| !scope.is(empty)) {
-        if let Some(binding) = handles::frame_binding(context, environment, symbol) {
-            return Some((environment, binding));
+    let mut scope = enclosure;
+    while !scope.is(empty) {
+        if let Some(binding) = handles::frame_binding(context, scope, symbol) {
+            return Ok(Some((scope, binding)));
         }
-        scope = environment.enclosure();
+        scope = outer_scope(scope)?;
     }
-    None
+    Ok(None)
 }
 
 /// What a binding gives a lookup.
@@ -434,12 +459,14 @@ pub(crate) unsafe fn lexical_call(env: Sexp) -> Sexp {
 #[inline]
 pub unsafe fn find_var(symbol: Sexp, env: Sexp) -> R<Sexp> {
     let (found, active) = handles::reading(|context| {
-        match find_variable(context, Gc::adopt(symbol), Gc::adopt(env), false) {
-            Found::Unbound => (unbound(), false),
-            Found::Value(value) => (value.raw(), false),
-            Found::Active(binding) => (binding.raw(), true),
-        }
-    });
+        Ok::<_, NullEnvironment>(
+            match find_variable(context, Gc::adopt(symbol), Gc::adopt(env), false)? {
+                Found::Unbound => (unbound(), false),
+                Found::Value(value) => (value.raw(), false),
+                Found::Active(binding) => (binding.raw(), true),
+            },
+        )
+    })?;
     if active {
         return cell_value(found);
     }
@@ -471,7 +498,7 @@ fn found_value<'s>(
             symbol.read(context),
             environment.read(context),
             forcing,
-        ),
+        )?,
     );
     resolve(context, found)
 }
@@ -484,36 +511,33 @@ pub fn find_variable<'a>(
     symbol: Gc<'_, Symbol>,
     environment: Gc<'_, Environment>,
     forcing: bool,
-) -> Found<'a> {
+) -> Result<Found<'a>, NullEnvironment> {
     let _activity = activity::enter(Activity::Lookup, 0);
     let (global, empty) = (handles::global_environment(), handles::empty_environment());
     let mut scope = environment;
     while !scope.is(empty) {
         if scope.is(global) {
             if let Some(binding) = handles::global_binding(context, symbol) {
-                return binding_found(binding);
+                return Ok(binding_found(binding));
             }
             break;
         }
         if scope.has_flag(gp::SLOT_FRAME)
             && let Some(value) = handles::slot_variable(context, scope, symbol, forcing)
         {
-            return Found::Value(value);
+            return Ok(Found::Value(value));
         }
         if let Some(binding) = handles::frame_binding(context, scope, symbol) {
-            return binding_found(binding);
+            return Ok(binding_found(binding));
         }
-        let Some(enclosure) = scope.enclosure() else {
-            break;
-        };
-        scope = enclosure;
+        scope = outer_scope(scope)?;
     }
     if symbol.is(handles::symbol(|symbols| symbols.tmp))
         && let Some(value) = handles::tmp_variable(context, scope)
     {
-        return Found::Value(value);
+        return Ok(Found::Value(value));
     }
-    Found::Unbound
+    Ok(Found::Unbound)
 }
 
 /// What `...` holds in `env`, for a call that passes its arguments on or evaluates them: the raw
@@ -581,10 +605,10 @@ pub unsafe fn slot_binding(env: Sexp, symbol: Sexp, forcing: bool) -> Option<Sex
 /// The `*tmp*` a complex assignment running in `env` or an environment it encloses stands for,
 /// or `R_UnboundValue`.
 pub(crate) unsafe fn tmp_value(env: Sexp) -> Sexp {
-    let empty = values::empty_env();
+    let (empty, null) = (values::empty_env(), nil());
     for &(assignment_env, value) in interp().tmp_values.iter().rev() {
         let mut scope = env;
-        while scope != empty {
+        while scope != empty && scope != null {
             if scope == assignment_env {
                 return value;
             }
@@ -685,7 +709,7 @@ pub fn held_function<'a>(
 ) -> Option<Gc<'a>> {
     let _activity = activity::enter(Activity::Lookup, 0);
     match function_walk(context, symbol, environment) {
-        Walk::Function(function) => Some(function),
+        Ok(Walk::Function(function)) => Some(function),
         _ => None,
     }
 }
@@ -700,10 +724,10 @@ pub fn function_value<'s>(
 ) -> R<Local<'s>> {
     let call = call.map_or_else(unbound, Local::raw);
     let _activity = activity::enter(Activity::Lookup, 0);
-    let mut scope = Some(environment);
-    while let Some(start) = scope {
+    let mut start = environment;
+    loop {
         let (at, found, in_slot) =
-            match function_walk(context, symbol.read(context), start.read(context)) {
+            match function_walk(context, symbol.read(context), start.read(context))? {
                 Walk::Function(function) => return Ok(context.root(function)),
                 Walk::Missing => {
                     let name = handles::text(symbol.read(context).name()).into_owned();
@@ -724,10 +748,8 @@ pub fn function_value<'s>(
                 return Err(missing_argument(call, &name, ArgumentReader::Get));
             }
         }
-        scope = at
-            .read(context)
-            .enclosure()
-            .map(|enclosure| context.root(enclosure));
+        let enclosure = outer_scope(at.read(context))?;
+        start = context.root(enclosure);
     }
     let name = handles::text(symbol.read(context).name()).into_owned();
     Err(error_in(
@@ -761,7 +783,7 @@ fn function_walk<'a>(
     context: &'a Cx<'_>,
     symbol: Gc<'_, Symbol>,
     environment: Gc<'a, Environment>,
-) -> Walk<'a> {
+) -> Result<Walk<'a>, NullEnvironment> {
     let (global, empty) = (handles::global_environment(), handles::empty_environment());
     let mut scope = environment;
     while !scope.is(empty) {
@@ -773,7 +795,7 @@ fn function_walk<'a>(
                 && let Some(value) = settled(binding.content())
                 && values::is_function_type(value.r_type())
             {
-                return Walk::Function(value);
+                return Ok(Walk::Function(value));
             }
             handles::frame_binding(context, scope, symbol).map(binding_found)
         } else if scope.has_flag(gp::SLOT_FRAME)
@@ -781,17 +803,17 @@ fn function_walk<'a>(
         {
             match settled(value) {
                 Some(value) if values::is_function_type(value.r_type()) => {
-                    return Walk::Function(value);
+                    return Ok(Walk::Function(value));
                 }
                 // The variable sits in its slot, so no cell binds the name.
                 Some(_) => None,
                 None => {
                     let found = Found::Value(value);
-                    return Walk::Run {
+                    return Ok(Walk::Run {
                         at: scope,
                         found,
                         in_slot: true,
-                    };
+                    });
                 }
             }
         } else {
@@ -800,34 +822,31 @@ fn function_walk<'a>(
         match found {
             Some(Found::Value(value)) => match settled(value) {
                 Some(value) if values::is_function_type(value.r_type()) => {
-                    return Walk::Function(value);
+                    return Ok(Walk::Function(value));
                 }
-                Some(value) if handles::is_missing_argument(value) => return Walk::Missing,
+                Some(value) if handles::is_missing_argument(value) => return Ok(Walk::Missing),
                 Some(_) => {}
                 None => {
                     let found = Found::Value(value);
-                    return Walk::Run {
+                    return Ok(Walk::Run {
                         at: scope,
                         found,
                         in_slot: false,
-                    };
+                    });
                 }
             },
             Some(found @ Found::Active(_)) => {
-                return Walk::Run {
+                return Ok(Walk::Run {
                     at: scope,
                     found,
                     in_slot: false,
-                };
+                });
             }
             Some(Found::Unbound) | None => {}
         }
-        let Some(enclosure) = scope.enclosure() else {
-            break;
-        };
-        scope = enclosure;
+        scope = outer_scope(scope)?;
     }
-    Walk::NotFound
+    Ok(Walk::NotFound)
 }
 
 /// What forcing `value` gives without running code: `value` itself, or a forced promise's
@@ -911,11 +930,13 @@ pub unsafe fn set_var(symbol: Sexp, value: Sexp, env: Sexp) -> R<()> {
     // A plain binding outward is reachable from `env`, so a raw caller changes it without the
     // handle scope and roots of the general path.
     let binding = handles::reading(|context| {
-        enclosing_binding(context, Gc::adopt(symbol), Gc::adopt(env))
-            .map(|(_, binding)| binding)
-            .filter(|binding| !binding.is_active())
-            .map(Gc::raw)
-    });
+        Ok::<_, NullEnvironment>(
+            enclosing_binding(context, Gc::adopt(symbol), Gc::adopt(env))?
+                .map(|(_, binding)| binding)
+                .filter(|binding| !binding.is_active())
+                .map(Gc::raw),
+        )
+    })?;
     if let Some(binding) = binding {
         crate::heap().set_binding_value(binding, value)?;
         binding.set_gp_bits(gp::BINDING_MISSING | gp::BINDING_ABSENT, false);
@@ -942,7 +963,7 @@ pub fn assign_outward(
     environment: Local<'_, Environment>,
 ) -> R<()> {
     let Some((_, binding)) =
-        enclosing_binding(context, symbol.read(context), environment.read(context))
+        enclosing_binding(context, symbol.read(context), environment.read(context))?
     else {
         return define_variable(context, symbol, value, handles::global_environment());
     };
@@ -1176,7 +1197,8 @@ pub fn peeked_variable<'c>(
     } else {
         environment
     };
-    peeked_binding(visible_binding(context, symbol, environment)?)
+    // A peek finds nothing past a `NULL` enclosure, where evaluating the name fails.
+    peeked_binding(visible_binding(context, symbol, environment).ok()??)
 }
 
 /// The value `environment`'s own frame binds `symbol` to, read without forcing or calling
@@ -5610,7 +5632,14 @@ pub unsafe fn leave(depth: usize, result: R<Sexp>) -> R<Sexp> {
     let result = finish_raw_frame(call, depth, None, result);
     release_window(header);
     release_frame_references(references);
-    result
+    match result {
+        // A `Tailcall()` that landed here is rare, so its handle scope opens only then.
+        Err(Unwind::Jump(Jump::Continue { .. })) => handles::in_caller_scope(|context| {
+            let result = result.map(|value| handles::adopt(context, value));
+            continued(context, depth, call, result).map(Local::raw)
+        }),
+        result => result,
+    }
 }
 
 /// What a profile summary records as the frame at `depth` returns, as [`pop_frame`] does: the
@@ -5826,7 +5855,7 @@ fn run_general<'s>(
     let value = result.as_ref().ok().map(|value| value.read(context));
     pop_frame(context, depth, value);
     handles::closure_returned(&mut recorded, &result);
-    result
+    continued(context, depth, call.raw(), result)
 }
 
 /// Runs the body of `function` in its frame at `depth`: on the slot frame at `slots`, as the
@@ -5869,7 +5898,10 @@ fn finish_frame<'s>(
 ) -> R<Local<'s>> {
     let result = match return_target(context, depth) {
         None => result,
-        Some(target) => stray_loop_jump(call, target, catch_return(context, target, result)),
+        Some(target) => {
+            let result = land_tail_call(target, catch_return(context, target, result));
+            stray_loop_jump(call, target, result)
+        }
     };
     let result = match (signature, result) {
         (Some(signature), Ok(value)) => handles::check_return(context, call, signature, value),
@@ -5884,7 +5916,7 @@ fn finish_frame<'s>(
         let result = run_on_exit(context, depth, result);
         match return_target(context, depth) {
             None => result,
-            Some(target) => catch_return(context, target, result),
+            Some(target) => land_tail_call(target, catch_return(context, target, result)),
         }
     };
     let Some(pending) = handles::live_frame(context, depth - 1).pending() else {
@@ -6423,6 +6455,17 @@ fn stray_loop_jump<'s>(
             ))
         }
         other => other,
+    }
+}
+
+/// A `Tailcall()` that unwinds to the frame of `environment` as the continuation the frame's
+/// popper runs ([`continued`]).
+fn land_tail_call<'s>(environment: impl Pointer<Value>, result: R<Local<'s>>) -> R<Local<'s>> {
+    match result {
+        Err(Unwind::Jump(Jump::Exec { env, continuation })) if env == environment.raw() => {
+            Err(crate::unwind::jump(Jump::Continue { continuation }))
+        }
+        result => result,
     }
 }
 
@@ -8357,7 +8400,13 @@ fn do_tailcall<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R
         cells.push(context, arguments.tag(index), arguments.value(index))?;
     }
     let call = cells.finish().map_or_else(handles::null, Owned::finish);
-    handles::evaluate(context, call, environment)
+    tail_call(
+        context,
+        arguments.expression(),
+        call,
+        environment,
+        environment,
+    )
 }
 
 /// `Exec(expr, envir)`: evaluates the call `expr` in `envir`, by default the caller's frame,
@@ -8427,7 +8476,176 @@ fn do_exec<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Loc
         }
         None => environment,
     };
-    handles::evaluate(context, expression, target)
+    tail_call(
+        context,
+        arguments.expression(),
+        expression,
+        target,
+        environment,
+    )
+}
+
+/// Evaluates `call` in `environment` in place of the closure frame that runs in `caller`, as
+/// GNU R's `Tailcall()` and `Exec()` do when `site`, the call of either, is in the tail
+/// position of that frame ([`replaces_frame`]): the function is looked up now (so
+/// `Tailcall(sys.function(), ...)` names this frame's), the frame is unwound, and whoever pops
+/// it applies the function in a frame of its own ([`run_continuations`]). A loop written as
+/// recursion then runs in constant depth. Otherwise the call is evaluated here.
+fn tail_call<'s>(
+    context: &mut Cx<'s>,
+    site: Local<'s>,
+    call: Local<'s>,
+    environment: Local<'s, Environment>,
+    caller: Local<'s, Environment>,
+) -> R<Local<'s>> {
+    if !replaces_frame(context, site, caller) {
+        return handles::evaluate(context, call, environment);
+    }
+    let Some((head, _, _)) = handles::cell_fields(call.read(context)) else {
+        return handles::evaluate(context, call, environment);
+    };
+    let head = context.root(head);
+    let head = match handles::dense::<Str>(context, head)? {
+        Some(name) if name.len() == 1 => handles::install_element(context, name, 0)?.value(),
+        _ => head,
+    };
+    let function = match head.downcast::<Symbol>() {
+        Some(symbol) => function_value(context, symbol, environment, Some(call))?,
+        None => handles::evaluate(context, head, environment)?,
+    };
+    let parts = [call, environment.value(), function].map(|value| Tagged {
+        tag: handles::null(),
+        value,
+    });
+    let continuation = handles::chain(context, &parts, handles::null())?;
+    Err(crate::unwind::jump(Jump::Exec {
+        env: caller.raw(),
+        continuation: continuation.raw(),
+    }))
+}
+
+/// Whether the call `site` of `Tailcall()` or `Exec()` made from `environment` replaces the
+/// innermost frame, as in GNU R: the frame is a closure's that runs in `environment`, lists no
+/// `on.exit` code, which would otherwise run before the new call instead of after it, and
+/// `site` is in the tail position of the closure's body ([`gnu_tail_position`]). A call made
+/// anywhere else, such as from a promise forced in another frame, is evaluated in place.
+fn replaces_frame(context: &Cx<'_>, site: Local<'_>, environment: Local<'_, Environment>) -> bool {
+    let depth = interp().frames.len();
+    let Some(frame) = interp().frames.last() else {
+        return false;
+    };
+    if frame.role != crate::FrameRole::Call || !frame.on_exit.is_empty() {
+        return false;
+    }
+    let function = handles::live_frame(context, depth - 1).function();
+    return_target(context, depth).is_some_and(|target| target.raw() == environment.raw())
+        && handles::closure_source(function)
+            .is_some_and(|body| gnu_tail_position(body, site.read(context)))
+}
+
+/// Whether `call` is `code` itself, the last expression of a `{` it is, or in a branch of an
+/// `if` it is, by identity: GNU R's `checkTailPosition`, which unlike [`in_tail_position`]
+/// looks through no `return()` and no loop.
+fn gnu_tail_position(code: Gc<'_>, call: Gc<'_>) -> bool {
+    let brace = handles::symbol(|symbols| symbols.brace).raw();
+    let if_ = handles::symbol(|symbols| symbols.if_).raw();
+    let mut pending: SmallVec<[Gc<'_>; 4]> = SmallVec::new();
+    pending.push(code);
+    while let Some(code) = pending.pop() {
+        if code.raw() == call.raw() {
+            return true;
+        }
+        let Some(language) = code.downcast::<Language>() else {
+            continue;
+        };
+        let head = language.head().raw();
+        let mut arguments: SmallVec<[Gc<'_>; 3]> = SmallVec::new();
+        let mut rest = language.rest();
+        while let Some(cell) = rest.downcast::<Pairlist>() {
+            arguments.push(cell.head());
+            rest = cell.rest();
+        }
+        if head == brace {
+            pending.extend(arguments.last().copied());
+        } else if head == if_ {
+            pending.extend(arguments.iter().skip(1).take(2).copied());
+        }
+    }
+    false
+}
+
+/// What the call whose frame at `depth` ran `call` returns once the frame has popped with
+/// `result`: the result, or for a `Tailcall()` that landed there, what its continuation
+/// returns. A continuation aimed at the frame a running loop applied goes back to that loop.
+fn continued<'s>(
+    context: &mut Cx<'s>,
+    depth: usize,
+    call: Sexp,
+    result: R<Local<'s>>,
+) -> R<Local<'s>> {
+    match result {
+        Err(unwind) if interp().continuation_frame != (depth as u32, call) => {
+            match handles::continuation(context, &unwind) {
+                Some(continuation) => run_continuations(context, depth, continuation),
+                None => Err(unwind),
+            }
+        }
+        result => result,
+    }
+}
+
+/// Runs the continuation `first` of a `Tailcall()` whose frame was at `depth`, then each one
+/// that lands in the frame the last applied, until one returns: GNU R's
+/// `handle_exec_continuation`. A closure's arguments are promised in the environment the
+/// continuation names, which is also its caller, as in GNU R.
+#[cold]
+#[inline(never)]
+fn run_continuations<'s>(context: &mut Cx<'s>, depth: usize, first: Local<'s>) -> R<Local<'s>> {
+    let previous = interp().continuation_frame;
+    let result = context.scope_loop(first, |inner, _, continuation| {
+        let mut parts = [handles::null(); 3];
+        let mut cursor = continuation.read(inner);
+        for part in &mut parts {
+            let Some((value, _, rest)) = handles::cell_fields(cursor) else {
+                panic!("a tail call's continuation has fewer than three parts");
+            };
+            *part = inner.root(value);
+            cursor = rest;
+        }
+        let [call, environment, function] = parts;
+        let Some(environment) = environment.downcast::<Environment>() else {
+            panic!("a tail call's continuation names no environment");
+        };
+        let arguments = match handles::cell_fields(call.read(inner)) {
+            Some((_, _, rest)) => inner.root(rest),
+            None => handles::null(),
+        };
+        let result = if function.r_type() == SexpType::Closure {
+            let mut args = CallArgs::new();
+            collect_arguments::<PROMISES, _>(inner, arguments, environment, &mut args)?;
+            let Some(call) = call.downcast::<Language>() else {
+                panic!("a tail call's continuation holds no call");
+            };
+            interp().continuation_frame = (depth as u32, call.raw());
+            let result =
+                handles::apply_closure_tagged(inner, call, function, &args, Some(environment));
+            interp().continuation_frame = previous;
+            result
+        } else {
+            interp().continuation_frame = previous;
+            let call = handles::language(inner, function, arguments)?;
+            handles::evaluate(inner, call.value(), environment)
+        };
+        match result {
+            Ok(value) => Ok(Step::Done(value)),
+            Err(unwind) => match handles::continuation(inner, &unwind) {
+                Some(continuation) => Ok(Step::Next(continuation)),
+                None => Err(unwind),
+            },
+        }
+    });
+    interp().continuation_frame = previous;
+    result
 }
 
 /// `R_forceAndCall`: evaluates `call` in `env`, forcing the promises of a closure's first
@@ -9623,22 +9841,22 @@ fn assign_variable<'s>(
     superassign: bool,
 ) -> R<()> {
     if superassign {
-        let enclosure = enclosure_of(context, environment);
+        let enclosure = enclosure_of(context, environment)?;
         return assign_outward(context, symbol, value, enclosure);
     }
     handles::assign_in_frame(context, symbol, value, environment)
 }
 
-/// Where `<<-` from `environment` starts: its enclosure, or the empty environment itself, whose
-/// enclosure is `NULL`.
+/// Where `<<-` from `environment` starts: its enclosure, or the empty environment itself. The
+/// namespace registry's enclosure is `NULL`, which fails as a lookup past it does.
 fn enclosure_of<'s>(
     context: &Cx<'s>,
     environment: Local<'s, Environment>,
-) -> Local<'s, Environment> {
-    match environment.read(context).enclosure() {
-        Some(enclosure) => context.root(enclosure),
-        None => handles::empty_environment(),
+) -> R<Local<'s, Environment>> {
+    if environment.is(handles::empty_environment()) {
+        return Ok(environment);
     }
+    Ok(context.root(outer_scope(environment.read(context))?))
 }
 
 /// `f(x, ...) <- value`: evaluates the getter chain down to the variable, then applies the
@@ -9678,13 +9896,13 @@ pub fn complex_assign<'s>(
         ));
     };
     let lookup_environment = match superassign {
-        true => enclosure_of(context, environment),
+        true => enclosure_of(context, environment)?,
         false => environment,
     };
     let Some(mut base) = variable(context, inner, lookup_environment)? else {
         // GNU R evaluates the name in the enclosure and names the call whose frame that is, or
         // no call when the enclosure is not a frame's.
-        let call = handles::owning_call(context, enclosure_of(context, environment));
+        let call = handles::owning_call(context, enclosure_of(context, environment)?);
         let name = handles::text(inner.read(context).name());
         return Err(handles::error_in(
             call,
@@ -9696,7 +9914,7 @@ pub fn complex_assign<'s>(
         // otherwise, and the error names the call of the environment the read started in.
         let reader = if superassign || handles::frame_binding(context, environment, inner).is_none()
         {
-            enclosure_of(context, environment)
+            enclosure_of(context, environment)?
         } else {
             environment
         };
@@ -9727,7 +9945,7 @@ pub fn complex_assign<'s>(
         context,
         inner.read(context),
         lookup_environment.read(context),
-    )
+    )?
     .map(|(holder, cell)| (context.root(holder), context.root(cell)));
     // A locked binding rejects the final assignment, so the replacement must not have modified
     // its value in place by then. `<<-` writes the binding it found, `<-` the local one.

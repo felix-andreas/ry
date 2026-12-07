@@ -1,0 +1,22 @@
+[stdout]
+| [1] "url"        "connection"
+| [1] "url-libcurl"
+| [1] "url-libcurl" "connection" 
+| [1] "url"        "connection"
+| [1] "cannot open the connection"
+| [1] "cannot open the connection"
+| [1] "file"       "connection"
+| [1] "file"
+| [1] TRUE
+| [1] "a" "b"
+| [1] TRUE
+| [1] "a"
+| [1] "a" "b"
+| [1] "a" "b" "c"
+| [1] TRUE
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 0L
