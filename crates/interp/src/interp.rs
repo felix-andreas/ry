@@ -23,7 +23,7 @@
 #![allow(clippy::missing_safety_doc)]
 // The bytecode interpreter's op handlers chain with guaranteed tail calls (`become`), which is
 // what keeps its state in registers between instructions. The toolchain is a pinned nightly.
-#![feature(explicit_tail_calls)]
+#![feature(explicit_tail_calls, unix_mkfifo)]
 #![allow(incomplete_features)]
 // Numeric ports (loess, splines, fft, linpack) keep the reference algorithms' index-based loops and
 // literal constants so they stay comparable line by line with the C and Fortran originals, and the
@@ -1241,7 +1241,9 @@ impl RootSource for InterpRoots {
             let state = interp();
             state.bytecode.clear_dead(liveness);
             state.lazy_records.clear_dead(liveness);
-            state.annotations.clear_dead(liveness);
+            state
+                .annotations
+                .clear_dead(|object| liveness.is_live(object));
         }
     }
 }

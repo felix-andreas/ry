@@ -32,7 +32,7 @@ use {
         values::{self, nil},
     },
     heap::{
-        Liveness, Marker,
+        Marker,
         object::{NA_LOGICAL, Sexp, SexpType, gp},
     },
     rustc_hash::{FxHashMap, FxHashSet},
@@ -97,8 +97,10 @@ impl State {
         }
     }
 
-    pub unsafe fn clear_dead(&mut self, liveness: &Liveness<'_>) {
-        self.escaped.retain(|&promise, _| liveness.is_live(promise));
+    /// Drops the escaped checks of promises the collection found dead, before their addresses
+    /// can be reused.
+    pub fn clear_dead(&mut self, is_live: impl Fn(Sexp) -> bool) {
+        self.escaped.retain(|&promise, _| is_live(promise));
     }
 
     /// Whether `promise` has a check left, live or escaped.

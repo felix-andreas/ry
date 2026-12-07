@@ -47,8 +47,11 @@ pub(crate) unsafe fn element_position<const STRING: bool>(
     let position = match index.kind() {
         SexpType::String if double => name_position(heap, subject, index)?,
         SexpType::String => return None,
+        // A single `I64` selects among a ry list's items, in bounds only.
         SexpType::I64 if double && subject.is_array() => {
-            number_position(index, subject.length() as usize)?
+            let position = numbers::read(index)?;
+            (position >= 1 && position as u64 <= subject.length() as u64)
+                .then(|| position as usize - 1)?
         }
         _ => scalar_position(index, subject.length() as usize)?,
     };
@@ -62,14 +65,6 @@ pub(crate) unsafe fn element_position<const STRING: bool>(
         return None;
     }
     Some(position)
-}
-
-/// The zero-based position a single `I64` selects among `count` items of a ry list, or `None`
-/// when it is out of bounds or not a single `I64`.
-#[inline(always)]
-pub(crate) unsafe fn number_position(index: Sexp, count: usize) -> Option<usize> {
-    let position = numbers::read(index)?;
-    (position >= 1 && position as u64 <= count as u64).then(|| position as usize - 1)
 }
 
 /// The element at `position` of a subject [`element_position`] took: a list's element itself,

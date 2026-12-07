@@ -845,8 +845,7 @@ unsafe fn do_socket_connection(call: &Call<'_>) -> R<Sexp> {
     let server = values::require_flag(call.arg(2), "server")?;
     let blocking = values::require_flag(call.arg(3), "blocking")?;
     let open = values::require_str(call.arg(4), "open")?;
-    let timeout = socket_timeout_seconds(call.arg(6));
-    let no_delay = socket_no_delay(call.arg(7));
+    let (timeout, no_delay) = socket_settings(call.arg(6), call.arg(7));
     let description = if server {
         format!("<-localhost:{port}")
     } else {
@@ -905,8 +904,7 @@ unsafe fn do_socket_accept(call: &Call<'_>) -> R<Sexp> {
     };
     let blocking = values::require_flag(call.arg(1), "blocking")?;
     let open = values::require_str(call.arg(2), "open")?;
-    let timeout = socket_timeout_seconds(call.arg(4));
-    let no_delay = socket_no_delay(call.arg(5));
+    let (timeout, no_delay) = socket_settings(call.arg(4), call.arg(5));
     let listener = server
         .listener
         .as_ref()
@@ -1017,19 +1015,18 @@ unsafe fn socket_port(port: Sexp) -> R<u16> {
     u16::try_from(value).map_err(|_| error("invalid 'port' argument"))
 }
 
-unsafe fn socket_timeout_seconds(timeout: Sexp) -> f64 {
-    match values::as_real_scalar(timeout) {
+/// The timeout in seconds of a socket call's `timeout` argument, and whether its `options`
+/// (`getOption("socketOptions")`) ask for `"no-delay"`, which turns off Nagle's algorithm so
+/// small writes go out at once.
+unsafe fn socket_settings(timeout: Sexp, options: Sexp) -> (f64, bool) {
+    let timeout = match values::as_real_scalar(timeout) {
         seconds if seconds.is_nan() => DEFAULT_SOCKET_TIMEOUT,
         seconds => seconds,
-    }
-}
-
-/// Whether `options` (`getOption("socketOptions")`) asks for `"no-delay"`, which turns off
-/// Nagle's algorithm so small writes go out at once.
-unsafe fn socket_no_delay(options: Sexp) -> bool {
-    values::strings(options)
+    };
+    let no_delay = values::strings(options)
         .iter()
-        .any(|option| option.as_deref() == Some("no-delay"))
+        .any(|option| option.as_deref() == Some("no-delay"));
+    (timeout, no_delay)
 }
 
 /// Accepts the next client of `listener`, or `None` when none comes within `timeout` seconds.
@@ -3009,20 +3006,18 @@ fn temporary_path() -> PathBuf {
     std::env::temp_dir().join(format!("ry-connection-{}-{count}", std::process::id()))
 }
 
-/// Opens the named pipe at `path`, or an anonymous one, with GNU R's warnings when it cannot.
-/// A writing mode creates a missing pipe and refuses a path that is not one.
+/// Opens the named pipe at `path`, or an anonymous one. A writing mode creates a missing pipe
+/// and refuses a path that is not one. `Ok(Err(message))` is GNU R's warning when it cannot
+/// open, which the caller raises before it reports the connection as not opened.
 #[cfg(unix)]
-unsafe fn fifo_open(
+fn fifo_open(
     path: Option<&std::path::Path>,
     read: bool,
     write: bool,
     mode: &[u8],
     blocking: bool,
-) -> R<Option<File>> {
-    use std::os::unix::{
-        ffi::OsStrExt,
-        fs::{FileTypeExt, OpenOptionsExt},
-    };
+) -> R<Result<File, String>> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
     let anonymous = path.is_none();
     static ANONYMOUS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = match path {
@@ -3037,20 +3032,16 @@ unsafe fn fifo_open(
     if write {
         match std::fs::metadata(&path) {
             Ok(metadata) if !metadata.file_type().is_fifo() => {
-                crate::conditions::warning(format!("'{name}' exists but is not a fifo"))?;
-                return Ok(None);
+                return Ok(Err(format!("'{name}' exists but is not a fifo")));
             }
             Ok(_) => {}
             Err(_) => {
-                let text = CString::new(path.as_os_str().as_bytes())
-                    .map_err(|_| error("embedded nul in a fifo path"))?;
-                if libc::mkfifo(text.as_ptr(), 0o644) != 0 {
-                    let failure = std::io::Error::last_os_error();
-                    crate::conditions::warning(format!(
+                let permissions = std::fs::Permissions::from_mode(0o644);
+                if let Err(failure) = std::os::unix::fs::mkfifo(&path, permissions) {
+                    return Ok(Err(format!(
                         "cannot create fifo '{name}', reason '{}'",
                         os_message(&failure)
-                    ))?;
-                    return Ok(None);
+                    )));
                 }
             }
         }
@@ -3071,27 +3062,23 @@ unsafe fn fifo_open(
                 // The open descriptor keeps the pipe alive, and no one else may find it.
                 std::fs::remove_file(&path).map_err(io_error)?;
             }
-            Ok(Some(file))
+            Ok(Ok(file))
         }
-        Err(failure) => {
-            crate::conditions::warning(if failure.raw_os_error() == Some(libc::ENXIO) {
-                format!("fifo '{name}' is not ready")
-            } else {
-                format!("cannot open fifo '{name}'")
-            })?;
-            Ok(None)
+        Err(failure) if failure.raw_os_error() == Some(libc::ENXIO) => {
+            Ok(Err(format!("fifo '{name}' is not ready")))
         }
+        Err(_) => Ok(Err(format!("cannot open fifo '{name}'"))),
     }
 }
 
 #[cfg(not(unix))]
-unsafe fn fifo_open(
+fn fifo_open(
     _path: Option<&std::path::Path>,
     _read: bool,
     _write: bool,
     _mode: &[u8],
     _blocking: bool,
-) -> R<Option<File>> {
+) -> R<Result<File, String>> {
     Err(error("fifo connections are not available on this system"))
 }
 
@@ -4659,15 +4646,18 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
                 .first()
                 .is_some_and(|first| matches!(first, b'w' | b'a'));
             let read = !write || mode_bytes.get(1) == Some(&b'+');
-            let Some(file) = fifo_open(
+            let file = match fifo_open(
                 fifo.path.as_deref(),
                 read,
                 write,
                 &mode_bytes,
                 (*con).blocking != 0,
-            )?
-            else {
-                return Ok(false);
+            )? {
+                Ok(file) => file,
+                Err(message) => {
+                    crate::conditions::warning(message)?;
+                    return Ok(false);
+                }
             };
             fifo.file = Some(file);
             (*con).canseek = 0;

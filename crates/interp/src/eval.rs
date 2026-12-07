@@ -5633,7 +5633,11 @@ pub unsafe fn leave(depth: usize, result: R<Sexp>) -> R<Sexp> {
     release_window(header);
     release_frame_references(references);
     match result {
-        Err(Unwind::Jump(Jump::Continue { .. })) => continued_raw(depth, call, result),
+        // A `Tailcall()` that landed here is rare, so its handle scope opens only then.
+        Err(Unwind::Jump(Jump::Continue { .. })) => handles::in_caller_scope(|context| {
+            let result = result.map(|value| handles::adopt(context, value));
+            continued(context, depth, call, result).map(Local::raw)
+        }),
         result => result,
     }
 }
@@ -8580,25 +8584,14 @@ fn continued<'s>(
     result: R<Local<'s>>,
 ) -> R<Local<'s>> {
     match result {
-        Err(Unwind::Jump(Jump::Continue { continuation }))
-            if interp().continuation_frame != (depth as u32, call) =>
-        {
-            // SAFETY: the unwind held the continuation, and nothing allocated since.
-            let continuation = unsafe { context.root(Gc::<Value>::adopt(continuation)) };
-            run_continuations(context, depth, continuation)
+        Err(unwind) if interp().continuation_frame != (depth as u32, call) => {
+            match handles::continuation(context, &unwind) {
+                Some(continuation) => run_continuations(context, depth, continuation),
+                None => Err(unwind),
+            }
         }
         result => result,
     }
-}
-
-/// [`continued`] for raw callers, which release the handle stack after it.
-#[cold]
-#[inline(never)]
-unsafe fn continued_raw(depth: usize, call: Sexp, result: R<Sexp>) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let result = result.map(|value| handles::adopt(context, value));
-        continued(context, depth, call, result).map(Local::raw)
-    })
 }
 
 /// Runs the continuation `first` of a `Tailcall()` whose frame was at `depth`, then each one
@@ -8645,13 +8638,10 @@ fn run_continuations<'s>(context: &mut Cx<'s>, depth: usize, first: Local<'s>) -
         };
         match result {
             Ok(value) => Ok(Step::Done(value)),
-            Err(Unwind::Jump(Jump::Continue { continuation })) => {
-                // SAFETY: the unwind held the continuation, and nothing allocated since.
-                Ok(Step::Next(unsafe {
-                    inner.root(Gc::<Value>::adopt(continuation))
-                }))
-            }
-            Err(unwind) => Err(unwind),
+            Err(unwind) => match handles::continuation(inner, &unwind) {
+                Some(continuation) => Ok(Step::Next(continuation)),
+                None => Err(unwind),
+            },
         }
     });
     interp().continuation_frame = previous;
