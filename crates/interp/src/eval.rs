@@ -5632,7 +5632,10 @@ pub unsafe fn leave(depth: usize, result: R<Sexp>) -> R<Sexp> {
     let result = finish_raw_frame(call, depth, None, result);
     release_window(header);
     release_frame_references(references);
-    result
+    match result {
+        Err(Unwind::Jump(Jump::Continue { .. })) => continued_raw(depth, call, result),
+        result => result,
+    }
 }
 
 /// What a profile summary records as the frame at `depth` returns, as [`pop_frame`] does: the
@@ -5848,7 +5851,7 @@ fn run_general<'s>(
     let value = result.as_ref().ok().map(|value| value.read(context));
     pop_frame(context, depth, value);
     handles::closure_returned(&mut recorded, &result);
-    result
+    continued(context, depth, call.raw(), result)
 }
 
 /// Runs the body of `function` in its frame at `depth`: on the slot frame at `slots`, as the
@@ -5891,7 +5894,10 @@ fn finish_frame<'s>(
 ) -> R<Local<'s>> {
     let result = match return_target(context, depth) {
         None => result,
-        Some(target) => stray_loop_jump(call, target, catch_return(context, target, result)),
+        Some(target) => {
+            let result = land_tail_call(target, catch_return(context, target, result));
+            stray_loop_jump(call, target, result)
+        }
     };
     let result = match (signature, result) {
         (Some(signature), Ok(value)) => handles::check_return(context, call, signature, value),
@@ -5906,7 +5912,7 @@ fn finish_frame<'s>(
         let result = run_on_exit(context, depth, result);
         match return_target(context, depth) {
             None => result,
-            Some(target) => catch_return(context, target, result),
+            Some(target) => land_tail_call(target, catch_return(context, target, result)),
         }
     };
     let Some(pending) = handles::live_frame(context, depth - 1).pending() else {
@@ -6445,6 +6451,17 @@ fn stray_loop_jump<'s>(
             ))
         }
         other => other,
+    }
+}
+
+/// A `Tailcall()` that unwinds to the frame of `environment` as the continuation the frame's
+/// popper runs ([`continued`]).
+fn land_tail_call<'s>(environment: impl Pointer<Value>, result: R<Local<'s>>) -> R<Local<'s>> {
+    match result {
+        Err(Unwind::Jump(Jump::Exec { env, continuation })) if env == environment.raw() => {
+            Err(crate::unwind::jump(Jump::Continue { continuation }))
+        }
+        result => result,
     }
 }
 
@@ -8379,7 +8396,13 @@ fn do_tailcall<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R
         cells.push(context, arguments.tag(index), arguments.value(index))?;
     }
     let call = cells.finish().map_or_else(handles::null, Owned::finish);
-    handles::evaluate(context, call, environment)
+    tail_call(
+        context,
+        arguments.expression(),
+        call,
+        environment,
+        environment,
+    )
 }
 
 /// `Exec(expr, envir)`: evaluates the call `expr` in `envir`, by default the caller's frame,
@@ -8449,7 +8472,190 @@ fn do_exec<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Loc
         }
         None => environment,
     };
-    handles::evaluate(context, expression, target)
+    tail_call(
+        context,
+        arguments.expression(),
+        expression,
+        target,
+        environment,
+    )
+}
+
+/// Evaluates `call` in `environment` in place of the closure frame that runs in `caller`, as
+/// GNU R's `Tailcall()` and `Exec()` do when `site`, the call of either, is in the tail
+/// position of that frame ([`replaces_frame`]): the function is looked up now (so
+/// `Tailcall(sys.function(), ...)` names this frame's), the frame is unwound, and whoever pops
+/// it applies the function in a frame of its own ([`run_continuations`]). A loop written as
+/// recursion then runs in constant depth. Otherwise the call is evaluated here.
+fn tail_call<'s>(
+    context: &mut Cx<'s>,
+    site: Local<'s>,
+    call: Local<'s>,
+    environment: Local<'s, Environment>,
+    caller: Local<'s, Environment>,
+) -> R<Local<'s>> {
+    if !replaces_frame(context, site, caller) {
+        return handles::evaluate(context, call, environment);
+    }
+    let Some((head, _, _)) = handles::cell_fields(call.read(context)) else {
+        return handles::evaluate(context, call, environment);
+    };
+    let head = context.root(head);
+    let head = match handles::dense::<Str>(context, head)? {
+        Some(name) if name.len() == 1 => handles::install_element(context, name, 0)?.value(),
+        _ => head,
+    };
+    let function = match head.downcast::<Symbol>() {
+        Some(symbol) => function_value(context, symbol, environment, Some(call))?,
+        None => handles::evaluate(context, head, environment)?,
+    };
+    let parts = [call, environment.value(), function].map(|value| Tagged {
+        tag: handles::null(),
+        value,
+    });
+    let continuation = handles::chain(context, &parts, handles::null())?;
+    Err(crate::unwind::jump(Jump::Exec {
+        env: caller.raw(),
+        continuation: continuation.raw(),
+    }))
+}
+
+/// Whether the call `site` of `Tailcall()` or `Exec()` made from `environment` replaces the
+/// innermost frame, as in GNU R: the frame is a closure's that runs in `environment`, lists no
+/// `on.exit` code, which would otherwise run before the new call instead of after it, and
+/// `site` is in the tail position of the closure's body ([`gnu_tail_position`]). A call made
+/// anywhere else, such as from a promise forced in another frame, is evaluated in place.
+fn replaces_frame(context: &Cx<'_>, site: Local<'_>, environment: Local<'_, Environment>) -> bool {
+    let depth = interp().frames.len();
+    let Some(frame) = interp().frames.last() else {
+        return false;
+    };
+    if frame.role != crate::FrameRole::Call || !frame.on_exit.is_empty() {
+        return false;
+    }
+    let function = handles::live_frame(context, depth - 1).function();
+    return_target(context, depth).is_some_and(|target| target.raw() == environment.raw())
+        && handles::closure_source(function)
+            .is_some_and(|body| gnu_tail_position(body, site.read(context)))
+}
+
+/// Whether `call` is `code` itself, the last expression of a `{` it is, or in a branch of an
+/// `if` it is, by identity: GNU R's `checkTailPosition`, which unlike [`in_tail_position`]
+/// looks through no `return()` and no loop.
+fn gnu_tail_position(code: Gc<'_>, call: Gc<'_>) -> bool {
+    let brace = handles::symbol(|symbols| symbols.brace).raw();
+    let if_ = handles::symbol(|symbols| symbols.if_).raw();
+    let mut pending: SmallVec<[Gc<'_>; 4]> = SmallVec::new();
+    pending.push(code);
+    while let Some(code) = pending.pop() {
+        if code.raw() == call.raw() {
+            return true;
+        }
+        let Some(language) = code.downcast::<Language>() else {
+            continue;
+        };
+        let head = language.head().raw();
+        let mut arguments: SmallVec<[Gc<'_>; 3]> = SmallVec::new();
+        let mut rest = language.rest();
+        while let Some(cell) = rest.downcast::<Pairlist>() {
+            arguments.push(cell.head());
+            rest = cell.rest();
+        }
+        if head == brace {
+            pending.extend(arguments.last().copied());
+        } else if head == if_ {
+            pending.extend(arguments.iter().skip(1).take(2).copied());
+        }
+    }
+    false
+}
+
+/// What the call whose frame at `depth` ran `call` returns once the frame has popped with
+/// `result`: the result, or for a `Tailcall()` that landed there, what its continuation
+/// returns. A continuation aimed at the frame a running loop applied goes back to that loop.
+fn continued<'s>(
+    context: &mut Cx<'s>,
+    depth: usize,
+    call: Sexp,
+    result: R<Local<'s>>,
+) -> R<Local<'s>> {
+    match result {
+        Err(Unwind::Jump(Jump::Continue { continuation }))
+            if interp().continuation_frame != (depth as u32, call) =>
+        {
+            // SAFETY: the unwind held the continuation, and nothing allocated since.
+            let continuation = unsafe { context.root(Gc::<Value>::adopt(continuation)) };
+            run_continuations(context, depth, continuation)
+        }
+        result => result,
+    }
+}
+
+/// [`continued`] for raw callers, which release the handle stack after it.
+#[cold]
+#[inline(never)]
+unsafe fn continued_raw(depth: usize, call: Sexp, result: R<Sexp>) -> R<Sexp> {
+    handles::in_caller_scope(|context| {
+        let result = result.map(|value| handles::adopt(context, value));
+        continued(context, depth, call, result).map(Local::raw)
+    })
+}
+
+/// Runs the continuation `first` of a `Tailcall()` whose frame was at `depth`, then each one
+/// that lands in the frame the last applied, until one returns: GNU R's
+/// `handle_exec_continuation`. A closure's arguments are promised in the environment the
+/// continuation names, which is also its caller, as in GNU R.
+#[cold]
+#[inline(never)]
+fn run_continuations<'s>(context: &mut Cx<'s>, depth: usize, first: Local<'s>) -> R<Local<'s>> {
+    let previous = interp().continuation_frame;
+    let result = context.scope_loop(first, |inner, _, continuation| {
+        let mut parts = [handles::null(); 3];
+        let mut cursor = continuation.read(inner);
+        for part in &mut parts {
+            let Some((value, _, rest)) = handles::cell_fields(cursor) else {
+                panic!("a tail call's continuation has fewer than three parts");
+            };
+            *part = inner.root(value);
+            cursor = rest;
+        }
+        let [call, environment, function] = parts;
+        let Some(environment) = environment.downcast::<Environment>() else {
+            panic!("a tail call's continuation names no environment");
+        };
+        let arguments = match handles::cell_fields(call.read(inner)) {
+            Some((_, _, rest)) => inner.root(rest),
+            None => handles::null(),
+        };
+        let result = if function.r_type() == SexpType::Closure {
+            let mut args = CallArgs::new();
+            collect_arguments::<PROMISES, _>(inner, arguments, environment, &mut args)?;
+            let Some(call) = call.downcast::<Language>() else {
+                panic!("a tail call's continuation holds no call");
+            };
+            interp().continuation_frame = (depth as u32, call.raw());
+            let result =
+                handles::apply_closure_tagged(inner, call, function, &args, Some(environment));
+            interp().continuation_frame = previous;
+            result
+        } else {
+            interp().continuation_frame = previous;
+            let call = handles::language(inner, function, arguments)?;
+            handles::evaluate(inner, call.value(), environment)
+        };
+        match result {
+            Ok(value) => Ok(Step::Done(value)),
+            Err(Unwind::Jump(Jump::Continue { continuation })) => {
+                // SAFETY: the unwind held the continuation, and nothing allocated since.
+                Ok(Step::Next(unsafe {
+                    inner.root(Gc::<Value>::adopt(continuation))
+                }))
+            }
+            Err(unwind) => Err(unwind),
+        }
+    });
+    interp().continuation_frame = previous;
+    result
 }
 
 /// `R_forceAndCall`: evaluates `call` in `env`, forcing the promises of a closure's first

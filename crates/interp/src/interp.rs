@@ -697,6 +697,10 @@ pub struct Interp {
     /// The depth (one-based) of the frame of a typed closure whose runner replaces it with a
     /// self call in its tail position (`eval::self_tail_call`), or 0 for none.
     pub tail_call_frame: u32,
+    /// The frame a running loop of `Tailcall()` continuations applied, as its depth
+    /// (one-based) and call: a continuation that lands there goes back to the loop instead of
+    /// starting another one (`eval::run_continuations`). Depth 0 for none.
+    pub continuation_frame: (u32, Sexp),
     /// The innermost complex assignment running: its replacement call (or the target standing
     /// for one that was never built), the whole assignment, and the frame depth it runs at.
     /// GNU R evaluates the replacement inside a context whose call is the assignment, so a
@@ -974,6 +978,7 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
         visible: true,
         returned_values: Vec::new(),
         tail_call_frame: 0,
+        continuation_frame: (0, heap.known().nil),
         frame_queries: Vec::new(),
         assignment_call: None,
         native_entries: Vec::new(),

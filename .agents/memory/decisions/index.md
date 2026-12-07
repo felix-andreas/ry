@@ -320,6 +320,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A closure's free variable in an enclosing function frame is read by the generic lookup (settled)
 - Typed code with the JIT off runs in tier 0, which has fast paths for `I64`s and ry lists (settled)
 - A lookup that inherits past the namespace registry fails through a typed walk error (settled)
+- `Tailcall` and `Exec` replace the frame through a continuation its popper runs
 
 ## Builtins and base R
 

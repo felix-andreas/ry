@@ -211,7 +211,7 @@ User page: `reference/package-loading.md`; design: `development/design/r-runtime
 - **Range: GNU R 4.3 and later;** an older home stops `ry run` with an error naming the version. 4.3.3 is checked against its own oracle recording (`ORACLE_R` and `R_HOME` select it); the 4.4 and 4.5 gates were placed from GNU R's sources and NEWS, not by running those versions.
 - **The default packages' routine table is the union over versions,** with routines a release does not register hidden from lookup and `getDLLRegisteredRoutines` (`registered_in_release`: stats' `pKolmogorov2x` and `pKS2` before 4.4, `pkolmogorov_two_exact` and `pkolmogorov_two_limit` from 4.4). Positions stay fixed, because routine pointers and image tokens index the table.
 - **The C API is R 4.6's whatever the version,** because a newer API is a superset; only the generated version macros follow base. A source-installed package must be reinstalled when the linked base version changes.
-- **`Tailcall` re-evaluates in the caller's frame without reusing it:** right result, not constant stack depth (`backlog.md`).
+- **`Tailcall` and `Exec` follow the released rule (4.4.0 to 4.6.2), not GNU R's development sources,** which look further out for the frame to replace (`interp.md`, "`Tailcall` and `Exec` replace the frame through a continuation its popper runs").
 
 ## The C API draws from the interpreter's generator
 

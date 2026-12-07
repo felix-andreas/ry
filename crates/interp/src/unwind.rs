@@ -186,6 +186,11 @@ pub(crate) unsafe fn trace_unwind(unwind: &Unwind, marker: &mut Marker<'_>) {
                     marker.mark(env);
                     marker.mark(call);
                 }
+                Jump::Exec { env, continuation } => {
+                    marker.mark(env);
+                    marker.mark(continuation);
+                }
+                Jump::Continue { continuation } => marker.mark(continuation),
                 Jump::TopLevel => {}
             },
         }
@@ -291,6 +296,18 @@ pub enum Jump {
     TailCall {
         env: Sexp,
         call: Sexp,
+    },
+    /// `Tailcall()` or `Exec()`: unwind to the closure frame whose environment is `env`, which
+    /// then returns what `continuation` evaluates to, a list of the call, the environment its
+    /// arguments are promised in, and the function (`eval::do_tailcall`).
+    Exec {
+        env: Sexp,
+        continuation: Sexp,
+    },
+    /// An [`Jump::Exec`] whose frame has finished: whoever pops the frame runs `continuation`
+    /// in its place (`eval::run_continuations`).
+    Continue {
+        continuation: Sexp,
     },
     /// The default error handler ran, so the error goes to the innermost top-level context.
     TopLevel,
@@ -442,6 +459,11 @@ impl Unwind {
                     heap.root(env);
                     heap.root(call);
                 }
+                Jump::Exec { env, continuation } => {
+                    heap.root(env);
+                    heap.root(continuation);
+                }
+                Jump::Continue { continuation } => heap.root(continuation),
                 Jump::TopLevel => {}
             },
         }
