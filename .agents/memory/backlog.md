@@ -2684,7 +2684,6 @@ The end-to-end guard rests on the corpus suites.
 
 What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pressing first.
 
-- **stringi was last seen to segfault on load in the cloud containers, even with `RY_JIT=off`** (unverified), which stops the `strings` benchmark and stringr there. Reproduce with `library(stringi)` under `ry run` before relying on either.
 - **Audit `libr` entry points for arguments C code passes as `NULL`.** `R_getVarEx`'s default
   was the one found (`decisions/libr-rcmd.md`, "A C API argument that may be a C `NULL` is typed
   `Option<Sexp>`"); a `Sexp` parameter that receives `NULL` is undefined behaviour, not an error.
