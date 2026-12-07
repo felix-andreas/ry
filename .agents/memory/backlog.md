@@ -2925,9 +2925,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   Move them onto `ApproximateRegex`, which already has TRE's cost model (`aregexec` runs on it).
   Ties between equally costly paths follow the POSIX subexpression rule over the capture slots
   rather than TRE's tag order.
-- **`strptime` drops a leap second.** `strptime("2020-01-01 10:59:60.5", "%Y-%m-%d %H:%M:%OS")`
-  gives 11:00:00.5 where GNU R keeps `sec = 60.5`, because the parsed time is stored as epoch
-  seconds before the `POSIXlt` fields are built.
 - **Deparse differences left by `tests/eval-etc.R`:** line breaking of `if`/`else` inside function
   bodies, `example()` echo without `keep.source` (GNU R shows the original text and comments), and
   the "deparse may be incomplete" warning.
