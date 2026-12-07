@@ -167,6 +167,10 @@ crates/numeric/src/rmath.rs
         partly based on Catherine Loader's work,
         (C) 1999-2000 Lucent Technologies, Bell Laboratories
 
+crates/stats/src/arma0.rs
+    GNU R src/library/stats/src/ts.h (the Starma structure)
+        Copyright (C) 2001-2017 The R Core Team
+
 crates/stats/src/hypothesis_tests.rs
     GNU R src/library/stats/src/swilk.c (swilk)
         Copyright (C) 2000-2016 The R Core Team
@@ -203,6 +207,11 @@ crates/stats/src/optimize.rs
         Copyright (C) 1995, 1996 Robert Gentleman and Ross Ihaka
         Copyright (C) 2003-2004 The R Foundation
         Copyright (C) 1998--2014 The R Core Team
+
+crates/stats/src/ppr.rs
+    GNU R src/library/stats/src/ksmooth.c (splineprt)
+        Copyright (C) 2003-2026 The R Core team
+        Copyright (C) 1998-2026 The R Foundation
 
 crates/stats/src/routines.rs
     GNU R src/library/stats/src/lowess.c (clowess, lowest)
@@ -371,18 +380,20 @@ jpeg-encoder crate, whose IJG terms are listed with it below).
 3. Rust crates and the C libraries they bundle
 ==============================================
 
-481 crates from crates.io are built into ry. Each crate is listed under
+502 crates from crates.io are built into ry. Each crate is listed under
 the licence it is used under (for a choice such as `MIT OR Apache-2.0`, the first
 permissive licence of the choice), with the copyright lines from its licence files.
 The licence texts follow each list; a crate that ships no text of its own is covered
 by the text shown for its licence.
 
-MIT (406 crates)
+MIT (423 crates)
 ----------------
 
 - addr2line 0.25.1 <https://github.com/gimli-rs/addr2line>
     Copyright (c) 2016-2018 The gimli Developers
 - adler2 2.0.1 <https://github.com/oyvindln/adler2>
+- ahash 0.8.12 <https://github.com/tkaitchuck/ahash>
+    Copyright (c) 2018 Tom Kaitchuck
 - aho-corasick 1.1.3 <https://github.com/BurntSushi/aho-corasick>
     Copyright (c) 2015 Andrew Gallant
 - allocator-api2 0.2.21 <https://github.com/zakarumych/allocator-api2>
@@ -570,6 +581,8 @@ MIT (406 crates)
 - fdeflate 0.3.7 <https://github.com/image-rs/fdeflate>
 - flate2 1.1.9 <https://github.com/rust-lang/flate2-rs>
     Copyright (c) 2014-2026 Alex Crichton
+- float-cmp 0.10.0 <https://github.com/mikedilger/float-cmp>
+    Copyright (c) 2014-2020 Optimal Computing (NZ) Ltd
 - fnv 1.0.7 <https://github.com/servo/rust-fnv>
     Copyright (c) 2017 Contributors
 - form_urlencoded 1.2.2 <https://github.com/servo/rust-url>
@@ -606,6 +619,9 @@ MIT (406 crates)
 - getrandom 0.2.17 <https://github.com/rust-random/getrandom>
     Copyright (c) 2018-2024 The rust-random Project Developers
     Copyright (c) 2014 The Rust Project Developers
+- getrandom 0.3.4 <https://github.com/rust-random/getrandom>
+    Copyright (c) 2018-2025 The rust-random Project Developers
+    Copyright (c) 2014 The Rust Project Developers
 - getrandom 0.4.3 <https://github.com/rust-random/getrandom>
     Copyright (c) 2018-2026 The rust-random Project Developers
     Copyright (c) 2014 The Rust Project Developers
@@ -620,6 +636,8 @@ MIT (406 crates)
 - h2 0.4.20 <https://github.com/hyperium/h2>
     Copyright (c) 2017 h2 authors
 - half 2.7.1 <https://github.com/VoidStarKat/half-rs>
+- halfbrown 0.4.0 <https://github.com/Licenser/halfbrown>
+    Copyright (c) [year] [fullname]
 - hashbrown 0.15.5 <https://github.com/rust-lang/hashbrown>
     Copyright (c) 2016 Amanieu d'Antras
 - hashbrown 0.16.0 <https://github.com/rust-lang/hashbrown>
@@ -830,6 +848,9 @@ MIT (406 crates)
 - polars-io 0.55.2 <https://github.com/pola-rs/polars>
     Copyright (c) 2025 Ritchie Vink
     Copyright (c) 2024 (Some portions) NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+- polars-json 0.55.2 <https://github.com/pola-rs/polars>
+    Copyright (c) 2025 Ritchie Vink
+    Copyright (c) 2024 (Some portions) NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 - polars-lazy 0.55.2 <https://github.com/pola-rs/polars>
     Copyright (c) 2025 Ritchie Vink
     Copyright (c) 2024 (Some portions) NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -878,7 +899,8 @@ MIT (406 crates)
     Copyright (c) 2018 The quinn Developers
 - quinn-udp 0.5.16 <https://github.com/quinn-rs/quinn>
     Copyright (c) 2018 The quinn Developers
-- quote 1.0.41 <https://github.com/dtolnay/quote>
+- quote 1.0.47 <https://github.com/dtolnay/quote>
+- r-efi 5.3.0 <https://github.com/r-efi/r-efi> (no licence text in its package)
 - r-efi 6.0.0 <https://github.com/r-efi/r-efi> (no licence text in its package)
 - rand 0.10.3 <https://github.com/rust-random/rand>
     Copyright 2018 Developers of the Rand project
@@ -908,6 +930,8 @@ MIT (406 crates)
     Copyright (c) 2017 Jose Narvaez
 - reedline 0.40.0 <https://github.com/nushell/reedline>
     Copyright (c) 2021 Nushell Project
+- ref-cast 1.0.27 <https://github.com/dtolnay/ref-cast>
+- ref-cast-impl 1.0.27 <https://github.com/dtolnay/ref-cast>
 - regex 1.11.3 <https://github.com/rust-lang/regex>
     Copyright (c) 2014 The Rust Project Developers
 - regex-automata 0.4.18 <https://github.com/rust-lang/regex>
@@ -977,6 +1001,8 @@ MIT (406 crates)
     Copyright (c) 2017 tokio-jsonrpc developers
 - simd-adler32 0.3.8 <https://github.com/mcountryman/simd-adler32>
     Copyright (c) [2021] [Marvin Countryman]
+- simd-json 0.17.3 <https://github.com/simd-lite/simd-json>
+    Copyright (c) [year] [fullname]
 - simdutf8 0.1.5 <https://github.com/rusticstuff/simdutf8>
 - siphasher 1.0.4 <https://github.com/jedisct1/rust-siphash>
 - slab 0.4.11 <https://github.com/tokio-rs/slab>
@@ -1013,8 +1039,12 @@ MIT (406 crates)
 - syn 3.0.9 <https://github.com/dtolnay/syn>
 - synstructure 0.13.2 <https://github.com/mystor/synstructure>
     Copyright 2016 Nika Layzell
+- synstructure 0.14.0 <https://github.com/mystor/synstructure>
+    Copyright 2016 Nika Layzell
 - sysinfo 0.39.6 <https://github.com/GuillaumeGomez/sysinfo>
     Copyright (c) 2015 Guillaume Gomez
+- tempfile 3.23.0 <https://github.com/Stebalien/tempfile>
+    Copyright (c) 2015 Steven Allen
 - terminal_size 0.4.4 <https://github.com/eminence/terminal-size>
     Copyright (c) 2015 The terminal-size Developers
 - text-size 1.1.1 <https://github.com/rust-analyzer/text-size>
@@ -1086,14 +1116,20 @@ MIT (406 crates)
     Copyright (c) 2023 Bincode
 - url 2.5.7 <https://github.com/servo/rust-url>
     Copyright (c) 2013-2025 The rust-url developers
+- utf16_iter 1.1.0 <https://github.com/hsivonen/utf16_iter>
+    Copyright Mozilla Foundation
 - utf8_iter 1.0.4 <https://github.com/hsivonen/utf8_iter>
     Copyright Mozilla Foundation
 - utf8parse 0.2.2 <https://github.com/alacritty/vte>
     Copyright (c) 2016 Joe Wilm
+- utf_types 1.0.0 <https://github.com/hsivonen/utf_types>
+    Copyright Mozilla Foundation
 - uuid 1.26.1 <https://github.com/uuid-rs/uuid>
     Copyright (c) 2014 The Rust Project Developers
     Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 - valuable 0.1.1 <https://github.com/tokio-rs/valuable> (no licence text in its package)
+- value-trait 0.12.3 <https://github.com/simd-lite/value-trait>
+    Copyright (c) [year] [fullname]
 - virtue 0.0.18 <https://github.com/bincode-org/virtue>
     Copyright (c) 2021 Victor Koenders
 - vte 0.14.1 <https://github.com/alacritty/vte>
@@ -1104,6 +1140,7 @@ MIT (406 crates)
 - want 0.3.2 <https://github.com/seanmonstar/want>
     Copyright (c) 2018-2019 Sean McArthur
 - wasi 0.11.1+wasi-snapshot-preview1 <https://github.com/bytecodealliance/wasi>
+- wasip2 1.0.2+wasi-0.2.9 <https://github.com/bytecodealliance/wasi-rs> (no licence text in its package)
 - wasm-bindgen 0.2.130 <https://github.com/wasm-bindgen/wasm-bindgen>
     Copyright (c) 2014 Alex Crichton
 - wasm-bindgen-futures 0.4.80 <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures>
@@ -1192,6 +1229,9 @@ MIT (406 crates)
 - windows_x86_64_msvc 0.53.1 <https://github.com/microsoft/windows-rs>
     Copyright (c) Microsoft Corporation.
 - winnow 0.7.13 <https://github.com/winnow-rs/winnow>
+- wit-bindgen 0.51.0 <https://github.com/bytecodealliance/wit-bindgen>
+- write16 1.0.0 <https://github.com/hsivonen/write16>
+    Copyright Mozilla Foundation
 - zerocopy 0.8.63 <https://github.com/google/zerocopy>
     Copyright 2023 The Fuchsia Authors
 - zerocopy-derive 0.8.63 <https://github.com/google/zerocopy>
@@ -1202,7 +1242,7 @@ MIT (406 crates)
 - zstd 0.13.3 <https://github.com/gyscos/zstd-rs>
     Copyright (c) 2016 Alexandre Bury
 
-Text 1 of 18 for MIT, used by 270 crates:
+Text 1 of 18 for MIT, used by 282 crates:
 
     Permission is hereby granted, free of charge, to any
     person obtaining a copy of this software and associated
@@ -1228,30 +1268,7 @@ Text 1 of 18 for MIT, used by 270 crates:
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-Text 2 of 18 for MIT, used by 38 crates:
-
-    The MIT License (MIT)
-
-
-    Permission is hereby granted, free of charge, to any person obtaining a copy
-    of this software and associated documentation files (the "Software"), to deal
-    in the Software without restriction, including without limitation the rights
-    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-    copies of the Software, and to permit persons to whom the Software is
-    furnished to do so, subject to the following conditions:
-
-    The above copyright notice and this permission notice shall be included in
-    all copies or substantial portions of the Software.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-    THE SOFTWARE.
-
-Text 3 of 18 for MIT, used by 36 crates:
+Text 2 of 18 for MIT, used by 39 crates:
 
     MIT License
 
@@ -1279,6 +1296,29 @@ Text 3 of 18 for MIT, used by 36 crates:
     OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
     IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
+
+Text 3 of 18 for MIT, used by 38 crates:
+
+    The MIT License (MIT)
+
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
 
 Text 4 of 18 for MIT, used by 33 crates:
 
@@ -2869,28 +2909,40 @@ Text 18 of 18 for MIT, used by 1 crate:
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-Unicode-3.0 (20 crates)
+Unicode-3.0 (24 crates)
 -----------------------
 
-- icu_collections 2.0.0 <https://github.com/unicode-org/icu4x>
+- icu_collator 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_locale_core 2.0.0 <https://github.com/unicode-org/icu4x>
+- icu_collator_data 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_normalizer 2.0.0 <https://github.com/unicode-org/icu4x>
+- icu_collections 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_normalizer_data 2.0.0 <https://github.com/unicode-org/icu4x>
+- icu_locale_core 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_properties 2.0.1 <https://github.com/unicode-org/icu4x>
+- icu_locale_fallback 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_properties_data 2.0.1 <https://github.com/unicode-org/icu4x>
+- icu_locale_fallback_data 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- icu_provider 2.0.0 <https://github.com/unicode-org/icu4x>
+- icu_normalizer 2.4.0 <https://github.com/unicode-org/icu4x>
+    COPYRIGHT AND PERMISSION NOTICE
+    Copyright © 2020-2024 Unicode, Inc.
+- icu_normalizer_data 2.4.0 <https://github.com/unicode-org/icu4x>
+    COPYRIGHT AND PERMISSION NOTICE
+    Copyright © 2020-2024 Unicode, Inc.
+- icu_properties 2.4.0 <https://github.com/unicode-org/icu4x>
+    COPYRIGHT AND PERMISSION NOTICE
+    Copyright © 2020-2024 Unicode, Inc.
+- icu_properties_data 2.4.0 <https://github.com/unicode-org/icu4x>
+    COPYRIGHT AND PERMISSION NOTICE
+    Copyright © 2020-2024 Unicode, Inc.
+- icu_provider 2.4.0 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
 - litemap 0.8.0 <https://github.com/unicode-org/icu4x>
@@ -2899,7 +2951,7 @@ Unicode-3.0 (20 crates)
 - potential_utf 0.1.3 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- tinystr 0.8.1 <https://github.com/unicode-org/icu4x>
+- tinystr 0.8.5 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
 - unicode-ident 1.0.19 <https://github.com/dtolnay/unicode-ident>
@@ -2908,13 +2960,13 @@ Unicode-3.0 (20 crates)
 - unicode-normalization 0.1.26 <https://github.com/unicode-rs/unicode-normalization>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 1991-2023 Unicode, Inc.
-- writeable 0.6.1 <https://github.com/unicode-org/icu4x>
+- writeable 0.6.4 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- yoke 0.8.0 <https://github.com/unicode-org/icu4x>
+- yoke 0.8.4 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- yoke-derive 0.8.0 <https://github.com/unicode-org/icu4x>
+- yoke-derive 0.8.4 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
 - zerofrom 0.1.6 <https://github.com/unicode-org/icu4x>
@@ -2923,17 +2975,17 @@ Unicode-3.0 (20 crates)
 - zerofrom-derive 0.1.6 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- zerotrie 0.2.2 <https://github.com/unicode-org/icu4x>
+- zerotrie 0.2.5 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- zerovec 0.11.4 <https://github.com/unicode-org/icu4x>
+- zerovec 0.11.9 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
-- zerovec-derive 0.11.1 <https://github.com/unicode-org/icu4x>
+- zerovec-derive 0.11.7 <https://github.com/unicode-org/icu4x>
     COPYRIGHT AND PERMISSION NOTICE
     Copyright © 2020-2024 Unicode, Inc.
 
-Text 1 of 2 for Unicode-3.0, used by 18 crates:
+Text 1 of 2 for Unicode-3.0, used by 22 crates:
 
     UNICODE LICENSE V3
 
