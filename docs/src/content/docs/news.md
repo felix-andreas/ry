@@ -3,6 +3,89 @@ title: News
 description: Release announcements and project news
 ---
 
+## ry 0.5.1
+
+*Released in December 2026.*
+
+Version 0.5.1 makes typed code faster in both of its engines, makes the checker accept more strict
+typed code, and fills runtime gaps: tail calls, named pipes, a leap second in `strptime` and
+several downloads at once. Every figure was reported by the change that introduced it; none was
+re-measured for these notes.
+
+### Highlights
+
+- **`Tailcall()` and `Exec()` replace the caller's frame** when the call is in tail position (the
+  last expression of `{` or a branch of `if`), as in GNU R 4.4.0 and later. A loop written as tail
+  recursion runs in constant stack, where it stopped with "evaluation nested too deeply" after a few
+  thousand steps.
+- **A typed argument is checked even when it is forced after its function returns.** In
+  `make <- function(x: double) function() x`, `make("a")()` stops with a type error instead of
+  returning `"a"`. See [the type system reference](/reference/type-system).
+- **Faster compiled typed code.** The typed core threads branches whose outcome a known value
+  decides, inlines a recursive function two levels into itself, lets a local that reads out of a
+  list borrow its owner's value instead of counting a reference, and fuses two loops that share a
+  temporary variable.
+
+| Program | Before the change | After |
+| --- | ---: | ---: |
+| `orders`, 200 million order lines | 0.74 to 0.83 s | 0.63 to 0.70 s |
+| `fib(35)`, warm | 31.3 to 31.6 ms | 27.4 to 28.4 ms |
+| regexdna, 3 MB input | about 1.07 s | about 0.7 s |
+| A non-tail recursion that appends to a record's list, 16,000 levels | 0.163 s | 0.002 s |
+
+Each pair was measured on a debug build, around the change that brought it. A typed self call hands over the arguments it owns, so the
+recursion in the last row updates its list in place instead of copying it at every level.
+
+- **Typed code runs on tier 0's fast paths when the JIT is off.** `I64` arithmetic and comparisons,
+  `xs[[i]]` and `xs[[i]] <- v` on a ry list, and a loop over a `List<I64>` no longer go through the
+  generic builtins, so `spectralnorm` at n = 200 takes 2.1 s where it took 5.7 s under
+  `RY_JIT=off` (iterate build).
+
+### The checker accepts more strict typed code
+
+- A variable written with an unsuffixed literal (`n <- 0`) stays open through loops, copies, list
+  items, parenthesised copies and a `match` whose value nothing reads, so a later use decides
+  whether it is an `I64` or R's `double`. Code such as `n <- 0; for (x in xs) if (x > 2i64)
+  n <- n + 1` no longer reports "expected `I64`, found `double`".
+- `1:n` with `n: I64` reports one error, which names the fix:
+  ``error[type-mismatch] `:` builds an R vector from R numbers, and this value is a ry `I64`. Write
+  `List.range(from, to)`, which gives a `List<I64>` ``.
+- A top-level binding that a bare literal settled (`total <- 0`, settled as `I64`) is named in the
+  error a later use hits, with the fix (`0.0`, or `total: F64 <- 0`).
+- A comparison of two generic values is `Compared<T, U>`, which is a vector when either side is,
+  because R recycles the shorter operand: `cmp <- function(a, b) a < b` gives a `logical` of length
+  3 for `cmp(1L, 1:3)`.
+- A fold's accumulator widens to what its step returns, so `ry check --annotate` writes
+  `function(acc: double, x: integer) -> double acc / x` for `Reduce(function(acc, x) acc / x, 1:3,
+  1L)`, and the annotated code checks again. `Reduce` without an init gets the same treatment, and a
+  fold whose step subtracts accumulators stays generic.
+- A whole-number default that a function uses as a fraction (`lo = 0`, then `lo <- lo + 0.5`) is a
+  type error, naming the default, at a call that compares it with an `I64`, where the call failed at
+  run time with "0.5 does not fit I64".
+- Indexing a ry list with an invalid position (`xs[[0i64]]`) or storing `NaN` into a `List<F64>`
+  stops with an error that names what is wrong with the position or the item.
+
+### Compatibility and fixes
+
+- `fifo()` opens a named pipe, with GNU R's modes and warnings, and `fifo("")` is an anonymous pipe.
+  `url()` and `file()` on a remote URL return an object of class `"url"`.
+- `download.file()` with several URLs returns 0 with each URL's status in the `retvals` attribute,
+  warns "some files were not downloaded" when one fails, and errors "cannot download any files" when
+  all fail.
+- `strptime` keeps a leap second in its fields (`sec` is 60.5 for `"10:59:60.5"`), and `format`
+  prints it as second 60.
+- `stem()` is a port of GNU R's, including the width rule and the single-value output of each
+  release.
+- A task callback registered from R runs after each top-level task, as `cb(expr, value, succeeded,
+  visible[, data])`, and its warnings print under "warning messages from top-level task callback".
+- `parent.env()` of the namespace registry returns its `NULL` enclosure, and a lookup that inherits
+  past it stops with "use of NULL environment is defunct", as in GNU R. Such a lookup could crash
+  `topenv`.
+- The C API functions that accept a C `NULL` in GNU R, such as `Rf_eval` with a self-evaluating
+  expression, accept it in ry with GNU R's behavior and errors.
+- `ry run --runtime gnu-r` works with a GNU R whose `libR.so` finds its BLAS only through
+  `etc/ldpaths`: ry puts GNU R's `lib` directory on `LD_LIBRARY_PATH` before it embeds R.
+
 ## ry 0.5.0
 
 *Released in November 2026.*
