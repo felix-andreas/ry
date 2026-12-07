@@ -1241,6 +1241,7 @@ impl RootSource for InterpRoots {
             let state = interp();
             state.bytecode.clear_dead(liveness);
             state.lazy_records.clear_dead(liveness);
+            state.annotations.clear_dead(liveness);
         }
     }
 }

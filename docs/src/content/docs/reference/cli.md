@@ -152,7 +152,9 @@ only what the script prints, with no startup banner.
 Before anything runs, both commands check the script, and the console checks each command, against
 the project's `ry.toml`. They print the [inline annotation](/guide#inline-annotations)
 warnings, and in [strict mode](/guide#strict-mode) they print every error and refuse code
-that has one.
+that has one. The check sees the script and the files it `source()`s, as R runs it, so a file in a
+package's `R/` run on its own does not see what the package's other files define; `ry load` runs
+package code.
 
 The runtimes differ in what they do with the annotations. ry's runtime turns them into [checks at
 function boundaries](/reference/type-system#annotations-at-run-time), and GNU R runs the

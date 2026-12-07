@@ -422,7 +422,19 @@ these rules:
 - **Parameters are checked when their value is computed.** An argument from R code stays a promise
   and is checked when it is forced, so laziness, `missing()`, and `substitute()` behave as in R, and
   an argument that is never used is never checked. An argument that is already a value, such as a
-  constant, is checked when the function is entered.
+  constant, is checked when the function is entered. A promise that outlives its call, in a
+  closure or an environment the function hands out, is checked whenever it is forced, also after
+  the function has returned.
+
+  ```r
+  make <- function(x: double) function() x
+  get_x <- make("a")
+  tryCatch(get_x(), error = conditionMessage)
+  ```
+
+  ```text ry run runtime=ry
+  [1] "argument `x` must be `double`, not `character`"
+  ```
 - **Every `...` argument is checked against the rest parameter's type**, under the same rule. An
   argument forwarded through `...` to another typed function is checked against both functions'
   types when it is forced.

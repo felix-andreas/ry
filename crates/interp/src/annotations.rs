@@ -32,10 +32,11 @@ use {
         values::{self, nil},
     },
     heap::{
-        Marker,
+        Liveness, Marker,
         object::{NA_LOGICAL, Sexp, SexpType, gp},
     },
     rustc_hash::{FxHashMap, FxHashSet},
+    smallvec::SmallVec,
     std::{cell::RefCell, sync::OnceLock},
     syntax::{SyntaxKind, SyntaxNode, annotation::signature},
 };
@@ -50,8 +51,15 @@ pub struct State {
     /// Registry size after the last sweep of dead entries.
     swept_at: usize,
     /// Parameter promises whose value is checked when they are forced, in frame order: a frame
-    /// registers its entries after every frame below it, and drops them before they exit.
+    /// registers its entries after every frame below it, and moves them to `escaped` as it exits.
     pending: Vec<Pending>,
+    /// The checks of promises still unforced when their frame exited, which a closure or an
+    /// environment may still reach. The collector drops the entries of a promise that died
+    /// ([`State::clear_dead`]), so a promise at a reused address is never checked.
+    escaped: FxHashMap<Sexp, SmallVec<[Pending; 1]>>,
+    /// The number of checks registered so far, which orders a promise's checks across
+    /// `pending` and `escaped`.
+    registered: u64,
 }
 
 impl Default for State {
@@ -61,6 +69,8 @@ impl Default for State {
             signatures: FxHashMap::default(),
             swept_at: 64,
             pending: Vec::new(),
+            escaped: FxHashMap::default(),
+            registered: 0,
         }
     }
 }
@@ -68,7 +78,7 @@ impl Default for State {
 impl State {
     /// Whether no signature is registered and no check is pending.
     pub(crate) fn is_empty(&self) -> bool {
-        self.signatures.is_empty() && self.pending.is_empty()
+        self.signatures.is_empty() && self.pending.is_empty() && self.escaped.is_empty()
     }
 
     pub unsafe fn trace(&self, marker: &mut Marker<'_>) {
@@ -80,6 +90,21 @@ impl State {
             marker.mark(pending.call);
             marker.mark(pending.signature);
         }
+        // An escaped promise is held weakly, and what checks it lives as long as the entry.
+        for pending in self.escaped.values().flatten() {
+            marker.mark(pending.call);
+            marker.mark(pending.signature);
+        }
+    }
+
+    pub unsafe fn clear_dead(&mut self, liveness: &Liveness<'_>) {
+        self.escaped.retain(|&promise, _| liveness.is_live(promise));
+    }
+
+    /// Whether `promise` has a check left, live or escaped.
+    fn is_checked(&self, promise: Sexp) -> bool {
+        self.pending.iter().any(|entry| entry.promise == promise)
+            || self.escaped.contains_key(&promise)
     }
 }
 
@@ -88,8 +113,10 @@ struct Pending {
     call: Sexp,
     signature: Sexp,
     slot: usize,
-    /// The frame depth of the call that registered it, so the call's exit can drop it.
+    /// The frame depth of the call that registered it, so the call's exit can move it.
     depth: usize,
+    /// Its place among all registered checks, so a promise's checks run outermost first.
+    order: u64,
 }
 
 /// The `typeof`s a check admits, as bits indexed by `SexpType` code. Zero means unchecked.
@@ -385,21 +412,32 @@ pub fn checks_pending() -> bool {
     !interp().annotations.pending.is_empty()
 }
 
-/// Drops the checks of the frame at `depth` whose promises were never forced, so a promise that
-/// escapes its call is no longer checked. Every closure exit calls it, because a frame whose
-/// entry check failed may already have registered some.
+/// Moves the checks of the frame at `depth` whose promises were never forced to the escaped
+/// checks, so a promise that outlives its call (in a closure, or in an environment handed out) is
+/// checked whenever it is forced. Every closure exit calls it, because a frame whose entry check
+/// failed may already have registered some.
+///
+/// An argument reference is dropped instead: the pool hands it to a later call once its call
+/// returns, and one that outlives its call is detached into a promise before the frame that
+/// passed it is gone, so an unforced reference here is one nothing else can force.
 pub fn leave(depth: usize) {
-    let pending = &mut interp().annotations.pending;
-    while let Some(entry) = pending.last()
+    let state = &mut interp().annotations;
+    while let Some(entry) = state.pending.last()
         && entry.depth >= depth
     {
+        let Some(entry) = state.pending.pop() else {
+            break;
+        };
         let promise = entry.promise;
-        pending.pop();
-        // A promise forwarded through `...` can be pending in an outer typed frame too.
-        if !pending.iter().any(|entry| entry.promise == promise) {
-            // SAFETY: the interpreter traces the promises of pending checks, and the flag is a
-            // header bit no reader keeps across a change.
-            unsafe { promise.set_gp_bits(gp::CHECKED_PROMISE, false) };
+        // SAFETY: the interpreter traces the promises of pending checks, and the flag is a
+        // header bit no reader keeps across a change.
+        unsafe {
+            if !crate::eval::is_reference(promise) {
+                state.escaped.entry(promise).or_default().push(entry);
+            } else if !state.is_checked(promise) {
+                // A promise forwarded through `...` can be pending in an outer typed frame too.
+                promise.set_gp_bits(gp::CHECKED_PROMISE, false);
+            }
         }
     }
 }
@@ -414,27 +452,41 @@ pub fn leave(depth: usize) {
 /// binds. A check that may convert gets a promise of its own ([`check_argument`]), so it is the
 /// first entry on its promise, and every frame after it sees its conversion.
 pub unsafe fn check_forced(promise: Sexp, mut value: Sexp) -> R<Sexp> {
-    let pending = &interp().annotations.pending;
-    for entry in pending.iter().filter(|entry| entry.promise == promise) {
-        value = check_value(entry.call, entry.signature, entry.slot, value)?;
+    let state = &interp().annotations;
+    let live = state
+        .pending
+        .iter()
+        .filter(|entry| entry.promise == promise);
+    let mut checks: SmallVec<[(u64, Sexp, Sexp, usize); 2]> = match state.escaped.get(&promise) {
+        Some(escaped) => escaped.iter().chain(live).map(check_of).collect(),
+        None => live.map(check_of).collect(),
+    };
+    checks.sort_unstable_by_key(|&(order, ..)| order);
+    for (_, call, signature, slot) in checks {
+        value = check_value(call, signature, slot, value)?;
     }
     promise.set_gp_bits(gp::CHECKED_PROMISE, false);
-    interp()
-        .annotations
-        .pending
-        .retain(|entry| entry.promise != promise);
+    let state = &mut interp().annotations;
+    state.pending.retain(|entry| entry.promise != promise);
+    state.escaped.remove(&promise);
     Ok(value)
+}
+
+fn check_of(entry: &Pending) -> (u64, Sexp, Sexp, usize) {
+    (entry.order, entry.call, entry.signature, entry.slot)
 }
 
 /// Whether every pending check of `promise` admits `value` as it is, so code that reads the
 /// value ahead of forcing the promise may use it: settling the promise then passes its checks
 /// and stores `value` unchanged.
 pub unsafe fn accepts_unchanged(promise: Sexp, value: Sexp) -> bool {
-    interp()
-        .annotations
+    let state = &interp().annotations;
+    let escaped = state.escaped.get(&promise).into_iter().flatten();
+    state
         .pending
         .iter()
         .filter(|entry| entry.promise == promise)
+        .chain(escaped)
         .all(|entry| {
             let mask = mask_at(entry.signature.element(MASKS), entry.slot);
             passes_unchanged(mask, value)
@@ -806,12 +858,16 @@ unsafe fn check_argument(
         rebind(promise)?;
     }
     promise.set_gp_bits(gp::CHECKED_PROMISE, true);
-    interp().annotations.pending.push(Pending {
+    let state = &mut interp().annotations;
+    state.registered += 1;
+    let order = state.registered;
+    state.pending.push(Pending {
         promise,
         call,
         signature,
         slot,
         depth,
+        order,
     });
     Ok(())
 }

@@ -2735,12 +2735,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   (most of stats and utils) are fetched and compiled when a session first calls them. Forcing them
   all at image write would move that cost to the build, at the price of a larger image; measure
   the image size and a full collection's page touches before doing it.
-- **Inline annotation checks have known holes** (typing reference, "Annotations at run time").
-  A promise that escapes its frame unforced (returned inside a closure, or stored) is never checked,
-  because the pending check is dropped at exit. A function without parameters whose body is a
-  constant or a symbol is not checked. The `ry run` preflight analyzes the
-  script alone, so in strict mode `ry run R/b.R` inside a package refuses a name another package
-  file defines, which `ry check` accepts.
 - **Windows `parallel` is unverified.** GNU R for Windows registers routines of its own there
   (probably `ncpus`, behind `detectCores()`), which `WINDOWS_ROUTINES` in `builtin_libraries.rs`
   lacks, so the namespace may not load. Check against a Windows R home's `parallel` and add them.
