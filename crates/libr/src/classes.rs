@@ -217,8 +217,12 @@ pub unsafe extern "C" fn R_getClassDef(what: *const c_char) -> Sexp {
 
 /// `R_do_new_object(class_def)`: a fresh object of the class, copied from its prototype.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn R_do_new_object(class_def: Sexp) -> Sexp {
-    enter(|| new_object(class_def))
+pub unsafe extern "C" fn R_do_new_object(class_def: Option<Sexp>) -> Sexp {
+    enter(|| {
+        let class_def = class_def
+            .ok_or_else(|| error("C level NEW macro called with null class definition pointer"))?;
+        new_object(class_def)
+    })
 }
 
 pub unsafe fn new_object(class_def: Sexp) -> ApiResult<Sexp> {

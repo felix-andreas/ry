@@ -686,6 +686,37 @@ SEXP rytest_get_var(void)
     return out;
 }
 
+/* The entry points GNU R lets C code call with a C NULL: eval refuses a NULL environment
+   unless the expression evaluates to itself, R_tryEval evaluates in the global environment,
+   R_ParseEvalString returns the expression unevaluated, and R_do_new_object
+   refuses a NULL class definition. */
+SEXP rytest_null_eval(void)
+{
+    return eval(install("pi"), NULL);
+}
+
+SEXP rytest_null_try_eval(void)
+{
+    int failed = 0;
+    defineVar(install("rytest.global"), ScalarInteger(9), R_GlobalEnv);
+    SEXP value = R_tryEvalSilent(install("rytest.global"), NULL, &failed);
+    int global = value == NULL ? -1 : asInteger(value);
+    int constant = asInteger(eval(ScalarInteger(4), NULL));
+    SEXP parsed = PROTECT(R_ParseEvalString("1 + 2", NULL));
+    SEXP out = PROTECT(allocVector(INTSXP, 4));
+    INTEGER(out)[0] = failed;
+    INTEGER(out)[1] = global;
+    INTEGER(out)[2] = TYPEOF(parsed) == LANGSXP && length(parsed) == 3;
+    INTEGER(out)[3] = constant;
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP rytest_null_new_object(void)
+{
+    return R_do_new_object(NULL);
+}
+
 SEXP rytest_get_var_unbound(void)
 {
     return R_getVar(install("rytest.unbound"), R_EmptyEnv, TRUE);
@@ -1658,6 +1689,9 @@ static const R_CallMethodDef call_entries[] = {
     {"rytest_environment", (DL_FUNC) &rytest_environment, 0},
     {"rytest_get_var", (DL_FUNC) &rytest_get_var, 0},
     {"rytest_get_var_unbound", (DL_FUNC) &rytest_get_var_unbound, 0},
+    {"rytest_null_eval", (DL_FUNC) &rytest_null_eval, 0},
+    {"rytest_null_try_eval", (DL_FUNC) &rytest_null_try_eval, 0},
+    {"rytest_null_new_object", (DL_FUNC) &rytest_null_new_object, 0},
     {"rytest_duplicate", (DL_FUNC) &rytest_duplicate, 1},
     {"rytest_identical", (DL_FUNC) &rytest_identical, 2},
     {"rytest_unif", (DL_FUNC) &rytest_unif, 1},

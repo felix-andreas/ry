@@ -1883,6 +1883,20 @@ RY_EXPORT int R_check_class_and_super(SEXP x, const char **valid, SEXP rho)
         UNPROTECT(1);
         return position;
     }
+    if (rho == NULL) {
+        /* GNU R looks for the class where its package attribute says it is defined. */
+        if (Rf_isNull(Rf_getAttrib(klass, R_PackageSymbol)))
+            rho = R_GlobalEnv;
+        else {
+            SEXP lookup = PROTECT(R_NewEnv(R_GlobalEnv, FALSE, 0));
+            Rf_defineVar(Rf_install(".ry_class"), klass, lookup);
+            rho = R_ParseEvalString("methods:::.classEnv(.ry_class)", lookup);
+            UNPROTECT(1);
+            if (!Rf_isEnvironment(rho))
+                Rf_error("could not find correct environment; please report!");
+        }
+    }
+    PROTECT(rho);
     SEXP env = PROTECT(R_NewEnv(rho, FALSE, 0));
     Rf_defineVar(Rf_install(".ry_class"), klass, env);
     SEXP supers = PROTECT(R_ParseEvalString(
@@ -1891,7 +1905,7 @@ RY_EXPORT int R_check_class_and_super(SEXP x, const char **valid, SEXP rho)
         env));
     for (R_xlen_t index = 0; position < 0 && index < XLENGTH(supers); index++)
         position = ry_valid_position(Rf_translateChar(STRING_ELT(supers, index)), valid);
-    UNPROTECT(3);
+    UNPROTECT(4);
     return position;
 }
 

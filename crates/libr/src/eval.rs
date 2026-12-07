@@ -547,16 +547,42 @@ pub unsafe fn make_condition(unwind: &Unwind) -> ApiResult<Sexp> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Rf_eval(expression: Sexp, env: Sexp) -> Sexp {
+pub unsafe extern "C" fn Rf_eval(expression: Sexp, env: Option<Sexp>) -> Sexp {
     enter(|| {
+        let env = c_level_env(expression, env, "eval")?;
         let _recorded = interp::capture::evaluating(|| env);
         eval(expression, env)
     })
 }
 
+/// The environment C code passed to `what`. GNU R returns a self-evaluating expression before
+/// it checks for a C `NULL`, so such an expression evaluates in the global environment, which it
+/// never reads.
+unsafe fn c_level_env(expression: Sexp, env: Option<Sexp>, what: &str) -> ApiResult<Sexp> {
+    use SexpType::{Any, Bytecode, Char, Dots, Language, Promise, Symbol};
+    match env {
+        Some(env) => Ok(env),
+        None if !matches!(
+            expression.kind(),
+            Symbol | Promise | Language | Dots | Bytecode | Char | Any
+        ) =>
+        {
+            Ok(runtime().heap.known().global_env)
+        }
+        None => Err(error(format!(
+            "'rho' cannot be C NULL: detected in C-level {what}"
+        ))),
+    }
+}
+
 /// `R_tryEval` runs in a top-level context of its own: handlers established outside it do not
 /// see its errors, and an error is reported (unless silent) and becomes a null result.
-unsafe fn try_eval(expression: Sexp, env: Sexp, failed: *mut c_int, silent: bool) -> Option<Sexp> {
+unsafe fn try_eval(
+    expression: Sexp,
+    env: Option<Sexp>,
+    failed: *mut c_int,
+    silent: bool,
+) -> Option<Sexp> {
     enter(|| {
         let state = interp::interp();
         let handlers = state.handlers.take();
@@ -564,6 +590,8 @@ unsafe fn try_eval(expression: Sexp, env: Sexp, failed: *mut c_int, silent: bool
         let saved = interp::conditions::set_aside(handlers.clone(), restarts.clone());
         let show = std::mem::replace(&mut state.show_error_messages, !silent);
         let frames = state.frames.len();
+        // GNU R's `protectedEval` reads a C `NULL` environment as the global one.
+        let env = env.unwrap_or(runtime().heap.known().global_env);
         let recorded = interp::capture::evaluating(|| env);
         let result = eval(expression, env);
         drop(recorded);
@@ -603,7 +631,7 @@ unsafe fn try_eval(expression: Sexp, env: Sexp, failed: *mut c_int, silent: bool
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn R_tryEval(
     expression: Sexp,
-    env: Sexp,
+    env: Option<Sexp>,
     failed: *mut c_int,
 ) -> Option<Sexp> {
     try_eval(expression, env, failed, false)
@@ -612,7 +640,7 @@ pub unsafe extern "C" fn R_tryEval(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn R_tryEvalSilent(
     expression: Sexp,
-    env: Sexp,
+    env: Option<Sexp>,
     failed: *mut c_int,
 ) -> Option<Sexp> {
     try_eval(expression, env, failed, true)
@@ -628,10 +656,16 @@ pub unsafe extern "C" fn Rf_applyClosure(
     call: Sexp,
     function: Sexp,
     arguments: Sexp,
-    env: Sexp,
+    env: Option<Sexp>,
     _supplied: Sexp,
 ) -> Sexp {
     enter(|| {
+        let env = env.ok_or_else(|| {
+            error_in(
+                call,
+                "'rho' cannot be C NULL: detected in C-level applyClosure",
+            )
+        })?;
         let args: Vec<Arg> = interp::values::pairlist_items(arguments)
             .into_iter()
             .map(|(tag, value)| Arg { tag, value })
@@ -2126,11 +2160,15 @@ unsafe fn parse_one(text: *const c_char) -> ApiResult<Sexp> {
     }
 }
 
-/// `R_ParseEvalString(text, env)`: parses one expression and evaluates it.
+/// `R_ParseEvalString(text, env)`: parses one expression and evaluates it, or with a C `NULL`
+/// environment returns it unevaluated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn R_ParseEvalString(text: *const c_char, env: Sexp) -> Sexp {
+pub unsafe extern "C" fn R_ParseEvalString(text: *const c_char, env: Option<Sexp>) -> Sexp {
     enter(|| {
         let expression = parse_one(text)?;
+        let Some(env) = env else {
+            return Ok(expression);
+        };
         runtime().heap.root(expression);
         let _recorded = interp::capture::evaluating(|| env);
         eval(expression, env)

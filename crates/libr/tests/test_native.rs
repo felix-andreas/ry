@@ -108,6 +108,25 @@ fn routines_return_correct_values() {
         .expect_err("an unbound name");
     assert_eq!(error, "Error: object 'rytest.unbound' not found\n");
 
+    let error = r
+        .call("rytest_null_eval", &[])
+        .expect_err("a C NULL environment");
+    assert_eq!(
+        error,
+        "Error: 'rho' cannot be C NULL: detected in C-level eval\n"
+    );
+    let outcomes = r
+        .call("rytest_null_try_eval", &[])
+        .expect("rytest_null_try_eval");
+    assert_eq!(r.integers(outcomes), vec![0, 9, 1, 4]);
+    let error = r
+        .call("rytest_null_new_object", &[])
+        .expect_err("a C NULL class definition");
+    assert_eq!(
+        error,
+        "Error: C level NEW macro called with null class definition pointer\n"
+    );
+
     let strings = r.call("rytest_strings", &[]).expect("rytest_strings");
     assert_eq!(
         r.strings(strings),

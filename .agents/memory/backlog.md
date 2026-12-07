@@ -2684,11 +2684,6 @@ The end-to-end guard rests on the corpus suites.
 
 What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pressing first.
 
-- **Audit `libr` entry points for arguments C code passes as `NULL`.** `R_getVarEx`'s default
-  was the one found (`decisions/libr-rcmd.md`, "A C API argument that may be a C `NULL` is typed
-  `Option<Sexp>`"); a `Sexp` parameter that receives `NULL` is undefined behaviour, not an error.
-  Grep the corpus's `src/` for calls with a literal `NULL` in a `SEXP` position and type each as
-  `Option<Sexp>`.
 - **Install-time native code: the gaps.** The image's native section is written
   (`crates/jit/src/ahead.rs`), but it compiles only scalar numeric closures for guessed argument
   types (annotations, constant defaults, then double, integer and logical shapes), not the
