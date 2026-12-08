@@ -67,7 +67,7 @@ pub unsafe fn parse_text(text: &str, source_name: &str) -> R<Sexp> {
 pub unsafe fn lower_script(script: &Script<'_>, srcfile: Sexp) -> R<Sexp> {
     let text = script.text;
     let source = if srcfile.kind() == SexpType::Environment {
-        Some(SourceMap::new(text, 0, srcfile, script.known_utf8)?)
+        Some(SourceMap::new(text, 0, 1, srcfile, script.known_utf8)?)
     } else {
         None
     };
@@ -1322,8 +1322,9 @@ fn is_terminated_raw_string(text: &str) -> bool {
 }
 
 /// Lowers one top-level expression of `script`. With `keep_source`, it keeps source references
-/// against a srcfile of its own that holds the lines it spans, as GNU R's console keeps them for
-/// each input it reads.
+/// against a srcfile of its own that holds the text GNU R's console reads for the expression: from
+/// just after the previous `;` or newline through the `;` or newline that ends it, as one string.
+/// Positions count from the start of that text, so an expression after `;` starts in column 1.
 pub unsafe fn lower_script_expression(
     script: &Script<'_>,
     node: &SyntaxNode,
@@ -1334,30 +1335,44 @@ pub unsafe fn lower_script_expression(
     }
     let text = script.text;
     let range = significant_range(node.node_ref());
-    let start = text[..usize::from(range.start())]
-        .rfind('\n')
-        .map_or(0, |newline| newline + 1);
-    let end = text[usize::from(range.end())..]
-        .find('\n')
-        .map_or(text.len(), |newline| usize::from(range.end()) + newline);
-    let lines: Vec<&str> = text[start..end].split('\n').collect();
+    let before = &text[..usize::from(range.start())];
+    let start = before.trim_end_matches([' ', '\t', '\r', '\x0c']).len();
+    let start = match before[..start].chars().next_back() {
+        Some('\n' | ';') | None => start,
+        Some(_) => before.rfind('\n').map_or(0, |newline| newline + 1),
+    };
+    let end = statement_end(text, usize::from(range.end()));
     let srcfile = values::new_env(values::empty_env())?;
     let heap = crate::heap();
     heap.define(srcfile, install("filename")?, values::scalar_string("")?)?;
-    heap.define(srcfile, install("lines")?, values::string_vector(&lines)?)?;
     heap.define(
         srcfile,
-        install("fixedNewlines")?,
-        values::scalar_bool(true)?,
+        install("lines")?,
+        values::scalar_string(&text[start..end])?,
     )?;
     values::set_attr(
         srcfile,
         symbols().class,
         values::string_vector(&["srcfilecopy", "srcfile"])?,
     )?;
-    let first_line = text[..start].matches('\n').count();
-    let source = SourceMap::new(text, first_line as isize, srcfile, script.known_utf8)?;
+    let source = SourceMap::new(text, start, 1, srcfile, script.known_utf8)?;
     lower(node.node_ref(), Lowering::new(node, Some(&source)))
+}
+
+/// The offset just past the `;` or newline that ends the statement whose code ends at `offset`,
+/// with the spaces and comment before it, or the end of `text` when none follows.
+fn statement_end(text: &str, offset: usize) -> usize {
+    let rest = &text[offset..];
+    let code = rest.trim_start_matches([' ', '\t', '\r', '\x0c']);
+    let at = offset + rest.len() - code.len();
+    match code.chars().next() {
+        Some(';' | '\n') => at + 1,
+        Some('#') => code
+            .find('\n')
+            .map_or(text.len(), |newline| at + newline + 1),
+        Some(_) => at,
+        None => text.len(),
+    }
 }
 
 /// What the lowering needs to build source references: the text with an index of its line
@@ -1382,37 +1397,43 @@ pub struct SourceMap<'text> {
 }
 
 impl<'text> SourceMap<'text> {
+    /// `origin` is the offset of column 1 of the srcfile's line `origin_line`: the line it falls
+    /// on counts its columns from it, and the lines around it count from `origin_line`.
     unsafe fn new(
         text: &'text str,
-        first_line: isize,
+        origin: usize,
+        origin_line: isize,
         srcfile: Sexp,
         known_utf8: bool,
     ) -> R<SourceMap<'text>> {
         let mut line_starts = vec![0];
         let mut plain_lines = Vec::new();
         let mut plain = true;
+        let mut end_line = |line_starts: &mut Vec<usize>, plain: &mut bool, next: usize| {
+            let line = line_starts.len() - 1;
+            if line % 64 == 0 {
+                plain_lines.push(0);
+            }
+            if *plain && let Some(word) = plain_lines.last_mut() {
+                *word |= 1 << (line % 64);
+            }
+            line_starts.push(next);
+            *plain = true;
+        };
         for (index, &byte) in text.as_bytes().iter().enumerate() {
+            if index == origin && index != 0 && line_starts.last() != Some(&origin) {
+                end_line(&mut line_starts, &mut plain, origin);
+            }
             if byte == b'\n' {
-                let line = line_starts.len() - 1;
-                if line % 64 == 0 {
-                    plain_lines.push(0);
-                }
-                if plain && let Some(word) = plain_lines.last_mut() {
-                    *word |= 1 << (line % 64);
-                }
-                line_starts.push(index + 1);
-                plain = true;
+                end_line(&mut line_starts, &mut plain, index + 1);
             } else if byte == b'\t' || !byte.is_ascii() {
                 plain = false;
             }
         }
-        let line = line_starts.len() - 1;
-        if line % 64 == 0 {
-            plain_lines.push(0);
-        }
-        if plain && let Some(word) = plain_lines.last_mut() {
-            *word |= 1 << (line % 64);
-        }
+        end_line(&mut line_starts, &mut plain, text.len());
+        line_starts.pop();
+        let first_line =
+            line_starts.partition_point(|&start| start < origin) as isize - origin_line + 1;
         let mut doubled_bytes = Vec::new();
         // Only a multibyte locale's lexer reads those characters twice.
         if !text.is_ascii() && utf8_locale() {
@@ -1628,7 +1649,7 @@ pub unsafe fn lower_node_at_line(
     line: usize,
     srcfile: Sexp,
 ) -> R<Sexp> {
-    let source = SourceMap::new(text, 1 - line as isize, srcfile, utf8_locale())?;
+    let source = SourceMap::new(text, 0, line as isize, srcfile, utf8_locale())?;
     lower(node.node_ref(), Lowering::new(node, Some(&source)))
 }
 

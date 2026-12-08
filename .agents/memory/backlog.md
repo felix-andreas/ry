@@ -2803,12 +2803,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **The oracle starter corpus does not fully pass yet.** `oracle compare --engine ry` lists the
   differing cases; most remaining ones need stats routines (`builtin_libraries.rs` names each
   unimplemented one when it is called) or printer details (complex numbers, wide matrices).
-- **Source references differ in console srcfiles.** In a script or console
-  with `keep.source` on, each top-level expression gets its own srcfile whose `lines` are that
-  expression's lines (with `fixedNewlines`), while GNU R shares one buffer srcfile, so `lines` and
-  the column of a second expression after `;` differ. `.Internal(.traceback(x))`, the helper
-  behind `traceback()` printing, is still a stub that returns `NULL`, and the interactive
-  `traceback()` output ("at #2") is unchecked against GNU R.
 - **Tier-0 speed.** A scalar `for` loop runs about 6x slower than GNU R's bytecode (`s <- s + i * 2`,
   1e6 iterations: 0.27 s against 0.04 s). The cost is per-instruction allocation of scalar results,
   handle-stack pushes, and the guard and frame probes. Next: reuse a register's scalar when it is
@@ -2837,9 +2831,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   Move them onto `ApproximateRegex`, which already has TRE's cost model (`aregexec` runs on it).
   Ties between equally costly paths follow the POSIX subexpression rule over the capture slots
   rather than TRE's tag order.
-- **Deparse differences left by `tests/eval-etc.R`:** line breaking of `if`/`else` inside function
-  bodies, `example()` echo without `keep.source` (GNU R shows the original text and comments), and
-  the "deparse may be incomplete" warning.
 - **Graphics gaps** (`decisions/builtins.md`, "The default packages' utils, tools, grDevices and graphics routines", item "One graphics engine for base graphics, grid and device packages"). Base graphics, grid, lattice and ragg match GNU R pixel for pixel on the `grid__*`
   oracle cases; what is left:
   - Raster compositing allocates a canvas-sized layer for every mark drawn with an operator other

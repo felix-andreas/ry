@@ -125,6 +125,11 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   those bytes twice. Columns count bytes unless `parse` knows the text to be UTF-8:
   `encoding = "UTF-8"`, or a UTF-8 locale and every non-ASCII line marked (oracle case
   `parse__srcref_bytes_multibyte`).
+- **A script or console expression's srcfile is the text GNU R's console reads for it**
+  (`lower::lower_script_expression`): `lines` is one string from just after the previous `;` or
+  newline (blank and comment-only lines dropped) through the `;` or newline that ends the
+  expression, and positions count from its start, so an expression after `;` starts in column 1.
+  `fixedNewlines` is absent until `getSrcLines` splits `lines` (oracle case `parse__console_srcfile`).
 - **A C `LC_CTYPE` from the environment becomes C.UTF-8 at startup** unless `LC_ALL` is set and non-empty
   (`system::init_locale`, after PEP 538). The string builtins read native strings as UTF-8 in
   every locale, which is more useful than GNU R's escapes and errors in a container that sets no
