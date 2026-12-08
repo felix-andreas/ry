@@ -1,7 +1,7 @@
 # GNU R collates with byte order only when the collation locale is exactly "C" (POSIX reads back
 # as "C"), or when the LC_ALL environment variable (LC_COLLATE when LC_ALL is empty) is exactly
-# "C". C.UTF-8 and C.utf8 collate with ICU on an ICU build. The variables are read when the
-# collator is set up again, which Sys.setlocale does.
+# "C". C.UTF-8 and C.utf8 collate with ICU on an ICU build. The variables are read at the first
+# comparison after Sys.setlocale (sort__collation_chosen_at_comparison).
 words <- c("b", "B", "_x", "a", "A", "é", "f", "É", "ab", "a.b", "a_b", "Zeta", "zeta", "x10", "x2")
 e <- new.env()
 for (word in words) assign(word, 1, envir = e)

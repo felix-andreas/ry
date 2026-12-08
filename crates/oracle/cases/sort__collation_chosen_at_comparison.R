@@ -1,0 +1,27 @@
+# GNU R chooses the collation at the first comparison after Sys.setlocale changes LC_COLLATE or
+# LC_ALL, reading the LC_ALL and LC_COLLATE environment variables then. Setting or unsetting a
+# variable alone changes nothing. withr::local_collate() relies on this: it restores the locale
+# while LC_COLLATE is still "C" in the environment, then unsets the variable.
+Sys.unsetenv("LC_ALL")
+words <- c("`+` a", "`.l` b", "B", "a")
+show <- function(label) cat(label, ":", sort(words), "\n")
+show("start")
+Sys.setenv(LC_COLLATE = "C")
+show("variable set")
+invisible(Sys.setlocale("LC_COLLATE", "C.UTF-8"))
+show("locale set under the variable")
+Sys.unsetenv("LC_COLLATE")
+show("variable unset")
+Sys.setenv(LC_COLLATE = "C")
+invisible(Sys.setlocale("LC_COLLATE", "C.UTF-8"))
+Sys.unsetenv("LC_COLLATE")
+show("variable unset before a comparison")
+Sys.setenv(LC_ALL = "C")
+invisible(Sys.setlocale("LC_COLLATE", "C.UTF-8"))
+print(words[3] < words[4])
+Sys.unsetenv("LC_ALL")
+show("LC_ALL unset after a comparison")
+invisible(Sys.setlocale("LC_COLLATE", "C.UTF-8"))
+show("locale set again")
+print(order(c("b", "A", "a")))
+invisible(NULL)

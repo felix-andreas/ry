@@ -2759,8 +2759,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Four tinytest failures in RcppSimdJson.
   - A process the oracle kills at its deadline leaves an empty `.Rout`, because ry buffers
     stdout; reproduce a hang with `ry run` in the background and `gdb -p` to see where it is.
-  - glue runs 271 tests on ry against GNU R's 265: ry runs a test GNU R skips, so its failure
-    may not be a real one.
   - `nlminb` PORT divergences from GNU R (netlib sources: <https://netlib.org/port/>, the `drmn*`,
     `dg7q*`, `dd7d*`, `dl7*`, `ds7*`, `ds3grd` files; never GNU R's `portsrc.f`). Every routine
     of the six drivers is translated. Bit for bit with GNU R: unbounded runs with finite
