@@ -2826,12 +2826,11 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   connection read through `readLines` reports the logical position, where GNU R reports the
   operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
   `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
-- **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
-- **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
-  least 2^20 elements are compact ALTREP objects (`sequence` in `crates/interp/src/arith.rs`;
-  doubles past `INT_MAX`), but `x[i]` and `x[[i]]` on one expand the whole vector once, keeping
-  the expansion in data2, because subsetting does not call `Elt` or `Extract_subset` (the item
-  above). Subsetting `seq_len(2^31)` therefore allocates 16 GB where GNU R reads elements.
+- **Copying a shared native ALTREP vector keeps its class.** `z <- x; names(z) <- ...` on an
+  object of a package's ALTREP class gives ry a twin of the same class sharing its data
+  (`replacement_copy` in `crates/interp/src/handles.rs`), where GNU R calls the class's
+  `Duplicate` and, when that declines, copies into an ordinary vector below 64 elements and wraps
+  from 64. Later `Extract_subset` and `Dataptr` calls then reach the class where GNU R's do not.
 - **Approximate matching has two engines.** POSIX patterns with TRE bounds such as `{+}` run on
   `ApproximateRegex` (`decisions/builtins.md`, "TRE approximate regular expressions"), but `agrep`,
   `agrepl` and `adist` still use the older edit-cost NFA in `crates/interp/src/approximate.rs`.

@@ -1492,7 +1492,7 @@ fn dd7dgb(
     let mut dnwtst = 0.0;
     // PORT leaves NRED unset when no variable is free. GNU R's build stores a stack value there
     // that reads as the subnormal 2.55e-321, which is a relative-function convergence unless
-    // the objective is zero (decisions/r-compat.md).
+    // the objective is zero (decisions/builtins.md).
     let mut nred = f64::from_bits(516);
     if *ka >= 0 {
         dnwtst = v.dst0;

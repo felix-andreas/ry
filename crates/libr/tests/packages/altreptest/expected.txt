@@ -114,3 +114,44 @@ deferred string
   altrep: no
   from logical:
   altrep: no
+subsetting, length 10
+ x[3]
+  result: [3]
+ x[2.7]
+  result: [2]
+ x[11]
+  Extract_subset: integer [11], language call, no attributes
+  result: [NA]
+ x[NA_integer_]
+  Extract_subset: integer [NA], language call, no attributes
+  result: [NA]
+ x[2.7 with an attribute]
+  Extract_subset: double [2.7], language call, with attributes
+  result: [200]
+ x[c(2L, NA, 12L)]
+  Extract_subset: integer [2,NA,12], language call, no attributes
+  result: [200,NA,NA]
+ x[-(1:7)]
+  Extract_subset: integer [8,9,10], language call, no attributes
+  result: [800,900,1000]
+ x[c(TRUE, FALSE)]
+  Extract_subset: integer [1,3,5,7,9], language call, no attributes
+  result: [100,300,500,700,900]
+ x[integer()]
+  Extract_subset: integer [], language call, no attributes
+  result: []
+ x[c(99L, 1L), declined]
+  Extract_subset: integer [99,1], language call, no attributes
+  result: [NA,1]
+ x[c(2L, 4L) with names]
+  Extract_subset: integer [2,4], language call, no attributes
+  result: [200,400]
+  names: [b,d]
+ x[3 with names]
+  Extract_subset: double [3], language call, no attributes
+  result: [300]
+  names: [c]
+ x["c" with names]
+  Extract_subset: integer [3], language call, no attributes
+  result: [300]
+  names: [c]

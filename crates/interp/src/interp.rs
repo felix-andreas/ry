@@ -549,6 +549,14 @@ pub struct Hooks {
     /// its class's `Sum`, `Min` or `Max` method, or `None` when the class has no answer.
     pub altrep_summary:
         for<'s> fn(&mut Cx<'s>, Local<'s, Alt>, AltrepSummary, bool) -> R<Option<Local<'s>>>,
+    /// Whether an ALTREP vector's class defines `Extract_subset`, so that `x[i]` hands it the
+    /// selection instead of reading the elements.
+    pub altrep_extracts_subsets: fn(Local<'_, Alt>) -> bool,
+    /// `x[i]` of an ALTREP vector from its class's `Extract_subset`, given GNU R's subscript (an
+    /// integer or double vector of 1-based positions) and the call, or `None` when the method
+    /// declines and the interpreter selects the elements itself.
+    pub altrep_extract_subset:
+        for<'s> fn(&mut Cx<'s>, Local<'s, Alt>, Local<'s>, Local<'s>) -> R<Option<Local<'s>>>,
     /// An ALTREP vector's `*_IS_SORTED` and `*_NO_NA` metadata, GNU R's sortedness enum
     /// (`NA_INTEGER` when unknown) and whether it knows the vector holds no missing value.
     pub altrep_sortedness: fn(&mut Cx<'_>, Local<'_, Alt>) -> R<(i32, bool)>,
@@ -1072,6 +1080,8 @@ pub fn default_hooks() -> Hooks {
         altrep_real_elt: |_, _, _| Err(unwind::error("ALTREP objects need the libR host")),
         altrep_string_elt: |_, _, _| Err(unwind::error("ALTREP objects need the libR host")),
         altrep_summary: |_, _, _, _| Ok(None),
+        altrep_extracts_subsets: |_| false,
+        altrep_extract_subset: |_, _, _, _| Ok(None),
         altrep_sortedness: |_, _| Ok((NA_INTEGER, false)),
         defer_strings: |_, _| Ok(None),
         share_strings: |_, _| Ok(None),

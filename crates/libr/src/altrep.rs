@@ -812,6 +812,11 @@ pub unsafe fn coerce(object: Sexp, target: SexpType) -> ApiResult<Option<Sexp>> 
     }
 }
 
+/// Whether the class defines `Extract_subset`.
+pub unsafe fn defines_extract_subset(object: Sexp) -> bool {
+    matches!(methods(object).extract_subset, Method::Native(_))
+}
+
 /// The class's `Extract_subset` for `[`: `None` means the interpreter subsets as usual.
 pub unsafe fn extract_subset(object: Sexp, indices: Sexp, call: Sexp) -> ApiResult<Option<Sexp>> {
     match methods(object).extract_subset {

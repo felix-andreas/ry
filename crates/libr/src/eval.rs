@@ -141,6 +141,13 @@ pub(crate) unsafe fn install_interpreter(runtime: &mut Runtime) {
         altrep_unwrap: |context, object| unsafe {
             rooted(context, crate::altrep::try_unwrap(object.raw()))
         },
+        altrep_extracts_subsets: |object| unsafe {
+            crate::altrep::defines_extract_subset(object.raw())
+        },
+        altrep_extract_subset: |context, object, indices, call| unsafe {
+            let subset = crate::altrep::extract_subset(object.raw(), indices.raw(), call.raw())?;
+            Ok(subset.map(|subset| rooted(context, subset)))
+        },
         altrep_sortedness: |_, object| unsafe {
             Ok((
                 crate::altrep::is_sorted(object.raw())?,
