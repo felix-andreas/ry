@@ -181,13 +181,14 @@ fuzz-all seconds="120" features="runtime,polars":
     for target in $targets; do
         echo "== $target"
         artifacts="fuzz/artifacts/$target"
-        before=$(find "$artifacts" -type f 2>/dev/null | wc -l)
+        mkdir -p "$artifacts"
+        before=$(find "$artifacts" -type f | wc -l)
         start=$SECONDS
         status=0
         timeout --signal=INT --kill-after=60 {{ seconds }} \
             cargo fuzz run -O --no-default-features --features "{{ features }}" "$target" -- \
             -prefer_small=0 -timeout=30 -rss_limit_mb=4096 || status=$?
-        found=$(( $(find "$artifacts" -type f 2>/dev/null | wc -l) - before ))
+        found=$(( $(find "$artifacts" -type f | wc -l) - before ))
         if [ "$found" -gt 0 ] || { [ "$status" -ne 0 ] && [ $((SECONDS - start)) -lt {{ seconds }} ]; }; then
             echo "== $target FAILED (exit status $status, $found new artifacts)"
             failed="$failed $target"
