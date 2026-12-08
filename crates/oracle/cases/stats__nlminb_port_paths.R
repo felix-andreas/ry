@@ -20,9 +20,20 @@ show(nlminb(c(-1.2, 1), logged(rosen, "f")))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g")))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g"), logged(rosen_hessian, "h")))
 
-# Bounded, with the bound on x[1] active at the solution. Rosenbrock in a box without a Hessian
-# still leaves GNU R's iterates after a few steps (see the backlog), so only the Hessian runs.
+# Bounded, with the bound on x[1] active at the solution, in all three modes.
+show(nlminb(c(-1.2, 1), logged(rosen, "f"), lower = c(-2, -2), upper = c(0.5, 2)))
+show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g"), lower = c(-2, -2), upper = c(0.5, 2)))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), rosen_gradient, rosen_hessian, lower = c(-2, -2), upper = c(0.5, 2)))
+
+# An objective that is NaN, Inf or undefined past a wall restores the last good point and
+# shrinks the step.
+walled_inf <- function(p) if (p[2] < 1.5) Inf else rosen(p)
+walled_nan <- function(p) if (p[2] < 1.5) NaN else rosen(p)
+walled_log <- function(p) rosen(p) + log(p[2] - 1)
+show(nlminb(c(0, 3), logged(walled_inf, "f")))
+show(nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, upper = 5))
+show(nlminb(c(0, 3), logged(walled_inf, "f"), rosen_gradient, rosen_hessian))
+show(suppressWarnings(nlminb(c(0, 3), logged(walled_log, "f"), lower = c(-0.5, 1.2), upper = c(0.5, 3))))
 
 # A quadratic whose minimum lies outside the box in two coordinates.
 target <- c(3, -1, 2, -4)

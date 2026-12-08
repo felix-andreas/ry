@@ -2758,19 +2758,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     same way.
   - A process the oracle kills at its deadline leaves an empty `.Rout`, because ry buffers
     stdout; reproduce a hang with `ry run` in the background and `gdb -p` to see where it is.
-  - `nlminb` PORT divergences from GNU R (netlib sources: <https://netlib.org/port/>, the `drmn*`,
-    `dg7q*`, `dd7d*`, `dl7*`, `ds7*`, `ds3grd` files; never GNU R's `portsrc.f`). Every routine
-    of the six drivers is translated. Bit for bit with GNU R: unbounded runs with finite
-    differences, a gradient, or a Hessian; bounded runs with a Hessian; the bounded 4-variable
-    quadratic in all three modes; the nlme-like likelihood with and without `scale` and bounds;
-    `trace`; `iter.max`/`eval.max`; starts on an active bound; control errors and code 18
-    (`stats__nlminb_port_paths`). Still diverging: Rosenbrock from (-1.2, 1) in the box
-    [-2, 0.5] x [-2, 2] with finite differences (`DRMNFB`, 21 vs 23 iterations) and with a
-    gradient (`DRMNGB`, 19 vs 22), and a run whose objective returns NaN or Inf partway
-    (`walled` in `nlminb(c(0, 3), ...)`, 14 vs 24 iterations). Suspects: `DRMNGB`'s bound
-    bookkeeping (`DS7BQN`, `DD7DGB`, the `G0` aliasing, `DV7IPR` permutations) and `DRMNG`'s
-    restore path after a failed evaluation (`TOOBIG`, statements 190-200). Compare evaluated
-    points with `sprintf("%a")` against Rscript to find the first differing step.
   - GNU R's binaries of device packages check `R_GE_version` 16 and ry provides 17, so svglite
     (and magick) must be installed from source on ry, which `oracle install` does. magick's
     configure needs Magick++ (`libmagick++-dev`), which the container lacks.

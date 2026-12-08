@@ -298,6 +298,145 @@
 | convergence 0 X-convergence (3) 
 | iterations 25 evaluations 33 26 
 | f -0x1.3333333333333p+0 0x1p+0 
+| f -0x1.333332e666666p+0 0x1p+0 
+| f -0x1.3333333333333p+0 0x1.0000004p+0 
+| f -0x1.18bb657da91p-2 0x1.60bddbbbaad16p+0 
+| f -0x1.d527b377c0198p-1 0x1.1da44e60a8bebp+0 
+| f -0x1.d5281dc29f512p-1 0x1.1da44e60a8bebp+0 
+| f -0x1.d527b377c0198p-1 0x1.1da4193b3927ap+0 
+| f -0x1.c208677526ddcp-1 0x1.9f935e6d04aep-1 
+| f -0x1.c2086577a08aep-1 0x1.9f935e6d04aep-1 
+| f -0x1.c208677526ddcp-1 0x1.9f9362c410bfp-1 
+| f -0x1.7a25af38a1be3p-1 0x1.14231d528ad34p-1 
+| f -0x1.3c74f67404bp-2 -0x1.17ebc19c99414p-2 
+| f -0x1.7a25ad2299598p-1 0x1.14231d528ad34p-1 
+| f -0x1.7a25af38a1be3p-1 0x1.14232132354e9p-1 
+| f -0x1.e9657bf677dcep-3 -0x1.65dedd023e31p-2 
+| f -0x1.5fd0260334db7p-1 0x1.ce1fdca2bb606p-2 
+| f -0x1.5fd0277c331efp-1 0x1.ce1fdca2bb606p-2 
+| f -0x1.5fd0260334db7p-1 0x1.ce1fd75dc4e1bp-2 
+| f -0x1.43231b95a63bep-1 0x1.76e11e6b25095p-2 
+| f -0x1.13bceca8c043cp-1 0x1.cd56f7763e112p-3 
+| f -0x1.43231d2673ad1p-1 0x1.76e11e6b25095p-2 
+| f -0x1.43231b95a63bep-1 0x1.76e1196d16dddp-2 
+| f -0x1.0464672f06f85p-1 0x1.a08b961248455p-3 
+| f -0x1.046468c7fdbcap-1 0x1.a08b961248455p-3 
+| f -0x1.0464672f06f85p-1 0x1.a08b8ccf302dap-3 
+| f -0x1.eee098ac73e0dp-2 0x1.96f38fc394857p-3 
+| f -0x1.eee09c6da5476p-2 0x1.96f38fc394857p-3 
+| f -0x1.eee098ac73e0dp-2 0x1.96f3864e63bfbp-3 
+| f -0x1.434e52f251a6ep-2 0x1.059ff23acb792p-4 
+| f -0x1.434e58ce9e508p-2 0x1.059ff23acb792p-4 
+| f -0x1.434e52f251a6ep-2 0x1.059fd96a4988ap-4 
+| f -0x1.cd8dff7a26066p-3 0x1.9d5f12162000ap-5 
+| f -0x1.cd8e0f7eae492p-3 0x1.9d5f12162000ap-5 
+| f -0x1.cd8dff7a26066p-3 0x1.9d5eda12e8badp-5 
+| f 0x1.277fbaa784dfp-7 -0x1.5a58c5c335903p-4 
+| f -0x1.17416882674f1p-3 0x1.cbd4f9456aa4p-9 
+| f -0x1.17417a2b4ae7cp-3 0x1.cbd4f9456aa4p-9 
+| f -0x1.17416882674f1p-3 0x1.cbd24bc6a5221p-9 
+| f -0x1.576906ad0f35ap-5 -0x1.0034f122dbf93p-5 
+| f -0x1.57695340e3d4p-5 -0x1.0034f122dbf93p-5 
+| f -0x1.576906ad0f35ap-5 -0x1.0035127a32c6p-5 
+| f 0x1.825bdbc9eed8p-6 -0x1.cfa581dcd3148p-6 
+| f 0x1.825b30f812a88p-6 -0x1.cfa581dcd3148p-6 
+| f 0x1.825bdbc9eed8p-6 -0x1.cfa5ba1a21cbcp-6 
+| f 0x1.e99f32bd3d8dap-4 0x1.ce16d1c06fd4cp-7 
+| f 0x1.e99ef7cae0b23p-4 0x1.ce16d1c06fd4cp-7 
+| f 0x1.e99f32bd3d8dap-4 0x1.ce162ec3bed94p-7 
+| f 0x1.3645a7efb498p-2 0x1.27471a259319fp-6 
+| f 0x1.5d953cebbd8c4p-3 0x1.f1e95cc5bbedfp-7 
+| f 0x1.5d9515aa0dd59p-3 0x1.f1e95cc5bbedfp-7 
+| f 0x1.5d953cebbd8c4p-3 0x1.f1e8dcb8d7aaep-7 
+| f 0x1.c2a6f1a4fdf74p-3 0x1.d68b7c90f963cp-6 
+| f 0x1.38906e997da58p-2 0x1.aa89a3fa542a1p-5 
+| f 0x1.c2a6dbcf04e4ep-3 0x1.d68b7c90f963cp-6 
+| f 0x1.c2a6f1a4fdf74p-3 0x1.d68b4d27fd6abp-6 
+| f 0x1.6191ae0902fe1p-2 0x1.5ef658bda969cp-4 
+| f 0x1.6191b4d226911p-2 0x1.5ef658bda969cp-4 
+| f 0x1.6191ae0902fe1p-2 0x1.5ef64e0d30124p-4 
+| f 0x1.78ea967d6c14p-2 0x1.fb8cb4b72d54ap-4 
+| f 0x1.78ea9acd95f7dp-2 0x1.fb8cb4b72d54ap-4 
+| f 0x1.78ea967d6c14p-2 0x1.fb8caa9d20beep-4 
+| f 0x1.ef398fd7b4df2p-2 0x1.bb6f3a9ac9284p-3 
+| f 0x1.ef399324dd102p-2 0x1.bb6f3a9ac9284p-3 
+| f 0x1.ef398fd7b4df2p-2 0x1.bb6f35b705dacp-3 
+| f 0x1p-1 0x1.078dd6ca67b54p-2 
+| f 0x1.fffffd4c5c4c2p-2 0x1.078dd6ca67b54p-2 
+| f 0x1p-1 0x1.078dd468626e8p-2 
+| f 0x1p-1 0x1.000a9de9e7f68p-2 
+| f 0x1.fffffdc9b591cp-2 0x1.000a9de9e7f68p-2 
+| f 0x1p-1 0x1.000aa024c427cp-2 
+| f 0x1p-1 0x1.fffffdbeb1abdp-3 
+| f 0x1.fffffdcca6c9p-2 0x1.fffffdbeb1abdp-3 
+| f 0x1p-1 0x1.0000011baa052p-2 
+| f 0x1p-1 0x1.fffffdc3d8d3bp-3 
+| f 0x1.fffffdcca6ca5p-2 0x1.fffffdc3d8d3bp-3 
+| f 0x1p-1 0x1.000030df5a83p-2 
+| f 0x1p-1 0x1.ffff99c8fca15p-3 
+| f 0x1p-1 0x1.00000a0ea9217p-2 
+| f 0x1p-1 0x1.fffffdc3d8d3bp-3 
+| par 0x1p-1 0x1.fffffdc3d8d3bp-3 
+| objective 0x1.00000000001f4p-2 
+| convergence 0 relative convergence (4) 
+| iterations 23 evaluations 31 47 
+| f -0x1.3333333333333p+0 0x1p+0 
+| g -0x1.3333333333333p+0 0x1p+0 
+| f -0x1.18bb6531cd45cp-2 0x1.60bddb8d34326p+0 
+| f -0x1.d527b333add4p-1 0x1.1da44e5df16c4p+0 
+| g -0x1.d527b333add4p-1 0x1.1da44e5df16c4p+0 
+| f -0x1.c2087c87e0474p-1 0x1.9f935b8b49198p-1 
+| g -0x1.c2087c87e0474p-1 0x1.9f935b8b49198p-1 
+| f -0x1.7a25c3654083cp-1 0x1.14231aa2d7162p-1 
+| f -0x1.3c755154cb8cap-2 -0x1.17ebe31fe3cep-2 
+| g -0x1.7a25c3654083cp-1 0x1.14231aa2d7162p-1 
+| f -0x1.e9783cc1da37ep-3 -0x1.65ce4bb744aeap-2 
+| f -0x1.5fd0aced55e5bp-1 0x1.ce2183dd601f2p-2 
+| g -0x1.5fd0aced55e5bp-1 0x1.ce2183dd601f2p-2 
+| f -0x1.432425a2f5537p-1 0x1.76e45ea469df3p-2 
+| f -0x1.13bb7385f35c2p-1 0x1.cd4e4f4bb4decp-3 
+| g -0x1.432425a2f5537p-1 0x1.76e45ea469df3p-2 
+| f -0x1.04628d7524832p-1 0x1.a0813a71a4723p-3 
+| g -0x1.04628d7524832p-1 0x1.a0813a71a4723p-3 
+| f -0x1.eee5fbb4abd34p-2 0x1.96ffc665b378dp-3 
+| g -0x1.eee5fbb4abd34p-2 0x1.96ffc665b378dp-3 
+| f -0x1.43559f1b234dap-2 0x1.05c445ded0706p-4 
+| g -0x1.43559f1b234dap-2 0x1.05c445ded0706p-4 
+| f -0x1.cd87dabde18d4p-3 0x1.9ce761b7bb1a8p-5 
+| g -0x1.cd87dabde18d4p-3 0x1.9ce761b7bb1a8p-5 
+| f 0x1.284ce3170dacp-7 -0x1.5ab7174fdf38p-4 
+| f -0x1.179d2b893c42cp-3 0x1.cdee822300eep-9 
+| g -0x1.179d2b893c42cp-3 0x1.cdee822300eep-9 
+| f -0x1.5a5a324f20568p-5 -0x1.fee521238468ap-6 
+| g -0x1.5a5a324f20568p-5 -0x1.fee521238468ap-6 
+| f 0x1.86e2f21fbedecp-6 -0x1.d0e97a2d3ccd5p-6 
+| g 0x1.86e2f21fbedecp-6 -0x1.d0e97a2d3ccd5p-6 
+| f 0x1.eb1588a386e2ep-4 0x1.d3279dd905b86p-7 
+| g 0x1.eb1588a386e2ep-4 0x1.d3279dd905b86p-7 
+| f 0x1.36c3d7f66ee42p-2 0x1.120ca8bc1e6edp-6 
+| f 0x1.5a57e0a8df712p-3 0x1.e8db0a72cb856p-7 
+| g 0x1.5a57e0a8df712p-3 0x1.e8db0a72cb856p-7 
+| f 0x1.bba06883dbbeap-3 0x1.c7e35e273eccap-6 
+| f 0x1.37c0a49ebf708p-2 0x1.a770dc75df6fp-5 
+| g 0x1.bba06883dbbeap-3 0x1.c7e35e273eccap-6 
+| f 0x1.646cd55443f04p-2 0x1.61106697ef14bp-4 
+| g 0x1.646cd55443f04p-2 0x1.61106697ef14bp-4 
+| f 0x1.712897f621dcp-2 0x1.e6ba292f3902ep-4 
+| g 0x1.712897f621dcp-2 0x1.e6ba292f3902ep-4 
+| f 0x1.e16ee793b852dp-2 0x1.a9647b14be86cp-3 
+| g 0x1.e16ee793b852dp-2 0x1.a9647b14be86cp-3 
+| f 0x1p-1 0x1.067db01cbc7bdp-2 
+| g 0x1p-1 0x1.067db01cbc7bdp-2 
+| f 0x1p-1 0x1.001625c30a385p-2 
+| g 0x1p-1 0x1.001625c30a385p-2 
+| f 0x1p-1 0x1p-2 
+| g 0x1p-1 0x1p-2 
+| f 0x1p-1 0x1p-2 
+| par 0x1p-1 0x1p-2 
+| objective 0x1p-2 
+| convergence 0 both X-convergence and relative convergence (5) 
+| iterations 22 evaluations 29 22 
+| f -0x1.3333333333333p+0 0x1p+0 
 | f -0x1.2cdf358049a2cp+0 0x1.6173dc900ce2cp+0 
 | f -0x1.a23d8fa9737eap-1 0x1.1725ea89b22adp-1 
 | f -0x1.0046e3fa7e315p+0 0x1.f53653e69a94ep-1 
@@ -318,6 +457,469 @@
 | objective 0x1p-2 
 | convergence 0 both X-convergence and relative convergence (5) 
 | iterations 13 evaluations 16 13 
+| f 0x0p+0 0x1.8p+1 
+| f 0x1p-26 0x1.8p+1 
+| f 0x0p+0 0x1.8000006p+1 
+| f 0x1.b4e77bfe0e6c1p-9 0x1.00002e9a5d768p+1 
+| f 0x1.47b2ba19cbb52p-7 -0x1.5c9336207cp-13 
+| f 0x1.b26e3f4b2e155p-9 0x1.00002e9a5d768p+1 
+| f 0x1.b4e77bfe0e6c1p-9 0x1.0000cce9a2932p+1 
+| f 0x1.b3b70dad9da79p-6 0x1.27546c5088p-13 
+| f 0x1.72e496de2bf3ap-8 0x1.ccce0cf2fee28p+0 
+| f 0x1.71cc6fb7b746ep-8 0x1.ccce0cf2fee28p+0 
+| f 0x1.72e496de2bf3ap-8 0x1.ccce211a983b2p+0 
+| f 0x1.95f5d572b91eep-7 0x1.666b5c59895f6p+0 
+| f 0x1.9efee5abb2fb1p-8 0x1.c290fb4a0cbbdp+0 
+| f 0x1.9e054e70f7dcdp-8 0x1.c290fb4a0cbbdp+0 
+| f 0x1.9efee5abb2fb1p-8 0x1.c2910efe08985p+0 
+| f 0x1.fee6e08399028p-8 0x1.ae16fa96a3e93p+0 
+| f 0x1.8f4f6885a58c7p-7 0x1.70a8f87c69716p+0 
+| f 0x1.fe0a8b8ff6e83p-8 0x1.ae16fa96a3e93p+0 
+| f 0x1.fee6e08399028p-8 0x1.ae170d64f73d8p+0 
+| f 0x1.7010b83669599p-7 0x1.8523a3568c94cp+0 
+| f 0x1.60f4480a1ff14p-6 0x1.0a499d9646976p+0 
+| f 0x1.6fad9089f92d6p-7 0x1.8523a3568c94cp+0 
+| f 0x1.7010b83669599p-7 0x1.8523b45b9533dp+0 
+| f 0x1.4fcb624b7d852p-6 0x1.3340e7dfb0ab2p+0 
+| f 0x1.8e6aeca677eb4p-7 0x1.7cf35d644363dp+0 
+| f 0x1.7319bd74d134fp-7 0x1.845202be520fep+0 
+| f 0x1.72b75bff2d8eap-7 0x1.845202be520fep+0 
+| f 0x1.7319bd74d134fp-7 0x1.845213b982ccbp+0 
+| f 0x1.79366c2de6f4fp-7 0x1.82aec22c2edcbp+0 
+| f 0x1.8b8c78592834ep-7 0x1.7dc50075c5434p+0 
+| f 0x1.78de7a212c89cp-7 0x1.82aec22c2edcbp+0 
+| f 0x1.79366c2de6f4fp-7 0x1.82aed312c9991p+0 
+| f 0x1.859ac144198c9p-7 0x1.7f68438dbedcp+0 
+| f 0x1.7a73a7e3526a8p-7 0x1.825ae8b5f0764p+0 
+| f 0x1.7a1bf6fa74ceap-7 0x1.825ae8b5f0764p+0 
+| f 0x1.7a73a7e3526a8p-7 0x1.825af998d13e3p+0 
+| f 0x1.7cefdbd700255p-7 0x1.81b335e3c4394p+0 
+| f 0x1.846477b20955cp-7 0x1.7fbc1d6d3f823p+0 
+| f 0x1.7c989ff90b5cbp-7 0x1.81b335e3c4394p+0 
+| f 0x1.7cefdbd700255p-7 0x1.81b346bf37a82p+0 
+| f 0x1.81ef3a9f6a791p-7 0x1.8063d0a964e74p+0 
+| f 0x1.90ed56f8a9746p-7 0x1.7c75a0fa46f14p+0 
+| f 0x1.81984c57b3a27p-7 0x1.8063d0a964e74p+0 
+| f 0x1.81ef3a9f6a791p-7 0x1.8063e17635e62p+0 
+| f 0x1.8c09f8b06d287p-7 0x1.7dc507e23ea78p+0 
+| f 0x1.82f1e73ab78aap-7 0x1.8020bc957aadbp+0 
+| f 0x1.829b0996c039dp-7 0x1.8020bc957aadbp+0 
+| f 0x1.82f1e73ab78aap-7 0x1.8020cd5f53dc5p+0 
+| f 0x1.84f8622dec236p-7 0x1.7f9a947f205d1p+0 
+| f 0x1.8325c0530999ep-7 0x1.8013522cd80cp+0 
+| f 0x1.82cf45a095d2ep-7 0x1.8013522cd80cp+0 
+| f 0x1.8325c0530999ep-7 0x1.801362f5fe4dcp+0 
+| f 0x1.838d7e2ac03b9p-7 0x1.7ff87d5c46f6p+0 
+| f 0x1.8330201bcf107p-7 0x1.8010a34b2ff03p+0 
+| f 0x1.82d9ec0e31931p-7 0x1.8010a34b2ff03p+0 
+| f 0x1.8330201bcf107p-7 0x1.8010b4142d58fp+0 
+| f 0x1.8344e025c92b3p-7 0x1.800b4587e6ff4p+0 
+| f 0x1.83832043b77b9p-7 0x1.7ffb2c3e0c2c9p+0 
+| f 0x1.82ef3795a76d4p-7 0x1.800b4587e6ff4p+0 
+| f 0x1.8344e025c92b3p-7 0x1.800b565096b9cp+0 
+| f 0x1.836e621b715a6p-7 0x1.80008a017238ap+0 
+| f 0x1.83eae7fc69e7fp-7 0x1.7fe0576e13e4dp+0 
+| f 0x1.8318b9a958a8cp-7 0x1.80008a017238ap+0 
+| f 0x1.836e621b715a6p-7 0x1.80009ac9acf0bp+0 
+| f 0x1.83c16d769f212p-7 0x1.7feb12f4fbbd2p+0 
+| f 0x1.8376b00af5ee4p-7 0x1.7ffe6480332c4p+0 
+| f 0x1.836f36b36502cp-7 0x1.8000530e1f1ddp+0 
+| f 0x1.8318d5fb1016p-7 0x1.8000530e1f1ddp+0 
+| f 0x1.836f36b36502cp-7 0x1.800063d66916dp+0 
+| f 0x1.8370dfe3c09c4p-7 0x1.7fffe52778ef3p+0 
+| f 0x1.836f61383af88p-7 0x1.80004810a8192p+0 
+| f 0x1.8300c2897a06p-7 0x1.80004810a8192p+0 
+| f 0x1.836f61383af88p-7 0x1.800058dbb384bp+0 
+| f 0x1.836fb63fdc337p-7 0x1.80003215b9f03p+0 
+| f 0x1.8370b556bfe43p-7 0x1.7ffff024ef757p+0 
+| f 0x1.836e4d94d6798p-7 0x1.80003215b9f03p+0 
+| f 0x1.836fb63fdc337p-7 0x1.8000447791739p+0 
+| f 0x1.83706061e969fp-7 0x1.8000061fdec13p+0 
+| f 0x1.83725ec8110d7p-7 0x1.7fff823e4d343p+0 
+| f 0x1.836ff911d1e46p-7 0x1.8000061fdec13p+0 
+| f 0x1.83706061e969fp-7 0x1.8000129c882e8p+0 
+| f 0x1.8371b4a6dac83p-7 0x1.7fffae3428703p+0 
+| f 0x1.83708268ce59cp-7 0x1.7ffffd551952bp+0 
+| f 0x1.837063c9004ecp-7 0x1.8000053ecb02fp+0 
+| f 0x1.8337d4373f53ap-7 0x1.8000053ecb02fp+0 
+| f 0x1.837063c9004ecp-7 0x1.8000157a5ba11p+0 
+| f 0x1.83706a96cbcdap-7 0x1.8000037ca3808p+0 
+| f 0x1.83707f002e4a5p-7 0x1.7ffffe362cf93p+0 
+| f 0x1.8370524be3996p-7 0x1.8000037ca3808p+0 
+| f 0x1.83706a96cbcdap-7 0x1.800023d435fa8p+0 
+| f 0x1.837078332832dp-7 0x1.7ffffff854879p+0 
+| f 0x1.83706bf33b716p-7 0x1.800003229b9adp+0 
+| f 0x1.837077d14cf17p-7 0x1.800003229b9adp+0 
+| f 0x1.8370601529f15p-7 0x1.800003229b9adp+0 
+| f 0x1.83706bf33b716p-7 0x1.800008bca97cep+0 
+| f 0x1.83706eac1ae4fp-7 0x1.8000026e8bcf7p+0 
+| f 0x1.837076d6b93fap-7 0x1.800000525c6d5p+0 
+| f 0x1.8370978132aa7p-7 0x1.7ffff7e19ee4cp+0 
+| f 0x1.833cca0bb8c14p-7 0x1.800000525c6d5p+0 
+| f 0x1.837076d6b93fap-7 0x1.8000030340a72p+0 
+| f 0x1.83708c9c9448fp-7 0x1.7ffffab1de00dp+0 
+| f 0x1.837079041bf3cp-7 0x1.7fffffc24fc8ep+0 
+| f 0x1.8370770e7651ap-7 0x1.80000043f4c34p+0 
+| f 0x1.837027f77d18fp-7 0x1.80000043f4c34p+0 
+| f 0x1.8370770e7651ap-7 0x1.80000edcf7c16p+0 
+| f 0x1.8370777df633p-7 0x1.80000027256f8p+0 
+| f 0x1.837078cc75d71p-7 0x1.7fffffd0b7744p+0 
+| f 0x1.836e861ee87fap-7 0x1.80000027256f8p+0 
+| f 0x1.8370777df633p-7 0x1.8000223871dc8p+0 
+| f 0x1.8370785cf596ep-7 0x1.7fffffed86c8p+0 
+| f 0x1.8370779442f03p-7 0x1.80000021625ecp+0 
+| f 0x1.836fe3152f24cp-7 0x1.80000021625ecp+0 
+| f 0x1.8370779442f03p-7 0x1.800045f8d7e45p+0 
+| f 0x1.837077c0dc77fp-7 0x1.80000015dc3d4p+0 
+| f 0x1.83707846a90f4p-7 0x1.7ffffff349d8cp+0 
+| f 0x1.837048abc0649p-7 0x1.80000015dc3d4p+0 
+| f 0x1.837077c0dc77fp-7 0x1.80000cd46f39fp+0 
+| f 0x1.8370781a0f976p-7 0x1.7ffffffecffa4p+0 
+| f 0x1.837077c9c7fb1p-7 0x1.800000138e369p+0 
+| f 0x1.83689f1d318d6p-7 0x1.800000138e369p+0 
+| f 0x1.837077c9c7fb1p-7 0x1.800000be2295ap+0 
+| f 0x1.837077db9ede8p-7 0x1.8000000ef2292p+0 
+| f 0x1.837078112388ep-7 0x1.800000011e00fp+0 
+| f 0x1.837078e736326p-7 0x1.7fffffc9cd601p+0 
+| f 0x1.837083f078381p-7 0x1.800000011e00fp+0 
+| f 0x1.83706c31ced9bp-7 0x1.800000011e00fp+0 
+| f 0x1.837078112388ep-7 0x1.800000aeb5c5ap+0 
+| f 0x1.8370789fdbc3dp-7 0x1.7fffffdc3d95cp+0 
+| f 0x1.8370781f69286p-7 0x1.7ffffffd6df64p+0 
+| f 0x1.8370781290e5ap-7 0x1.80000000bf997p+0 
+| f 0x1.8365fa19b17a2p-7 0x1.80000000bf997p+0 
+| f 0x1.8370781290e5ap-7 0x1.800001ecda624p+0 
+| f 0x1.837078156b977p-7 0x1.8000000002ca8p+0 
+| f 0x1.8370781dfbacep-7 0x1.7ffffffdcc5dap+0 
+| f 0x1.8370826eacab5p-7 0x1.8000000002ca8p+0 
+| f 0x1.83706dbc2a839p-7 0x1.8000000002ca8p+0 
+| f 0x1.837078156b977p-7 0x1.80000072fcca6p+0 
+| f 0x1.8370781b210a5p-7 0x1.7ffffffe892cap+0 
+| f 0x1.83707815fdbc8p-7 0x1.7fffffffdd078p+0 
+| f 0x1.837078157a34cp-7 0x1.7fffffffff03dp+0 
+| f 0x1.837078156d0d9p-7 0x1.800000000269dp+0 
+| f 0x1.83708342b16e4p-7 0x1.800000000269dp+0 
+| f 0x1.83706ce828acep-7 0x1.800000000269dp+0 
+| f 0x1.837078156d0d9p-7 0x1.8000009c72801p+0 
+| f 0x1.837078156ff9dp-7 0x1.8000000001a88p+0 
+| f 0x1.8370781578beap-7 0x1.7fffffffff647p+0 
+| f 0x1.83708353f5dd5p-7 0x1.8000000001a88p+0 
+| f 0x1.83706cd6ea165p-7 0x1.8000000001a88p+0 
+| f 0x1.837078156ff9dp-7 0x1.8000002945eb3p+0 
+| f 0x1.8370781575d25p-7 0x1.800000000025dp+0 
+| f 0x1.83707815875bfp-7 0x1.7ffffffffb9ddp+0 
+| f 0x1.8370095182a07p-7 0x1.800000000025dp+0 
+| f 0x1.8370781575d25p-7 0x1.800000123069cp+0 
+| f 0x1.8370781581836p-7 0x1.7ffffffffd207p+0 
+| f 0x1.8370781576fdap-7 0x1.7fffffffffd88p+0 
+| f 0x1.8370781575f04p-7 0x1.80000000001e1p+0 
+| f 0x1.837083b540b5dp-7 0x1.80000000001e1p+0 
+| f 0x1.83706c75ab2abp-7 0x1.80000000001e1p+0 
+| f 0x1.8370781575f04p-7 0x1.8000004be542ep+0 
+| f 0x1.83707815762c2p-7 0x1.80000000000eap+0 
+| f 0x1.8370781576dfbp-7 0x1.7fffffffffe03p+0 
+| f 0x1.837083b7b6d07p-7 0x1.80000000000eap+0 
+| f 0x1.83706c733587dp-7 0x1.80000000000eap+0 
+| f 0x1.83707815762c2p-7 0x1.800002e83ff3ep+0 
+| f 0x1.8370781576a3ep-7 0x1.7fffffffffefbp+0 
+| f 0x1.8370781576382p-7 0x1.80000000000b9p+0 
+| f 0x1.83708225b2eep-7 0x1.80000000000b9p+0 
+| f 0x1.83706e0539824p-7 0x1.80000000000b9p+0 
+| f 0x1.8370781576382p-7 0x1.80000057d1666p+0 
+| f 0x1.8370781576501p-7 0x1.8000000000056p+0 
+| f 0x1.837078157697ep-7 0x1.7ffffffffff2dp+0 
+| f 0x1.837083ed0efcep-7 0x1.8000000000056p+0 
+| f 0x1.83706c3ddda34p-7 0x1.8000000000056p+0 
+| f 0x1.8370781576501p-7 0x1.8000000195fc3p+0 
+| f 0x1.83707815767ffp-7 0x1.7ffffffffff9p+0 
+| f 0x1.83707815767ffp-7 0x1.7ffffffffff9p+0 
+| par 0x1.83707815767ffp-7 0x1.7ffffffffff9p+0 
+| objective 0x1.c3de7de6a6867p+7 
+| convergence 1 false convergence (8) 
+| iterations 39 evaluations 88 87 
+| f 0x0p+0 0x1.8p+1 
+| f 0x1.b4e77c3c31719p-9 0x1.00002e9a5d83cp+1 
+| f 0x1.47b2bb31735b2p-7 -0x1.5cd77ccbb4p-13 
+| f 0x1.202709a75ade8p+1 0x1.a9a4aeb67d98p-7 
+| f 0x1.bf7f9824ed158p-8 0x1.b333b2e92073fp+0 
+| f 0x1.2f88200eb764cp-6 0x1.199f2c7366cep+0 
+| f 0x1.0614a479f5c44p-7 0x1.a3d80bdd5ab02p+0 
+| f 0x1.5cbfef1297e88p-7 0x1.852128310f6d1p+0 
+| f 0x1.3060e76e3f2a9p-6 0x1.28fc7d2c2da3dp+0 
+| f 0x1.88e5007ca4bb9p-6 0x1.0a4a1a712f937p+0 
+| f 0x1.8874241010106p-7 0x1.78d8739ddf70ep+0 
+| f 0x1.611ec12bf0b95p-7 0x1.83e6afbbf1071p+0 
+| f 0x1.69f3712637f28p-7 0x1.8171c01b5daf4p+0 
+| f 0x1.847181150d9e1p-7 0x1.7a12f139a3a7dp+0 
+| f 0x1.8e006fcf1c9ep-7 0x1.779e0c2a77813p+0 
+| f 0x1.6d8e576a4ed07p-7 0x1.80762e1ce0444p+0 
+| f 0x1.74d3555f27e32p-7 0x1.7e7f0affc2caap+0 
+| f 0x1.6e4870cf97b8bp-7 0x1.8043ddcd2a1e8p+0 
+| f 0x1.6fbd406634c0bp-7 0x1.7fdf3d36cf904p+0 
+| f 0x1.6e6db8c50dd31p-7 0x1.8039cdbe21104p+0 
+| f 0x1.6eb84ef818aap-7 0x1.8025ada06c0f3p+0 
+| f 0x1.6f981191392ecp-7 0x1.7fe94d474d0c2p+0 
+| f 0x1.6fe2da0968adp-7 0x1.7fd52d2c8182ap+0 
+| f 0x1.6ed629ad0710bp-7 0x1.801da0c807cdfp+0 
+| f 0x1.6f11e31d11eddp-7 0x1.800d87177aff4p+0 
+| f 0x1.6fc50f6d32851p-7 0x1.7fdd3a05d4933p+0 
+| f 0x1.7000e910d30a4p-7 0x1.7fcd205725b35p+0 
+| f 0x1.6f29ca1bd870ap-7 0x1.8007166aa5aaep+0 
+| f 0x1.6f599aad37256p-7 0x1.7ffa35112146bp+0 
+| f 0x1.6f2e922a61e92p-7 0x1.8005ccae7ed41p+0 
+| f 0x1.6f382261dac16p-7 0x1.8003393632ae7p+0 
+| f 0x1.6f54d308454a2p-7 0x1.7ffb7ecd4e3d8p+0 
+| f 0x1.6f5e6412ef9d3p-7 0x1.7ff8eb550e582p+0 
+| f 0x1.6f3bf5c05cd76p-7 0x1.8002316c7bd9p+0 
+| f 0x1.6f439c8e4699ap-7 0x1.800021d90f291p+0 
+| f 0x1.6f5a90f803e07p-7 0x1.7ff9f31ec9195p+0 
+| f 0x1.6f62384d1b7c3p-7 0x1.7ff7e38b6441p+0 
+| f 0x1.6f46ac215be38p-7 0x1.7fff4ed14adebp+0 
+| f 0x1.6f43eae9c8baap-7 0x1.80000cbeaebb4p+0 
+| f 0x1.6f4487a0e8ac5p-7 0x1.7fffe289ede13p+0 
+| f 0x1.6f43fa95b252dp-7 0x1.80000886350bdp+0 
+| f 0x1.6f4419ed869ebp-7 0x1.8000001541ad1p+0 
+| f 0x1.6f4477f503823p-7 0x1.7fffe6c26790dp+0 
+| f 0x1.6f44974ce0aa3p-7 0x1.7fffde5174329p+0 
+| f 0x1.6f4426770f9fdp-7 0x1.7ffffcb4e054p+0 
+| f 0x1.6f441b2e7ab86p-7 0x1.7fffffbed18a9p+0 
+| f 0x1.6f441a0d9f07bp-7 0x1.8000000c9cdcdp+0 
+| f 0x1.6f441a4dcfd9ap-7 0x1.7ffffffb533c5p+0 
+| f 0x1.6f441a140a4fep-7 0x1.8000000ae24ccp+0 
+| f 0x1.6f441a20e0e04p-7 0x1.800000076d2cap+0 
+| f 0x1.6f441a4764917p-7 0x1.7ffffffd0dcc6p+0 
+| f 0x1.6f441a543b21dp-7 0x1.7ffffff998ac4p+0 
+| f 0x1.6f441a2603807p-7 0x1.800000060b1fdp+0 
+| f 0x1.6f441a3048c0cp-7 0x1.8000000347062p+0 
+| f 0x1.6f441a4f1881bp-7 0x1.7ffffffafab91p+0 
+| f 0x1.6f441a595dc2p-7 0x1.7ffffff8369f6p+0 
+| f 0x1.6f441a3464741p-7 0x1.800000022bc8ap+0 
+| f 0x1.6f441a3c9bdabp-7 0x1.7ffffffff54dbp+0 
+| f 0x1.6f441a3536cb2p-7 0x1.80000001f322cp+0 
+| f 0x1.495af7a437beap-5 0x1.00371d27f6904p-1 
+| f 0x1.ce48143e61364p-7 0x1.666927dd5a59bp+0 
+| f 0x1.78c48002ee3c4p-7 0x1.7d70ea64b0a84p+0 
+| f 0x1.7037579695f01p-7 0x1.7fbe7dd89fb02p+0 
+| f 0x1.6f5c6d2559e87p-7 0x1.7ff972fdd130ep+0 
+| f 0x1.6f4688e6d3e7ap-7 0x1.7fff584e56243p+0 
+| f 0x1.6f44587a2ce79p-7 0x1.7fffef3cc9d61p+0 
+| f 0x1.6f44206f4f679p-7 0x1.7ffffe54a234bp+0 
+| f 0x1.6f441ad49fa79p-7 0x1.7fffffd704a49p+0 
+| f 0x1.6f441a4527aep-7 0x1.7ffffffda8162p+0 
+| f 0x1.6f441a36cee1dp-7 0x1.80000001853b1p+0 
+| f 0x1.6f441a39ff0f3p-7 0x1.80000000a96bcp+0 
+| f 0x1.6f441a438f975p-7 0x1.7ffffffe15fdcp+0 
+| f 0x1.6f441a46bfc4bp-7 0x1.7ffffffd3a2e7p+0 
+| f 0x1.6f441a3b4587cp-7 0x1.80000000517f4p+0 
+| f 0x1.6f441a3dd278ep-7 0x1.7fffffffa1a63p+0 
+| f 0x1.6f441a3b86d31p-7 0x1.800000003fe99p+0 
+| f 0x1.495af7a92d3c7p-5 0x1.00371d2491afap-1 
+| f 0x1.ce4814460b6fcp-7 0x1.666927dba7349p+0 
+| f 0x1.78c4800960e2cp-7 0x1.7d70ea62fd711p+0 
+| f 0x1.7037579ce96e4p-7 0x1.7fbe7dd6ec772p+0 
+| f 0x1.6f5c6d2baa49p-7 0x1.7ff972fc1df7bp+0 
+| f 0x1.6f4688ed23f87p-7 0x1.7fff584ca2ebp+0 
+| f 0x1.6f4458807cf06p-7 0x1.7fffef3b169cep+0 
+| f 0x1.6f4420759f6fap-7 0x1.7ffffe52eefb8p+0 
+| f 0x1.6f441adaefaf8p-7 0x1.7fffffd5516b6p+0 
+| f 0x1.6f441a4b77b5fp-7 0x1.7ffffffbf4dcfp+0 
+| f 0x1.6f441a3d1ee9cp-7 0x1.7fffffffd201ep+0 
+| f 0x1.6f441a3bafa22p-7 0x1.8000000034ecp+0 
+| f 0x1.495af7a94d4b5p-5 0x1.00371d247bbe9p-1 
+| f 0x1.ce4814463cfcdp-7 0x1.666927db9c378p+0 
+| f 0x1.78c480098a91ap-7 0x1.7d70ea62f2739p+0 
+| f 0x1.7037579d1253bp-7 0x1.7fbe7dd6e1799p+0 
+| f 0x1.6f5c6d2bd31a4p-7 0x1.7ff972fc12fa2p+0 
+| f 0x1.6f4688ed4cc7cp-7 0x1.7fff584c97ed7p+0 
+| f 0x1.6f445880a5bf8p-7 0x1.7fffef3b0b9f5p+0 
+| f 0x1.6f442075c83ebp-7 0x1.7ffffe52e3fdfp+0 
+| f 0x1.6f441adb187e9p-7 0x1.7fffffd5466ddp+0 
+| f 0x1.6f441a4ba085p-7 0x1.7ffffffbe9df6p+0 
+| f 0x1.6f441a3d47b8dp-7 0x1.7fffffffc7045p+0 
+| f 0x1.6f441a3bd8713p-7 0x1.8000000029ee7p+0 
+| f 0x1.495af7a96d5a1p-5 0x1.00371d2465cdbp-1 
+| f 0x1.ce4814466e89ep-7 0x1.666927db913a8p+0 
+| f 0x1.78c48009b4407p-7 0x1.7d70ea62e7761p+0 
+| f 0x1.7037579d3b392p-7 0x1.7fbe7dd6d67cp+0 
+| f 0x1.6f5c6d2bfbeb9p-7 0x1.7ff972fc07fc9p+0 
+| f 0x1.6f4688ed7597p-7 0x1.7fff584c8cefep+0 
+| f 0x1.6f445880ce8e9p-7 0x1.7fffef3b00a1cp+0 
+| f 0x1.6f442075f10dcp-7 0x1.7ffffe52d9006p+0 
+| f 0x1.6f441adb414dap-7 0x1.7fffffd53b704p+0 
+| f 0x1.6f441a4bc9541p-7 0x1.7ffffffbdee1dp+0 
+| f 0x1.6f441a3d7087ep-7 0x1.7fffffffbc06cp+0 
+| f 0x1.6f441a3c01404p-7 0x1.800000001ef0ep+0 
+| f 0x1.495af7a98d68ep-5 0x1.00371d244fdcap-1 
+| f 0x1.ce481446a017p-7 0x1.666927db863d7p+0 
+| f 0x1.78c48009ddef5p-7 0x1.7d70ea62dc788p+0 
+| f 0x1.7037579d641e9p-7 0x1.7fbe7dd6cb7e7p+0 
+| f 0x1.6f5c6d2c24bcep-7 0x1.7ff972fbfcff1p+0 
+| f 0x1.6f4688ed9e665p-7 0x1.7fff584c81f25p+0 
+| f 0x1.6f445880f75dbp-7 0x1.7fffef3af5a43p+0 
+| f 0x1.6f44207619dcdp-7 0x1.7ffffe52ce02dp+0 
+| f 0x1.6f441adb6a1cbp-7 0x1.7fffffd53072bp+0 
+| f 0x1.6f441a4bf2232p-7 0x1.7ffffffbd3e44p+0 
+| f 0x1.6f441a3d9956fp-7 0x1.7fffffffb1093p+0 
+| f 0x1.6f441a3c2a0f5p-7 0x1.8000000013f35p+0 
+| f 0x1.495af7a9ad77ap-5 0x1.00371d2439ebdp-1 
+| f 0x1.ce481446d1a4p-7 0x1.666927db7b406p+0 
+| f 0x1.78c4800a079e3p-7 0x1.7d70ea62d17bp+0 
+| f 0x1.7037579d8d04p-7 0x1.7fbe7dd6c080ep+0 
+| f 0x1.6f5c6d2c4d8e3p-7 0x1.7ff972fbf2018p+0 
+| f 0x1.6f4688edc735ap-7 0x1.7fff584c76f4cp+0 
+| f 0x1.6f445881202ccp-7 0x1.7fffef3aeaa6ap+0 
+| f 0x1.6f44207642abep-7 0x1.7ffffe52c3054p+0 
+| f 0x1.6f441adb92ebcp-7 0x1.7fffffd525752p+0 
+| f 0x1.6f441a4c1af23p-7 0x1.7ffffffbc8e6bp+0 
+| f 0x1.6f441a3dc226p-7 0x1.7fffffffa60bap+0 
+| f 0x1.6f441a3c52de6p-7 0x1.8000000008f5cp+0 
+| f 0x1.495af7a9cd867p-5 0x1.00371d2423fabp-1 
+| f 0x1.ce48144703312p-7 0x1.666927db70435p+0 
+| f 0x1.78c4800a314d1p-7 0x1.7d70ea62c67d8p+0 
+| f 0x1.7037579db5e97p-7 0x1.7fbe7dd6b5835p+0 
+| f 0x1.6f5c6d2c765f8p-7 0x1.7ff972fbe703fp+0 
+| f 0x1.6f4688edf004ep-7 0x1.7fff584c6bf73p+0 
+| f 0x1.6f44588148fbdp-7 0x1.7fffef3adfa91p+0 
+| f 0x1.6f4420766b7afp-7 0x1.7ffffe52b807bp+0 
+| f 0x1.6f441adbbbbadp-7 0x1.7fffffd51a779p+0 
+| f 0x1.6f441a4c43c14p-7 0x1.7ffffffbbde92p+0 
+| f 0x1.6f441a3deaf51p-7 0x1.7fffffff9b0e1p+0 
+| f 0x1.6f441a3c7bad7p-7 0x1.7ffffffffdf83p+0 
+| f 0x1.6f441a3c56f31p-7 0x1.8000000007dc6p+0 
+| f 0x1.6f441a3c5f1c8p-7 0x1.8000000005a9bp+0 
+| f 0x1.6f441a3c7798bp-7 0x1.7fffffffff118p+0 
+| f 0x1.6f441a3c7fc22p-7 0x1.7ffffffffcdedp+0 
+| f 0x1.6f441a3c62604p-7 0x1.8000000004c8ap+0 
+| f 0x1.6f441a3c68e7cp-7 0x1.8000000003067p+0 
+| f 0x1.6f441a3c7c7e6p-7 0x1.7ffffffffdbffp+0 
+| f 0x1.6f441a3c8305ep-7 0x1.7ffffffffbfdcp+0 
+| f 0x1.6f441a3c6b846p-7 0x1.8000000002526p+0 
+| f 0x1.6f441a3c70bdap-7 0x1.8000000000ea4p+0 
+| f 0x1.6f441a3c80694p-7 0x1.7ffffffffcb1dp+0 
+| f 0x1.6f441a3c85a28p-7 0x1.7ffffffffb49bp+0 
+| f 0x1.6f441a3c72d48p-7 0x1.80000000005a3p+0 
+| f 0x1.6f441a3c77024p-7 0x1.7fffffffff3a1p+0 
+| f 0x1.6f441a3c733f8p-7 0x1.80000000003d6p+0 
+| f 0x1.6f441a3c74157p-7 0x1.800000000003cp+0 
+| f 0x1.6f441a3c76975p-7 0x1.7fffffffff56ep+0 
+| f 0x1.6f441a3c776d4p-7 0x1.7fffffffff1d4p+0 
+| f 0x1.6f441a3c746bp-7 0x1.7fffffffffecbp+0 
+| f 0x1.6f441a3c741ep-7 0x1.8000000000017p+0 
+| f 0x1.6f441a3c742f2p-7 0x1.7ffffffffffcdp+0 
+| f 0x1.6f441a3c742f2p-7 0x1.7ffffffffffcdp+0 
+| par 0x1.6f441a3c742f2p-7 0x1.7ffffffffffcdp+0 
+| objective 0x1.c3e14aeea4251p+7 
+| convergence 1 false convergence (8) 
+| iterations 47 evaluations 169 47 
+| f 0x0p+0 0x1.8p+1 
+| f 0x1.a29ca2129b93dp-1 0x1.4d2007ddfb61dp+1 
+| f 0x1.5bb81d19c7b63p+1 0x1.71b70e42804dcp+1 
+| f 0x1.2dd064e9510b2p+0 0x1.3c854a56d6793p+1 
+| f 0x1.e8311cf38a5dcp+0 0x1.636da399d395ap+1 
+| f 0x1.e6d977f24d6d2p+0 0x1.ceee4f6e7da46p+1 
+| f 0x1.b011fd247f983p+0 0x1.66f94c0a0c629p+1 
+| f 0x1.9e23f2f701b5p+0 0x1.4e5b681923f9p+1 
+| f 0x1.8e36c3ead02e5p+0 0x1.3565ec9e4ab4ep+1 
+| f 0x1.5fdad133c5ae6p+0 0x1.d48b5844ce0bp+0 
+| f 0x1.6de1871491875p+0 0x1.038eb2b10e3d5p+1 
+| f 0x1.5240620dfc55cp+0 0x1.bbf2afdf1fc46p+0 
+| f 0x1.398c86c14fe9fp+0 0x1.7da6b72d965ecp+0 
+| f 0x1.4ed80156b12adp+0 0x1.b624f0783e8a8p+0 
+| f 0x1.4c397de4be4d9p+0 0x1.af5f99040409ep+0 
+| f 0x1.4474668df1c94p+0 0x1.9b068d6a63b21p+0 
+| f 0x1.2560408dfeb57p+0 0x1.49a29fa24679bp+0 
+| f 0x1.2e610647d766fp+0 0x1.636761fdfc05dp+0 
+| f 0x1.421e4796c5064p+0 0x1.9583a330e3971p+0 
+| f 0x1.3db14f4a6f5ap+0 0x1.8a63d0281aa3ap+0 
+| f 0x1.30713474ee1c6p+0 0x1.69019d2d49b55p+0 
+| f 0x1.3441e4e4683cp+0 0x1.7304dc0e8e2cep+0 
+| f 0x1.3cb9c2e98ff0ep+0 0x1.880fef8ac9443p+0 
+| f 0x1.3ad64ab87026ep+0 0x1.83636aae2ef8bp+0 
+| f 0x1.352d2058772b8p+0 0x1.755d5b238f645p+0 
+| f 0x1.36f0b7bc50fafp+0 0x1.79ce46fb3bfdbp+0 
+| f 0x1.3a71768de7ecap+0 0x1.826e89b2dbbfap+0 
+| f 0x1.39a9e371a87f1p+0 0x1.8083ed80b445p+0 
+| f 0x1.37536c8957b12p+0 0x1.7ac3fddaaa17bp+0 
+| f 0x1.38155a9ec8046p+0 0x1.7ca402b9dc09p+0 
+| f 0x1.39814342d563ep+0 0x1.8020ce66af771p+0 
+| f 0x1.393057309b67ep+0 0x1.7f5a6dbafc4c2p+0 
+| f 0x1.3979281c1e0ccp+0 0x1.800cf9611eeb6p+0 
+| f 0x1.3968f85193206p+0 0x1.7fe54cad46a38p+0 
+| f 0x1.39778952573b8p+0 0x1.800901e03fec3p+0 
+| f 0x1.39744c4b8ea1fp+0 0x1.800112a503218p+0 
+| f 0x1.396a967724fd7p+0 0x1.7fe9447092cf9p+0 
+| f 0x1.396dd29656a85p+0 0x1.7ff13329673fp+0 
+| f 0x1.3973a67947cc4p+0 0x1.7fff7c5122b4bp+0 
+| f 0x1.39743bb621008p+0 0x1.8000ea0330224p+0 
+| f 0x1.397419ce025bp+0 0x1.800096ef33f1cp+0 
+| f 0x1.3973b417db798p+0 0x1.7fff9db258bd4p+0 
+| f 0x1.3973d5fe6e576p+0 0x1.7ffff0c69614cp+0 
+| f 0x1.39741305fb07fp+0 0x1.8000865191f43p+0 
+| f 0x1.39740556e40dp+0 0x1.800064ca2ba87p+0 
+| f 0x1.3973dc4a01445p+0 0x1.80000033d0b56p+0 
+| f 0x1.3973381aefdf3p+0 0x1.7ffe6dd891434p+0 
+| f 0x1.39736ed385afbp+0 0x1.7ffef3f6b995p+0 
+| f 0x1.3973d157987f8p+0 0x1.7fffe560f8cfep+0 
+| f 0x1.3973db31c31ebp+0 0x1.7ffffd8521b5fp+0 
+| f 0x1.3973dc2dfb0c2p+0 0x1.7fffffef259c5p+0 
+| f 0x1.3973dc4733d85p+0 0x1.8000002cf2cc8p+0 
+| f 0x1.3973dc4198fbp+0 0x1.8000001f36edep+0 
+| f 0x1.3973dc30c8633p+0 0x1.7ffffff60351fp+0 
+| f 0x1.3973dc3663407p+0 0x1.80000003bf30ap+0 
+| f 0x1.3973dc14c211p+0 0x1.7fffffb157f8bp+0 
+| f 0x1.3973dc1ff7cb6p+0 0x1.7fffffcccfb6p+0 
+| f 0x1.3973dc34254e5p+0 0x1.7ffffffe40d79p+0 
+| f 0x1.3973dc3629db7p+0 0x1.80000003328e2p+0 
+| f 0x1.3973dc35b7116p+0 0x1.800000021949p+0 
+| f 0x1.3973dc345eb33p+0 0x1.7ffffffecd79cp+0 
+| f 0x1.3973dc34d17d4p+0 0x1.7fffffffe6bedp+0 
+| f 0x1.3973dc35a01c3p+0 0x1.80000001e108p+0 
+| f 0x1.3973dc357231cp+0 0x1.800000017085fp+0 
+| f 0x1.3973dc34e8728p+0 0x1.800000001effdp+0 
+| f 0x1.3973dc32c1755p+0 0x1.7ffffffad8e73p+0 
+| f 0x1.3973dc33791f1p+0 0x1.7ffffffc9aef7p+0 
+| f 0x1.3973dc34c3b6fp+0 0x1.7fffffffc4fe3p+0 
+| f 0x1.3973dc34e4c62p+0 0x1.8000000015ffap+0 
+| f 0x1.3973dc34dd6d7p+0 0x1.8000000003ff5p+0 
+| f 0x1.3973dc34c7635p+0 0x1.7fffffffcdfe5p+0 
+| f 0x1.3973dc34cebcp+0 0x1.7fffffffdffeap+0 
+| f 0x1.3973dc34dbf55p+0 0x1.800000000065ap+0 
+| f 0x1.3973dc34d905p+0 0x1.7ffffffff9325p+0 
+| f 0x1.3973dc34dbaa1p+0 0x1.7fffffffffad5p+0 
+| f 0x1.3973dc34dbeddp+0 0x1.8000000000533p+0 
+| f 0x1.3973dc34dbdecp+0 0x1.80000000002e5p+0 
+| f 0x1.3973dc34dbb1ap+0 0x1.7fffffffffbfcp+0 
+| f 0x1.3973dc34dbc0bp+0 0x1.7fffffffffe49p+0 
+| f 0x1.3973dc34dbdbcp+0 0x1.800000000026fp+0 
+| f 0x1.3973dc34dbd5cp+0 0x1.8000000000183p+0 
+| f 0x1.3973dc34dbc3bp+0 0x1.7fffffffffebfp+0 
+| f 0x1.3973dc34dbc9bp+0 0x1.7ffffffffffabp+0 
+| f 0x1.3973dc34dbd49p+0 0x1.8000000000154p+0 
+| f 0x1.3973dc34dbd22p+0 0x1.80000000000f6p+0 
+| f 0x1.3973dc34dbcafp+0 0x1.7ffffffffffdap+0 
+| f 0x1.3973dc34dbcd5p+0 0x1.8000000000039p+0 
+| f 0x1.3973dc34dbbeep+0 0x1.7fffffffffe03p+0 
+| f 0x1.3973dc34dbc3bp+0 0x1.7fffffffffebfp+0 
+| f 0x1.3973dc34dbcc6p+0 0x1.8000000000013p+0 
+| f 0x1.3973dc34dbca7p+0 0x1.7ffffffffffc7p+0 
+| f 0x1.3973dc34dbcc6p+0 0x1.8000000000013p+0 
+| par 0x1.3973dc34dbcc6p+0 0x1.8000000000013p+0 
+| objective 0x1.9d1af854044a8p-5 
+| convergence 1 false convergence (8) 
+| iterations 44 evaluations 91 44 
+| f 0x0p+0 0x1.8p+1 
+| f 0x1p-26 0x1.8p+1 
+| f 0x0p+0 0x1.7fffffap+1 
+| f 0x1.b48a5bd005fd9p-9 0x1.00002e8681acep+1 
+| f 0x1p-1 0x1.3333333333333p+0 
+| f 0x1p-1 0x1.3333333333333p+0 
+| f 0x1.fffdabb5d35a3p-2 0x1.3333333333333p+0 
+| f 0x1p-1 0x1.3333c845c92d3p+0 
+| f 0x1p-1 0x1.3333333333333p+0 
+| par 0x1p-1 0x1.3333333333333p+0 
+| objective 0x1.638fef82049cbp+6 
+| convergence 0 both X-convergence and relative convergence (5) 
+| iterations 2 evaluations 4 4 
 | par 0x1p+1 0x0p+0 0x1.fffff06bbda5p+0 0x0p+0 
 | objective 0x1.0c000000000b6p+6 
 | convergence 0 relative convergence (4) 
@@ -471,6 +1073,129 @@
 | [1] "a" "b"
 [messages]
 [warnings]
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
+- NA/NaN function evaluation (in nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, )
 [errors]
 [value]
 character
