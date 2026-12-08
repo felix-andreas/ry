@@ -80,7 +80,7 @@ extern void ry_unwind_restore(SEXP cont);
 extern void ry_toplevel_report(void);
 extern void ry_discard_pending(void);
 extern SEXP ry_pending_condition(SEXP classes, SEXP target);
-extern SEXP ry_handlers_enter(SEXP classes);
+extern SEXP ry_handlers_enter(SEXP classes, SEXP handler);
 extern void ry_handlers_leave(SEXP target);
 extern void ry_fatal_without_context(void) __attribute__((noreturn));
 
@@ -614,7 +614,7 @@ RY_EXPORT Rboolean R_ToplevelExec(void (*fun)(void *), void *data)
 {
     RyContext context;
     /* A top-level context hides the condition handlers outside it, as in GNU R. */
-    SEXP saved = PROTECT(ry_handlers_enter(R_NilValue));
+    SEXP saved = PROTECT(ry_handlers_enter(R_NilValue, R_NilValue));
     ry_context_push(&context);
     if (RY_SETJMP(context.buffer)) {
         ry_context_land(&context);
@@ -643,7 +643,7 @@ RY_EXPORT SEXP R_tryCatch(SEXP (*body)(void *), void *bdata, SEXP conds,
     PROTECT(conds);
     /* The interpreter's handler stack gets an exiting handler for `conds`, so R code evaluated
        inside sees it, ordered among the R-level handlers. */
-    SEXP target = PROTECT(ry_handlers_enter(conds));
+    SEXP target = PROTECT(ry_handlers_enter(conds, R_NilValue));
     ry_context_push(&context);
     if (RY_SETJMP(context.buffer)) {
         ry_context_land(&context);
@@ -1331,31 +1331,59 @@ void ry_maphash_call(SEXP (*function)(SEXP, SEXP, void *), SEXP key, SEXP value,
     *status = 0;
 }
 
+/* The C handler of an R_withCallingErrorHandler context, which its R closure reaches through
+   `.Internal(C_tryCatchHelper(addr, 1L, cond))`. */
+typedef struct RyCallingHandler {
+    SEXP (*handler)(SEXP, void *);
+    void *hdata;
+} RyCallingHandler;
+
+/* `C_tryCatchHelper(addr, which, cond)` as a `.Call` routine. */
+SEXP ry_try_catch_helper(SEXP pointer, SEXP which, SEXP condition)
+{
+    if (TYPEOF(pointer) != EXTPTRSXP)
+        Rf_error("not an external pointer");
+    RyCallingHandler *calling = R_ExternalPtrAddr(pointer);
+    if (Rf_asInteger(which) == 1 && calling->handler != NULL)
+        return calling->handler(condition, calling->hdata);
+    return R_NilValue;
+}
+
 /*
- * R_withCallingErrorHandler: the handler sees an error raised in the body and the error then
- * continues outward. GNU R runs a calling handler before the stack unwinds; here the native
- * frames between the error and this context are already gone when the handler runs, which only
- * matters to a handler that inspects them.
+ * R_withCallingErrorHandler: as in GNU R, the handler is an R closure on the interpreter's
+ * handler stack, so it runs where the error is signalled, before anything unwinds, in order
+ * among the R-level handlers, and with the restarts of the body still established.
  */
 RY_EXPORT SEXP R_withCallingErrorHandler(SEXP (*body)(void *), void *bdata,
                                          SEXP (*handler)(SEXP, void *), void *hdata)
 {
+    static SEXP callback = NULL;
+    if (body == NULL)
+        Rf_error("must supply a body function");
+    if (callback == NULL) {
+        callback = R_ParseEvalString("function(cond) .Internal(C_tryCatchHelper(addr, 1L, cond))",
+                                     R_BaseNamespace);
+        R_PreserveObject(callback);
+    }
+    RyCallingHandler calling = {handler, hdata};
+    SEXP pointer = PROTECT(R_MakeExternalPtr(&calling, R_NilValue, R_NilValue));
+    SEXP env = PROTECT(R_NewEnv(R_BaseNamespace, FALSE, 1));
+    Rf_defineVar(Rf_install("addr"), pointer, env);
+    SEXP closure = PROTECT(Rf_duplicate(callback));
+    SET_CLOENV(closure, env);
+    SEXP classes = PROTECT(Rf_mkString("error"));
+    SEXP token = PROTECT(ry_handlers_enter(classes, closure));
     RyContext context;
     ry_context_push(&context);
     if (RY_SETJMP(context.buffer)) {
         ry_context_land(&context);
-        SEXP classes = PROTECT(Rf_mkString("error"));
-        SEXP condition = ry_pending_condition(classes, R_NilValue);
-        if (condition != NULL) {
-            PROTECT(condition);
-            handler(condition, hdata);
-            UNPROTECT(1);
-        }
-        UNPROTECT(1);
+        ry_handlers_leave(token);
         ry_jump();
     }
     SEXP result = body(bdata);
     ry_context_pop(&context);
+    ry_handlers_leave(token);
+    UNPROTECT(5);
     return result;
 }
 /* ALTREP methods with SEXP results (crates/libr/src/altrep.rs). A method may return C NULL,

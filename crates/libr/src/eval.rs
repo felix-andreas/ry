@@ -740,6 +740,15 @@ const NATIVE_BUILTINS: &[BuiltinDef] = &[
     builtin(".Fortran", -1, |call| unsafe {
         foreign_context(call.call, || dot_c(call, RoutineKind::Fortran))
     }),
+    // The R closure of `R_withCallingErrorHandler` calls its C handler through this, as GNU R's
+    // does.
+    internal("C_tryCatchHelper", 3, |call| unsafe {
+        call_native(
+            crate::boundary::ry_try_catch_helper,
+            &[call.arg(0), call.arg(1), call.arg(2)],
+            "C_tryCatchHelper",
+        )
+    }),
     internal("dyn.load", 4, |call| unsafe { do_dyn_load(call) }).invisible(),
     internal("dyn.unload", 1, |call| unsafe { do_dyn_unload(call) }).invisible(),
     internal("getLoadedDLLs", 0, |_| unsafe { loaded_dlls() }),

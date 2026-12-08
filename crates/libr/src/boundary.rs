@@ -66,6 +66,9 @@ unsafe extern "C" {
         result: *mut *mut heap::object::Header,
     ) -> c_int;
     fn ry_call_finalizer(function: unsafe extern "C" fn(Sexp), object: Sexp) -> c_int;
+    /// `C_tryCatchHelper(addr, which, cond)`, the C handler of `R_withCallingErrorHandler`: a
+    /// `.Call` routine of three arguments, declared as a [`DlFunc`] for [`call_native`].
+    pub(crate) fn ry_try_catch_helper() -> *mut c_void;
     pub(crate) fn ry_call_dlopen(
         path: *const std::ffi::c_char,
         global: c_int,
@@ -797,12 +800,14 @@ pub unsafe extern "C" fn ry_discard_pending() {
     drop(take_pending());
 }
 
-/// Starts a C context in the interpreter's handler stack. With `classes`, the context is
-/// `R_tryCatch`'s: an exiting handler for those classes whose target is the returned token.
-/// Without, it is `R_ToplevelExec`'s, which hides every handler outside it. Either way the token
-/// restores the stacks in [`ry_handlers_leave`].
+/// Starts a C context in the interpreter's handler stack. With `classes` and a `NULL`
+/// `handler`, the context is `R_tryCatch`'s: an exiting handler for those classes whose target
+/// is the returned token. With a `handler` function it is `R_withCallingErrorHandler`'s: a
+/// calling handler for those classes, which runs where the condition is signalled. Without
+/// `classes`, it is `R_ToplevelExec`'s, which hides every handler outside it. Either way the
+/// token restores the stacks in [`ry_handlers_leave`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ry_handlers_enter(classes: Sexp) -> Sexp {
+pub unsafe extern "C" fn ry_handlers_enter(classes: Sexp, handler: Sexp) -> Sexp {
     enter(|| {
         let runtime = runtime();
         let token = runtime
@@ -816,13 +821,14 @@ pub unsafe extern "C" fn ry_handlers_enter(classes: Sexp) -> Sexp {
             state.show_error_messages,
         );
         if classes.kind() == SexpType::String {
+            let calling = handler != runtime.nil();
             let mut stack = state.handlers.clone();
             for index in (0..classes.length() as usize).rev() {
                 stack = Some(std::rc::Rc::new(interp::conditions::Handler {
                     class: classes.element(index),
-                    handler: runtime.nil(),
-                    calling: false,
-                    calling_below: interp::conditions::calling_established(&stack),
+                    handler,
+                    calling,
+                    calling_below: calling || interp::conditions::calling_established(&stack),
                     parent_env: runtime.nil(),
                     target: token,
                     next: stack,

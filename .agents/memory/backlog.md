@@ -2827,7 +2827,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
   `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
 - **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
-- **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
 - **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
   least 2^20 elements are compact ALTREP objects (`sequence` in `crates/interp/src/arith.rs`;
   doubles past `INT_MAX`), but `x[i]` and `x[[i]]` on one expand the whole vector once, keeping

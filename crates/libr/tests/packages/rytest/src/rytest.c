@@ -263,6 +263,20 @@ SEXP rytest_try_catch(SEXP call)
     return R_tryCatchError(eval_body, call, catch_handler, NULL);
 }
 
+static SEXP call_r_handler(SEXP condition, void *data)
+{
+    SEXP call = PROTECT(lang2((SEXP) data, condition));
+    eval(call, R_GlobalEnv);
+    UNPROTECT(1);
+    return R_NilValue;
+}
+
+/* Evaluates `expr` with `handler`, an R function, as its calling error handler. */
+SEXP rytest_calling_error_handler(SEXP expr, SEXP handler)
+{
+    return R_withCallingErrorHandler(eval_body, expr, call_r_handler, handler);
+}
+
 static void plain_cleanup(void *data)
 {
     cleanup_count++;
@@ -1670,6 +1684,7 @@ static const R_CallMethodDef call_entries[] = {
     {"rytest_cleanup_state", (DL_FUNC) &rytest_cleanup_state, 0},
     {"rytest_toplevel", (DL_FUNC) &rytest_toplevel, 1},
     {"rytest_try_catch", (DL_FUNC) &rytest_try_catch, 1},
+    {"rytest_calling_error_handler", (DL_FUNC) &rytest_calling_error_handler, 2},
     {"rytest_exec_with_cleanup", (DL_FUNC) &rytest_exec_with_cleanup, 1},
     {"rytest_r_alloc", (DL_FUNC) &rytest_r_alloc, 1},
     {"rytest_r_alloc_error", (DL_FUNC) &rytest_r_alloc_error, 1},
