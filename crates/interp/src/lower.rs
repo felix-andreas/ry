@@ -2078,7 +2078,9 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
             values::pairlist(&items, SexpType::Language)
         }
         SyntaxKind::PATTERN_OR => {
-            let mut alternatives = node.child_nodes().map(|child| pattern(child));
+            let mut alternatives = expression_children(node)
+                .into_iter()
+                .map(|child| pattern(child));
             let mut result = alternatives
                 .next()
                 .ok_or_else(|| error("empty alternative pattern"))??;
@@ -2091,25 +2093,25 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
         SyntaxKind::PATTERN_REST => install(&identifier(node.text().trim())),
         SyntaxKind::PATTERN_ARRAY => {
             let mut items = vec![(nil(), install(".ry_array")?)];
-            for child in node.child_nodes() {
+            for child in expression_children(node) {
                 items.push((nil(), pattern(child)?));
             }
             values::pairlist(&items, SexpType::Language)
         }
         SyntaxKind::PATTERN_AS => {
-            let inner = node
-                .child_nodes()
+            let inner = expression_children(node)
+                .into_iter()
                 .find(|child| child.kind() != SyntaxKind::NAME)
                 .ok_or_else(|| error("`as` needs a pattern before it"))?;
-            let name = node
-                .child_nodes()
+            let name = expression_children(node)
+                .into_iter()
                 .rfind(|child| child.kind() == SyntaxKind::NAME)
                 .ok_or_else(|| error("`as` needs a name after it"))?;
             values::call(install(".ry_as")?, &[pattern(inner)?, name_symbol(name)?])
         }
         SyntaxKind::PATTERN_PAREN => {
-            let inner = node
-                .child_nodes()
+            let inner = expression_children(node)
+                .into_iter()
                 .next()
                 .ok_or_else(|| error("empty pattern group"))?;
             values::call(symbols().paren, &[pattern(inner)?])
@@ -2120,13 +2122,13 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
 
 unsafe fn pattern_items(list: NodeRef<'_>) -> R<Vec<(Sexp, Sexp)>> {
     let mut items = Vec::new();
-    for child in list.child_nodes() {
+    for child in expression_children(list) {
         if child.kind() == SyntaxKind::PATTERN_FIELD {
             let name = child_of_kind(child, SyntaxKind::NAME)
                 .ok_or_else(|| error("a field pattern needs a name"))?;
             // `(x =, y =)` puns: a field without a pattern binds a name of its own spelling.
-            let value = match child
-                .child_nodes()
+            let value = match expression_children(child)
+                .into_iter()
                 .find(|part| part.kind() != SyntaxKind::NAME)
             {
                 Some(value) => pattern(value)?,

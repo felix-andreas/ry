@@ -140,6 +140,8 @@ const PARSE_VERDICT_REGRESSIONS: &[&str] = &[
     "#: 'a\\",
     // An escape R does not know, in an f-string.
     "f\"\\d\"",
+    // A `#:` comment between two alternatives of a `match` pattern, which R reads as a comment.
+    "match (s) {\n  (a, 'x') |\n#: @str(_, a) => a\n  _ => 0\n}\n",
 ];
 
 /// Mutated streams of serialized seeds must read or fail with an R error, never panic.
