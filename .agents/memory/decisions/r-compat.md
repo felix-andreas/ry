@@ -456,3 +456,18 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   engine against recorded outcomes.
 - `cargo test -p oracle` still drops cases with missing packages, because CI lacks the corpus; the
   merge gate is `oracle compare`.
+
+## A traceback lists a foreign call only where GNU R's AST evaluator made it
+
+**Status:** built.
+
+- GNU R gives `.Call`, `.External`, `.C` and `.Fortran` a builtin context only when its AST
+  evaluator calls them; compiled code's `CALLBUILTIN` makes none. So `Calls:` and `.Traceback`
+  show `f -> .Call` at a small global function's first call, at top level and under `eval`, but
+  `print -> fread` for a package function, which is installed compiled.
+- ry runs closures on its own schedule, so `handles::context_calls` keys the rule on GNU R's JIT
+  state, which `bytecode::schedule` already mirrors in the closure's `MAYBE_JIT` and `NO_JIT`
+  bits, not on whether ry runs the frame compiled.
+  `sys.calls()` and `conditionCall` never see the foreign call in either runtime.
+- Pinned by `an_error_in_native_code_lists_the_foreign_call_where_gnu_r_runs_uncompiled_on_both_runtimes`
+  (`crates/ry/tests/test_repl_e2e.rs`), since the oracle compares no stderr.

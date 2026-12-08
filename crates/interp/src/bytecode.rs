@@ -1030,6 +1030,11 @@ unsafe fn schedule(function: Sexp, body: Sexp, calls: u32, mark: bool) -> Option
     due.then_some(false)
 }
 
+/// Whether `compiler::enableJIT(0)` turned the JIT off, so that GNU R compiles no closure.
+pub fn jit_disabled() -> bool {
+    interp().bytecode.jit_level == 0
+}
+
 /// Whether code compiled for `function` binds its base functions, which is whether GNU R would
 /// compile the closure at all. [`schedule`] decides when it compiles; this reads only the
 /// closure's bits and its body's score, never a call count, so a closure that has not reached

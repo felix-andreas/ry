@@ -1254,26 +1254,34 @@ fn a_top_level_error_halts_the_script_with_status_one_on_both_runtimes() {
     }
 }
 
+/// GNU R lists a foreign call only where its AST evaluator made it: `f` runs uncompiled at its
+/// first call, and `hot` has a loop, so its JIT compiles it at once.
 #[test]
-fn an_error_in_native_code_lists_the_foreign_call_in_the_traceback_on_both_runtimes() {
+fn an_error_in_native_code_lists_the_foreign_call_where_gnu_r_runs_uncompiled_on_both_runtimes() {
     let directory = tempfile::tempdir().expect("temp dir");
-    fs::write(
-        directory.path().join("native.R"),
-        "f <- function() .Call(utils:::C_crc64, 1)\nf()\n",
-    )
-    .expect("write script");
-    for runtime in runtimes() {
-        let (status, stdout, stderr) = ry_with_input(
-            directory.path(),
-            &[runtime_command(runtime), "native.R"],
-            &[],
-            "",
-        );
-        assert_eq!(status, Some(1), "{runtime}: {stdout}{stderr}");
-        assert!(
-            stderr.contains("Calls: f -> .Call\n"),
-            "{runtime}: {stderr}"
-        );
+    let scripts = [
+        (
+            "f <- function() .Call(utils:::C_crc64, 1)\nf()\n",
+            "Calls: f -> .Call\n",
+        ),
+        (
+            "hot <- function() { for (i in 1:2) NULL; .Call(utils:::C_crc64, 1) }\n\
+             g <- function() hot()\ng()\n",
+            "Calls: g -> hot\n",
+        ),
+    ];
+    for (script, calls) in scripts {
+        fs::write(directory.path().join("native.R"), script).expect("write script");
+        for runtime in runtimes() {
+            let (status, stdout, stderr) = ry_with_input(
+                directory.path(),
+                &[runtime_command(runtime), "native.R"],
+                &[],
+                "",
+            );
+            assert_eq!(status, Some(1), "{runtime}: {stdout}{stderr}");
+            assert!(stderr.contains(calls), "{runtime}: {stderr}");
+        }
     }
 }
 

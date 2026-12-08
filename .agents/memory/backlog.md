@@ -2758,9 +2758,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
-  - Smaller classes: 12 of data.table's `test.data.table()` tests
-    (901.2, 1138.2, 2125.03, 2125.05, 2211.119, 2211.24, 2211.349, 2252.1, 2258.4, 2258.5,
-    2291.1, 2300.4), and four tinytest failures in RcppSimdJson.
+  - Four tinytest failures in RcppSimdJson.
   - A process the oracle kills at its deadline leaves an empty `.Rout`, because ry buffers
     stdout; reproduce a hang with `ry run` in the background and `gdb -p` to see where it is.
   - glue runs 271 tests on ry against GNU R's 265: ry runs a test GNU R skips, so its failure
@@ -2785,11 +2783,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     breaks the zero-objective start pinned in `stats__nlminb_port_paths`. Also minor:
     a gradient that returns a list errors on ry and works in GNU R, and a non-numeric
     objective misses GNU R's "NAs introduced by coercion" warning (`crates/stats/src/port.rs`, `Objective`).
-  - data.table: `S4`, `autoprint`, `knitr`, `other` and `types` pass. `main.Rraw` reports about
-    700 failing tests (among them `-xtfrm(col)` on a character column, `scan()` reading
-    `000879.17` as an integer, fread's `colClasses` list without names, and a missing "Item 2
-    of i is -10" warning), froll misses the warnings of 6000.114 and 6000.115, nafill fails
-    3.07, and `programming.Rraw` stops on "invalid type/length (symbol/0) in vector allocation".
   - GNU R's binaries of device packages check `R_GE_version` 16 and ry provides 17, so svglite
     (and magick) must be installed from source on ry, which `oracle install` does. magick's
     configure needs Magick++ (`libmagick++-dev`), which the container lacks.

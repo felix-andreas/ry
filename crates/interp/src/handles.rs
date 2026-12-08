@@ -6611,14 +6611,32 @@ pub fn restart_entries<'a>(
 
 /// The calls a traceback lists, outermost first, with their srcrefs (`NULL` for none): every
 /// closure frame's, and every foreign call between the frames it was made from and those it
-/// called back into.
+/// called back into, where GNU R's AST evaluator would have made it.
 pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
     let interp = crate::interp();
-    let mut foreign = interp.foreign_calls.iter().peekable();
+    let jit_disabled = bytecode::jit_disabled();
     let mut calls = Vec::with_capacity(interp.frames.len() + interp.foreign_calls.len());
     // SAFETY: the frames and the foreign calls in progress are traced, and nothing collects
     // while the shared context lends their calls out.
     unsafe {
+        // GNU R gives a foreign call a context only when its AST evaluator makes the call: at top
+        // level, under `eval`, or in a closure its JIT has not compiled, which the bits
+        // `bytecode::schedule` marks as GNU R's JIT does tell (`decisions/r-compat.md`).
+        let mut foreign = interp
+            .foreign_calls
+            .iter()
+            .filter(|(_, below)| {
+                below.checked_sub(1).is_none_or(|caller| {
+                    let frame = &interp.frames[caller];
+                    let function = frame.function.raw();
+                    jit_disabled
+                        || frame.role == crate::FrameRole::Context
+                        || function.has_gp(gp::CLOSURE_NO_JIT)
+                        || (function.has_gp(gp::CLOSURE_MAYBE_JIT)
+                            && function.cdr().kind() != SexpType::Bytecode)
+                })
+            })
+            .peekable();
         for (depth, frame) in interp.frames.iter().enumerate() {
             while let Some(&(call, _)) = foreign.next_if(|(_, below)| *below <= depth) {
                 calls.push((Gc::adopt(call), null().read(context)));
