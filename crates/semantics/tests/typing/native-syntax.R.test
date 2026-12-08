@@ -11,11 +11,18 @@ c: F64
 #---- a_suffixed_number_must_fit_its_type
 a <- 9223372036854775808i64
 b <- 1.5i64
+smallest <- -9223372036854775808i64
+below <- -9223372036854775809i64
+whole <- 1e17i64
 #++++
-a: Unknown
-b: Unknown
-5..27 error[type-mismatch] this literal does not fit `I64`, which cannot hold its value exactly
-33..39 error[type-mismatch] this literal does not fit `I64`, which cannot hold its value exactly
+a: I64
+b: I64
+smallest: I64
+below: I64
+whole: I64
+5..27 error[syntax-error] this literal does not fit `I64`, which cannot hold its value exactly
+33..39 error[syntax-error] this literal does not fit `I64`, which cannot hold its value exactly
+85..108 error[syntax-error] this literal does not fit `I64`, which cannot hold its value exactly
 
 #---- suffixed_numbers_do_not_mix
 x <- 1i64 + 1.5f64

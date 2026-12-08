@@ -91,6 +91,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A called name inside a table's mask resolves loudly (settled)
 - S3 methods are held to their package generic's formals, by `R CMD check`'s rule
 - A stub never sees the project's own types
+- An `i64` literal that does not fit is a syntax error
 
 ## Type checker
 

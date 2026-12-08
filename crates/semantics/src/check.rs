@@ -4631,7 +4631,9 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = match module.kind(expression) {
             ExpressionKind::Missing => unknown(self.db),
             ExpressionKind::Literal(literal) => {
+                // An `I64` literal that does not fit is a syntax error (`syntax::exact_i64`).
                 if let LiteralKind::Suffixed { number, ty } = literal
+                    && *ty == NumberType::F64
                     && let Some(value) = NumberLiteral::parse(&module[number], false)
                     && !suffix_scalar(*ty).holds(&value)
                 {
@@ -10652,14 +10654,14 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     fn infer_unary_minus(&mut self, operand: ExprId) -> Ty<'db> {
         let operand_range = self.blame_range(operand);
-        // `-` written before a suffixed literal is part of it, as in Roc, so
-        // `-9223372036854775808i64` is checked as the `I64` it denotes rather than as an
-        // out-of-range literal negated.
+        // `-` written before a suffixed literal is part of it, as in Roc, so `-1e308f64` is
+        // checked as the `F64` it denotes. The parser judges an `I64` literal the same way.
         let inferred = match self.module.kind(operand) {
             ExpressionKind::Literal(literal @ LiteralKind::Suffixed { number, ty }) => {
                 let scalar = suffix_scalar(*ty);
-                if NumberLiteral::parse(&self.module[number], true)
-                    .is_some_and(|value| !scalar.holds(&value))
+                if *ty == NumberType::F64
+                    && NumberLiteral::parse(&self.module[number], true)
+                        .is_some_and(|value| !scalar.holds(&value))
                 {
                     let expected = native_scalar(self.db, scalar);
                     self.errors.push(TypeError {

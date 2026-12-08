@@ -576,6 +576,11 @@ unsafe fn error_failure(root: &SyntaxNode, text: &str, error: &SyntaxError) -> S
                 let token_text = token.text();
                 match token.kind() {
                     SyntaxKind::RAW_STRING => encode_string(raw_string_content(token_text), None),
+                    SyntaxKind::FSTRING_TEXT => {
+                        let text = token_text.replace("{{", "{").replace("}}", "}");
+                        unescape_bytes(&text)
+                            .map_or_else(|_| String::new(), |(bytes, _)| encode_bytes(&bytes, None))
+                    }
                     _ => token_text
                         .get(1..token_text.len().saturating_sub(1))
                         .and_then(|inner| unescape_bytes(inner).ok())
@@ -2057,6 +2062,11 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
             let token = significant_tokens(literal_node)
                 .next()
                 .ok_or_else(|| error("empty literal pattern"))?;
+            // An `i64` literal folds its `-` before it is read, so `-9223372036854775808i64` is
+            // the smallest `I64` rather than a literal that does not fit, negated.
+            if token.kind() == SyntaxKind::SUFFIXED_NUMBER {
+                return suffixed_number_value(token.text(), negative);
+            }
             let value = literal(token)?;
             if negative { negate(value) } else { Ok(value) }
         }
@@ -2078,7 +2088,9 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
             values::pairlist(&items, SexpType::Language)
         }
         SyntaxKind::PATTERN_OR => {
-            let mut alternatives = node.child_nodes().map(|child| pattern(child));
+            let mut alternatives = expression_children(node)
+                .into_iter()
+                .map(|child| pattern(child));
             let mut result = alternatives
                 .next()
                 .ok_or_else(|| error("empty alternative pattern"))??;
@@ -2091,25 +2103,25 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
         SyntaxKind::PATTERN_REST => install(&identifier(node.text().trim())),
         SyntaxKind::PATTERN_ARRAY => {
             let mut items = vec![(nil(), install(".ry_array")?)];
-            for child in node.child_nodes() {
+            for child in expression_children(node) {
                 items.push((nil(), pattern(child)?));
             }
             values::pairlist(&items, SexpType::Language)
         }
         SyntaxKind::PATTERN_AS => {
-            let inner = node
-                .child_nodes()
+            let inner = expression_children(node)
+                .into_iter()
                 .find(|child| child.kind() != SyntaxKind::NAME)
                 .ok_or_else(|| error("`as` needs a pattern before it"))?;
-            let name = node
-                .child_nodes()
+            let name = expression_children(node)
+                .into_iter()
                 .rfind(|child| child.kind() == SyntaxKind::NAME)
                 .ok_or_else(|| error("`as` needs a name after it"))?;
             values::call(install(".ry_as")?, &[pattern(inner)?, name_symbol(name)?])
         }
         SyntaxKind::PATTERN_PAREN => {
-            let inner = node
-                .child_nodes()
+            let inner = expression_children(node)
+                .into_iter()
                 .next()
                 .ok_or_else(|| error("empty pattern group"))?;
             values::call(symbols().paren, &[pattern(inner)?])
@@ -2120,13 +2132,13 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
 
 unsafe fn pattern_items(list: NodeRef<'_>) -> R<Vec<(Sexp, Sexp)>> {
     let mut items = Vec::new();
-    for child in list.child_nodes() {
+    for child in expression_children(list) {
         if child.kind() == SyntaxKind::PATTERN_FIELD {
             let name = child_of_kind(child, SyntaxKind::NAME)
                 .ok_or_else(|| error("a field pattern needs a name"))?;
             // `(x =, y =)` puns: a field without a pattern binds a name of its own spelling.
-            let value = match child
-                .child_nodes()
+            let value = match expression_children(child)
+                .into_iter()
                 .find(|part| part.kind() != SyntaxKind::NAME)
             {
                 Some(value) => pattern(value)?,

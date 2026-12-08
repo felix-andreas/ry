@@ -1121,22 +1121,18 @@ pub fn prune_extracted(parent: &Path, key: &str) -> io::Result<Vec<PathBuf>> {
 /// Whether `lock`, opened at `path`, is still the file there: a pruner may have moved the copy
 /// away while this process waited for the lock, and another process extracted a new copy in
 /// its place. On Windows the open file keeps its directory from moving, so presence suffices.
+#[cfg(unix)]
 fn locks_in_place(lock: &File, path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (lock.metadata(), fs::metadata(path)) {
-            (Ok(locked), Ok(current)) => {
-                locked.dev() == current.dev() && locked.ino() == current.ino()
-            }
-            _ => false,
-        }
+    use std::os::unix::fs::MetadataExt;
+    match (lock.metadata(), fs::metadata(path)) {
+        (Ok(locked), Ok(current)) => locked.dev() == current.dev() && locked.ino() == current.ino(),
+        _ => false,
     }
-    #[cfg(not(unix))]
-    {
-        drop(lock);
-        path.exists()
-    }
+}
+
+#[cfg(not(unix))]
+fn locks_in_place(_lock: &File, path: &Path) -> bool {
+    path.exists()
 }
 
 /// Whether the files `home` was built from would no longer name it.
