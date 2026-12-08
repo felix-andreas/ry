@@ -283,7 +283,7 @@ Typed ports of the public suite (`tools/bench/public/*/*.typed.R`, plain idiomat
 - **A ry list holds no `NaN`**, so the mandelbrot ports freeze a point once `|z| > 2` (`List.map3`) instead of letting it overflow to `NaN` as the R vector code does; the count of points inside the set is the same.
 - **A typed call within 1 MiB of an interpreter segment's floor maps a fresh 8 MiB segment** (`stacker::maybe_grow` in `typed::call`), so `vapply(xs, typed_f, 0)` run from that band pays an `mmap` and `munmap` per element. Let the interpreter's segment switch leave more room, or have the native entry move to the next segment the way `on_large_stack_slow` does and record its bounds.
 - **A `source()`d file is checked on its own**, so it cannot use a name the sourcing script binds (strict mode refuses nothing in a sourced file for that reason). The other direction works: the sourcing script's check reads the files it sources by a literal path. `sys.source()` without `keep.source = TRUE` and `parse(text = )` run unelaborated text (`decisions/typed-native.md`, "`source()` runs a typed file as the checker elaborated it"). A type alias a sourced file defines is unknown to the script that sources it, in `ry check` and in a console session (`session::prepare` adds no sourced types), and a file `source(chdir = TRUE)` reads resolves its own `source()` paths against the working directory, not its own directory. Sourced files are read when the code is checked, so a script that writes a file before it sources it, or a command that edits and sources one, is checked against the earlier text; and a definition in the sourcing file wins over a sourced one even when the `source()` call comes after it.
-- **A latin1 package fails to install in the C locale.** A package with `Encoding: latin1` whose `R/` file binds `x <- "caf\xe9"` installs in C.UTF-8 as UTF-8 (`charToRaw(x)` gives `63 61 66 c3 a9`, typed or not), but with `LANG=C` `ry install` stops with "unable to collate and parse R files: invalid multibyte character in parser". ry's parser (`invalidMBCS` in `crates/interp/src/lower.rs`) rejects a byte that is not UTF-8 even when `l10n_info()$MBCS` is `FALSE`, where GNU R in a C locale keeps the byte.
+- **A latin1 package's strings are marked UTF-8 in a UTF-8 locale.** A package with `Encoding: latin1` whose `R/` file binds `x <- "caf\xe9"` installs in C.UTF-8 with the bytes `63 61 66 c3 a9` on both runtimes, but `Encoding(x)` is `"UTF-8"` on ry and `"unknown"` in GNU R. In the C locale both keep `e9`, unmarked.
 
 ## Open: ahead-of-time compilation
 
@@ -2745,8 +2745,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - POSIX (TRE) patterns still run on fancy-regex through a translation (`perl = TRUE` is PCRE2,
     `decisions/builtins.md`). A non-constant-size pattern runs on fancy-regex's backtracking VM because of
     `leftmost_longest`; linking TRE itself would give GNU R's exact POSIX semantics.
-  - `parse(encoding = "latin1")` in a single-byte locale converts the text from latin1 in GNU R;
-    ry ignores the argument and warns as GNU R does in a multibyte locale.
   - lobstr's `obj_size` counts a closure's environment a few kilobytes higher than GNU R, because
     ry's environments and bytecode have their own layout. Only relative comparisons are portable.
   - Each ALTREP string or list element read through `Sexp::element` pushes a handle that lives

@@ -137,6 +137,13 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   symbol (rlang's "env_get() survives native encoding" and data-mask tests). So rlang's
   "env_poke() ... unrepresentable characters" test finds no unrepresentable string on ry and
   skips its assertion.
+- **The parser reads a byte past ASCII as a character in a single-byte locale**, as GNU R's lexer
+  does, so `parse(text = "'caf\xe9'")` under `LC_ALL=C` keeps the native byte where a UTF-8 locale
+  reports an invalid multibyte character (`multibyte_failure`). `parse(encoding = "latin1")` in
+  such a locale marks native non-ASCII literals Latin-1 and leaves a `\u` escape UTF-8 (`do_parse`); it carries the bytes as stand-ins, not as decoded characters, so the lexer tells
+  the two literal kinds apart. GNU R in the C locale differs in two artifacts of its `iconv` to
+  ASCII, which ry does not copy: `keep.source = TRUE` text shows `<ef>` escapes and
+  `source(encoding = "latin1")` stops with "invalid input".
 
 ## The interpreter's call path, lookups and allocation
 

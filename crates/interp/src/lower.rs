@@ -1153,7 +1153,8 @@ fn nul_failure(root: &SyntaxNode, text: &str) -> Option<(usize, SyntaxFailure)> 
 /// place it stands at then. A sequence glibc decodes, such as a code point past U+10FFFF, is
 /// kept as the bytes it is.
 fn multibyte_failure(root: &SyntaxNode, text: &str) -> Option<(usize, SyntaxFailure)> {
-    if !holds_stand_in(text) {
+    // A single-byte locale's lexer reads every byte as a character.
+    if !holds_stand_in(text) || !utf8_locale() {
         return None;
     }
     let tokens = root
@@ -2716,12 +2717,18 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
     if encoding.kind() != SexpType::String || values::length(encoding) != 1 {
         return Err(error("invalid 'encoding' value"));
     }
-    // The session's text is UTF-8 whatever the argument says, as in GNU R's UTF-8 locales.
+    // The session's text is UTF-8 whatever the argument says, as in GNU R's UTF-8 locales,
+    // except that a single-byte locale reads Latin-1 text when told to, as GNU R's does.
+    let latin1 = !utf8_locale() && values::char_str(encoding.element(0)) == "latin1";
     let declared_utf8 = match &*values::char_str(encoding.element(0)) {
         "UTF-8" => true,
         "unknown" | "native.enc" => false,
         "latin1" => {
-            crate::conditions::warning("argument encoding=\"latin1\" is ignored in MBCS locales")?;
+            if !latin1 {
+                crate::conditions::warning(
+                    "argument encoding=\"latin1\" is ignored in MBCS locales",
+                )?;
+            }
             false
         }
         other => {
@@ -2741,13 +2748,26 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
                 text.element(index)
                     .has_gp(gp::ASCII | gp::UTF8 | gp::LATIN1)
             });
-        let lines: Vec<String> = values::strings(text)
-            .into_iter()
-            .map(|line| line.unwrap_or_else(|| "NA".into()))
+        let lines: Vec<String> = (0..values::length(text))
+            .map(|index| {
+                let line = text.element(index);
+                if line == values::na_string() {
+                    "NA".to_owned()
+                } else if latin1 && !line.has_gp(gp::UTF8 | gp::LATIN1) {
+                    values::escape_high_bytes(line.bytes()).into_owned()
+                } else {
+                    values::char_str(line).into_owned()
+                }
+            })
             .collect();
         lines.join("\n")
     } else {
         let mut content = crate::connections::read_all_text(file)?;
+        if latin1 && !content.is_ascii() {
+            let bytes = values::unescape_invalid_bytes(&content)
+                .unwrap_or_else(|| content.as_bytes().to_vec());
+            content = values::escape_high_bytes(&bytes).into_owned();
+        }
         // A text argument comes without the newline of its last line, and the error locations
         // count lines the same way for a file.
         if content.ends_with('\n') {
@@ -2805,8 +2825,40 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
         }
         None => lower_script(&script, srcfile)?,
     };
+    crate::heap().root(expressions);
+    // GNU R's lexer marks the native non-ASCII literals of text it knows to be Latin-1; a `\u`
+    // escape makes a UTF-8 string, which keeps its mark.
+    if latin1 {
+        let mut pending = vec![expressions];
+        while let Some(value) = pending.pop() {
+            match value.kind() {
+                SexpType::Expression | SexpType::List => {
+                    pending.extend((0..values::length(value)).map(|index| value.element(index)));
+                }
+                SexpType::Language | SexpType::Pairlist => {
+                    let mut cell = value;
+                    while matches!(cell.kind(), SexpType::Language | SexpType::Pairlist) {
+                        pending.push(cell.car());
+                        cell = cell.cdr();
+                    }
+                }
+                SexpType::String => {
+                    for index in 0..values::length(value) {
+                        let element = value.element(index);
+                        if element.has_gp(gp::UTF8 | gp::LATIN1 | gp::BYTES)
+                            || element.bytes().is_ascii()
+                        {
+                            continue;
+                        }
+                        let marked = values::mkchar_bytes(element.bytes(), Encoding::Latin1)?;
+                        values::set_elt(value, index, marked);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     if text == nil() && count < 0 {
-        crate::heap().root(expressions);
         crate::ahead::parsed_file(expressions, call.env()?)?;
     }
     truncate_parse(expressions, count)

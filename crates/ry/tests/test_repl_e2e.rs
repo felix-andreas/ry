@@ -1285,6 +1285,37 @@ fn an_error_in_native_code_lists_the_foreign_call_where_gnu_r_runs_uncompiled_on
     }
 }
 
+/// In a single-byte locale a parse reads every byte as a character, and `encoding = "latin1"`
+/// marks the literals Latin-1, except one a `\u` escape writes, which is UTF-8.
+const LATIN1_PARSE: &str = r#"show <- function(s) cat(Encoding(s), as.character(charToRaw(s)), "\n")
+show(parse(text = "'caf\xe9'")[[1]])
+code <- parse(text = c("'caf\xe9'", "'\\u00e9'", "'plain'"), encoding = "latin1")
+for (value in code) show(value)
+"#;
+
+#[test]
+fn parse_reads_latin1_text_in_a_single_byte_locale_on_both_runtimes() {
+    for runtime in runtimes() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        fs::write(directory.path().join("script.R"), LATIN1_PARSE).expect("write script");
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ry"))
+            .args([runtime_command(runtime), "script.R"])
+            .current_dir(directory.path())
+            .env("NO_COLOR", "1")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run the binary");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{runtime}: {stderr}");
+        assert_eq!(
+            stdout,
+            "unknown 63 61 66 e9 \nlatin1 63 61 66 e9 \nUTF-8 c3 a9 \nunknown 70 6c 61 69 6e \n",
+            "{runtime}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn run_defaults_to_ry_s_runtime_and_r_runs_gnu_r() {
     if !r_available() || !ry_runtime_available() {
