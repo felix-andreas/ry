@@ -349,7 +349,7 @@ action: Add inferred type annotation for `value`
   edit 5..5 -> ": integer"
 action: Add inferred type annotations for the whole file
   edit 5..5 -> ": integer"
-completion (108): La.svd, La_library, La_version, LakeHuron, LazyFrame.collect, LazyFrame.drop, LazyFrame.explain, LazyFrame.filter
+completion (128+): value, break, else, FALSE, for, function, if, in
 hint @5: integer
 
 #==== hover_annotated

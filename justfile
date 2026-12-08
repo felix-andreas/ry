@@ -159,9 +159,11 @@ fuzz-run target="semantics" *args:
 # runtime` leaves out the two whose build links Polars. The bound is `timeout`, not libFuzzer's
 # `-max_total_time`, because libFuzzer replays a target's whole corpus before its own limit counts
 # and the slowest target needs about 15 minutes for that. A target that runs to the bound has
-# passed unless libFuzzer wrote a new artifact: the clock decides, because `timeout` reports an
-# interrupted command as 124 in GNU coreutils and as 128 plus a signal in uutils. Seeds are replayed in random order (`-prefer_small=0`), so a target that cannot get
-# through its corpus in time reads a different sample on each run. Every target runs, and the
+# passed unless libFuzzer wrote a new crash, leak, timeout or out-of-memory input (a `slow-unit-`
+# file only notes a slow input). The clock decides, because `timeout` reports an interrupted
+# command as 124 in GNU coreutils and as 128 plus a signal in uutils. Seeds are replayed in random
+# order (`-prefer_small=0`), so a target that cannot get through its corpus in time reads a
+# different sample on each run. Every target runs, and the
 # recipe fails at the end if any found a failure. The lockfile is seeded from the workspace's,
 # because a fresh resolution can pick a salsa-macro-rules that does not match the pinned salsa.
 fuzz-all seconds="120" features="runtime,polars":
@@ -182,15 +184,16 @@ fuzz-all seconds="120" features="runtime,polars":
         echo "== $target"
         artifacts="fuzz/artifacts/$target"
         mkdir -p "$artifacts"
-        before=$(find "$artifacts" -type f | wc -l)
+        failures() { find "$artifacts" -type f \( -name 'crash-*' -o -name 'leak-*' -o -name 'timeout-*' -o -name 'oom-*' \) | wc -l; }
+        before=$(failures)
         start=$SECONDS
         status=0
         timeout --signal=INT --kill-after=60 {{ seconds }} \
             cargo fuzz run -O --no-default-features --features "{{ features }}" "$target" -- \
             -prefer_small=0 -timeout=30 -rss_limit_mb=4096 || status=$?
-        found=$(( $(find "$artifacts" -type f | wc -l) - before ))
+        found=$(( $(failures) - before ))
         if [ "$found" -gt 0 ] || { [ "$status" -ne 0 ] && [ $((SECONDS - start)) -lt {{ seconds }} ]; }; then
-            echo "== $target FAILED (exit status $status, $found new artifacts)"
+            echo "== $target FAILED (exit status $status, $found new failing inputs)"
             failed="$failed $target"
         fi
     done
