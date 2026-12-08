@@ -76,6 +76,23 @@ show(nlminb(c(-1.2, 1), rosen, scale = c(1, 0)))
 print(tryCatch(nlminb(c(-1.2, 1), rosen, control = list(rel.tol = 1)), error = function(e) conditionMessage(e)))
 show(nlminb(c(-1.2, 1), rosen, control = list(rel.tol = 0.5)))
 
+# Every variable ends on a bound: relative convergence unless the objective is 0 there.
+quadratic <- function(x) sum((x - 3)^2)
+show(nlminb(1, quadratic, lower = 0, upper = 2))
+show(nlminb(1, quadratic, function(x) 2 * (x - 3), lower = 0, upper = 2))
+show(nlminb(2, quadratic, lower = 2, upper = 2))
+show(nlminb(c(0, 0), function(x) sum(x^2), lower = 0, upper = 0))
+
+# A gradient is coerced to double; a Hessian must be a double square matrix.
+attempt <- function(expr) tryCatch(show(expr), error = function(e) print(conditionMessage(e)))
+quadratic_gradient <- function(x) 2 * (x - 3)
+attempt(nlminb(c(1, 2), quadratic, function(x) as.list(2 * (x - 3))))
+attempt(nlminb(c(1, 2), quadratic, function(x) list(1:2, 3)))
+attempt(nlminb(c(1, 2), quadratic, function(x) NULL))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) diag(2L, 2)))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) as.list(diag(2, 2))))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) diag(2, 3)))
+
 # The final .par holds the solution with the start's names.
 fit <- nlminb(c(a = -1.2, b = 1), rosen, rosen_gradient)
 print(names(fit$par))

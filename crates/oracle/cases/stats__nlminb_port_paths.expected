@@ -443,6 +443,31 @@
 | objective 0x0p+0 
 | convergence 1 'control' component 'rel.tol' = 0.5, is out of range 
 | iterations 0 evaluations 0 0 
+| par 0x1p+1 
+| objective 0x1p+0 
+| convergence 0 both X-convergence and relative convergence (5) 
+| iterations 2 evaluations 2 2 
+| par 0x1p+1 
+| objective 0x1p+0 
+| convergence 0 both X-convergence and relative convergence (5) 
+| iterations 2 evaluations 2 2 
+| par 0x1p+1 
+| objective 0x1p+0 
+| convergence 0 both X-convergence and relative convergence (5) 
+| iterations 1 evaluations 1 0 
+| par 0x0p+0 0x0p+0 
+| objective 0x0p+0 
+| convergence 0 X-convergence (3) 
+| iterations 1 evaluations 1 0 
+| par 0x1.8p+1 0x1.8p+1 
+| objective 0x0p+0 
+| convergence 0 X-convergence (3) 
+| iterations 2 evaluations 4 3 
+| [1] "'list' object cannot be coerced to type 'double'"
+| [1] "gradient function must return a numeric vector of length 2"
+| [1] "REAL() can only be applied to a 'numeric', not a 'integer'"
+| [1] "REAL() can only be applied to a 'numeric', not a 'list'"
+| [1] "Hessian function must return a square numeric matrix of order 2"
 | [1] "a" "b"
 [messages]
 [warnings]
