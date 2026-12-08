@@ -40,6 +40,30 @@ error: expected a default value after `=`
   | f <- function(x = ) x
   |                   ^
 
+#---- function_trailing_comma_in_parameters
+f <- function(x, ) x
+#++++
+error: expected a parameter name after `,`, found `)`
+ --> 1:18
+  | f <- function(x, ) x
+  |                  ^
+
+#---- function_leading_comma_in_parameters
+f <- function(, x) x
+#++++
+error: expected a parameter name, found `,`
+ --> 1:15
+  | f <- function(, x) x
+  |               ^
+
+#---- function_only_comma_in_parameters
+f <- function(,) 1
+#++++
+error: expected a parameter name after `,`, found `)`
+ --> 1:16
+  | f <- function(,) 1
+  |                ^
+
 #---- function_missing_body
 f <- function(x)
 #++++

@@ -121,6 +121,27 @@
 | 1:  <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <- 1;a <-
 | 2: b c
 |      ^
+| <text>:1:12: unexpected ')'
+| 1: function(x,)
+|                ^
+| <text>:1:6: unexpected ')'
+| 1: \(a, )
+|          ^
+| <text>:1:11: unexpected ')'
+| 1: function(,)
+|               ^
+| <text>:1:16: unexpected '{'
+| 1: x <- function( {
+|                    ^
+| <text>:1:4: unexpected ';'
+| 1: a ;;
+|        ^
+| <text>:1:12: unexpected ')'
+| 1: function(x=)
+|                ^
+| <text>:1:12: unexpected ','
+| 1: function(x=,
+|                ^
 | FILE:2:5: unexpected symbol
 | 1: x <- 1
 | 2: but this

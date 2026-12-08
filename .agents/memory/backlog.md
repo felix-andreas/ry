@@ -2742,9 +2742,8 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **Corpus package tests: what still fails** (`oracle packages`).
   - tcltk is unavailable: `dyn.load` refuses GNU R's own `tcltk.so` (`decisions/r-compat.md`, "Package-test compatibility details that look optional but are not"), so code that needs Tcl/Tk gets an error. A tcltk built against ry
     would bring it back.
-  - Parse errors name the token GNU R's parser stops on, but ry's parser recovers differently in
-    a few places: `x <- function( {` reports the end of the input, where GNU R reports the `{`, and
-    `a ;; b` parses where GNU R rejects the second `;`.
+  - `function(,x) 1` reports "unexpected ','" where GNU R prints "bad value": its grammar accepts
+    an empty first formal, and the action then fails in `SETCDR` on `R_NilValue`.
   - POSIX (TRE) patterns still run on fancy-regex through a translation (`perl = TRUE` is PCRE2,
     `decisions/builtins.md`). A non-constant-size pattern runs on fancy-regex's backtracking VM because of
     `leftmost_longest`; linking TRE itself would give GNU R's exact POSIX semantics.

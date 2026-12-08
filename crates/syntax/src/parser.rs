@@ -2233,11 +2233,32 @@ impl Parser<'_> {
         let open_range = self.token_range(self.pos);
         self.open_group();
         self.bump();
+        let mut after_comma = false;
+        let mut seen_item = false;
         loop {
             self.eat_trivia(true);
             match self.current() {
+                // R's grammar has no empty formal, so `function(x,)` is an error.
+                Some(R_PAREN) if after_comma => {
+                    self.error_expected("a parameter name after `,`");
+                    break;
+                }
                 None | Some(R_PAREN) => break,
+                // R's grammar reads a leading `,` as following an empty first formal, so the
+                // error falls on the token after it, unless that is a name.
+                Some(COMMA) if !seen_item => {
+                    seen_item = true;
+                    let comma = self.token_range(self.pos);
+                    self.bump();
+                    self.eat_trivia(true);
+                    if matches!(self.current(), Some(IDENT | DOTS | DOTDOTI)) {
+                        self.push_error(comma, "expected a parameter name, found `,`");
+                    }
+                    after_comma = true;
+                }
                 Some(IDENT | DOTS | DOTDOTI) => {
+                    after_comma = false;
+                    seen_item = true;
                     self.start(PARAMETER);
                     self.bump();
                     self.eat_trivia(true);
@@ -2266,6 +2287,7 @@ impl Parser<'_> {
                     self.eat_trivia(true);
                     if self.at(COMMA) {
                         self.bump();
+                        after_comma = true;
                     } else if self.crossed_line() && self.starts_new_statement() {
                         break;
                     } else if matches!(self.current(), Some(IDENT | DOTS | DOTDOTI)) {
@@ -2279,6 +2301,7 @@ impl Parser<'_> {
                     }
                 }
                 _ => {
+                    seen_item = true;
                     self.error_expected("a parameter name");
                     self.recover_argument(R_PAREN);
                     if self.at(COMMA) {
