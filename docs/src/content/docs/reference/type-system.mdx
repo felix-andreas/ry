@@ -1696,7 +1696,20 @@ not an `I64`, because ry's `/` and fractional literals are defined on `F64` alon
 
 A suffix names a literal's type exactly: `5i64` or `1.5f64`. A hex literal takes only the `i64`
 suffix (`0xFFi64`), because `f` is a hex digit. A `-` written directly before a literal is part of
-it, so `-9223372036854775808i64` is an `I64`. Any other suffix is a syntax error.
+it, so `-9223372036854775808i64` is an `I64`. Any other suffix is a syntax error, and so is an
+`i64` literal that does not denote a whole number in the `I64` range exactly, such as
+`9223372036854775808i64` or `1.5i64`; `1e17i64` is the `I64` 100000000000000000. As a syntax
+error it stops `ry run` at that statement, as R stops at a parse error:
+
+```r
+a <- 9223372036854775808i64
+```
+
+```text ry check typing
+syntax-error
+
+  x this literal does not fit `I64`, which cannot hold its value exactly
+```
 
 An unsuffixed literal, such as `5`, `5L` or `1.5`, has R's type unless a ry number type asks for it.
 A ry type asks in three places:

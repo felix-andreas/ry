@@ -172,6 +172,24 @@ error: missing digits after the exponent's `e`
   | if (flag) 1else 2
   |           ^^
 
+#---- i64_literal_out_of_range
+big <- 9223372036854775808i64
+small <- -9223372036854775809i64
+half <- 1.5i64
+#++++
+error: this literal does not fit `I64`, which cannot hold its value exactly
+ --> 1:8
+  | big <- 9223372036854775808i64
+  |        ^^^^^^^^^^^^^^^^^^^^^^
+error: this literal does not fit `I64`, which cannot hold its value exactly
+ --> 2:10
+  | small <- -9223372036854775809i64
+  |          ^^^^^^^^^^^^^^^^^^^^^^^
+error: this literal does not fit `I64`, which cannot hold its value exactly
+ --> 3:9
+  | half <- 1.5i64
+  |         ^^^^^^
+
 #==== operators
 #---- unterminated_percent_operator
 z <- 1 %o 2

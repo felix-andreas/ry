@@ -142,6 +142,8 @@ const PARSE_VERDICT_REGRESSIONS: &[&str] = &[
     "f\"\\d\"",
     // A `#:` comment between two alternatives of a `match` pattern, which R reads as a comment.
     "match (s) {\n  (a, 'x') |\n#: @str(_, a) => a\n  _ => 0\n}\n",
+    // An `I64` literal that does not fit, and one that is not whole.
+    "a <- 9223372036854775808i64\nb <- 1.5i64\n",
 ];
 
 /// Mutated streams of serialized seeds must read or fail with an R error, never panic.

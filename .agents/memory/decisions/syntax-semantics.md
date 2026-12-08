@@ -1313,3 +1313,10 @@ lowering path and a third way for two annotations to disagree, for no case `#:` 
 
 - A `.Rtypes` stub describes code ry cannot read, and the stub set is a set-once input. Letting it read the project's `@type` declarations would make stub loading depend on every project file, so one edit would re-verify every stub-derived memo, and a type would have two homes.
 - A type the project's R code defines takes its operator methods as annotated R functions in that code, which is what an S3 class author writes anyway. The stub problem for an unknown type says so, and a backtick-quoted stub name is told to drop the backticks rather than reported as an invalid name.
+
+## An `i64` literal that does not fit is a syntax error
+
+**Status:** built (`syntax::exact_i64`, `validation::inexact_integer`).
+
+- The parser, the checker and the runtime read one verdict: an `i64` literal (with a `-` written before it) must denote an `i64` exactly, judged by `exact_i64`, which `interp::numbers::parse` also uses. The checker's own range test approximated through `f64` and refused whole literals such as `1e17i64` that run fine, while the parser accepted `9223372036854775808i64`, which the runtime refused.
+- It is a parse error with `Unexpected::Nothing`, so `ry run` stops at that statement as GNU R stops at a parse error, and the checker keeps only the `F64` range test.
