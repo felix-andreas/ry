@@ -6,7 +6,7 @@
 //! subdirectory is removed as soon as it is empty, children before parents, as GNU R removes
 //! them.
 
-use crate::unwind::{R, Unwind, error};
+use crate::unwind::R;
 
 /// Removes `path` as `unlink(path, recursive, force)` removes one already expanded path, and
 /// says how many removals failed. A path that does not exist is not a failure.
@@ -17,22 +17,19 @@ pub fn unlink(path: &str, recursive: bool, force: bool) -> R<u32> {
     imp::unlink(path, recursive, force)
 }
 
-/// The longest path GNU R builds while it walks a tree (`R_PATH_MAX`).
-const PATH_MAX: usize = 4096;
-
-fn path_too_long() -> Unwind {
-    error("path too long")
-}
-
 #[cfg(unix)]
 mod imp {
     use {
-        super::{PATH_MAX, R, path_too_long},
+        super::R,
+        crate::unwind::error,
         std::{
             ffi::{CStr, CString},
             os::fd::{AsRawFd, FromRawFd, OwnedFd},
         },
     };
+
+    /// The longest path GNU R builds while it walks a tree (`R_PATH_MAX`).
+    const PATH_MAX: usize = 4096;
 
     pub fn unlink(path: &str, recursive: bool, force: bool) -> R<u32> {
         let Ok(name) = CString::new(path) else {
@@ -101,7 +98,7 @@ mod imp {
             // ends in '/') into a buffer of `R_PATH_MAX` bytes.
             let length = path_length + 1 + bytes.len();
             if length >= PATH_MAX {
-                return Err(path_too_long());
+                return Err(error("path too long"));
             }
             // SAFETY: as above.
             let kind = unsafe { (*entry).d_type };
