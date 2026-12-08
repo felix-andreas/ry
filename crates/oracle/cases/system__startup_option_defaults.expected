@@ -1,0 +1,20 @@
+[stdout]
+| List of 11
+|  $ quiet                 : logi TRUE
+|  $ echo                  : logi FALSE
+|  $ max.contour.segments  : int 25000
+|  $ warnPartialMatchDollar: logi FALSE
+|  $ warnPartialMatchArgs  : logi FALSE
+|  $ warnPartialMatchAttr  : logi FALSE
+|  $ showWarnCalls         : logi FALSE
+|  $ showErrorCalls        : logi TRUE
+|  $ showNCalls            : int 50
+|  $ PCRE_study            : logi FALSE
+|  $ CBoundsCheck          : logi FALSE
+| [1] FALSE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| FALSE

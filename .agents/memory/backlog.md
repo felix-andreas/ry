@@ -2764,8 +2764,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
-  - Smaller classes: Bessel's `IJKY.R` (a relative difference of 0.036 between `besselI`
-    results), an F value in nlme's `anova`, 12 of data.table's `test.data.table()` tests
+  - Smaller classes: an F value in nlme's `anova`, 12 of data.table's `test.data.table()` tests
     (901.2, 1138.2, 2125.03, 2125.05, 2211.119, 2211.24, 2211.349, 2252.1, 2258.4, 2258.5,
     2291.1, 2300.4), and four tinytest failures in RcppSimdJson.
   - A process the oracle kills at its deadline leaves an empty `.Rout`, because ry buffers
