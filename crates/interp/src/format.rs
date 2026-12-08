@@ -11,6 +11,7 @@ use {
     crate::{
         builtins::{BuiltinDef, Call, internal},
         long_double::LongDouble,
+        platform,
         strings::{insert_fill, with_text_buffer},
         unwind::{R, error},
         values::{self, alloc, length, nil, symbols},
@@ -1262,8 +1263,8 @@ pub fn encode_string(text: &str, quote: Option<char>) -> String {
     result
 }
 
-/// A string's bytes as `print` shows them. A byte that is not part of valid UTF-8 prints as
-/// `\xNN`, as GNU R prints it in a UTF-8 locale.
+/// A string's bytes as `print` shows them, with each byte that is not part of valid UTF-8
+/// escaped as GNU R escapes it in the session's locale.
 pub fn encode_bytes(bytes: &[u8], quote: Option<char>) -> String {
     let mut result = String::with_capacity(bytes.len() + 2);
     if let Some(quote) = quote {
@@ -1271,8 +1272,8 @@ pub fn encode_bytes(bytes: &[u8], quote: Option<char>) -> String {
     }
     for chunk in bytes.utf8_chunks() {
         encode_into(&mut result, chunk.valid(), quote);
-        for byte in chunk.invalid() {
-            result.push_str(&format!("\\x{byte:02x}"));
+        for &byte in chunk.invalid() {
+            push_invalid_byte(&mut result, byte);
         }
     }
     if let Some(quote) = quote {
@@ -1315,10 +1316,27 @@ fn encode_into(result: &mut String, text: &str, quote: Option<char>) {
             }
             // A byte that is not valid UTF-8, carried as its stand-in character.
             character if let Some(byte) = values::escaped_byte(character) => {
-                result.push_str(&format!("\\x{byte:02x}"));
+                push_invalid_byte(result, byte);
             }
             character => result.push(character),
         }
+    }
+}
+
+/// A byte that is not valid UTF-8, as GNU R escapes it: `\xNN` in a UTF-8 locale, and in octal
+/// in a single-byte locale whose `isprint` rejects it (every byte past ASCII in the C locale,
+/// 0x80 to 0x9F in Latin-1).
+fn push_invalid_byte(result: &mut String, byte: u8) {
+    let codeset = platform::native_codeset().to_ascii_uppercase();
+    let octal = match codeset.as_str() {
+        "UTF-8" | "UTF8" => false,
+        "ISO-8859-1" | "ISO8859-1" | "LATIN1" => (0x80..=0x9f).contains(&byte),
+        _ => true,
+    };
+    if octal {
+        result.push_str(&format!("\\{byte:03o}"));
+    } else {
+        result.push_str(&format!("\\x{byte:02x}"));
     }
 }
 

@@ -87,6 +87,7 @@ The routines live in `crates/interp/src/utils.rs`, `tools.rs` and `crates/graphi
 **Status:** built.
 
 - `Matcher::Automaton` keeps two regex-automata `meta::Regex` beside fancy-regex: a leftmost-first search gives the start, and an anchored `MatchKind::All` search the longest end, POSIX leftmost-longest in linear time (`leftmost_longest` on fancy-regex backtracked forever on lgr's `(.*z.*){10}`). Groups come from the port of TRE's tagged automaton (`crates/interp/src/tre.rs`, below) only for callers that report them (not `regexpr`/`gregexpr` without `perl`, nor `sub`/`gsub` without backreferences); patterns regex-automata cannot compile, such as backreferences, stay on fancy-regex.
+- fancy-regex runs with no backtrack limit (`backtrack_limit(usize::MAX)` in `Matcher::compile`), because TRE's backtracking matcher for backreferences has none either: `grepl("(a*)*\\1b", strrep("a", n))` grows by about 2x per character in both, about 9 seconds at `n = 28` in GNU R. A limit would raise an error where GNU R returns an answer. ry's constant factor is about 4x GNU R's on these patterns.
 
 ## `perl = TRUE` runs on PCRE2, linked statically
 

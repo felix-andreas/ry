@@ -1182,33 +1182,24 @@ fn format_conversion<'s>(
             }
         };
         let chars = text.get(context, index);
-        if handles::is_na(chars) {
-            out.push_str("NA");
+        let text = if handles::is_na(chars) {
+            Cow::Borrowed("NA")
         } else {
-            out.push_str(&handles::text(chars));
+            handles::text(chars)
+        };
+        // Width and precision count bytes, as C's `%s` does, so a byte that is not valid UTF-8
+        // counts as one byte and a precision may cut inside a character.
+        let unescaped = values::unescape_invalid_bytes(&text);
+        let bytes = unescaped.as_deref().unwrap_or(text.as_bytes());
+        let kept = &bytes[..precision.map_or(bytes.len(), |precision| bytes.len().min(precision))];
+        let fill = width.saturating_sub(kept.len());
+        if !left {
+            out.extend(std::iter::repeat_n(' ', fill));
         }
-        // The precision cuts the string to at most that many bytes, inside a character too, as
-        // GNU R does. The bytes of a cut character travel as their stand-ins, which count one
-        // byte each toward the width.
-        let mut stand_ins = 0;
-        if let Some(precision) = precision
-            && out.len() - begin > precision
-        {
-            let cut = begin + precision;
-            let mut end = cut;
-            while !out.is_char_boundary(end) {
-                end -= 1;
-            }
-            let mut partial = [0u8; 4];
-            let partial = &mut partial[..cut - end];
-            partial.copy_from_slice(&out.as_bytes()[end..cut]);
-            out.truncate(end);
-            for &byte in partial.iter() {
-                out.push(values::stand_in(byte));
-            }
-            stand_ins = partial.len() * 3;
+        out.push_str(&values::escape_invalid_bytes(kept));
+        if left {
+            out.extend(std::iter::repeat_n(' ', fill));
         }
-        pad_from(out, begin, width + stand_ins, left);
         return Ok(());
     }
     let integer_conversion = matches!(conversion.kind, 'd' | 'i' | 'o' | 'x' | 'X');

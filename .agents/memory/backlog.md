@@ -2767,9 +2767,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
-  - Gaps a review of the regex and encoding work found, none yet hit by a corpus test:
-    - The fancy-regex backtrack limit is unbounded, so a catastrophic POSIX pattern can hang.
-    - `iconv(sub = , "ASCII//TRANSLIT")`.
   - Smaller classes: Bessel's `IJKY.R` (a relative difference of 0.036 between `besselI`
     results), an F value in nlme's `anova`, 12 of data.table's `test.data.table()` tests
     (901.2, 1138.2, 2125.03, 2125.05, 2211.119, 2211.24, 2211.349, 2252.1, 2258.4, 2258.5,
