@@ -119,6 +119,12 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
 - **The native codeset follows `LC_CTYPE`** (`l10n_info`, `iconv("")`), so the C locale reports
   ASCII and escaping under `LC_ALL=C` matches GNU R: a byte that is not valid UTF-8 prints as
   `\xNN` in a UTF-8 locale and in octal in a single-byte one (`format::push_invalid_byte`).
+- **Srcref and parse-data positions follow GNU R's lexer, quirks included** (`lower::SourceMap`).
+  In a UTF-8 locale each multibyte character inside a string literal or backquoted name adds its
+  byte length less one to the byte columns of the rest of its line, because GNU R's lexer reads
+  those bytes twice. Columns count bytes unless `parse` knows the text to be UTF-8:
+  `encoding = "UTF-8"`, or a UTF-8 locale and every non-ASCII line marked (oracle case
+  `parse__srcref_bytes_multibyte`).
 - **A C `LC_CTYPE` from the environment becomes C.UTF-8 at startup** unless `LC_ALL` is set and non-empty
   (`system::init_locale`, after PEP 538). The string builtins read native strings as UTF-8 in
   every locale, which is more useful than GNU R's escapes and errors in a container that sets no

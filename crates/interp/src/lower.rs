@@ -14,11 +14,12 @@ use {
         builtins::{BuiltinDef, Call, internal},
         connections::{multibyte_length, utf8_sequence_length},
         format::{encode_bytes, encode_string},
+        platform,
         unwind::{ErrorClass, R, RError, Unwind, error},
         values::{self, alloc, escaped_byte, holds_stand_in, install, missing_arg, nil, symbols},
     },
     heap::{
-        object::{NA_INTEGER, NA_LOGICAL, NA_REAL, Rcomplex, Sexp, SexpType},
+        object::{NA_INTEGER, NA_LOGICAL, NA_REAL, Rcomplex, Sexp, SexpType, gp},
         strings::Encoding,
     },
     numeric::long_double::{Exactness, strtod},
@@ -66,7 +67,7 @@ pub unsafe fn parse_text(text: &str, source_name: &str) -> R<Sexp> {
 pub unsafe fn lower_script(script: &Script<'_>, srcfile: Sexp) -> R<Sexp> {
     let text = script.text;
     let source = if srcfile.kind() == SexpType::Environment {
-        Some(SourceMap::new(text, 0, srcfile)?)
+        Some(SourceMap::new(text, 0, srcfile, script.known_utf8)?)
     } else {
         None
     };
@@ -119,6 +120,9 @@ pub struct Script<'text> {
     text: &'text str,
     root: SyntaxNode,
     pub expressions: Vec<SyntaxNode>,
+    /// Whether GNU R's parser would know the text to be UTF-8 (its `known_to_be_utf8`), which
+    /// decides whether srcref and parse-data columns count characters or bytes.
+    known_utf8: bool,
 }
 
 /// A script's first syntax error: where it is in the text, and GNU R's message for it without
@@ -293,6 +297,7 @@ pub unsafe fn parse_script_prefix(text: &str) -> (Script<'_>, Option<SyntaxFailu
             text,
             root,
             expressions,
+            known_utf8: utf8_locale(),
         },
         failure,
     )
@@ -1326,7 +1331,7 @@ pub unsafe fn lower_script_expression(
         values::string_vector(&["srcfilecopy", "srcfile"])?,
     )?;
     let first_line = text[..start].matches('\n').count();
-    let source = SourceMap::new(text, first_line as isize, srcfile)?;
+    let source = SourceMap::new(text, first_line as isize, srcfile, script.known_utf8)?;
     lower(node.node_ref(), Lowering::new(node, Some(&source)))
 }
 
@@ -1339,6 +1344,12 @@ pub struct SourceMap<'text> {
     /// One bit per line, set when the line is ASCII without a tab, so a column on it is its
     /// byte offset and needs no scan.
     plain_lines: Vec<u64>,
+    /// The offset of each character of two or more bytes inside a string literal or a
+    /// backquoted name, with its byte length less one: GNU R's lexer counts those bytes twice
+    /// in a srcref's byte columns, up to the end of the line.
+    doubled_bytes: Vec<(usize, u8)>,
+    /// Whether columns count bytes, as GNU R's do in text it does not know to be UTF-8.
+    columns_in_bytes: bool,
     first_line: isize,
     srcfile: Sexp,
     /// The `srcref` class vector every srcref of this parse shares.
@@ -1346,7 +1357,12 @@ pub struct SourceMap<'text> {
 }
 
 impl<'text> SourceMap<'text> {
-    unsafe fn new(text: &'text str, first_line: isize, srcfile: Sexp) -> R<SourceMap<'text>> {
+    unsafe fn new(
+        text: &'text str,
+        first_line: isize,
+        srcfile: Sexp,
+        known_utf8: bool,
+    ) -> R<SourceMap<'text>> {
         let mut line_starts = vec![0];
         let mut plain_lines = Vec::new();
         let mut plain = true;
@@ -1372,10 +1388,34 @@ impl<'text> SourceMap<'text> {
         if plain && let Some(word) = plain_lines.last_mut() {
             *word |= 1 << (line % 64);
         }
+        let mut doubled_bytes = Vec::new();
+        // Only a multibyte locale's lexer reads those characters twice.
+        if !text.is_ascii() && utf8_locale() {
+            let mut start = 0;
+            for token in syntax::lex(text).0 {
+                let end = start + usize::from(token.len);
+                let quoted = match token.kind {
+                    SyntaxKind::STRING | SyntaxKind::RAW_STRING => true,
+                    SyntaxKind::IDENT => text[start..end].starts_with('`'),
+                    _ => false,
+                };
+                if quoted {
+                    doubled_bytes.extend(text[start..end].char_indices().filter_map(
+                        |(index, character)| {
+                            let extra = character.len_utf8() - 1;
+                            (extra > 0).then_some((start + index, extra as u8))
+                        },
+                    ));
+                }
+                start = end;
+            }
+        }
         Ok(SourceMap {
             text,
             line_starts,
             plain_lines,
+            doubled_bytes,
+            columns_in_bytes: !known_utf8,
             first_line,
             srcfile,
             class: values::scalar_string("srcref")?,
@@ -1398,6 +1438,9 @@ unsafe fn srcref(source: &SourceMap, range: TextRange) -> R<Sexp> {
     let (first_line, first_byte, first_column) = position(source, start);
     let (last_line, last_byte, last_column) = position(source, last);
     let last_byte = last_byte + (end - last).max(1) as i32 - 1;
+    let first_byte = first_byte + doubled_bytes_before(source, start);
+    let last_byte = last_byte + doubled_bytes_before(source, last);
+    let last_column = last_column + trailing_columns(source, end - last);
     srcref_object(
         source,
         [
@@ -1413,6 +1456,41 @@ unsafe fn srcref(source: &SourceMap, range: TextRange) -> R<Sexp> {
     )
 }
 
+/// The columns after the first that the character of `width` bytes ending a range spans: one
+/// per byte when columns count bytes.
+pub(crate) fn trailing_columns(source: &SourceMap, width: usize) -> i32 {
+    if source.columns_in_bytes {
+        width.saturating_sub(1) as i32
+    } else {
+        0
+    }
+}
+
+/// Whether the native codeset is UTF-8, so GNU R's lexer reads multibyte characters.
+fn utf8_locale() -> bool {
+    platform::native_codeset().eq_ignore_ascii_case("UTF-8")
+}
+
+/// The bytes GNU R counts twice on the line of `offset` before it (`SourceMap::doubled_bytes`).
+fn doubled_bytes_before(source: &SourceMap, offset: usize) -> i32 {
+    let doubled = &source.doubled_bytes;
+    if doubled.is_empty() {
+        return 0;
+    }
+    let line = source.line_starts.partition_point(|&start| start <= offset);
+    let line_start = source
+        .line_starts
+        .get(line.saturating_sub(1))
+        .copied()
+        .unwrap_or(0);
+    let first = doubled.partition_point(|&(at, _)| at < line_start);
+    let last = doubled.partition_point(|&(at, _)| at < offset);
+    doubled[first..last.max(first)]
+        .iter()
+        .map(|&(_, extra)| i32::from(extra))
+        .sum()
+}
+
 unsafe fn srcref_object(source: &SourceMap, fields: [i32; 8]) -> R<Sexp> {
     let object = values::integer_vector(&fields)?;
     values::set_attr(object, symbols().srcfile, source.srcfile)?;
@@ -1421,7 +1499,8 @@ unsafe fn srcref_object(source: &SourceMap, fields: [i32; 8]) -> R<Sexp> {
 }
 
 /// The srcfile line, byte and column of the character at byte `offset`. A tab advances the column
-/// to the next multiple of 8, as in GNU R's parser.
+/// to the next multiple of 8, as in GNU R's parser. When columns count bytes, the column is the
+/// character's first byte's ([`trailing_columns`] gives its last).
 pub(crate) fn position(source: &SourceMap, offset: usize) -> (i32, i32, i32) {
     position_near(source, offset, &mut 0)
 }
@@ -1453,6 +1532,20 @@ pub(crate) fn position_near(
             .is_some_and(|word| word & (1 << (line % 64)) != 0);
     if plain {
         return (line_number, byte, byte);
+    }
+    if source.columns_in_bytes {
+        let through = (offset + 1).min(source.text.len());
+        let column = (source.text.as_bytes().get(line_start..through))
+            .unwrap_or_default()
+            .iter()
+            .fold(0, |column, &byte| {
+                if byte == b'\t' {
+                    (column + 8) & !7
+                } else {
+                    column + 1
+                }
+            });
+        return (line_number, byte, column);
     }
     let through = source.text[offset..]
         .chars()
@@ -1510,7 +1603,7 @@ pub unsafe fn lower_node_at_line(
     line: usize,
     srcfile: Sexp,
 ) -> R<Sexp> {
-    let source = SourceMap::new(text, 1 - line as isize, srcfile)?;
+    let source = SourceMap::new(text, 1 - line as isize, srcfile, utf8_locale())?;
     lower(node.node_ref(), Lowering::new(node, Some(&source)))
 }
 
@@ -2600,21 +2693,34 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
         return Err(error("invalid 'encoding' value"));
     }
     // The session's text is UTF-8 whatever the argument says, as in GNU R's UTF-8 locales.
-    match &*values::char_str(encoding.element(0)) {
-        "unknown" | "native.enc" | "UTF-8" => {}
+    let declared_utf8 = match &*values::char_str(encoding.element(0)) {
+        "UTF-8" => true,
+        "unknown" | "native.enc" => false,
         "latin1" => {
-            crate::conditions::warning("argument encoding=\"latin1\" is ignored in MBCS locales")?
+            crate::conditions::warning("argument encoding=\"latin1\" is ignored in MBCS locales")?;
+            false
         }
-        other => crate::conditions::warning(format!(
-            "argument 'encoding = \"{other}\"' will be ignored"
-        ))?,
-    }
+        other => {
+            crate::conditions::warning(format!(
+                "argument 'encoding = \"{other}\"' will be ignored"
+            ))?;
+            false
+        }
+    };
+    // GNU R knows the text to be UTF-8 when the argument says so, or in a UTF-8 locale when
+    // every non-ASCII line of `text` carries an encoding mark; a file's lines carry none.
+    let mut known_utf8 = declared_utf8;
     let source = if text != nil() {
-        let lines: Vec<String> =
-            values::strings(crate::coerce::coerce_vector(text, SexpType::String)?)
-                .into_iter()
-                .map(|line| line.unwrap_or_else(|| "NA".into()))
-                .collect();
+        let text = crate::coerce::coerce_vector(text, SexpType::String)?;
+        known_utf8 |= utf8_locale()
+            && (0..values::length(text)).all(|index| {
+                text.element(index)
+                    .has_gp(gp::ASCII | gp::UTF8 | gp::LATIN1)
+            });
+        let lines: Vec<String> = values::strings(text)
+            .into_iter()
+            .map(|line| line.unwrap_or_else(|| "NA".into()))
+            .collect();
         lines.join("\n")
     } else {
         let mut content = crate::connections::read_all_text(file)?;
@@ -2648,7 +2754,8 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
     };
     // The text is parsed once: the host reads the parse to decline a plain R file, and only a
     // program it rewrote is parsed again.
-    let script = parse_script(&source, &name, srcfile)?;
+    let mut script = parse_script(&source, &name, srcfile)?;
+    script.known_utf8 = known_utf8;
     let elaborated = match SOURCE_ELABORATOR.get() {
         Some(elaborate) if reads_file => match elaborate(&name, &source, &script.root) {
             Ok(program) => program,
@@ -2668,7 +2775,9 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
                 let lines: Vec<&str> = program.lines().collect();
                 crate::heap().define(srcfile, install("lines")?, values::string_vector(&lines)?)?;
             }
-            lower_script(&parse_script(&program, &name, srcfile)?, srcfile)?
+            let mut program_script = parse_script(&program, &name, srcfile)?;
+            program_script.known_utf8 = known_utf8;
+            lower_script(&program_script, srcfile)?
         }
         None => lower_script(&script, srcfile)?,
     };

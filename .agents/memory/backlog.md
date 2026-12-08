@@ -2747,10 +2747,8 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - POSIX (TRE) patterns still run on fancy-regex through a translation (`perl = TRUE` is PCRE2,
     `decisions/builtins.md`). A non-constant-size pattern runs on fancy-regex's backtracking VM because of
     `leftmost_longest`; linking TRE itself would give GNU R's exact POSIX semantics.
-  - `getParseData` columns and srcref bytes differ from GNU R on lines with non-ASCII text. GNU R
-    counts a multibyte character inside a string literal as its bytes, and whether it counts
-    columns in characters depends on the text's declared encoding (`known_to_be_utf8`); ry counts
-    characters. 26 of rlang's test-file rows differ for this reason alone.
+  - `parse(encoding = "latin1")` in a single-byte locale converts the text from latin1 in GNU R;
+    ry ignores the argument and warns as GNU R does in a multibyte locale.
   - lobstr's `obj_size` counts a closure's environment a few kilobytes higher than GNU R, because
     ry's environments and bytecode have their own layout. Only relative comparisons are portable.
   - Each ALTREP string or list element read through `Sexp::element` pushes a handle that lives

@@ -17,7 +17,7 @@
 
 use {
     crate::{
-        lower::{SourceMap, position_near},
+        lower::{SourceMap, position_near, trailing_columns},
         unwind::R,
         values::{self, symbols},
     },
@@ -779,6 +779,7 @@ impl<'a> Replay<'a> {
         } else {
             position_near(self.source, last as usize, &mut self.line)
         };
+        let last_column = last_column + trailing_columns(self.source, (end - last) as usize);
         self.items.push(Item {
             id,
             name,
