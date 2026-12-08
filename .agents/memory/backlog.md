@@ -2840,8 +2840,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **Deparse differences left by `tests/eval-etc.R`:** line breaking of `if`/`else` inside function
   bodies, `example()` echo without `keep.source` (GNU R shows the original text and comments), and
   the "deparse may be incomplete" warning.
-- **R-level finalizers** run through the interpreter; a finalized weak reference stays in the
-  weak list with a `NULL` key.
 - **Graphics gaps** (`decisions/builtins.md`, "The default packages' utils, tools, grDevices and graphics routines", item "One graphics engine for base graphics, grid and device packages"). Base graphics, grid, lattice and ragg match GNU R pixel for pixel on the `grid__*`
   oracle cases; what is left:
   - Raster compositing allocates a canvas-sized layer for every mark drawn with an operator other
