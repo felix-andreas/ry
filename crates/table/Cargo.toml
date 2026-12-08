@@ -3,7 +3,7 @@ name = "table"
 description = "ry's built-in typed table type, an engine over Polars"
 edition = "2024"
 version.workspace = true
-license = "GPL-2.0-or-later"
+license = "UPL-1.0"
 publish = false
 # `benches/allocator.rs` and `benches/streaming.rs` are modules of the benchmarks, not benchmarks.
 autobenches = false

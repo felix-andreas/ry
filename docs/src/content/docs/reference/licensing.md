@@ -29,14 +29,13 @@ release archive carries it. The source code of a release is its git tag.
 | `numeric`, the numeric kernels | GPL-2.0-or-later |
 | `interp`, the R interpreter | GPL-2.0-or-later |
 | `stats`, `graphics`, `frames`, `services`, the interpreter's leaf crates | GPL-2.0-or-later |
-| `table`, the table engine, which uses `numeric`'s kernels | GPL-2.0-or-later |
 | `typed`, the typed core | GPL-2.0-or-later |
 | `jit`, the compiler | GPL-2.0-or-later |
 | `libr`, R's C API as a `libR` shared library | GPL-2.0-or-later |
 | the fuzz targets in `fuzz/` | GPL-2.0-or-later |
 | the C headers in `crates/libr/include` | LGPL-2.1-or-later |
 | `syntax`, `semantics`, `format`, `ide` | UPL-1.0 |
-| `heap`, `ssa`, `sniff`, `rdb`, `crash` | UPL-1.0 |
+| `heap`, `ssa`, `table`, `sniff`, `rdb`, `crash` | UPL-1.0 |
 | `rcmd`, with its `install.R`, and `repl` | UPL-1.0 |
 | `loader`, the package loader, with its R scripts | UPL-1.0 |
 | `ry-lang` (`crates/ry`), the sources of the `ry` program, with its R scripts | UPL-1.0 |
