@@ -26,3 +26,11 @@ w2 <- function() { for (i in 1:3) { h(); if (i == 5) break; cat("w2", i, "\n") }
 print(tryCatch(w2(), error = function(e) conditionMessage(e)))
 w3 <- function() { for (i in 1:3) { h(); g(break); cat("w3", i, "\n") }; "w3 done" }
 print(tryCatch(w3(), error = function(e) conditionMessage(e)))
+hot <- function(n) { s <- 0; for (i in seq_len(n)) { if (i %% 2 == 0) eval(quote(next)); s <- s + i }; s }
+print(hot(10)); print(hot(2e5)); print(hot(2e5))
+parsed <- function(n) { s <- 0; for (i in seq_len(n)) { if (i %% 2 == 0) eval(parse(text = "next")); s <- s + i }; s }
+print(parsed(100))
+called <- function(n) { s <- 0; for (i in seq_len(n)) { if (i %% 2 == 0) do.call("eval", list(quote(next))); s <- s + i }; s }
+print(called(10))
+counted <- function(n) { s <- 0; i <- 0; repeat { i <- i + 1; if (i > n) eval(quote(break)); s <- s + i }; s }
+print(counted(10)); print(counted(1e5))

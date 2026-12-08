@@ -15,9 +15,16 @@
 | [1] "no loop for break/next, jumping to top level"
 | [1] "no loop for break/next, jumping to top level"
 | [1] "w3 done"
+| [1] 25
+| [1] 1e+10
+| [1] 1e+10
+| [1] 2500
+| [1] 25
+| [1] 55
+| [1] 5000050000
 [messages]
 [warnings]
 [errors]
 [value]
-character
-| "w3 done"
+double
+| 5000050000

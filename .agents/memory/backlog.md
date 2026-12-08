@@ -2790,7 +2790,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     `DONE`) and installs alone; the cause is not known.
   - pkgbuild's "warnings can be turned into errors": GNU R's `R CMD build` script on ry does not
     turn a build warning into an error.
-  - `eval(quote(next))` inside a loop reports no loop context.
 - **Top CRAN packages: what still fails** (`just top-packages`, `.corpus-top/tests/summary-installed.md`).
   The 100 most-downloaded CRAN packages outside the closure (`tools/corpus/top-packages.txt`), built
   from source on ry: 86 have tests. In a container with the system libraries, GNU R passes 84 and
