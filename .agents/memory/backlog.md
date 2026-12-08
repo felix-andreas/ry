@@ -699,10 +699,6 @@ Rule and order: `development/design/memory-safety.md`, "Migration".
   copies dimnames only with names and errors on `NA`). `aperm(resize = TRUE)` keeps the names
   of `dim` and `resize = NA` acts as `TRUE`. `t()` of a 1-D array drops `names(dimnames)`
   where GNU R gives `c("", name)`. Each needs an oracle case recorded with GNU R.
-- **POSIXlt behaviour read from GNU R's C source and not yet run against it.**
-  `format.POSIXlt` with a zero-length `format` errors with "invalid 'format' argument", and a
-  POSIXlt whose year names are deferred strings (`names(x) <- 1:3`) keeps them through `format`
-  and `as.POSIXct`. Each needs an oracle case recorded with GNU R.
 - **Near the bar.** Against the interpreter before the frame machinery moved to handles, every
   `just bench-mechanisms` row is within +1%. Closest are `UseMethod` then `NextMethod` (+1.0%) and
   `lapply`, `vapply` and `eval` of a quoted call (+0.6 to +0.7%), which pay for the scope entries
@@ -2771,11 +2767,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
-  - Gaps a review of the date-time and regex work found, none yet hit by a corpus test:
-    - `as.POSIXct(lt)` ignores an explicit `isdst` when the zone has a single offset.
-    - POSIX rule strings in `TZ` (`"EST5"`, `"JST-9"`, `"<+03>-3"`) and daylight rules after 2100.
-    - `strptime` input: `%%` skipping blanks, no warning for an out-of-range `%z`, and
-      `format`/`strptime` do not recycle the format.
+  - Gaps a review of the regex and encoding work found, none yet hit by a corpus test:
     - The fancy-regex backtrack limit is unbounded, so a catastrophic POSIX pattern can hang.
     - `iconv(sub = , "ASCII//TRANSLIT")`.
   - Smaller classes: Bessel's `IJKY.R` (a relative difference of 0.036 between `besselI`
