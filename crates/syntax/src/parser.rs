@@ -2252,7 +2252,12 @@ impl Parser<'_> {
                     self.bump();
                     self.eat_trivia(true);
                     if matches!(self.current(), Some(IDENT | DOTS | DOTDOTI)) {
+                        let reported = self.errors.len();
                         self.push_error(comma, "expected a parameter name, found `,`");
+                        if let Some(error) = self.errors.get_mut(reported) {
+                            error.incomplete = false;
+                            error.unexpected = Unexpected::Classed(Classed::EmptyFirstFormal);
+                        }
                     }
                     after_comma = true;
                 }

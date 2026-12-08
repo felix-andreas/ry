@@ -88,6 +88,9 @@ pub enum Classed {
     EmptyStatement,
     /// A NUL byte in a string, which R cannot hold. The range is the byte.
     EmbeddedNul,
+    /// A `,` that opens a parameter list before a parameter. R's grammar reads an empty first
+    /// formal there, and the action that adds the parameter to it fails. The range is the `,`.
+    EmptyFirstFormal,
 }
 
 /// Why R's pipe refuses its right side. The first two blame the whole right side, the others
@@ -155,7 +158,10 @@ pub fn input_is_unfinished(text: &str) -> bool {
         .filter(|error| {
             let deferred = match error.unexpected {
                 Unexpected::Classed(
-                    Classed::RepeatedFormal | Classed::Pipe { .. } | Classed::StrayPlaceholder,
+                    Classed::RepeatedFormal
+                    | Classed::EmptyFirstFormal
+                    | Classed::Pipe { .. }
+                    | Classed::StrayPlaceholder,
                 ) => true,
                 // The lexer refuses an empty backquoted name at once.
                 Unexpected::Classed(Classed::EmptyName) => !text[error.range].starts_with('`'),

@@ -397,6 +397,23 @@ fn error_order(
                 usize::MAX - start,
             )
         }
+        Unexpected::Classed(Classed::EmptyFirstFormal) => {
+            // The failing action adds the first parameter, so it runs once GNU R has read the
+            // token after that parameter.
+            let parameter = token_at(root, start)
+                .and_then(|comma| comma.parent())
+                .and_then(|list| {
+                    list.children()
+                        .find(|child| child.kind() == SyntaxKind::PARAMETER)
+                })
+                .map_or(error.range, |parameter| parameter.text_range());
+            let rank = rank_of(parameter, "function(", ") NULL");
+            (
+                next_token_start(root, text, parameter.end().into()),
+                rank,
+                usize::MAX - start,
+            )
+        }
         Unexpected::Classed(Classed::Pipe { target, .. }) => {
             let rank = rank_of(target, "(", ")");
             (
@@ -572,6 +589,13 @@ unsafe fn error_failure(root: &SyntaxNode, text: &str, error: &SyntaxError) -> S
             return SyntaxFailure {
                 offset,
                 message: "attempt to use zero-length variable name".to_owned(),
+                report: FailureReport::Plain,
+            };
+        }
+        Unexpected::Classed(Classed::EmptyFirstFormal) => {
+            return SyntaxFailure {
+                offset,
+                message: "bad value".to_owned(),
                 report: FailureReport::Plain,
             };
         }

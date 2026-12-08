@@ -142,6 +142,14 @@
 | <text>:1:12: unexpected ','
 | 1: function(x=,
 |                ^
+| bad value
+| bad value
+| <text>:1:13: unexpected ')'
+| 1: function(,x=)
+|                 ^
+| bad value
+| bad value
+| '\q' is an unrecognized escape in character string (<input>:1:15)
 | FILE:2:5: unexpected symbol
 | 1: x <- 1
 | 2: but this

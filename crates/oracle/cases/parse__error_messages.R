@@ -8,7 +8,8 @@ texts <- list(
   "{1 2}", "x <<- <- 1", "\\(x) 1 1", "`a` b", "a ] b", "x[[1]]]", "...  1", "..1 1",
   "1i 2", "0x10 1", "1L 2", c(strrep("a <- 1;", 40), "b c"),
   "function(x,) 1", "\\(a, ) a", "function(,) 1", "x <- function( {", "a ;; b",
-  "function(x=) 1", "function(x=,y) 1"
+  "function(x=) 1", "function(x=,y) 1", "function(,x) 1", "\\(, ...) 1", "function(,x=)",
+  "function(,x=1", "function(,x, x) 1", "function(,x=\"\\q\") 1"
 )
 for (text in texts) cat(tryCatch(parse(text = text), error = conditionMessage), "\n", sep = "")
 
