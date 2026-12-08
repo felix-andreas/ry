@@ -445,18 +445,21 @@ fn direct_arguments(node: NodeRef<'_>) -> Vec<Argument<'_>> {
 }
 
 /// An `I64` literal must denote an `i64` exactly, or the program has no value to give it. A `-`
-/// written before the literal belongs to it, so `-9223372036854775808i64` is the smallest `I64`.
+/// written before the literal, in an expression or a pattern, belongs to it, so `-9223372036854775808i64` is the smallest `I64`.
 fn inexact_integer(token: TokenRef<'_>, literal: NodeRef<'_>, errors: &mut Vec<SyntaxError>) {
     let Some((number, NumberType::I64)) = split_number_suffix(token.text()) else {
         return;
     };
-    let negation = literal.parent().filter(|unary| {
-        unary.kind() == UNARY_EXPR
-            && unary
+    let negation = literal.parent().filter(|parent| match parent.kind() {
+        UNARY_EXPR => {
+            parent
                 .child_tokens()
                 .find(|token| !token.kind().is_trivia())
                 .is_some_and(|operator| operator.kind() == MINUS)
-            && unary.child_nodes().find(|child| !child.kind().is_erased()) == Some(literal)
+                && parent.child_nodes().find(|child| !child.kind().is_erased()) == Some(literal)
+        }
+        PATTERN_LITERAL => parent.child_tokens().any(|token| token.kind() == MINUS),
+        _ => false,
     });
     let text: Cow<'_, str> = match negation {
         Some(_) => Cow::Owned(format!("-{number}")),

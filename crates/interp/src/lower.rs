@@ -2057,6 +2057,11 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
             let token = significant_tokens(literal_node)
                 .next()
                 .ok_or_else(|| error("empty literal pattern"))?;
+            // An `i64` literal folds its `-` before it is read, so `-9223372036854775808i64` is
+            // the smallest `I64` rather than a literal that does not fit, negated.
+            if token.kind() == SyntaxKind::SUFFIXED_NUMBER {
+                return suffixed_number_value(token.text(), negative);
+            }
             let value = literal(token)?;
             if negative { negate(value) } else { Ok(value) }
         }
