@@ -147,6 +147,9 @@ const PARSE_VERDICT_REGRESSIONS: &[&str] = &[
     // Negative `i64` literals as `match` patterns, one only in range with its `-`.
     "match (n) {\n  0i64 => :Zero\n  -1i64 => :MinusOne\n  -9223372036854775808i64 => :Min\n}\n",
     "match (n) {\n  -9223372036854775809i64 => :Below\n}\n",
+    // A NUL byte in an f-string's text, and an escaped one.
+    "f\"plaE\0\0\0in\"\n",
+    "f\"a\\0b\"\n",
 ];
 
 /// Mutated streams of serialized seeds must read or fail with an R error, never panic.

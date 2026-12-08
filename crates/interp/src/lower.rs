@@ -576,6 +576,11 @@ unsafe fn error_failure(root: &SyntaxNode, text: &str, error: &SyntaxError) -> S
                 let token_text = token.text();
                 match token.kind() {
                     SyntaxKind::RAW_STRING => encode_string(raw_string_content(token_text), None),
+                    SyntaxKind::FSTRING_TEXT => {
+                        let text = token_text.replace("{{", "{").replace("}}", "}");
+                        unescape_bytes(&text)
+                            .map_or_else(|_| String::new(), |(bytes, _)| encode_bytes(&bytes, None))
+                    }
                     _ => token_text
                         .get(1..token_text.len().saturating_sub(1))
                         .and_then(|inner| unescape_bytes(inner).ok())

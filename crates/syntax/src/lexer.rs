@@ -68,7 +68,7 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<SyntaxError>) {
                 _ => {}
             }
             if !in_annotation
-                && matches!(token.kind, STRING | RAW_STRING)
+                && matches!(token.kind, STRING | RAW_STRING | FSTRING_TEXT)
                 && let Some(nul) = memchr(0, &text.as_bytes()[start..end])
             {
                 let nul = TextSize::from((start + nul) as u32);
