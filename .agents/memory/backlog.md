@@ -2755,10 +2755,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     allocation.
   - The TRE matcher now compiles three regexes per pattern, which costs `grepl` in a loop with no
     matcher cache.
-  - Tier-1 code is freed once its enclosure dies (`compiled_for` in `crates/jit/src/jit.rs`), on
-    the reasoning that a running activation keeps its closure, and so its enclosure, alive. An
-    activation whose closure's environment is replaced while it runs (`environment(f) <- e`
-    inside `f`) would break that. No repro yet; write one before changing the code.
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
