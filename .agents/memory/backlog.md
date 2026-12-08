@@ -2788,8 +2788,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     configure needs Magick++ (`libmagick++-dev`), which the container lacks.
   - pak fails to install in a parallel `oracle install --jobs 4` (its `install.libs.R` finds no
     `DONE`) and installs alone; the cause is not known.
-  - pkgbuild's "warnings can be turned into errors": GNU R's `R CMD build` script on ry does not
-    turn a build warning into an error.
 - **Top CRAN packages: what still fails** (`just top-packages`, `.corpus-top/tests/summary-installed.md`).
   The 100 most-downloaded CRAN packages outside the closure (`tools/corpus/top-packages.txt`), built
   from source on ry: 86 have tests. In a container with the system libraries, GNU R passes 84 and
