@@ -1,8 +1,10 @@
 # Packages drive R as a subprocess and read what it prints (callr, renv, `R CMD BATCH`), so ry's
-# `bin/R` echoes input after its prompts, passes the command line through, reads the user's
-# Renviron, and finds `CMD` after leading options, which reach the processes the command starts,
-# as GNU R's front end does. `R CMD INSTALL` ignores an empty argument, which devtools passes in
-# place of an option it leaves out.
+# `bin/R` behaves as GNU R's front end does: it echoes input after its prompts, runs each
+# expression once the newline or `;` that ends it is read, goes on at the next line after an
+# error that `options(error =)` handles, refuses to read piped input without a choice of whether
+# to save the workspace, passes the command line through, reads the user's Renviron, and finds
+# `CMD` after leading options, which reach the processes the command starts. `R CMD INSTALL`
+# ignores an empty argument, which devtools passes in place of an option it leaves out.
 
 requires ry-runtime
 hide gnu-r
@@ -14,6 +16,15 @@ file input.R
 file incomplete.R
 | x <- 1
 | f <- function() {
+
+file tail.R
+| cat("ran\n"); f(
+
+file handled.R
+| options(error = quote(cat("handled\n")))
+| cat("first\n"); stop("boom"); cat("skipped\n")
+| 1); cat("skipped\n")
+| cat("last\n")
 
 file user.Renviron
 | GREETING=hello
@@ -57,6 +68,12 @@ file drive.R
 | cat("unknown:", attr(unknown, "status"), unknown, "\n")
 | incomplete <- suppressWarnings(system2(R, c("-q", "-f", "incomplete.R"), stdout = TRUE, stderr = FALSE))
 | cat("incomplete:", attr(incomplete, "status"), paste(incomplete, collapse = "|"), "\n")
+| tail <- suppressWarnings(system2(R, c("-q", "-f", "tail.R"), stdout = TRUE, stderr = FALSE))
+| cat("tail:", paste(tail, collapse = "|"), "\n")
+| handled <- system2(R, "--no-echo", stdin = "handled.R", stdout = TRUE, stderr = FALSE)
+| unsaved <- suppressWarnings(system2(R, "-q", stdin = "input.R", stdout = TRUE, stderr = TRUE))
+| cat("unsaved:", attr(unsaved, "status"), unsaved, "\n")
+| cat("handled:", attr(handled, "status"), paste(handled, collapse = "|"), "\n")
 | system2(R, c("CMD", "BATCH", "--no-timing", "batch.R", "plain.Rout"), env = "R_PROFILE_USER=profile.R")
 | system2(R, c("--vanilla", "CMD", "BATCH", "--no-timing", "batch.R", "vanilla.Rout"), env = "R_PROFILE_USER=profile.R")
 | profiled <- function(out) any(grepl("PROFILE RAN", readLines(out)))
@@ -79,5 +96,8 @@ expect stdout "vanilla: FALSE"
 expect stdout "config: TRUE"
 expect stdout "unknown: 1 ERROR: no information for variable 'NO_SUCH_VARIABLE'"
 expect stdout "incomplete: 1 > x <- 1|> f <- function() {|+ "
+expect stdout "tail: > cat(\"ran\\n\"); f(|ran|+ "
+expect stdout "handled: first|handled|handled|last"
+expect stdout "unsaved: 2 Fatal error: you must specify '--save', '--no-save' or '--vanilla'"
 expect stdout "batch profile: TRUE FALSE"
 expect stdout "empty argument: 0 emptyarg"

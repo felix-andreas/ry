@@ -14,7 +14,7 @@ use {
         builtins::{BuiltinDef, Call, internal},
         connections::{multibyte_length, utf8_sequence_length},
         format::{encode_bytes, encode_string},
-        unwind::{R, Unwind, error},
+        unwind::{ErrorClass, R, RError, Unwind, error},
         values::{self, alloc, escaped_byte, holds_stand_in, install, missing_arg, nil, symbols},
     },
     heap::{
@@ -940,7 +940,9 @@ fn is_terminated_string(text: &str) -> bool {
 /// The error `failure` raises: a plain error with GNU R's message, or the signalled
 /// `parseError` condition, whose location names `condition_file`. GNU R's console parses one
 /// top-level expression at a time, so for a failure in `console` text the lines count from the
-/// one the failing expression starts on.
+/// one the failing expression starts on. The console also raises the error itself, through the
+/// handlers and the default error handler, so the message is written and `options(error =)`
+/// has run when this returns.
 pub unsafe fn syntax_failure_unwind(
     text: &str,
     failure: &SyntaxFailure,
@@ -949,7 +951,21 @@ pub unsafe fn syntax_failure_unwind(
     console: Option<&Script<'_>>,
 ) -> Unwind {
     let FailureReport::Condition(condition) = &failure.report else {
-        return error(syntax_failure_message(text, failure, source_name));
+        let Some(script) = console else {
+            return error(syntax_failure_message(text, failure, source_name));
+        };
+        let message = script_syntax_failure_message(script, failure);
+        return crate::handles::with(|context| {
+            Ok(crate::conditions::signal_failure(
+                context,
+                RError {
+                    message,
+                    call: nil(),
+                    class: ErrorClass::Simple,
+                },
+            ))
+        })
+        .unwrap_or_else(|unwind| unwind);
     };
     // A console parses one top-level expression at a time, so its lexer counts lines and
     // columns from the newline or `;` that ended the expression before the failing one.
@@ -984,6 +1000,15 @@ pub unsafe fn syntax_failure_unwind(
     };
     let message = format!("{} ({condition_file}:{line}:{column})", failure.message);
     match signal_parse_condition(condition, &message, condition_file, line, column) {
+        // The condition went to the handlers already, so only the default handler is left.
+        Ok(()) if console.is_some() => crate::handles::with(|context| {
+            Ok(crate::conditions::default_error(
+                context,
+                crate::handles::null(),
+                &message,
+            ))
+        })
+        .unwrap_or_else(|unwind| unwind),
         Ok(()) => error(message),
         Err(unwind) => unwind,
     }

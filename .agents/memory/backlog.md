@@ -2742,14 +2742,8 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   run the oracle and the interp and ry suites under each (`ORACLE_R`, `R_HOME`). Under 4.6.1 seven
   oracle cases differ, mostly for build reasons (OpenBLAS digits, glibc `mktime` state, a NaN
   payload), plus one that calls the removed `C_pKS2`; `development/corpus-and-oracle.md` lists them.
-- **ry's console evaluates a chunk only once all of it parses** (`interp::session::run_console`): a
-  `-f` script that ends inside an unfinished expression runs none of its complete expressions until
-  the user finishes it, where GNU R runs each expression as soon as it is complete.
 
 - **Corpus package tests: what still fails** (`oracle packages`).
-  - `R` without `--no-echo` does not echo its input. GNU R prints each line it reads after the
-    `> ` or `+ ` prompt (and a last `> ` at the end of input), so `R --silent -e 'expr'` output
-    starts with `> expr`; sys's "Jobs can be nested" reads the second line of that output.
   - tcltk is unavailable: `dyn.load` refuses GNU R's own `tcltk.so` (`decisions/r-compat.md`, "Package-test compatibility details that look optional but are not"), so code that needs Tcl/Tk gets an error. A tcltk built against ry
     would bring it back.
   - Parse errors name the token GNU R's parser stops on, but ry's parser recovers differently in

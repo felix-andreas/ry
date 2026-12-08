@@ -14,6 +14,7 @@ use {
     },
     heap::object::{Sexp, SexpType, gp},
     std::{cell::RefCell, rc::Rc},
+    syntax::{SyntaxKind, SyntaxNode},
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[internal("mkUnbound", 1, do_mk_unbound).invisible()];
@@ -1084,7 +1085,7 @@ unsafe fn run_script(text: &str, source_name: &str) -> Outcome {
             };
             crate::heap().release_handles(mark);
             // A script stops at its first error unless `options(error =)` holds a handler, which
-            // GNU R runs and then carries on with the next expression.
+            // GNU R runs before it carries on.
             if !succeeded && crate::envir::get_option("error") == nil() {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
@@ -1092,9 +1093,10 @@ unsafe fn run_script(text: &str, source_name: &str) -> Outcome {
             let position = SCRIPT_INPUT
                 .with(|input| input.borrow().as_ref().map(|input| input.position))
                 .unwrap_or(cursor);
-            if position != cursor {
-                // The expression read the script's next lines as data, so parsing resumes after
-                // them.
+            // After an error, GNU R reads on from the next line, the rest of this one discarded.
+            if position != cursor || !succeeded {
+                // The expression read the script's next lines as data, or failed, so parsing
+                // resumes after the lines it read.
                 let mut resumed = position.min(text.len());
                 while !text.is_char_boundary(resumed) {
                     resumed += 1;
@@ -1104,23 +1106,21 @@ unsafe fn run_script(text: &str, source_name: &str) -> Outcome {
             }
         }
         if let Some(failure) = failure {
-            if matches!(failure.report, crate::lower::FailureReport::Condition(_)) {
-                report_toplevel(crate::lower::syntax_failure_unwind(
-                    rest,
-                    &failure,
-                    source_name,
-                    "<input>",
-                    Some(&script),
-                ));
+            let mark = crate::heap().handle_mark();
+            report_toplevel(crate::lower::syntax_failure_unwind(
+                rest,
+                &failure,
+                source_name,
+                "<input>",
+                Some(&script),
+            ));
+            crate::heap().release_handles(mark);
+            if crate::envir::get_option("error") == nil() {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
             }
-            let message = crate::lower::script_syntax_failure_message(&script, &failure);
-            write_console(
-                format!("Error: {message}\nExecution halted\n").as_bytes(),
-                true,
-            );
-            return Outcome::Failed;
+            start += line_after(rest, failure.offset);
+            continue 'parse;
         }
         return Outcome::Completed;
     }
@@ -1132,11 +1132,12 @@ pub unsafe fn keep_source() -> bool {
 }
 
 /// Runs a read-eval-print loop: `read` returns the next chunk of input after showing a prompt,
-/// or `None` at the end of input. Input that ends inside an unfinished expression is
-/// continued on the next chunk, and each complete expression runs as its own top-level call.
-/// With `halt_on_error`, the console is GNU R's non-interactive one (`R < file`, or callr
-/// driving `R` over a pipe): the first error ends the session with `Execution halted`, unless
-/// `options(error =)` holds a handler.
+/// or `None` at the end of input. Each expression runs as its own top-level call once the
+/// newline or `;` that ends it is read, as in GNU R, so the complete expressions before an
+/// unfinished one run before the console waits for the rest of it. An error discards the rest
+/// of its line. With `halt_on_error`, the console is GNU R's non-interactive one (`R < file`,
+/// or callr driving `R` over a pipe): the first error ends the session with `Execution
+/// halted`, unless `options(error =)` holds a handler.
 pub unsafe fn run_console(
     mut read: impl FnMut(&str) -> Option<String>,
     halt_on_error: bool,
@@ -1155,54 +1156,79 @@ pub unsafe fn run_console(
         if !buffer.ends_with('\n') {
             buffer.push('\n');
         }
-        if syntax::input_is_unfinished(&buffer) {
-            continue;
-        }
-        let text = std::mem::take(&mut buffer);
+        let unfinished = syntax::input_is_unfinished(&buffer);
         let mark = crate::heap().handle_mark();
-        let (script, failure) = crate::lower::parse_script_prefix(&text);
-        let mut succeeded = true;
-        for node in &script.expressions {
-            succeeded = match crate::lower::lower_script_expression(&script, node, keep_source()) {
-                Ok(expression) => run_toplevel(expression),
-                Err(unwind) => {
-                    report_toplevel(unwind);
-                    false
+        let (script, failure) = crate::lower::parse_script_prefix(&buffer);
+        let mut consumed = buffer.len();
+        let mut failure = failure;
+        if unfinished {
+            // The unfinished tail waits for more input; the expressions before it run now.
+            failure = None;
+            match script.expressions.last().and_then(expression_terminator) {
+                Some(end) => consumed = end,
+                None => {
+                    crate::heap().release_handles(mark);
+                    continue;
                 }
-            };
+            }
+        }
+        let mut failed_at = None;
+        for node in &script.expressions {
+            let succeeded =
+                match crate::lower::lower_script_expression(&script, node, keep_source()) {
+                    Ok(expression) => run_toplevel(expression),
+                    Err(unwind) => {
+                        report_toplevel(unwind);
+                        false
+                    }
+                };
             if !succeeded {
+                failed_at = Some(usize::from(node.text_range().end()));
                 break;
             }
         }
-        if succeeded && let Some(failure) = failure {
-            if matches!(failure.report, crate::lower::FailureReport::Condition(_)) {
-                report_toplevel(crate::lower::syntax_failure_unwind(
-                    &text,
-                    &failure,
-                    "<text>",
-                    "<input>",
-                    Some(&script),
-                ));
-            } else {
-                let message = crate::lower::script_syntax_failure_message(&script, &failure);
-                write_console(format!("Error: {message}\n").as_bytes(), true);
-            }
-            // GNU R's non-interactive console halts on a syntax error even with an error
-            // handler, which only runs for evaluation errors.
-            if halt_on_error {
-                crate::heap().release_handles(mark);
+        if failed_at.is_none()
+            && let Some(failure) = failure
+        {
+            report_toplevel(crate::lower::syntax_failure_unwind(
+                &buffer,
+                &failure,
+                "<text>",
+                "<input>",
+                Some(&script),
+            ));
+            failed_at = Some(failure.offset);
+        }
+        crate::heap().release_handles(mark);
+        if let Some(offset) = failed_at {
+            if halt_on_error && crate::envir::get_option("error") == nil() {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
             }
+            consumed = line_after(&buffer, offset);
         }
-        if !succeeded && halt_on_error && crate::envir::get_option("error") == nil() {
-            crate::heap().release_handles(mark);
-            write_console(b"Execution halted\n", true);
-            return Outcome::Failed;
-        }
-        crate::heap().release_handles(mark);
+        buffer.drain(..consumed);
     }
     Outcome::Completed
+}
+
+/// Where the newline or `;` that ends the top-level `expression` ends, if one does.
+fn expression_terminator(expression: &SyntaxNode) -> Option<usize> {
+    std::iter::successors(expression.next_sibling_or_token(), |element| {
+        element.next_sibling_or_token()
+    })
+    .find(|element| !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+    .filter(|element| matches!(element.kind(), SyntaxKind::NEWLINE | SyntaxKind::SEMICOLON))
+    .map(|element| usize::from(element.text_range().end()))
+}
+
+/// The start of the line after the one `offset` is on, where GNU R's console reads next after
+/// an error: the error discards the rest of the line it read.
+fn line_after(text: &str, offset: usize) -> usize {
+    let offset = offset.min(text.len());
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |newline| offset + newline + 1)
 }
 
 /// Ends a session as GNU R does before it exits: closes every graphics device, which writes

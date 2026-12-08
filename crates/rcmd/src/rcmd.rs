@@ -1419,6 +1419,8 @@ fn link(target: &Path, link_path: &Path) -> Result<()> {
 pub enum Session {
     /// `--help`: text to print, with no session.
     Print(String),
+    /// A command line GNU R refuses before it starts: the message for stderr, and exit status 2.
+    Fatal(String),
     /// `--version`, which prints [`version_text`]; `rscript` is `Rscript --version`.
     Version { rscript: bool },
     /// A session that runs `file`, or `expressions` (`-e`), or else R code read from stdin.
@@ -1570,18 +1572,26 @@ impl BaseVersion {
 /// greeting; other session options that change nothing in a non-interactive run on ry
 /// (`--no-save`, memory sizes) are accepted and ignored. As in GNU R, an unknown option or a
 /// stray argument is reported on stdout and the session runs anyway, with the argument still in
-/// `commandArgs()` (callr's hooks append some).
-pub fn r_command_line(arguments: &[String]) -> Result<Session> {
+/// `commandArgs()` (callr's hooks append some). A session that reads code from a `stdin` that is
+/// not a terminal must say whether it saves the workspace at the end, which `--no-echo`, `-f` and
+/// `-e` imply, as GNU R requires.
+pub fn r_command_line(arguments: &[String], stdin_is_terminal: bool) -> Result<Session> {
     let mut file = None;
     let mut expressions: Vec<String> = Vec::new();
     let mut rest = arguments.iter();
     let (mut echo, mut greeting) = (true, true);
+    let (mut save_chosen, mut interactive) = (false, stdin_is_terminal);
     let mut profiles = Profiles {
         site: true,
         user: true,
         environ: true,
     };
     while let Some(argument) = rest.next() {
+        save_chosen |= matches!(
+            argument.as_str(),
+            "--save" | "--no-save" | "--vanilla" | "--no-echo" | "--slave" | "-s" | "-f" | "-e"
+        ) || argument.starts_with("--file=");
+        interactive |= argument == "--interactive";
         if profiles.read(argument) {
             continue;
         }
@@ -1622,6 +1632,11 @@ pub fn r_command_line(arguments: &[String]) -> Result<Session> {
                 }
             }
         }
+    }
+    if !save_chosen && !interactive {
+        return Ok(Session::Fatal(
+            "Fatal error: you must specify '--save', '--no-save' or '--vanilla'\n".into(),
+        ));
     }
     Ok(Session::Run {
         // `-f -` and `--file=-` read stdin, as no file does.
