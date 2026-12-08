@@ -6378,7 +6378,16 @@ impl Compiler {
                 .iter()
                 .skip(1)
                 .any(|&(name, value)| eval::updates_own_field(value, name, call.cdr().car()));
+        // `round(x, digits)` with `digits` a missing formal rounds to the default, as GNU R's
+        // `do_Math2` does in compiled code too, so a variable that may be missing goes through
+        // the generic call. GNU R's compiled `log` has no such rule.
+        let keeps_missing = matches!(symbol_name(head).as_ref(), "round" | "signif")
+            && args
+                .iter()
+                .skip(1)
+                .any(|&(_, value)| value.kind() == SexpType::Symbol && value != missing_arg());
         let simple = !updates_field
+            && !keeps_missing
             && args.iter().all(|(_, value)| *value != symbols().dots)
             && !args
                 .iter()

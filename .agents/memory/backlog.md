@@ -2772,10 +2772,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     stdout; reproduce a hang with `ry run` in the background and `gdb -p` to see where it is.
   - glue runs 271 tests on ry against GNU R's 265: ry runs a test GNU R skips, so its failure
     may not be a real one.
-  - Matrix's `indexing.R` stops at `identical5(m[L, drop = FALSE], M[L, drop = FALSE], ...)` with
-    "logical subscript too long" from `.subscript.2ary`: a method sees a `j`, so the one-index
-    path is skipped. The same expressions pass in a fresh script, so state that earlier lines of
-    the test set up is involved; bisect the file to find it.
   - nlme's `anova.gls` and Orthodont tests differ by about 1e-7 in fitted parameters, and
     `all.equal` there gets a p-value as its tolerance, so it needs near-identical iterates.
     `nlminb` now runs PORT's drivers (`crates/stats/src/port_minimizer.rs`); rerun these
