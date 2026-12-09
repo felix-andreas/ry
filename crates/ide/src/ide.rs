@@ -48,7 +48,7 @@ use {
         },
         is_inline_annotation, is_syntactic_name,
         kind::KEYWORDS,
-        raw_string_content,
+        lex, raw_string_content,
     },
 };
 
@@ -5271,7 +5271,30 @@ fn completion_context(text: &str, offset: TextSize) -> Option<(CompletionContext
     let mut word_start_of_previous: Option<usize> = None;
     let mut current_word_start = 0usize;
     let mut previous_char: Option<char> = None;
+    let mut number_end = 0usize;
     for (index, character) in prefix.char_indices() {
+        if index < number_end {
+            previous_char = Some(character);
+            continue;
+        }
+        // A number ends where R's lexer ends it, so `0its` is the number `0i` and then the name
+        // `ts`. Only the run a number can span is lexed, to keep the scan linear.
+        let rest = &prefix[index..];
+        if query.is_empty()
+            && (character.is_ascii_digit()
+                || character == '.' && rest[1..].starts_with(|next: char| next.is_ascii_digit()))
+        {
+            let run = rest
+                .find(|next: char| {
+                    !(next.is_ascii_alphanumeric() || matches!(next, '.' | '+' | '-'))
+                })
+                .unwrap_or(rest.len());
+            let (tokens, _) = lex(&rest[..run]);
+            number_end = index + tokens.first().map_or(1, |token| usize::from(token.len));
+            context = CompletionContext::Default;
+            previous_char = Some(character);
+            continue;
+        }
         if character.is_alphabetic()
             || character == '.'
             || character == '_'

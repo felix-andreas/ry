@@ -727,9 +727,9 @@ pub fn finite_column_means(
     if rows == 0 {
         return vec![false; out.len()];
     }
-    let columns = (values.len() / rows).min(out.len());
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     {
+        let columns = (values.len() / rows).min(out.len());
         let mut totals = vec![[0u8; 16]; columns];
         x87::column_sums(&values[..rows * columns], rows, &mut totals);
         x87::divide_each(&totals, divisor as u64, &mut out[..columns]);

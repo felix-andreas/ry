@@ -9,7 +9,10 @@ use {
     crate::{
         Classed, PipeCheck, SyntaxError, Unexpected,
         kind::SyntaxKind::{self, *},
-        lexer::{EscapePiece, raw_string_content, unescape_quoted},
+        lexer::{
+            EscapePiece, I64TextError, NumberType, exact_i64, raw_string_content,
+            split_number_suffix, unescape_quoted,
+        },
         tree::{NodeOrToken, NodeRef, TokenRef, Tree},
     },
     std::borrow::Cow,
@@ -23,7 +26,13 @@ pub(crate) fn validate(tree: &Tree, errors: &mut Vec<SyntaxError>) {
     for token in root.tokens_outside(SyntaxKind::is_erased, |kind| {
         matches!(
             kind,
-            FUNCTION_KW | BACKSLASH | PIPE_GREATER | UNDERSCORE | STRING | RAW_STRING
+            FUNCTION_KW
+                | BACKSLASH
+                | PIPE_GREATER
+                | UNDERSCORE
+                | STRING
+                | RAW_STRING
+                | SUFFIXED_NUMBER
         )
     }) {
         let Some(parent) = token.parent() else {
@@ -55,6 +64,7 @@ pub(crate) fn validate(tree: &Tree, errors: &mut Vec<SyntaxError>) {
                 error.unexpected = Unexpected::Classed(Classed::EmptyName);
                 errors.push(error);
             }
+            (SUFFIXED_NUMBER, LITERAL) => inexact_integer(token, parent, errors),
             (FUNCTION_KW | BACKSLASH, FUNCTION_DEF) => repeated_parameters(parent, errors),
             (PIPE_GREATER, BINARY_EXPR) => pipes.push(parent),
             (UNDERSCORE, NAME) => placeholders.push(parent),
@@ -432,6 +442,40 @@ fn direct_arguments(node: NodeRef<'_>) -> Vec<Argument<'_>> {
         }
         _ => Vec::new(),
     }
+}
+
+/// An `I64` literal must denote an `i64` exactly, or the program has no value to give it. A `-`
+/// written before the literal, in an expression or a pattern, belongs to it, so `-9223372036854775808i64` is the smallest `I64`.
+fn inexact_integer(token: TokenRef<'_>, literal: NodeRef<'_>, errors: &mut Vec<SyntaxError>) {
+    let Some((number, NumberType::I64)) = split_number_suffix(token.text()) else {
+        return;
+    };
+    let negation = literal.parent().filter(|parent| match parent.kind() {
+        UNARY_EXPR => {
+            parent
+                .child_tokens()
+                .find(|token| !token.kind().is_trivia())
+                .is_some_and(|operator| operator.kind() == MINUS)
+                && parent.child_nodes().find(|child| !child.kind().is_erased()) == Some(literal)
+        }
+        PATTERN_LITERAL => parent.child_tokens().any(|token| token.kind() == MINUS),
+        _ => false,
+    });
+    let text: Cow<'_, str> = match negation {
+        Some(_) => Cow::Owned(format!("-{number}")),
+        None => Cow::Borrowed(number),
+    };
+    let message = match exact_i64(&text) {
+        Ok(_) => return,
+        Err(I64TextError::Inexact) => {
+            "this literal does not fit `I64`, which cannot hold its value exactly"
+        }
+        Err(I64TextError::Malformed) => "this literal is not a number `I64` can hold",
+    };
+    let range = negation.map_or(token.range(), |unary| unary.range());
+    let mut error = SyntaxError::new(message, range);
+    error.unexpected = Unexpected::Nothing;
+    errors.push(error);
 }
 
 fn repeated_parameters(function: NodeRef<'_>, errors: &mut Vec<SyntaxError>) {

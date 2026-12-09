@@ -703,7 +703,9 @@ fn read_renviron() {
     let home = crate::system::r_home();
     set_start_variable("R_HOME", &home);
     export_wrapper_directories(&home);
+    #[cfg(unix)]
     let user_set = std::env::var_os("R_LIBS_USER").is_some();
+    #[cfg(unix)]
     let site_set = std::env::var_os("R_LIBS_SITE").is_some();
     read_renviron_file(&home);
     // ry is its own R home, so the defaults would hide every package installed for GNU R.

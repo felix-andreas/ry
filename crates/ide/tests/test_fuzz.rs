@@ -56,6 +56,7 @@ const REGRESSIONS: &[&str] = &[
     "f <- function(xs) {\n  foreach(g = xs) %do% sum(g)\n}\nh <- function(n) {\n  foreach::foreach(i = seq_len(n)) %:% foreach::foreach(j = seq_len(i)) %dopar% (i + j)\n}\n",
     "cond <- 1\nfor_all <- foreach(g = 1:3) %:% when(cond = g > cond) %do% (g + cond)\nprint(g)\n",
     "x <- {}\ny = { }\nz <<- {\n}\nf <- function() z\n",
+    "library(data.table)\nsales <- data.table(region = c(\"eu\", \"us\"), units = c(3L, 5L))\nbig <- sales[un$0its > 2L]\n",
 ];
 
 fn package(source: &str) -> Vec<Project> {

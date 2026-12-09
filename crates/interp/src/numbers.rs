@@ -25,6 +25,7 @@ use {
         cell::{Cell, RefCell},
         cmp::Ordering,
     },
+    syntax::{I64TextError, exact_i64},
 };
 
 /// The builtins whose operands may be native numbers: the arithmetic and comparison operators.
@@ -69,9 +70,9 @@ pub unsafe fn from_text(text: &str) -> R<Sexp> {
 /// the value exactly.
 pub fn parse(text: &str) -> Result<i64, String> {
     let trimmed = text.trim();
-    parse_exact(trimmed).map_err(|reason| match reason {
-        TextError::Malformed => format!("`{trimmed}` is not a number"),
-        TextError::Inexact => format!("{trimmed} does not fit I64"),
+    exact_i64(trimmed).map_err(|reason| match reason {
+        I64TextError::Malformed => format!("`{trimmed}` is not a number"),
+        I64TextError::Inexact => format!("{trimmed} does not fit I64"),
     })
 }
 
@@ -1111,89 +1112,6 @@ unsafe fn from_r_items(call: &Call<'_>, vector: Sexp) -> R<Vec<Sexp>> {
         }
     }
     Ok(items)
-}
-
-// Text.
-
-enum TextError {
-    Malformed,
-    Inexact,
-}
-
-/// The exact value of decimal or hexadecimal `text`, which must be whole and fit an `i64`.
-fn parse_exact(text: &str) -> Result<i64, TextError> {
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let magnitude: u128 = if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(TextError::Malformed);
-        }
-        u128::from_str_radix(hex, 16).map_err(|_| TextError::Inexact)?
-    } else {
-        let (mantissa, exponent) = match digits.find(['e', 'E']) {
-            Some(at) => {
-                let exponent: i64 = digits[at + 1..].parse().map_err(|_| TextError::Malformed)?;
-                (&digits[..at], exponent)
-            }
-            None => (digits, 0),
-        };
-        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        if whole.is_empty() && fraction.is_empty()
-            || !whole
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|byte| byte.is_ascii_digit())
-        {
-            return Err(TextError::Malformed);
-        }
-        let all: String = whole.chars().chain(fraction.chars()).collect();
-        let mut significant = all.trim_start_matches('0');
-        let mut power = exponent - fraction.len() as i64;
-        if power < 0 {
-            let dropped = usize::try_from(-power).map_err(|_| TextError::Inexact)?;
-            if dropped >= significant.len() {
-                if !significant.is_empty() {
-                    return Err(TextError::Inexact);
-                }
-            } else {
-                let (kept, tail) = significant.split_at(significant.len() - dropped);
-                if tail.bytes().any(|byte| byte != b'0') {
-                    return Err(TextError::Inexact);
-                }
-                significant = kept;
-            }
-            power = 0;
-        }
-        let mut value: u128 = 0;
-        for byte in significant.bytes() {
-            value = value
-                .checked_mul(10)
-                .and_then(|value| value.checked_add(u128::from(byte - b'0')))
-                .ok_or(TextError::Inexact)?;
-        }
-        if value != 0 {
-            let factor = u32::try_from(power)
-                .ok()
-                .and_then(|power| 10u128.checked_pow(power))
-                .ok_or(TextError::Inexact)?;
-            value = value.checked_mul(factor).ok_or(TextError::Inexact)?;
-        }
-        value
-    };
-    let signed = if negative {
-        i128::try_from(magnitude).map(|value| -value)
-    } else {
-        i128::try_from(magnitude)
-    };
-    signed
-        .ok()
-        .and_then(|value| i64::try_from(value).ok())
-        .ok_or(TextError::Inexact)
 }
 
 // The rest of `Num`.
