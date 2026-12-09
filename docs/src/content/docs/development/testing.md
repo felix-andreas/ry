@@ -39,7 +39,7 @@ target directory: cargo rebuilds everything when you switch.
 
 `RY_ENV=system source tools/env.sh` skips nix and uses the host's tools, with the reference GNU R
 from `/opt/R/<version>/bin`. Use it for the package corpus (`just bench-packages`), whose packages
-link the Ubuntu libraries that `sudo tools/dev-setup.sh` installs and the shell does not carry.
+link the Ubuntu libraries that `sudo tools/dev-setup.sh` installs and the shell does not carry. A release archive links the host's glibc too, so it cannot load a package built in the shell: timed against a corpus library built there, every program that loads data.table fails, because the host's libc lacks the `GLIBC_ABI_DT_X86_64_PLT` version that the shell's `libpthread` requires.
 Without nix the script behaves the same way.
 
 Every command below is plain cargo, so it works without `just`. A passing run prints only cargo's
