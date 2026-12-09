@@ -2781,22 +2781,11 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     then fails with "'names' attribute [500] must be the same length as the vector [496]".
   - `oracle packages` reuses a GNU R result recorded for the same package version, so a changed
     dependency (an upgrade by the constraint pass) needs `--rerun-gnu-r`.
-  - ggplot2, `test-geom-smooth.R:92` ("Failed to fit group 1" expected): GNU R's loess on fewer
-    points than degrees of freedom warns "span too small. fewer data values than degrees of
-    freedom.", "pseudoinverse used at ...", "all data on boundary of neighborhood. make span
-    bigger" and more, and returns NaN fits, so `predict` then errors. ry's
-    `crates/stats/src/loess.rs` fits the points exactly. Port the netlib `lowesd`/`ehg`
-    checks and their `ehg182` warnings. Repro:
-    `fitted(loess(y ~ x, data.frame(x = c(1, 2), y = c(1, 3))))` gives `NaN NaN` and 13 warnings
-    on GNU R, `1 3` on ry.
   - BiocManager's `test_install.R:166` fails under GNU R too (it needs a writable site library),
     so it does not count.
   - Not run: StanHeaders, rstan and shinystan (Stan's C++ takes hours to build), arrow (needs the
     Arrow C++ library), V8 (needs libv8) and pak (builds its own dependency tree). quantreg
     passes, but its rgl tests skip because rgl needs libGLU.
-  - `read.dcf` marks a non-ASCII value as UTF-8 where GNU R leaves it "unknown": in a UTF-8
-    locale, `Encoding(read.dcf(textConnection("A: M\u00fcller"))[, 1])` is "unknown" on GNU R
-    and "UTF-8" on ry. Comparisons agree, so nothing fails on it yet.
   - `oracle packages` reports the first error in a `.Rout`, which can be one `try()` caught; the
     error that ended the run is the one just before "Execution halted"
     (`crates/oracle/src/packages.rs`).
@@ -2816,9 +2805,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
 - **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
-  connection fetches the whole body when it opens instead of streaming it. `seek()` on a file
-  connection read through `readLines` reports the logical position, where GNU R reports the
-  operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
+  connection fetches the whole body when it opens instead of streaming it.
   `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
 - **Copying a shared native ALTREP vector keeps its class.** `z <- x; names(z) <- ...` on an
   object of a package's ALTREP class gives ry a twin of the same class sharing its data
@@ -2884,16 +2871,8 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   come close to the 300 s limit, so confirm them with a release build. The remaining output
   differences are mostly accepted noise (timings, unseeded random numbers, `runmed` and `kmeans`
   debug traces) plus these gaps:
-  - A parse error message lacks GNU R's `<text>:1:3: unexpected ...` layout with the source line
-    and caret.
-  - A finalizer error prints no `Calls:` traceback, and `gc()` errors name `gc(...)` where GNU R
-    names `.Internal(gc(...))`.
-  - Deparsing a long pairlist breaks lines at different places, and `dput` of an S4 generator
-    call prints the class name with its `package` attribute.
   - `memCompress(type = "gzip")` output differs byte for byte at level 9 (zlib-rs picks
     different matches than zlib), though it decompresses to the same data.
-  - `serialize` writes a compact integer sequence (`1:n`) expanded, where GNU R writes the
-    ALTREP form, so the bytes differ though both unserialize to the same vector.
 - **The help server is not implemented** (`tools::startDynamicHelp`). `Rprof` samples only the
   call stack, without memory, GC or line profiling.
 - **Native hazards GNU R shares.** A C++ exception thrown from a package's static initializer
@@ -2904,8 +2883,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   and `bessel_i` with huge arguments take tens of seconds, as in GNU R (`phyper` 32 s and
   `qhyper` 74 s there), and `nmmin` with an infinite start loops as GNU R's does. Fix them with
   asymptotic expansions or argument limits when a package hits them.
-- **SANN ignores a custom candidate generator** passed in `ex` and always takes the Gaussian step;
-  that needs closures from the interpreter.
 - **`pgamma` loses up to about 200 ulps for a large shape far above `x`** (shape 15 at `x` below
   0.1, where GNU R loses 14): `exp(-stirlerr - deviance)` amplifies the exponent's rounding by
   its size, and below shape 9 the direct product `x^shape e^-x / Gamma(shape + 1)` avoids it,

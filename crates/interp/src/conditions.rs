@@ -306,22 +306,36 @@ pub fn default_error<'s>(context: &mut Cx<'s>, call: Local<'s>, message: &str) -
         unwind.root();
         outcome = unwind;
     }
+    if !matches!(&outcome, Unwind::Jump(target) if matches!(*target, Jump::TopLevel)) {
+        interp().in_error -= 1;
+        return outcome;
+    }
+    // Going to top level means invoking the innermost `abort` restart, so code that
+    // establishes its own (`withRestarts(expr, abort = ...)`) regains control after the error,
+    // and the stack is not recorded.
+    match user_abort_restart(context) {
+        Ok(Some(target)) => {
+            interp().in_error -= 1;
+            return target;
+        }
+        Ok(None) => {}
+        Err(unwind) => {
+            interp().in_error -= 1;
+            return unwind;
+        }
+    }
     // GNU R records the stack for `traceback()` only after the `error` option ran, so a
-    // handler there still sees the previous error's.
-    if let Err(unwind) = record_traceback(context) {
+    // handler there still sees the previous error's, and only where the session goes on after
+    // the error: in a console, under an `error` option, or with `catch.script.errors`.
+    let catch_script_errors = option(context, "catch.script.errors");
+    let session_goes_on = interp().interactive
+        || !error_option.is(null())
+        || logical_scalar(context, catch_script_errors) == 1;
+    if session_goes_on && let Err(unwind) = record_traceback(context) {
         unwind.root();
         outcome = unwind;
     }
     interp().in_error -= 1;
-    // Going to top level means invoking the innermost `abort` restart, so code that
-    // establishes its own (`withRestarts(expr, abort = ...)`) regains control after the error.
-    if matches!(&outcome, Unwind::Jump(target) if matches!(*target, Jump::TopLevel)) {
-        match user_abort_restart(context) {
-            Ok(Some(target)) => return target,
-            Ok(None) => {}
-            Err(unwind) => return unwind,
-        }
-    }
     outcome
 }
 

@@ -670,6 +670,9 @@ pub struct Interp {
     /// number of frames below it. GNU R gives them a builtin context, which tracebacks list and
     /// `sys.calls()` does not, so they live beside the frames rather than among them.
     pub foreign_calls: Vec<(Sexp, usize)>,
+    /// Where the innermost top-level context (`R_ToplevelExec`, a finalizer) begins. A traceback
+    /// lists only the calls above it, as GNU R's stops at a `CTXT_TOPLEVEL` context.
+    pub toplevel: TopLevel,
     /// The handler and restart stacks in effect, which every frame saves and restores.
     pub handlers: HandlerStack,
     pub restarts: RestartStack,
@@ -851,6 +854,13 @@ pub struct Interp {
 /// three-element integer vector a reference to a slot frame's variable keeps as its attribute.
 /// A reference to compiled code in an environment keeps the code there instead until it is
 /// released ([`eval::release_references`]).
+/// The frames and foreign calls in progress when a top-level context began.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TopLevel {
+    pub frames: usize,
+    pub foreign_calls: usize,
+}
+
 #[derive(Clone, Copy)]
 pub struct PooledReference {
     pub promise: Sexp,
@@ -971,6 +981,7 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
         frame_closures: Vec::new(),
         pending_closures: Vec::new(),
         foreign_calls: Vec::new(),
+        toplevel: TopLevel::default(),
         handlers: None,
         restarts: None,
         global_handlers: None,

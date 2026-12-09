@@ -599,15 +599,23 @@ unsafe fn call_handler(request: &Request) -> R<Sexp> {
         crate::heap().root(expressions);
         // Like GNU R's `R_ToplevelExec`, the handler sees none of the waiting code's condition
         // handlers or restarts, so a warning it signals cannot jump into a `tryCatch()` around
-        // `Sys.sleep()`.
+        // `Sys.sleep()`, and a traceback of its error starts at the handler.
         let state = interp();
         let shown = std::mem::replace(&mut state.show_error_messages, false);
         let (handlers, restarts) = (state.handlers.take(), state.restarts.take());
         let saved = crate::conditions::set_aside(handlers.clone(), restarts.clone());
         let srcref = state.srcref;
+        let toplevel = std::mem::replace(
+            &mut state.toplevel,
+            crate::TopLevel {
+                frames: state.frames.len(),
+                foreign_calls: state.foreign_calls.len(),
+            },
+        );
         let result = eval::eval(expressions.element(0), env);
         drop(saved);
         let state = interp();
+        state.toplevel = toplevel;
         state.show_error_messages = shown;
         state.handlers = handlers;
         state.restarts = restarts;

@@ -1084,9 +1084,12 @@ unsafe fn run_script(text: &str, source_name: &str) -> Outcome {
                 }
             };
             crate::heap().release_handles(mark);
-            // A script stops at its first error unless `options(error =)` holds a handler, which
-            // GNU R runs before it carries on.
-            if !succeeded && crate::envir::get_option("error") == nil() {
+            // GNU R's `check_session_exit`: a script stops at its first error unless
+            // `options(error =)` holds a handler, which has run, or `catch.script.errors` is set.
+            if !succeeded
+                && crate::envir::get_option("error") == nil()
+                && values::as_logical_scalar(crate::envir::get_option("catch.script.errors")) != 1
+            {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
             }
@@ -1115,7 +1118,9 @@ unsafe fn run_script(text: &str, source_name: &str) -> Outcome {
                 Some(&script),
             ));
             crate::heap().release_handles(mark);
-            if crate::envir::get_option("error") == nil() {
+            if crate::envir::get_option("error") == nil()
+                && values::as_logical_scalar(crate::envir::get_option("catch.script.errors")) != 1
+            {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
             }
@@ -1201,7 +1206,10 @@ pub unsafe fn run_console(
         }
         crate::heap().release_handles(mark);
         if let Some(offset) = failed_at {
-            if halt_on_error && crate::envir::get_option("error") == nil() {
+            if halt_on_error
+                && crate::envir::get_option("error") == nil()
+                && values::as_logical_scalar(crate::envir::get_option("catch.script.errors")) != 1
+            {
                 write_console(b"Execution halted\n", true);
                 return Outcome::Failed;
             }

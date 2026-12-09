@@ -6609,8 +6609,8 @@ pub fn restart_entries<'a>(
     })
 }
 
-/// The calls a traceback lists, outermost first, with their srcrefs (`NULL` for none): every
-/// closure frame's, and every foreign call between the frames it was made from and those it
+/// The calls a traceback lists, outermost first, with their srcrefs (`NULL` for none): above the
+/// innermost top-level context, every closure frame's, and every foreign call between the frames it was made from and those it
 /// called back into, where GNU R's AST evaluator would have made it.
 pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
     let interp = crate::interp();
@@ -6625,6 +6625,7 @@ pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
         let mut foreign = interp
             .foreign_calls
             .iter()
+            .skip(interp.toplevel.foreign_calls)
             .filter(|(_, below)| {
                 below.checked_sub(1).is_none_or(|caller| {
                     let frame = &interp.frames[caller];
@@ -6637,7 +6638,12 @@ pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
                 })
             })
             .peekable();
-        for (depth, frame) in interp.frames.iter().enumerate() {
+        for (depth, frame) in interp
+            .frames
+            .iter()
+            .enumerate()
+            .skip(interp.toplevel.frames)
+        {
             while let Some(&(call, _)) = foreign.next_if(|(_, below)| *below <= depth) {
                 calls.push((Gc::adopt(call), null().read(context)));
             }

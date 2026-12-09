@@ -130,6 +130,12 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   newline (blank and comment-only lines dropped) through the `;` or newline that ends the
   expression, and positions count from its start, so an expression after `;` starts in column 1.
   `fixedNewlines` is absent until `getSrcLines` splits `lines` (oracle case `parse__console_srcfile`).
+- **A finalizer, `R_ToplevelExec` and the help server's handler run in a top-level context**
+  (`Interp::toplevel`, `libr::boundary::handlers_enter`): they see no outer handlers or restarts,
+  and the `Calls:` line and `.Traceback` list only the calls above the context, as GNU R's walks
+  stop at `CTXT_TOPLEVEL`; `sys.calls()` still lists every frame. A script records `.Traceback`
+  and carries on after an error only under an `error` option or `catch.script.errors`, as GNU
+  R's `check_session_exit` decides (oracle case `conditions__finalizer_toplevel`).
 - **A C `LC_CTYPE` from the environment becomes C.UTF-8 at startup** unless `LC_ALL` is set and non-empty
   (`system::init_locale`, after PEP 538). The string builtins read native strings as UTF-8 in
   every locale, which is more useful than GNU R's escapes and errors in a container that sets no

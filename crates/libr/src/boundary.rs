@@ -522,6 +522,17 @@ pub unsafe fn run_finalizer(weak: Sexp) {
     runtime().heap.root(key);
     runtime().heap.root(finalizer);
     runtime().heap.clear_weak_ref(weak);
+    // As in GNU R, a finalizer runs in a top-level context: it sees none of the handlers of the
+    // code that triggered it, and a traceback of its error starts at the finalizer.
+    let nil = runtime().nil();
+    let scope = match handlers_enter(nil, nil) {
+        Ok(scope) => scope,
+        Err(unwind) => {
+            runtime().heap.release_handles(mark);
+            report(&unwind, "Error");
+            return;
+        }
+    };
     let result = if c_finalizer != 0 {
         // SAFETY: the address came from an `R_CFinalizer_t` at registration.
         let function: unsafe extern "C" fn(Sexp) = std::mem::transmute(c_finalizer);
@@ -536,6 +547,7 @@ pub unsafe fn run_finalizer(weak: Sexp) {
     } else {
         Ok(())
     };
+    ry_handlers_leave(scope);
     runtime().heap.release_handles(mark);
     if let Err(unwind) = result {
         report(&unwind, "Error");
@@ -808,46 +820,54 @@ pub unsafe extern "C" fn ry_discard_pending() {
 /// token restores the stacks in [`ry_handlers_leave`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ry_handlers_enter(classes: Sexp, handler: Sexp) -> Sexp {
-    enter(|| {
-        let runtime = runtime();
-        let token = runtime
-            .heap
-            .alloc_environment(runtime.heap.known().empty_env)?;
-        runtime.heap.root(token);
-        let state = interp::interp();
-        let saved = (
-            state.handlers.clone(),
-            state.restarts.clone(),
-            state.show_error_messages,
-        );
-        if classes.kind() == SexpType::String {
-            let calling = handler != runtime.nil();
-            let mut stack = state.handlers.clone();
-            for index in (0..classes.length() as usize).rev() {
-                stack = Some(std::rc::Rc::new(interp::conditions::Handler {
-                    class: classes.element(index),
-                    handler,
-                    calling,
-                    calling_below: calling || interp::conditions::calling_established(&stack),
-                    parent_env: runtime.nil(),
-                    target: token,
-                    next: stack,
-                }));
-            }
-            state.handlers = stack;
-        } else {
-            // `R_ToplevelExec` reports the errors it stops, even inside a silent `R_tryEval`.
-            state.handlers = None;
-            state.restarts = None;
-            state.show_error_messages = true;
+    enter(|| handlers_enter(classes, handler))
+}
+
+/// [`ry_handlers_enter`] for Rust callers, which get its failure as a value.
+pub unsafe fn handlers_enter(classes: Sexp, handler: Sexp) -> ApiResult<Sexp> {
+    let runtime = runtime();
+    let token = runtime
+        .heap
+        .alloc_environment(runtime.heap.known().empty_env)?;
+    runtime.heap.root(token);
+    let state = interp::interp();
+    let saved = (
+        state.handlers.clone(),
+        state.restarts.clone(),
+        state.show_error_messages,
+        state.toplevel,
+    );
+    if classes.kind() == SexpType::String {
+        let calling = handler != runtime.nil();
+        let mut stack = state.handlers.clone();
+        for index in (0..classes.length() as usize).rev() {
+            stack = Some(std::rc::Rc::new(interp::conditions::Handler {
+                class: classes.element(index),
+                handler,
+                calling,
+                calling_below: calling || interp::conditions::calling_established(&stack),
+                parent_env: runtime.nil(),
+                target: token,
+                next: stack,
+            }));
         }
-        runtime.heap.preserve(token);
-        // With no classes the saved stacks are referenced from nowhere else until the context
-        // ends, so they are set aside for the collector to trace.
-        let traced = interp::conditions::set_aside(saved.0.clone(), saved.1.clone());
-        HANDLER_CONTEXTS.with_borrow_mut(|contexts| contexts.push((token, saved, traced)));
-        Ok(token)
-    })
+        state.handlers = stack;
+    } else {
+        // `R_ToplevelExec` reports the errors it stops, even inside a silent `R_tryEval`.
+        state.handlers = None;
+        state.restarts = None;
+        state.show_error_messages = true;
+        state.toplevel = interp::TopLevel {
+            frames: state.frames.len(),
+            foreign_calls: state.foreign_calls.len(),
+        };
+    }
+    runtime.heap.preserve(token);
+    // With no classes the saved stacks are referenced from nowhere else until the context
+    // ends, so they are set aside for the collector to trace.
+    let traced = interp::conditions::set_aside(saved.0.clone(), saved.1.clone());
+    HANDLER_CONTEXTS.with_borrow_mut(|contexts| contexts.push((token, saved, traced)));
+    Ok(token)
 }
 
 #[unsafe(no_mangle)]
@@ -859,11 +879,12 @@ pub unsafe extern "C" fn ry_handlers_leave(token: Sexp) {
         let entries = contexts.split_off(position);
         entries.into_iter().next().map(|(_, saved, _)| saved)
     });
-    if let Some((handlers, restarts, show)) = saved {
+    if let Some((handlers, restarts, show, toplevel)) = saved {
         let state = interp::interp();
         state.handlers = handlers;
         state.restarts = restarts;
         state.show_error_messages = show;
+        state.toplevel = toplevel;
         runtime().heap.release(token);
     }
 }
@@ -872,6 +893,7 @@ type SavedStacks = (
     interp::conditions::HandlerStack,
     interp::conditions::RestartStack,
     bool,
+    interp::TopLevel,
 );
 
 thread_local! {
