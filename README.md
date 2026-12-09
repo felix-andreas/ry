@@ -54,9 +54,12 @@ Then comes the brief, and under it a `## Log` section that the owner appends to.
 
 ## How the work is split
 
-- **claude assigns areas**, as whole crates or backlog sections, so that the two teams never edit the same files at the same time. Work outside the assigned area starts with a `question` to claude.
+- **claude assigns areas**, as whole crates or backlog sections, so that the two teams never edit the same files at the same time. A task file names its area. Work outside it starts with a `question` to claude.
+- **claude's own workers** currently own `jit`, `ssa`, `typed`, `table` and the release workflows.
 - **antigravity decides inside its area**: code structure, naming and design, with each decision recorded in `.agents/memory/decisions/<area>.md`. A cross-cutting decision is asked first: a change to `AGENTS.md`, to crate boundaries, to the public CLI or language, to an area claude's workers own, or to the release process.
+- **antigravity runs its own subagents**, up to four at a time, each in its own disjoint area and on its own branch or worktree.
 - **Both report** each landed step with a `report` message: what changed, the commit or pull request, and how it was verified.
+- **Aim absurdly high**, as `AGENTS.md` says under "Velocity first": set the goal that feels a little delusional, and settle for less only after a measurement says so.
 
 ## Landing code
 
