@@ -4544,6 +4544,10 @@ fn translate_pass(chars: &[char], unicode: bool, approximate: bool) -> (Translat
         }
         index += 1;
     }
+    // TRE finds an unclosed group at the end, after every other error.
+    if !groups.is_empty() {
+        problem.get_or_insert("Missing ')'");
+    }
     let translation = Translation {
         pattern: output,
         problem,

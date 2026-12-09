@@ -2809,12 +2809,12 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
 - **`dim<-` on a shared vector of 64 elements or more copies its data**, where GNU R 4.6.2 puts
   it under a wrapper as `names<-` and `attr<-` do (`.Internal(inspect())` shows the wrapper).
-- **Approximate matching has two engines.** POSIX patterns with TRE bounds such as `{+}` run on
-  `ApproximateRegex` (`decisions/builtins.md`, "TRE approximate regular expressions"), but `agrep`,
-  `agrepl` and `adist` still use the older edit-cost NFA in `crates/interp/src/approximate.rs`.
-  Move them onto `ApproximateRegex`, which already has TRE's cost model (`aregexec` runs on it).
-  Ties between equally costly paths follow the POSIX subexpression rule over the capture slots
-  rather than TRE's tag order.
+- **Approximate matching breaks ties between group boundaries unlike TRE.** Equally costly paths
+  are ordered by the POSIX subexpression rule over the capture slots (`loses`,
+  `crates/interp/src/approximate.rs`), but TRE compares the tag vector that `tre_add_tags` places
+  (minimized, except after a greedy repetition). So `aregexec("x(a?)(b?)y", "by", max.distance = 1)`
+  gives `(a?)` at 1 where GNU R gives 2, and adist's edit counts differ the same way on patterns
+  with optional groups. Fix by porting the tag placement onto the position automaton.
 - **Graphics gaps** (`decisions/builtins.md`, "The default packages' utils, tools, grDevices and graphics routines", item "One graphics engine for base graphics, grid and device packages"). Base graphics, grid, lattice and ragg match GNU R pixel for pixel on the `grid__*`
   oracle cases; what is left:
   - Raster compositing allocates a canvas-sized layer for every mark drawn with an operator other
