@@ -1,0 +1,8 @@
+[stdout]
+| integer(0)
+| [1] "NULL"
+[messages]
+[warnings]
+[errors]
+- using 'as.environment(NULL)' is defunct (in as.environment(pos))
+[value]
