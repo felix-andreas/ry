@@ -107,7 +107,7 @@ These rules cover everything an agent writes: docs, code comments, commit messag
 
 Velocity is the top priority, so do not de-risk. Committing broken code to main is allowed, and so is not waiting for CI. Main may stay broken for the next two to three weeks, because stability comes after something works. Fixtures and tests are still the semantics contract and still get written and kept honest, but they do not block landing during this phase.
 
-Human engineers stage work and avoid scary rewrites because their time is scarce. Neither holds for an agent, so those instincts pick the wrong strategy here.
+Human engineers stage work and avoid scary rewrites because their time is scarce. That does not hold for an agent, so those instincts pick the wrong strategy here.
 
 - **Go directly to the intended end shape in one change**, however large. Splitting a redesign into small steps to manage risk trades the right design for ceremony.
 - **Refactor as soon as the direction looks wrong.** A large architectural refactor is encouraged, not postponed.
