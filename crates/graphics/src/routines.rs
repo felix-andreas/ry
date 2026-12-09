@@ -4323,10 +4323,24 @@ unsafe fn do_xspline(call: &NativeCall<'_>) -> R<Sexp> {
     let points = with_inline_pars(call, 8, |device| {
         let pars = device.pars.clone();
         let [x_axis, y_axis] = user_axes(device);
-        let x_inches: Vec<f64> = x.iter().map(|value| x_axis.inches(*value)).collect();
-        let y_inches: Vec<f64> = y.iter().map(|value| y_axis.inches(*value)).collect();
-        let (xs, ys) =
-            engine::xspline_points(&x_inches, &y_inches, &shapes, open, repeat_ends, [1.0, 1.0]);
+        let control_x: Vec<f64> = x
+            .iter()
+            .map(|value| x_axis.inches(*value) * 1200.0)
+            .collect();
+        let control_y: Vec<f64> = y
+            .iter()
+            .map(|value| y_axis.inches(*value) * 1200.0)
+            .collect();
+        let [width, height] = device.size().map(|inches| inches * 1200.0);
+        let (xs, ys) = engine::xspline_points(
+            &control_x,
+            &control_y,
+            &shapes,
+            open,
+            repeat_ends,
+            (width * width + height * height).sqrt(),
+            |[x, y]| [x / 1200.0, y / 1200.0],
+        )?;
         if !draw {
             return Ok(Some((
                 xs.iter()

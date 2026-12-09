@@ -1096,8 +1096,14 @@ pub unsafe extern "C" fn GEXspline(
             &mut *gc,
             dd,
         )?;
-        let points = [values::real_vector(&xs)?, values::real_vector(&ys)?];
-        values::list_vector(&points)
+        if xs.len() <= 1 {
+            return Ok(values::nil());
+        }
+        let x = values::real_vector(&xs)?;
+        interp::heap().root(x);
+        let y = values::real_vector(&ys)?;
+        interp::heap().root(y);
+        values::list_vector(&[x, y])
     })
 }
 

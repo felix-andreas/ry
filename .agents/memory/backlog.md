@@ -2823,8 +2823,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   - Hershey fonts fall back to ordinary text, and a symbol-face string that is not valid UTF-8
     (`symbol("\256")`) is measured as replacement characters, where GNU R reads the bytes as
     Adobe Symbol codes.
-  - A closed X-spline's first segment is sampled more coarsely than GNU R's (same curve, two fewer
-    points); open splines match GNU R value for value.
   - `savedSnapshot` is never kept, `NewFrameConfirm` never prompts, graphics events
     (`getGraphicsEvent`) are unsupported, and `Rf_eval_with_gd` is a plain eval.
   - Bitmap pages are written when the device closes rather than per page.
