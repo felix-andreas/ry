@@ -1257,6 +1257,7 @@ unsafe fn do_unz(call: &Call<'_>) -> R<Sexp> {
         },
         data: Vec::new(),
         position: 0,
+        body: None,
     });
     new_builtin("unz", description.as_bytes(), &open, "r", device, |con| {
         (*con).canwrite = 0;
@@ -1264,7 +1265,8 @@ unsafe fn do_unz(call: &Call<'_>) -> R<Sexp> {
 }
 
 /// `url(description, open, blocking, encoding, method, headers)`. A `file://` URL is a file
-/// connection; any other URL is fetched whole when the connection opens.
+/// connection; any other URL is requested when the connection opens and its body read as it
+/// arrives.
 unsafe fn do_url(call: &Call<'_>) -> R<Sexp> {
     let description = values::require_str(call.arg(0), "description")?;
     let open = values::require_str(call.arg(1), "open")?;
@@ -1312,6 +1314,7 @@ unsafe fn url_connection(url: &str, open: &str, headers: Vec<String>) -> R<Sexp>
         },
         data: Vec::new(),
         position: 0,
+        body: None,
     });
     let object = new_builtin("url-libcurl", url.as_bytes(), open, "r", device, |con| {
         (*con).canwrite = 0;
@@ -3574,8 +3577,15 @@ pub(crate) unsafe fn peek<'a>(con: Rconnection) -> R<Option<&'a [u8]>> {
             }
             _ => None,
         },
+        Device::Loaded(loaded) => {
+            if let Some(message) = refill(loaded) {
+                crate::conditions::warning(message)?;
+                (*con).isopen = 0;
+                return Err(error("cannot read from connection"));
+            }
+            Some(loaded.data.get(loaded.position..).unwrap_or_default())
+        }
         Device::Raw(RawDevice { data, position })
-        | Device::Loaded(LoadedDevice { data, position, .. })
         | Device::Gzcon(GzconDevice { data, position, .. }) => {
             Some(data.get(*position..).unwrap_or_default())
         }
@@ -4392,11 +4402,44 @@ struct GzconDevice {
     position: usize,
 }
 
-/// `unz()` and `url()`: a body read whole when the connection opens.
+/// `unz()` and `url()`. A zip member is read whole when the connection opens; a URL's body
+/// streams in, and `data` holds the part of it not yet consumed.
 struct LoadedDevice {
     source: LoadSource,
     data: Vec<u8>,
     position: usize,
+    /// The rest of a URL's body, until it ends.
+    body: Option<Box<dyn Read + Send>>,
+}
+
+/// Reads the next part of a streamed body once everything before it is consumed. A transfer
+/// that fails midway ends the body with the warning GNU R's libcurl connection gives; the
+/// caller raises it, then closes the connection and fails the read, as GNU R does.
+fn refill(loaded: &mut LoadedDevice) -> Option<String> {
+    if loaded.position < loaded.data.len() {
+        return None;
+    }
+    let body = loaded.body.as_mut()?;
+    loaded.position = 0;
+    loaded.data.resize(READ_CHUNK, 0);
+    match body.read(&mut loaded.data) {
+        Ok(count) => {
+            loaded.data.truncate(count);
+            if count == 0 {
+                loaded.body = None;
+            }
+            None
+        }
+        Err(failure) => {
+            loaded.data.clear();
+            loaded.body = None;
+            let url = match &loaded.source {
+                LoadSource::Url { url, .. } => http::normalized(url),
+                LoadSource::ZipMember { member, .. } => member.clone(),
+            };
+            Some(format!("URL '{url}': status was '{failure}'"))
+        }
+    }
 }
 
 enum LoadSource {
@@ -4742,8 +4785,11 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
                     };
                     data
                 }
-                LoadSource::Url { url, headers } => match http::fetch(url, headers) {
-                    Ok(fetched) => fetched.body,
+                LoadSource::Url { url, headers } => match http::open(url, headers) {
+                    Ok(opened) => {
+                        loaded.body = Some(opened.body);
+                        Vec::new()
+                    }
                     Err(FetchError::Status(status)) => {
                         crate::conditions::warning(format!(
                             "cannot open URL '{url}': HTTP status was '{}'",
@@ -5040,6 +5086,7 @@ unsafe fn device_close(con: Rconnection) -> R<()> {
         Device::Loaded(loaded) => {
             loaded.data = Vec::new();
             loaded.position = 0;
+            loaded.body = None;
             Ok(())
         }
         Device::Gzcon(gzcon) => {
@@ -5114,9 +5161,20 @@ unsafe fn device_read(con: Rconnection, buffer: &mut [u8]) -> R<usize> {
             Some(Stream::Deflate { .. }) => Err(error("cannot read from this connection")),
             None => Err(error("connection is not open")),
         },
+        Device::Loaded(loaded) => {
+            if let Some(message) = refill(loaded) {
+                crate::conditions::warning(message)?;
+                (*con).isopen = 0;
+                return Err(error("cannot read from connection"));
+            }
+            let available = loaded.data.get(loaded.position..).unwrap_or_default();
+            let count = available.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&available[..count]);
+            loaded.position += count;
+            Ok(count)
+        }
         Device::Raw(RawDevice { data, position })
         | Device::TextInput(TextInput { data, position })
-        | Device::Loaded(LoadedDevice { data, position, .. })
         | Device::Gzcon(GzconDevice { data, position, .. }) => {
             let available = data.get(*position..).unwrap_or_default();
             let count = available.len().min(buffer.len());

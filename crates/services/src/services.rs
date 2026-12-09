@@ -12,7 +12,7 @@ use interp::{extensions::Transport, interp};
 /// installed.
 pub fn install() {
     interp().extensions.http = Transport {
-        fetch: http::fetch,
+        open: http::open,
         header_lines: http::header_lines,
         normalized: http::normalized,
         host: http::host,

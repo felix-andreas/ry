@@ -7,7 +7,7 @@
 
 use {
     crate::{
-        http::{FetchError, Fetched},
+        http::{FetchError, Opened},
         unwind::{R, error},
     },
     heap::{Marker, object::Sexp},
@@ -77,7 +77,7 @@ pub struct Viewer {
 /// functions of [`crate::http`] call it and document each entry.
 #[derive(Clone, Copy)]
 pub struct Transport {
-    pub fetch: fn(&str, &[String]) -> Result<Fetched, FetchError>,
+    pub open: fn(&str, &[String]) -> Result<Opened, FetchError>,
     pub header_lines: fn(&str, bool, Option<Duration>) -> Result<(Vec<String>, u16), FetchError>,
     pub normalized: fn(&str) -> String,
     pub host: fn(&str) -> Option<String>,
@@ -108,7 +108,7 @@ impl Default for Extensions {
                 globals: || Value::Array(Vec::new()),
             },
             http: Transport {
-                fetch: |_, _| Err(no_transport()),
+                open: |_, _| Err(no_transport()),
                 header_lines: |_, _, _| Err(no_transport()),
                 normalized: str::to_owned,
                 host: |_| None,

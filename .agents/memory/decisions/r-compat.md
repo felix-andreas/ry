@@ -128,11 +128,15 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   using "C"` after every other start-up warning, so `l10n_info()` and `iconv(..., "ASCII//TRANSLIT")`
   agree with the C library. Forcing C.UTF-8 instead claimed UTF-8 that GNU R does not have there.
 - **URL transfers use `reqwest`, not libcurl** (`crates/services/src/http.rs`), already linked
-  through polars; it honors the proxy variables and the platform's roots (`SSL_CERT_FILE`). A `url()` connection fetches its whole body on open and reads from memory, like `unz()`. Failures use libcurl's codes
-  and wording, which R code matches on. Each request runs on a scoped thread
-  (`on_transfer_thread`), because the blocking client panics inside an embedder's async runtime; a transfer thread that
-  dies reports libcurl's "Failed initialization" instead of unwinding into R.
-  `curlGetHeaders` follows redirects hop by hop (no proxy CONNECT response). `libcurlVersion()`
+  through polars; it honors the proxy variables and the platform's roots (`SSL_CERT_FILE`). Failures use libcurl's codes
+  and wording, which R code matches on. Each request runs on a thread of its own, because the blocking client panics inside an embedder's async runtime; a transfer thread that
+  dies reports libcurl's "Failed initialization" instead of unwinding into R. `http::open` returns at the response headers and the
+  thread reads the body at most four 64 KiB chunks ahead (a bounded channel), so `url()` and `download.file()` stream: `readLines(con, 1)`
+  on an endless body returns, and a body that breaks off warns libcurl's status, then fails the read with "cannot read from connection"
+  and closes the connection (`url()`), or keeps the partial file and errors "download from '...' failed" (`download.file()`), as GNU R does.
+  While the R thread waits for a chunk it serves the help server (`receive`), as GNU R's transfer loop runs the event loop
+  (oracle case `connections__url_streamed_body`).
+  `curlGetHeaders` asks with HEAD, as GNU R's `CURLOPT_NOBODY` does, follows redirects hop by hop (no proxy CONNECT response) and keeps an HTTP/1 server's own reason phrase. `libcurlVersion()`
   reports 8.5.0, the release whose behavior the transfers follow, so package version checks pass; its attributes say what ry uses (`ssl_version` "rustls", no
   `libssh_version`, protocols file, http and https).
 - **Sockets are blocking `std::net` streams** (`Device::Socket`/`ServerSocket` in

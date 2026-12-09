@@ -11,5 +11,6 @@ doctest = false
 path = "src/services.rs"
 
 [dependencies]
+hyper = { version = "1", default-features = false, features = ["http1"] }
 interp = { path = "../interp" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }

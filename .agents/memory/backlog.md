@@ -2804,8 +2804,7 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
-  connection fetches the whole body when it opens instead of streaming it.
+- **Connections gap:** `fifo()` is Unix only, where GNU R uses named pipes on Windows.
 - **Approximate matching breaks ties between group boundaries unlike TRE.** Equally costly paths
   are ordered by the POSIX subexpression rule over the capture slots (`loses`,
   `crates/interp/src/approximate.rs`), but TRE compares the tag vector that `tre_add_tags` places
