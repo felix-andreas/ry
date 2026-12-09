@@ -70,13 +70,13 @@ often costs more than the callee's body.
 
 Each number is a difference in callgrind instructions between the compiled path and tier 0's path
 for the same work. The cost model's constants (`crates/jit/src/jit.rs`) follow these numbers:
-`ENTRY_COST`, `LOAD_COST`, `STEP_COST`, `WRITE_BACK_COST`, `REWRITE_COST` and `SAVING_PER_FRAME` are measured, and
+`LOAD_COST`, `STEP_COST`, `WRITE_BACK_COST`, `REWRITE_COST` and `SAVING_PER_FRAME` are measured,
 `SAVING_PER_NATIVE` and `SAVING_PER_CALL` are the model's estimates for work that varies with the
-instruction.
+instruction, and `ENTRY_COST` is the measured entry raised to cover what those estimates over-credit.
 
 | Mechanism | Against tier 0 | Constant |
 |---|---|---|
-| Entering compiled code instead of starting the body in the dispatch loop | About 560 more: the tier's entry (246), the scheduled entry's dispatch and return path (107), the register window (36 to 53), the caller's feedback (55) and the code's prologue. End to end, two bodies that differ by four native instructions (`a + a + a + a + a` and the same with nine operands, each called through a closure made on every call) differ by 550, and the smaller one runs 132 more compiled than in tier 0 | `ENTRY_COST` |
+| Entering compiled code instead of starting the body in the dispatch loop | About 100 more, the first read of an argument included: the tier's entry (260), the scheduled entry's dispatch and return path, and the code's prologue, less tier 0's own start and return. Four bodies on one argument (`a + a + a + a + a` and the same with 7, 9 and 13 operands, each called from a loop) fit tier 0 at 1,056 plus 126 per addition and compiled code at 1,156 plus 36. The constant is higher, at 450, because the model over-credits the work around the entry: `SAVING_PER_NATIVE` is about 90 for these additions and about 65 for comparisons and `&&`, and a fast step or a builtin's direct entry, which the model counts as free, costs about 30 more than tier 0. At 230, the measured entry with the model's other constants, the app-suite workload compiles cli's `match_selector_node`, which runs 740 more instructions a call compiled than in tier 0 | `ENTRY_COST` |
 | A variable read from the frame, against one kept in a machine register | About 30 more when the inline probe answers, about 125 more when the runtime forces an argument's promise. A body that adds five arguments runs 130 more than one that adds one argument five times | `LOAD_COST` (60) |
 | An instruction handed to tier 0 (a step) | 60 to 70 more for the helper call alone; about 180 with the registers reloaded after it | `STEP_COST` |
 | A variable written back to the frame before a step that can run R code | About 170 to 210 more than tier 0's assignment, which stores into the frame as it goes. In a body of 20 lines whose plan has seven such write-backs, the write-back path (the flush, the boxed scalar, the assignment) runs 1,940 instructions a call against 435 for tier 0's assignments. The first write of a variable in an activation allocates its box in both tiers, and the helper path around it costs about 280 a variable ("Measured", "Write-backs") | `WRITE_BACK_COST` |
@@ -471,7 +471,8 @@ The difference between the scales is the section's steady state, where the three
 within 1% of each other. The rest of the forced column is compiling every body that passes the
 steady-state tests at its second entry.
 
-On the app-suite workload the default mode compiles nothing. Its hot bodies are steps around
+On the app-suite workload the default mode compiles one body, the loop that drives the `bodies`
+section, and JIT on runs 0.3% more instructions than JIT off (`SCALE=0.3`). The hot bodies are steps around
 calls that keep their frame (they pass `...`, run an instruction only tier 0 has, or call a
 closure that needs its own frame), with a few native instructions between them, and the model
 prices their write-backs above what the native instructions save. With the model's constants
@@ -482,6 +483,13 @@ in a fresh frame, and the three compiles cost about 100M instructions, 80% of th
 So the workload's ceiling for this tier is set by the entry and the compile, not by the calls
 between compiled bodies, and the order of the stages follows that: a lean entry and a cheaper
 compile before stretches and direct calls.
+
+The entry boxes a scalar result from the heap's free cells without the helper's handle scope, and
+clears its register window inline: a body of eight additions on one argument runs 1,517
+instructions a call compiled against 2,029 in tier 0. The workload compiles one body all the same,
+because the model's other errors hold `ENTRY_COST` above the entry's cost ("What compiled code costs
+against tier 0"), so the next lever is the model: savings per native instruction by kind, and a
+cost for fast steps.
 
 ### Write-backs
 

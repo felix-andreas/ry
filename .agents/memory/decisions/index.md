@@ -485,6 +485,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - The cost model charges each variable written back before a step
 - A write-back stores into the box the slot holds, inline inside a loop
 - A guard never expands a long compact sequence
+- The compiled entry boxes from free cells and clears its window inline
 
 ## Heap and collector
 

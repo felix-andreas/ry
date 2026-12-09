@@ -516,7 +516,7 @@ Why one body compiled up to four times, each fixed at its source:
 - **A call handed to tier 0 that never returned a value counts as no work** (`Plan::work` reads the feedback): a `stop()` under a check costs nothing until it runs and charges no `STEP_COST` against a small body.
 - **Entry looks up the code before the counters** (`specialized`, `jit.rs`): an entry whose enclosure the compiled code was made or last checked for runs it without `compiled_for`'s state cases.
 - **The constants hold.** Admitting every body (`ENTRY_COST` and `STEP_COST` zero) ran 4.9% more instructions on the finbench hot suite: a compiled thin wrapper costs more than tier 0 (a loop calling two builtins, 2,395 instructions per iteration compiled against 1,627: about 400 for entry and 80 more per builtin call).
-- **Not built.** A lean entry (code pointer in the code header, window pre-sized, unboxed scalar return, about 400 instructions to save); cheaper steps. Recalibrate the constants when either lands (backlog, "JIT on against JIT off").
+- **Cheaper steps are not built**; the lean entry is (decision "The compiled entry boxes from free cells and clears its window inline"). Recalibrate the constants when either changes.
 - Pinned by `a_body_that_could_run_nothing_natively_never_records`, `a_hot_body_that_runs_rarely_waits_to_compile`, `fully_typed_closure_compiles_at_its_first_call`. No test pins the constants; they are calibrated on the application programs and kernels (`array_sum` is the kernel a wrong loop weight refuses; `vasicek`'s loop steps eleven instructions, is refused, and runs as fast in tier 0).
 
 ## A compiled return writes locals back only when something can still read the frame
@@ -776,3 +776,12 @@ Why one body compiled up to four times, each fixed at its source:
 - The bit wins over the slot being assigned into, because whether the assignment runs is dynamic: `if (flag) x[1L] <- 0L` with `flag` false leaves a 2^31 element sequence compact in R. An assignment into a boxed compact sequence goes through tier 0's generic path, which expands it as R does.
 - The bit is permanent for the body: after one long call, short calls also load the variable boxed and leave its element assignments to tier 0. That trades their unboxed code for never churning on a closure that alternates long and short sequences.
 - Coverage gap: `test_tiers.rs` cannot count the deoptimization, because its bare interpreter has no compact sequences (`values::compact_sequence_of` gives `None` without the host's hook), and no case reaches the `Peek` mark. `RY_JIT_LOG=1` on the oracle case logs `keeps an ALTREP vector boxed` once per closure, followed by the one invalidation it causes.
+
+## The compiled entry boxes from free cells and clears its window inline
+
+**Status:** built.
+
+- **Shape.** `jit_box_*` take a scalar from `Heap::try_alloc_scalar` and fall back to the guarded, handle-scoped path only when a collection is due (`box_scalar`, `crates/jit/src/runtime.rs`); neither path leaves the box rooted. `run` clears its root cells and inlined windows through `bytecode::clear_window`, which grows the register file inline as tier 0's call does, instead of `reserve_registers` and a second fill. Together about 107 instructions fewer per entry (a body of eight additions: 1,624 to 1,517 a call, 2,029 in tier 0).
+- **`ENTRY_COST` is 450, not the measured entry (about 100 with the argument read).** The constant fell by the measured cut only. At 230 the app-suite workload compiled cli's `match_selector_node`, which runs 740 instructions a call more compiled than in tier 0, and JIT on cost 0.47% against 0.32%. The entry is not the error: `SAVING_PER_NATIVE` (130) is about 90 for scalar additions and about 65 for comparisons and `&&`, and fast steps (`x$name`) and builtin direct entries, counted free, cost about 34 and 27 more than tier 0 (generic-tier.md, the `ENTRY_COST` row). Lowering `ENTRY_COST` waits for those two corrections (backlog, "Lean entry").
+- **Unboxed scalar return: not built.** The result box costs the same allocation in both tiers; only the helper's overhead differed, and the free-cell path removed it.
+
