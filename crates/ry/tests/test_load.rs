@@ -966,11 +966,11 @@ fn source_references_point_into_the_file() {
         (
             "R/a.R",
             "first <- function() 1\n\n\nlater <- function() {\n  2\n}\n\
-             m <- function() \"\u{e9}\"; n <- function() 3\n",
+             \u{e9} <- function() 1; n <- function() 3\n",
         ),
     ]);
-    // `n` starts after a two-byte character on its line, so its byte offset is one past its
-    // column.
+    // `n` starts after a two-byte name on its line, so its byte offset is one past its column.
+    // (A multibyte character inside a string literal would count twice, as GNU R's lexer reads it.)
     let script = format!(
         "options(keep.source = TRUE)\nload_all({root:?}, full = TRUE)\n\
          cat('at', utils::getSrcLocation(later), basename(utils::getSrcFilename(later)), '\\n')\n\
@@ -989,7 +989,7 @@ fn source_references_point_into_the_file() {
             "{runtime}: {printed}"
         );
         assert!(
-            printed.contains("byte 28 \ncolumn 27 \nfunction() 3\n"),
+            printed.contains("byte 26 \ncolumn 25 \nfunction() 3\n"),
             "{runtime}: {printed}"
         );
     }
