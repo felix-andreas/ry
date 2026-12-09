@@ -60,7 +60,9 @@ fn recorded_outcomes_match_gnu_r() {
         eprintln!("skipped: GNU R is not installed");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r();
+    // A case that hangs GNU R fails by name instead of holding the job to its limit. The slowest
+    // case runs for minutes under `gctorture(TRUE)`.
+    let gnu_r = ProcessEngine::gnu_r().with_timeout(Duration::from_secs(900));
     let bless = std::env::var_os("RY_BLESS").is_some();
     let build = gnu_r_build().unwrap_or_else(|error| panic!("{error}"));
     eprintln!("GNU R {build}");
