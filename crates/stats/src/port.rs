@@ -814,9 +814,6 @@ impl Objective<'_> {
         let n = self.n;
         let gradient = interp::scope(|| {
             let result = eval::eval(expression, self.rho)?;
-            if !result.kind().is_atomic() {
-                return Ok(ValueVector(Vec::new()));
-            }
             Ok(ValueVector(real_values(coerce_vector(
                 result,
                 SexpType::Real,
@@ -835,20 +832,23 @@ impl Objective<'_> {
     }
 
     /// Stores the Hessian's lower triangle in `packed`, by rows, which is how PORT keeps a
-    /// symmetric matrix.
+    /// symmetric matrix. GNU R reads the result with `REAL()` before it checks the type, so
+    /// anything but a double matrix stops there.
     unsafe fn hessian(&self, expression: Sexp, packed: &mut [f64]) -> R<()> {
         let n = self.n;
         let matrix = interp::scope(|| {
             let result = eval::eval(expression, self.rho)?;
-            let square = result.kind().is_atomic()
-                && values::dims(result).is_some_and(|dims| dims[..] == [n, n]);
+            if result.kind() != SexpType::Real {
+                return Err(self.call.error(format!(
+                    "REAL() can only be applied to a 'numeric', not a '{}'",
+                    result.kind().name()
+                )));
+            }
+            let square = values::dims(result).is_some_and(|dims| dims[..] == [n, n]);
             if !square {
                 return Ok(None);
             }
-            Ok(Some(ValueVector(real_values(coerce_vector(
-                result,
-                SexpType::Real,
-            )?)?)))
+            Ok(Some(ValueVector(real_values(result)?)))
         })?;
         let Some(ValueVector(matrix)) = matrix else {
             return Err(self.call.error(format!(

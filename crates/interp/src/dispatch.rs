@@ -7,7 +7,10 @@ use {
     crate::{
         Frame,
         annotations::Entry,
-        builtins::{Arg, BuiltinDef, Call, Generic, Kind, Visibility, builtin, internal, special},
+        builtins::{
+            Arg, BuiltinDef, Call, Generic, Kind, Visibility, builtin, internal,
+            match_builtin_args, present, special,
+        },
         eval::{self, Args, apply_closure, call_builtin, forced_promise, value_of},
         handles::{
             self, Cx, Environment, Gc, Held, Integer, Language, Local, Pairlist, Pointer, Promise,
@@ -2033,6 +2036,65 @@ pub unsafe fn try_builtin_dispatch(
                     }
                     let fixed_call = builder.finish();
                     group_dispatch("Summary", definition.name, fixed_call, &fixed, env)
+                }
+                Generic::Math if matches!(definition.name, "round" | "signif") => {
+                    // GNU R's `do_Math2` matches `round`'s arguments to `x` and `...` and
+                    // `signif`'s to `x` and `digits`, filling in `digits = 6`, before it
+                    // dispatches, and the method's call holds the matched values. So a method
+                    // sees `signif(x)` as `signif(x, 6)`, and `round(digits = 1, x = x)`
+                    // dispatches on `x`.
+                    if !args.iter().any(|arg| arg.value.is_object()) {
+                        return Ok(None);
+                    }
+                    let significant = definition.name == "signif";
+                    let formals: &[&str] = if significant {
+                        &["x", "digits"]
+                    } else {
+                        &["x", "..."]
+                    };
+                    let (matched, rest) = match_builtin_args(call, args, formals)?;
+                    let Some(operand) = present(matched[0]) else {
+                        return Ok(None);
+                    };
+                    if !operand.is_object() {
+                        return Ok(None);
+                    }
+                    let mut fixed: Args = Args::new();
+                    fixed.push(Arg {
+                        tag: nil(),
+                        value: operand,
+                    });
+                    if significant {
+                        let digits = match present(matched[1]) {
+                            Some(digits) => digits,
+                            None => values::scalar_real(6.0)?,
+                        };
+                        crate::heap().root(digits);
+                        fixed.push(Arg {
+                            tag: nil(),
+                            value: digits,
+                        });
+                    } else {
+                        fixed.extend(rest);
+                    }
+                    let head = if call.kind() == SexpType::Language {
+                        call.car()
+                    } else {
+                        op
+                    };
+                    let mut builder = values::PairlistBuilder::new(SexpType::Language);
+                    builder.push(nil(), head)?;
+                    for arg in &fixed {
+                        builder.push(arg.tag, arg.value)?;
+                    }
+                    let fixed_call = builder.finish();
+                    crate::heap().root(fixed_call);
+                    if operand.has_gp(gp::S4_OBJECT)
+                        && let Some(value) = s4_dispatch(op, fixed_call, &fixed, env)?
+                    {
+                        return Ok(Some(value));
+                    }
+                    group_dispatch("Math", definition.name, fixed_call, &fixed, env)
                 }
                 Generic::Math | Generic::Complex => {
                     if !first.value.is_object() {

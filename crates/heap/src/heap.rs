@@ -1921,7 +1921,10 @@ impl Heap {
         key.increment_refcount();
         value.increment_refcount();
         finalizer.increment_refcount();
-        self.weak_refs.push(object);
+        // A `NULL` key never dies, so, as in GNU R, the reference is not registered.
+        if key != self.known.nil {
+            self.weak_refs.push(object);
+        }
         Ok(object)
     }
 
@@ -3612,6 +3615,8 @@ impl Heap {
 
     /// Weak references marked to finalize at exit, for `R_RunExitFinalizers`.
     pub unsafe fn take_exit_finalizers(&mut self) -> Vec<Sexp> {
+        let nil = self.known.nil;
+        self.weak_refs.retain(|weak| weak.weak_key() != nil);
         let (exit, kept): (Vec<Sexp>, Vec<Sexp>) = self
             .weak_refs
             .iter()
@@ -3620,7 +3625,8 @@ impl Heap {
         exit
     }
 
-    /// Clears a weak reference after its finalizer ran or was cancelled.
+    /// Clears a weak reference after its finalizer ran or was cancelled. A registered one leaves
+    /// the registry at the next collection, which drops every reference with a `NULL` key.
     pub unsafe fn clear_weak_ref(&mut self, weak: Sexp) {
         let nil = self.known.nil;
         let payload = weak.weak_payload();
@@ -5153,9 +5159,12 @@ impl Heap {
         self.mark_live_weak_values();
         let mut dying = Vec::new();
         let mut index = 0;
+        let nil = self.known.nil;
         while index < self.weak_refs.len() {
             let weak = self.weak_refs[index];
-            if self.space.is_marked(weak.weak_key()) {
+            if weak.weak_key() == nil {
+                self.weak_refs.swap_remove(index);
+            } else if self.space.is_marked(weak.weak_key()) {
                 index += 1;
             } else {
                 dying.push(self.weak_refs.swap_remove(index));

@@ -230,6 +230,9 @@ pub struct Settings {
 /// 3 no lower point found, 4 iteration limit, 5 five consecutive maximal steps.
 pub struct Minimum {
     pub estimate: Vec<f64>,
+    /// The iterate the last step started from, which `optif9` leaves in its `x` argument
+    /// (nlme reads it there); the estimate itself after code 3 or a stop before any step.
+    pub previous: Vec<f64>,
     pub value: f64,
     pub gradient: Vec<f64>,
     pub code: i32,
@@ -502,6 +505,7 @@ pub unsafe fn minimize(
         }
         stopped_at_new_iterate = code != 3;
     }
+    let previous = x.clone();
     if !stopped_at_new_iterate {
         // Stopped at the previous iterate, or before the first step.
         fpls = f;
@@ -513,6 +517,7 @@ pub unsafe fn minimize(
     }
     Ok(Ok(Minimum {
         estimate: xpls,
+        previous,
         value: fpls,
         gradient: gpls,
         code,

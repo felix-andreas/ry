@@ -74,7 +74,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
 /// root collation for `C.UTF-8` and `en_US.UTF-8`; strings that collator calls equal (`"é"` and
 /// `"e\u{301}"`, or a string and itself with a zero-width space) compare equal.
 pub fn collate(left: &str, right: &str) -> Ordering {
-    match MODE.load(AtomicOrdering::Relaxed) {
+    match settled_mode() {
         CODE_POINT => left.cmp(right),
         ROOT_ASCII if is_printable_ascii(left) && is_printable_ascii(right) => {
             ascii_collate(left.as_bytes(), right.as_bytes())
@@ -87,6 +87,7 @@ pub fn collate(left: &str, right: &str) -> Ordering {
 pub struct Collator(RwLockReadGuard<'static, Collation>);
 
 pub fn collator() -> Collator {
+    settled_mode();
     Collator(COLLATION.read().unwrap_or_else(PoisonError::into_inner))
 }
 
@@ -165,7 +166,7 @@ pub fn collation_order<Text: AsRef<str>>(texts: &[Text]) -> Vec<u32> {
 
 /// Whether strings collate by code point, so a byte comparison sorts them.
 fn c_collation() -> bool {
-    MODE.load(AtomicOrdering::Relaxed) == CODE_POINT
+    settled_mode() == CODE_POINT
 }
 
 /// How strings compare, as GNU R's `collator` and `collationLocaleSet` in `util.c` decide.
@@ -193,12 +194,24 @@ pub struct IcuCollation {
 }
 
 /// The one collation object, rebuilt only when the collation locale or `icuSetCollate` changes
-/// it. `MODE` mirrors its kind so a comparison of two ASCII strings needs no lock.
+/// it. `MODE` mirrors its kind so a comparison of two ASCII strings needs no lock, and is
+/// `PENDING` from a locale change until the next comparison chooses the collation.
 static COLLATION: RwLock<Collation> = RwLock::new(Collation::CodePoint { ascii: false });
 static MODE: AtomicU8 = AtomicU8::new(CODE_POINT);
 const CODE_POINT: u8 = 0;
 const ROOT_ASCII: u8 = 1;
 const GENERAL: u8 = 2;
+const PENDING: u8 = 3;
+
+/// The collation's mode, choosing the collation first when a locale change left it pending.
+fn settled_mode() -> u8 {
+    let mode = MODE.load(AtomicOrdering::Relaxed);
+    if mode != PENDING {
+        return mode;
+    }
+    install(chosen_collation());
+    MODE.load(AtomicOrdering::Relaxed)
+}
 
 fn install(collation: Collation) {
     let mode = match &collation {
@@ -211,22 +224,27 @@ fn install(collation: Collation) {
     MODE.store(mode, AtomicOrdering::Relaxed);
 }
 
-/// Chooses the collation as GNU R's `Scollate` does after the locale changes: no ICU collator
-/// when the `LC_ALL` environment variable (`LC_COLLATE` when `LC_ALL` is unset or empty) is
-/// exactly `C`, or when the collation locale is `C`; otherwise ICU's collator for that locale.
-/// It runs wherever the session sets `LC_ALL` or `LC_COLLATE`, which is where GNU R calls
-/// `resetICUcollator`, and so drops what `icuSetCollate` set.
+/// Drops the collation, and what `icuSetCollate` set, wherever the session sets `LC_ALL` or
+/// `LC_COLLATE`, which is where GNU R calls `resetICUcollator`. As in GNU R the next comparison
+/// chooses the new one, so an environment variable set or unset in between counts: withr
+/// restores the locale before it unsets `LC_COLLATE`.
 pub fn refresh_collation() {
+    MODE.store(PENDING, AtomicOrdering::Relaxed);
+}
+
+/// Chooses the collation as GNU R's `Scollate` does: no ICU collator when the `LC_ALL`
+/// environment variable (`LC_COLLATE` when `LC_ALL` is unset or empty) is exactly `C`, or when
+/// the collation locale is `C`; otherwise ICU's collator for that locale.
+fn chosen_collation() -> Collation {
     let variable = std::env::var_os("LC_ALL")
         .filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("LC_COLLATE"));
     let locale = icu_locale_name();
-    let collation = if variable.is_some_and(|value| value == "C") || locale == "C" {
+    if variable.is_some_and(|value| value == "C") || locale == "C" {
         without_collator()
     } else {
         icu_collation(&locale, CollatorOptions::default())
-    };
-    install(collation);
+    }
 }
 
 /// GNU R's `getLocale`: `R_ICU_LOCALE` when it is set, else the C library's collation locale.
@@ -406,7 +424,7 @@ impl CollationKeys {
     /// which are never zero, a zero, then 1 for each lowercase-or-caseless character and 2 for
     /// each uppercase one. Distinct texts have distinct keys.
     fn ascii<Text: AsRef<str>>(texts: &[Text]) -> Option<CollationKeys> {
-        let eligible = MODE.load(AtomicOrdering::Relaxed) == ROOT_ASCII
+        let eligible = settled_mode() == ROOT_ASCII
             && texts.iter().all(|text| is_printable_ascii(text.as_ref()));
         if !eligible {
             return None;
@@ -492,8 +510,8 @@ unsafe fn do_icu_set_collate(call: &Call<'_>) -> R<Sexp> {
         let (Some(&(_, attribute)), Some(&(_, setting))) = (attribute, setting) else {
             continue;
         };
-        let current = COLLATION.read().unwrap_or_else(PoisonError::into_inner);
-        let Collation::Icu(icu) = &*current else {
+        let current = collator();
+        let Collation::Icu(icu) = &*current.0 else {
             continue;
         };
         let (mut preferences, mut options) = (icu.preferences, icu.options);

@@ -790,6 +790,8 @@ static void case_optif9(void)
         optif9(n, n, x, uncmin_value, uncmin_gradient, uncmin_hessian, NULL, typsiz, 1.0,
                settings[c][0], settings[c][1], &msg, 12, 100, settings[c][2], settings[c][3],
                1.0, 1e-6, 1000, 1e-6, xpls, &fpls, gpls, &itrmcd, a, wrk, &itncnt);
+        /* UNCMIN leaves the iterate its last step started from in x, which nlme reads. */
+        put_all(x, 4);
         put_all(xpls, 4);
         put(fpls);
         put_all(gpls, 4);

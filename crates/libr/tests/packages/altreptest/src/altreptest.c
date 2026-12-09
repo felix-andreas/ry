@@ -36,7 +36,8 @@ SEXP ALTLOGICAL_SUM(SEXP x, Rboolean narm) WEAK;
 int LOGICAL_IS_SORTED(SEXP x) WEAK;
 
 static R_altrep_class_t elt_only_class, pointer_class, string_class, list_class, logical_class,
-    raw_class, complex_class, failing_class, failing_string_class, allocating_class;
+    raw_class, complex_class, failing_class, failing_string_class, allocating_class,
+    subsetting_class;
 
 static int elt_calls = 0;
 static int region_calls = 0;
@@ -818,6 +819,72 @@ static void probe_raw_pointer(SEXP x)
     note("  RAW[2]: %d", RAW(x)[2]);
 }
 
+/* subsetting: an integer class whose element i is i + 1 and whose Extract_subset notes the
+   subscript it receives and answers 100 times each position, or declines when the first
+   position is 99. data1 holds the length as a double. */
+
+static R_xlen_t subsetting_length(SEXP x)
+{
+    return (R_xlen_t) REAL(R_altrep_data1(x))[0];
+}
+
+static int subsetting_elt(SEXP x, R_xlen_t i)
+{
+    return (int) (i + 1);
+}
+
+static SEXP subsetting_extract(SEXP x, SEXP indices, SEXP call)
+{
+    R_xlen_t n = XLENGTH(indices);
+    char line[120] = "";
+    for (R_xlen_t i = 0; i < n; i++) {
+        double position = TYPEOF(indices) == INTSXP
+            ? (INTEGER(indices)[i] == NA_INTEGER ? NA_REAL : INTEGER(indices)[i])
+            : REAL(indices)[i];
+        char item[24];
+        if (ISNAN(position))
+            snprintf(item, sizeof(item), "%sNA", i ? "," : "");
+        else
+            snprintf(item, sizeof(item), "%s%g", i ? "," : "", position);
+        strncat(line, item, sizeof(line) - strlen(line) - 1);
+    }
+    note("  Extract_subset: %s [%s], %s call, %s attributes", type2char(TYPEOF(indices)), line,
+         type2char(TYPEOF(call)), ATTRIB(indices) == R_NilValue ? "no" : "with");
+    if (n > 0 && TYPEOF(indices) == INTSXP && INTEGER(indices)[0] == 99)
+        return NULL;
+    SEXP result = PROTECT(allocVector(INTSXP, n));
+    for (R_xlen_t i = 0; i < n; i++) {
+        double position = TYPEOF(indices) == INTSXP
+            ? (INTEGER(indices)[i] == NA_INTEGER ? NA_REAL : INTEGER(indices)[i])
+            : REAL(indices)[i];
+        INTEGER(result)[i] = ISNAN(position) || position > XLENGTH(x)
+            ? NA_INTEGER : 100 * (int) position;
+    }
+    UNPROTECT(1);
+    return result;
+}
+
+/* Evaluates `x[index]`, through which GNU R asks the class for its Extract_subset. */
+static void probe_subset(const char *label, SEXP x, SEXP index)
+{
+    note(" x[%s]", label);
+    SEXP call = PROTECT(lang3(R_BracketSymbol, x, index));
+    SEXP result = PROTECT(eval(call, R_BaseEnv));
+    note_integers("result", result);
+    SEXP names = getAttrib(result, R_NamesSymbol);
+    if (names != R_NilValue)
+        note_strings("names", names);
+    UNPROTECT(2);
+}
+
+static SEXP integers(int n, const int *values)
+{
+    SEXP vector = allocVector(INTSXP, n);
+    for (int i = 0; i < n; i++)
+        INTEGER(vector)[i] = values[i];
+    return vector;
+}
+
 SEXP altreptest_report(void)
 {
     report_count = 0;
@@ -1027,6 +1094,40 @@ SEXP altreptest_report(void)
     note_class(x);
     UNPROTECT(2);
 
+    note("subsetting, length 10");
+    x = PROTECT(sized(subsetting_class, 10));
+    /* One position in range of a vector without attributes is read through Elt. */
+    probe_subset("3", x, PROTECT(ScalarReal(3)));
+    probe_subset("2.7", x, PROTECT(ScalarReal(2.7)));
+    probe_subset("11", x, PROTECT(ScalarReal(11)));
+    probe_subset("NA_integer_", x, PROTECT(ScalarInteger(NA_INTEGER)));
+    source = PROTECT(ScalarReal(2.7));
+    setAttrib(source, install("tag"), mkString("kept"));
+    probe_subset("2.7 with an attribute", x, source);
+    probe_subset("c(2L, NA, 12L)", x, PROTECT(integers(3, (int[]) {2, NA_INTEGER, 12})));
+    probe_subset("-(1:7)", x, PROTECT(integers(7, (int[]) {-1, -2, -3, -4, -5, -6, -7})));
+    source = PROTECT(allocVector(LGLSXP, 2));
+    LOGICAL(source)[0] = TRUE;
+    LOGICAL(source)[1] = FALSE;
+    probe_subset("c(TRUE, FALSE)", x, source);
+    probe_subset("integer()", x, PROTECT(allocVector(INTSXP, 0)));
+    probe_subset("c(99L, 1L), declined", x, PROTECT(integers(2, (int[]) {99, 1})));
+    UNPROTECT(11);
+    x = PROTECT(sized(subsetting_class, 4));
+    {
+        SEXP names = PROTECT(allocVector(STRSXP, 4));
+        for (int i = 0; i < 4; i++) {
+            char name[2] = {(char) ('a' + i), 0};
+            SET_STRING_ELT(names, i, mkChar(name));
+        }
+        setAttrib(x, R_NamesSymbol, names);
+        UNPROTECT(1);
+    }
+    probe_subset("c(2L, 4L) with names", x, PROTECT(integers(2, (int[]) {2, 4})));
+    probe_subset("3 with names", x, PROTECT(ScalarReal(3)));
+    probe_subset("\"c\" with names", x, PROTECT(mkString("c")));
+    UNPROTECT(4);
+
     SEXP result = PROTECT(allocVector(STRSXP, report_count));
     for (int i = 0; i < report_count; i++)
         SET_STRING_ELT(result, i, mkChar(report[i]));
@@ -1127,4 +1228,9 @@ void R_init_altreptest(DllInfo *dll)
     R_set_altvec_Dataptr_method(allocating_class, allocating_dataptr);
     R_set_altrep_Duplicate_method(allocating_class, allocating_duplicate);
     R_set_altrep_Coerce_method(allocating_class, allocating_coerce);
+
+    subsetting_class = R_make_altinteger_class("subsetting", "altreptest", dll);
+    R_set_altrep_Length_method(subsetting_class, subsetting_length);
+    R_set_altinteger_Elt_method(subsetting_class, subsetting_elt);
+    R_set_altvec_Extract_subset_method(subsetting_class, subsetting_extract);
 }

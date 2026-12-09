@@ -283,7 +283,7 @@ Typed ports of the public suite (`tools/bench/public/*/*.typed.R`, plain idiomat
 - **A ry list holds no `NaN`**, so the mandelbrot ports freeze a point once `|z| > 2` (`List.map3`) instead of letting it overflow to `NaN` as the R vector code does; the count of points inside the set is the same.
 - **A typed call within 1 MiB of an interpreter segment's floor maps a fresh 8 MiB segment** (`stacker::maybe_grow` in `typed::call`), so `vapply(xs, typed_f, 0)` run from that band pays an `mmap` and `munmap` per element. Let the interpreter's segment switch leave more room, or have the native entry move to the next segment the way `on_large_stack_slow` does and record its bounds.
 - **A `source()`d file is checked on its own**, so it cannot use a name the sourcing script binds (strict mode refuses nothing in a sourced file for that reason). The other direction works: the sourcing script's check reads the files it sources by a literal path. `sys.source()` without `keep.source = TRUE` and `parse(text = )` run unelaborated text (`decisions/typed-native.md`, "`source()` runs a typed file as the checker elaborated it"). A type alias a sourced file defines is unknown to the script that sources it, in `ry check` and in a console session (`session::prepare` adds no sourced types), and a file `source(chdir = TRUE)` reads resolves its own `source()` paths against the working directory, not its own directory. Sourced files are read when the code is checked, so a script that writes a file before it sources it, or a command that edits and sources one, is checked against the earlier text; and a definition in the sourcing file wins over a sourced one even when the `source()` call comes after it.
-- **A latin1 package fails to install in the C locale.** A package with `Encoding: latin1` whose `R/` file binds `x <- "caf\xe9"` installs in C.UTF-8 as UTF-8 (`charToRaw(x)` gives `63 61 66 c3 a9`, typed or not), but with `LANG=C` `ry install` stops with "unable to collate and parse R files: invalid multibyte character in parser". ry's parser (`invalidMBCS` in `crates/interp/src/lower.rs`) rejects a byte that is not UTF-8 even when `l10n_info()$MBCS` is `FALSE`, where GNU R in a C locale keeps the byte.
+- **A latin1 package's strings are marked UTF-8 in a UTF-8 locale.** A package with `Encoding: latin1` whose `R/` file binds `x <- "caf\xe9"` installs in C.UTF-8 with the bytes `63 61 66 c3 a9` on both runtimes, but `Encoding(x)` is `"UTF-8"` on ry and `"unknown"` in GNU R. In the C locale both keep `e9`, unmarked.
 
 ## Open: ahead-of-time compilation
 
@@ -699,10 +699,6 @@ Rule and order: `development/design/memory-safety.md`, "Migration".
   copies dimnames only with names and errors on `NA`). `aperm(resize = TRUE)` keeps the names
   of `dim` and `resize = NA` acts as `TRUE`. `t()` of a 1-D array drops `names(dimnames)`
   where GNU R gives `c("", name)`. Each needs an oracle case recorded with GNU R.
-- **POSIXlt behaviour read from GNU R's C source and not yet run against it.**
-  `format.POSIXlt` with a zero-length `format` errors with "invalid 'format' argument", and a
-  POSIXlt whose year names are deferred strings (`names(x) <- 1:3`) keeps them through `format`
-  and `as.POSIXct`. Each needs an oracle case recorded with GNU R.
 - **Near the bar.** Against the interpreter before the frame machinery moved to handles, every
   `just bench-mechanisms` row is within +1%. Closest are `UseMethod` then `NextMethod` (+1.0%) and
   `lapply`, `vapply` and `eval` of a quoted call (+0.6 to +0.7%), which pay for the scope entries
@@ -2742,26 +2738,13 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   run the oracle and the interp and ry suites under each (`ORACLE_R`, `R_HOME`). Under 4.6.1 seven
   oracle cases differ, mostly for build reasons (OpenBLAS digits, glibc `mktime` state, a NaN
   payload), plus one that calls the removed `C_pKS2`; `development/corpus-and-oracle.md` lists them.
-- **ry's console evaluates a chunk only once all of it parses** (`interp::session::run_console`): a
-  `-f` script that ends inside an unfinished expression runs none of its complete expressions until
-  the user finishes it, where GNU R runs each expression as soon as it is complete.
 
 - **Corpus package tests: what still fails** (`oracle packages`).
-  - `R` without `--no-echo` does not echo its input. GNU R prints each line it reads after the
-    `> ` or `+ ` prompt (and a last `> ` at the end of input), so `R --silent -e 'expr'` output
-    starts with `> expr`; sys's "Jobs can be nested" reads the second line of that output.
   - tcltk is unavailable: `dyn.load` refuses GNU R's own `tcltk.so` (`decisions/r-compat.md`, "Package-test compatibility details that look optional but are not"), so code that needs Tcl/Tk gets an error. A tcltk built against ry
     would bring it back.
-  - Parse errors name the token GNU R's parser stops on, but ry's parser recovers differently in
-    a few places: `x <- function( {` reports the end of the input, where GNU R reports the `{`, and
-    `a ;; b` parses where GNU R rejects the second `;`.
   - POSIX (TRE) patterns still run on fancy-regex through a translation (`perl = TRUE` is PCRE2,
     `decisions/builtins.md`). A non-constant-size pattern runs on fancy-regex's backtracking VM because of
     `leftmost_longest`; linking TRE itself would give GNU R's exact POSIX semantics.
-  - `getParseData` columns and srcref bytes differ from GNU R on lines with non-ASCII text. GNU R
-    counts a multibyte character inside a string literal as its bytes, and whether it counts
-    columns in characters depends on the text's declared encoding (`known_to_be_utf8`); ry counts
-    characters. 26 of rlang's test-file rows differ for this reason alone.
   - lobstr's `obj_size` counts a closure's environment a few kilobytes higher than GNU R, because
     ry's environments and bytecode have their own layout. Only relative comparisons are portable.
   - Each ALTREP string or list element read through `Sexp::element` pushes a handle that lives
@@ -2770,71 +2753,16 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     allocation.
   - The TRE matcher now compiles three regexes per pattern, which costs `grepl` in a loop with no
     matcher cache.
-  - Tier-1 code is freed once its enclosure dies (`compiled_for` in `crates/jit/src/jit.rs`), on
-    the reasoning that a running activation keeps its closure, and so its enclosure, alive. An
-    activation whose closure's environment is replaced while it runs (`environment(f) <- e`
-    inside `f`) would break that. No repro yet; write one before changing the code.
   - Two unserializers: `interp::serialize`'s reader and libr's `R_Unserialize`. The writer is
     already libr's alone (`decisions/libr-rcmd.md`, "One serializer writer, in libr"); move the reader the
     same way.
-  - Gaps a review of the date-time and regex work found, none yet hit by a corpus test:
-    - `as.POSIXct(lt)` ignores an explicit `isdst` when the zone has a single offset.
-    - POSIX rule strings in `TZ` (`"EST5"`, `"JST-9"`, `"<+03>-3"`) and daylight rules after 2100.
-    - `strptime` input: `%%` skipping blanks, no warning for an out-of-range `%z`, and
-      `format`/`strptime` do not recycle the format.
-    - The fancy-regex backtrack limit is unbounded, so a catastrophic POSIX pattern can hang.
-    - `iconv(sub = , "ASCII//TRANSLIT")`.
-  - Smaller classes: Bessel's `IJKY.R` (a relative difference of 0.036 between `besselI`
-    results), an F value in nlme's `anova`, 12 of data.table's `test.data.table()` tests
-    (901.2, 1138.2, 2125.03, 2125.05, 2211.119, 2211.24, 2211.349, 2252.1, 2258.4, 2258.5,
-    2291.1, 2300.4), and four tinytest failures in RcppSimdJson.
   - A process the oracle kills at its deadline leaves an empty `.Rout`, because ry buffers
     stdout; reproduce a hang with `ry run` in the background and `gdb -p` to see where it is.
-  - utf8's "long text in C locale" tests switch `LC_CTYPE` to C and expect `...` instead of an
-    ellipsis and byte-based widths; ry's width and `l10n_info` ignore the C library's locale.
-  - glue runs 271 tests on ry against GNU R's 265: ry runs a test GNU R skips, so its failure
-    may not be a real one.
-  - Matrix's `indexing.R` stops at `identical5(m[L, drop = FALSE], M[L, drop = FALSE], ...)` with
-    "logical subscript too long" from `.subscript.2ary`: a method sees a `j`, so the one-index
-    path is skipped. The same expressions pass in a fresh script, so state that earlier lines of
-    the test set up is involved; bisect the file to find it.
-  - nlme's `anova.gls` and Orthodont tests differ by about 1e-7 in fitted parameters, and
-    `all.equal` there gets a p-value as its tolerance, so it needs near-identical iterates.
-    `nlminb` now runs PORT's drivers (`crates/stats/src/port_minimizer.rs`); rerun these
-    tests to see what is left.
-  - `nlminb` PORT divergences from GNU R (netlib sources: <https://netlib.org/port/>, the `drmn*`,
-    `dg7q*`, `dd7d*`, `dl7*`, `ds7*`, `ds3grd` files; never GNU R's `portsrc.f`). Every routine
-    of the six drivers is translated. Bit for bit with GNU R: unbounded runs with finite
-    differences, a gradient, or a Hessian; bounded runs with a Hessian; the bounded 4-variable
-    quadratic in all three modes; the nlme-like likelihood with and without `scale` and bounds;
-    `trace`; `iter.max`/`eval.max`; starts on an active bound; control errors and code 18
-    (`stats__nlminb_port_paths`). Still diverging: Rosenbrock from (-1.2, 1) in the box
-    [-2, 0.5] x [-2, 2] with finite differences (`DRMNFB`, 21 vs 23 iterations) and with a
-    gradient (`DRMNGB`, 19 vs 22), and a run whose objective returns NaN or Inf partway
-    (`walled` in `nlminb(c(0, 3), ...)`, 14 vs 24 iterations). Suspects: `DRMNGB`'s bound
-    bookkeeping (`DS7BQN`, `DD7DGB`, the `G0` aliasing, `DV7IPR` permutations) and `DRMNG`'s
-    restore path after a failed evaluation (`TOOBIG`, statements 190-200). Compare evaluated
-    points with `sprintf("%a")` against Rscript to find the first differing step.
-    A bounded run (finite differences or gradient) that ends with no free variable reports
-    X-convergence (3) where GNU R reports 5 unless the objective is 0 there:
-    `nlminb(1, function(x) sum((x-3)^2), lower=0, upper=2)`. `DD7DGB` leaves `NRED` unset in
-    that case and ry uses NaN; keeping the previous `nreduc` fixes `lower = upper` starts but
-    breaks the zero-objective start pinned in `stats__nlminb_port_paths`. Also minor:
-    a gradient that returns a list errors on ry and works in GNU R, and a non-numeric
-    objective misses GNU R's "NAs introduced by coercion" warning (`crates/stats/src/port.rs`, `Objective`).
-  - data.table: `S4`, `autoprint`, `knitr`, `other` and `types` pass. `main.Rraw` reports about
-    700 failing tests (among them `-xtfrm(col)` on a character column, `scan()` reading
-    `000879.17` as an integer, fread's `colClasses` list without names, and a missing "Item 2
-    of i is -10" warning), froll misses the warnings of 6000.114 and 6000.115, nafill fails
-    3.07, and `programming.Rraw` stops on "invalid type/length (symbol/0) in vector allocation".
   - GNU R's binaries of device packages check `R_GE_version` 16 and ry provides 17, so svglite
     (and magick) must be installed from source on ry, which `oracle install` does. magick's
     configure needs Magick++ (`libmagick++-dev`), which the container lacks.
   - pak fails to install in a parallel `oracle install --jobs 4` (its `install.libs.R` finds no
     `DONE`) and installs alone; the cause is not known.
-  - pkgbuild's "warnings can be turned into errors": GNU R's `R CMD build` script on ry does not
-    turn a build warning into an error.
-  - `eval(quote(next))` inside a loop reports no loop context.
 - **Top CRAN packages: what still fails** (`just top-packages`, `.corpus-top/tests/summary-installed.md`).
   The 100 most-downloaded CRAN packages outside the closure (`tools/corpus/top-packages.txt`), built
   from source on ry: 86 have tests. In a container with the system libraries, GNU R passes 84 and
@@ -2853,34 +2781,17 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     then fails with "'names' attribute [500] must be the same length as the vector [496]".
   - `oracle packages` reuses a GNU R result recorded for the same package version, so a changed
     dependency (an upgrade by the constraint pass) needs `--rerun-gnu-r`.
-  - ggplot2, `test-geom-smooth.R:92` ("Failed to fit group 1" expected): GNU R's loess on fewer
-    points than degrees of freedom warns "span too small. fewer data values than degrees of
-    freedom.", "pseudoinverse used at ...", "all data on boundary of neighborhood. make span
-    bigger" and more, and returns NaN fits, so `predict` then errors. ry's
-    `crates/stats/src/loess.rs` fits the points exactly. Port the netlib `lowesd`/`ehg`
-    checks and their `ehg182` warnings. Repro:
-    `fitted(loess(y ~ x, data.frame(x = c(1, 2), y = c(1, 3))))` gives `NaN NaN` and 13 warnings
-    on GNU R, `1 3` on ry.
   - BiocManager's `test_install.R:166` fails under GNU R too (it needs a writable site library),
     so it does not count.
   - Not run: StanHeaders, rstan and shinystan (Stan's C++ takes hours to build), arrow (needs the
     Arrow C++ library), V8 (needs libv8) and pak (builds its own dependency tree). quantreg
     passes, but its rgl tests skip because rgl needs libGLU.
-  - `read.dcf` marks a non-ASCII value as UTF-8 where GNU R leaves it "unknown": in a UTF-8
-    locale, `Encoding(read.dcf(textConnection("A: M\u00fcller"))[, 1])` is "unknown" on GNU R
-    and "UTF-8" on ry. Comparisons agree, so nothing fails on it yet.
   - `oracle packages` reports the first error in a `.Rout`, which can be one `try()` caught; the
     error that ended the run is the one just before "Execution halted"
     (`crates/oracle/src/packages.rs`).
 - **The oracle starter corpus does not fully pass yet.** `oracle compare --engine ry` lists the
   differing cases; most remaining ones need stats routines (`builtin_libraries.rs` names each
   unimplemented one when it is called) or printer details (complex numbers, wide matrices).
-- **Source references differ in console srcfiles.** In a script or console
-  with `keep.source` on, each top-level expression gets its own srcfile whose `lines` are that
-  expression's lines (with `fixedNewlines`), while GNU R shares one buffer srcfile, so `lines` and
-  the column of a second expression after `;` differ. `.Internal(.traceback(x))`, the helper
-  behind `traceback()` printing, is still a stub that returns `NULL`, and the interactive
-  `traceback()` output ("at #2") is unchecked against GNU R.
 - **Tier-0 speed.** A scalar `for` loop runs about 6x slower than GNU R's bytecode (`s <- s + i * 2`,
   1e6 iterations: 0.27 s against 0.04 s). The cost is per-instruction allocation of scalar results,
   handle-stack pushes, and the guard and frame probes. Next: reuse a register's scalar when it is
@@ -2893,29 +2804,13 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   loader's lazy bindings, calls from the AST evaluator) are evaluated by the AST walker.
 - **Distributions differ from GNU R in the last digits** in extreme tails and in the noncentral
   families (the distributions record in `distributions.rs`'s module comment).
-- **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
-  connection fetches the whole body when it opens instead of streaming it. `seek()` on a file
-  connection read through `readLines` reports the logical position, where GNU R reports the
-  operating system's offset after its read-ahead (4, not 2, after one line of `"a\nb\n"`).
-  `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
-- **ALTREP `Extract_subset`** is registered but subsetting does not call it yet.
-- **`R_withCallingErrorHandler` runs its handler after unwinding**, not before (`decisions/libr-rcmd.md`).
-- **Indexing a compact sequence materializes it.** `1:n`, `n:1`, `seq_len` and `seq_along` of at
-  least 2^20 elements are compact ALTREP objects (`sequence` in `crates/interp/src/arith.rs`;
-  doubles past `INT_MAX`), but `x[i]` and `x[[i]]` on one expand the whole vector once, keeping
-  the expansion in data2, because subsetting does not call `Elt` or `Extract_subset` (the item
-  above). Subsetting `seq_len(2^31)` therefore allocates 16 GB where GNU R reads elements.
-- **Approximate matching has two engines.** POSIX patterns with TRE bounds such as `{+}` run on
-  `ApproximateRegex` (`decisions/builtins.md`, "TRE approximate regular expressions"), but `agrep`,
-  `agrepl` and `adist` still use the older edit-cost NFA in `crates/interp/src/approximate.rs`.
-  Move them onto `ApproximateRegex`, which already has TRE's cost model (`aregexec` runs on it).
-  Ties between equally costly paths follow the POSIX subexpression rule over the capture slots
-  rather than TRE's tag order.
-- **Deparse differences left by `tests/eval-etc.R`:** line breaking of `if`/`else` inside function
-  bodies, `example()` echo without `keep.source` (GNU R shows the original text and comments), and
-  the "deparse may be incomplete" warning.
-- **R-level finalizers** run through the interpreter; a finalized weak reference stays in the
-  weak list with a `NULL` key.
+- **Connections gap:** `fifo()` is Unix only, where GNU R uses named pipes on Windows.
+- **Approximate matching breaks ties between group boundaries unlike TRE.** Equally costly paths
+  are ordered by the POSIX subexpression rule over the capture slots (`loses`,
+  `crates/interp/src/approximate.rs`), but TRE compares the tag vector that `tre_add_tags` places
+  (minimized, except after a greedy repetition). So `aregexec("x(a?)(b?)y", "by", max.distance = 1)`
+  gives `(a?)` at 1 where GNU R gives 2, and adist's edit counts differ the same way on patterns
+  with optional groups. Fix by porting the tag placement onto the position automaton.
 - **Graphics gaps** (`decisions/builtins.md`, "The default packages' utils, tools, grDevices and graphics routines", item "One graphics engine for base graphics, grid and device packages"). Base graphics, grid, lattice and ragg match GNU R pixel for pixel on the `grid__*`
   oracle cases; what is left:
   - Raster compositing allocates a canvas-sized layer for every mark drawn with an operator other
@@ -2925,11 +2820,10 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     mark's bounds and a per-definition cache of rendered pixmaps would fix both.
   - Metrics are Helvetica's AFM tables on every built-in device; GNU R's bitmap devices measure
     with cairo's font, so `strwidth` on `png()` differs slightly.
-  - Hershey fonts fall back to ordinary text, and a symbol-face string that is not valid UTF-8
-    (`symbol("\256")`) is measured as replacement characters, where GNU R reads the bytes as
-    Adobe Symbol codes.
-  - A closed X-spline's first segment is sampled more coarsely than GNU R's (same curve, two fewer
-    points); open splines match GNU R value for value.
+  - Hershey fonts fall back to ordinary text.
+  - A string that is not valid UTF-8 in an ordinary face is measured as replacement characters.
+    GNU R's `pdf()` stops in base graphics (`strwidth("\256")`: "conversion failure from UTF-8 to
+    latin1") and grid measures it narrower (`stringWidth("\256")` 0.0463 inches against ry's 0.0927).
   - `savedSnapshot` is never kept, `NewFrameConfirm` never prompts, graphics events
     (`getGraphicsEvent`) are unsupported, and `Rf_eval_with_gd` is a plain eval.
   - Bitmap pages are written when the device closes rather than per page.
@@ -2943,8 +2837,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     device through one affine map in inches (`user_axes`, `Device::to_device`), where GNU R
     composes `win2fig` and `fig2dev`, so an antialiased vertex can round differently in the last
     bit. The others are not yet diagnosed.
-  - GNU R's `R_pretty`
-    warnings on subnormal axis ranges are missing.
   - Matrix is not in the corpus library; its image methods match GNU R pixel for pixel with the archived Matrix 1.6-5 (the current release needs R 4.4).
   - Rendering speed (release build, `ORACLE_RY=target/release/ry oracle gallery --repeats 4`):
     the whole gallery takes 23.7 s on GNU R and 29.1 s on ry. Base graphics (2.8 s against 2.2 s)
@@ -2969,18 +2861,11 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   come close to the 300 s limit, so confirm them with a release build. The remaining output
   differences are mostly accepted noise (timings, unseeded random numbers, `runmed` and `kmeans`
   debug traces) plus these gaps:
-  - A parse error message lacks GNU R's `<text>:1:3: unexpected ...` layout with the source line
-    and caret.
-  - A finalizer error prints no `Calls:` traceback, and `gc()` errors name `gc(...)` where GNU R
-    names `.Internal(gc(...))`.
-  - Deparsing a long pairlist breaks lines at different places, and `dput` of an S4 generator
-    call prints the class name with its `package` attribute.
   - `memCompress(type = "gzip")` output differs byte for byte at level 9 (zlib-rs picks
     different matches than zlib), though it decompresses to the same data.
-  - `serialize` writes a compact integer sequence (`1:n`) expanded, where GNU R writes the
-    ALTREP form, so the bytes differ though both unserialize to the same vector.
-- **The help server is not implemented** (`tools::startDynamicHelp`). `Rprof` samples only the
-  call stack, without memory, GC or line profiling.
+- **`Rprof` samples only the call stack**: `memory.profiling`, `gc.profiling` and
+  `line.profiling` add nothing to the file, so `summaryRprof(memory = "both")` fails with
+  "profile does not contain memory information".
 - **Native hazards GNU R shares.** A C++ exception thrown from a package's static initializer
   unwinds through Rust during `dlopen`, and unserializing from a `NativeSource` trusts a corrupt
   length enough to allocate before the read fails. Bound the allocation by the bytes remaining
@@ -2989,8 +2874,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   and `bessel_i` with huge arguments take tens of seconds, as in GNU R (`phyper` 32 s and
   `qhyper` 74 s there), and `nmmin` with an infinite start loops as GNU R's does. Fix them with
   asymptotic expansions or argument limits when a package hits them.
-- **SANN ignores a custom candidate generator** passed in `ex` and always takes the Gaussian step;
-  that needs closures from the interpreter.
 - **`pgamma` loses up to about 200 ulps for a large shape far above `x`** (shape 15 at `x` below
   0.1, where GNU R loses 14): `exp(-stirlerr - deviance)` amplifies the exponent's rounding by
   its size, and below shape 9 the direct product `x^shape e^-x / Gamma(shape + 1)` avoids it,

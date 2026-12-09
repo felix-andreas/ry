@@ -7230,6 +7230,11 @@ pub fn content_is_missing(context: &Cx<'_>, value: Gc<'_>) -> R<bool> {
     if !handles::is_unbound(promise.result()) {
         return Ok(false);
     }
+    // An S4 method's formal without a default takes the generic's promise with the empty
+    // argument as its code (`methods::exec_method`), as GNU R's `R_execMethod` does.
+    if handles::is_missing_argument(promise.code()) {
+        return Ok(true);
+    }
     if promise.has_flag(gp::ARGUMENT_REFERENCE) {
         return reference_is_missing(context, promise);
     }

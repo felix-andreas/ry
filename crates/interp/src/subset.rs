@@ -23,6 +23,7 @@ use {
             remove_attribute, safe, same_text, set_attribute, set_class, store_item, symbol,
             unshared,
         },
+        interp,
         random::Deviates,
         unwind::{R, Unwind, error},
         values::{self, Dims, nil, scalar_integer, symbols, unbound},
@@ -672,6 +673,109 @@ fn read_integers<'s, T: Atomic<Element = i32>>(
 /// subscripts, recycled logical subscripts, other element types). The subscript's attributes
 /// play no part: the caller has already taken a matrix subscript of an array, and a factor
 /// selects by its codes.
+/// [`select`] for `x[i]`: an ALTREP vector whose class defines `Extract_subset` selects
+/// through it first, as GNU R's `ExtractSubset` does. The method receives GNU R's subscript:
+/// `subscript` itself when it is one position in range, otherwise 1-based positions, as
+/// integers unless one exceeds `INT_MAX`, with `NA` for a missing one.
+fn extract_subset<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    subscript: Option<Local<'s>>,
+    positions: &[Position],
+    call: Option<Local<'s>>,
+) -> R<Local<'s>> {
+    if let Some(altrep) = object.downcast::<Alt>()
+        && (interp().hooks.altrep_extracts_subsets)(altrep)
+    {
+        let count = handles::length(context, object);
+        let passed_on = match subscript {
+            Some(subscript) => one_position_in_range(context, subscript, count)?,
+            None => false,
+        };
+        let indices = match subscript {
+            Some(subscript) if passed_on => subscript,
+            _ if positions
+                .iter()
+                .all(|&position| position == NA_POSITION || position < i32::MAX as usize) =>
+            {
+                let indices = context.alloc_unfilled::<Integer>(positions.len())?;
+                let indices = indices.fill(positions.iter().map(|&position| match position {
+                    NA_POSITION => NA_INTEGER,
+                    position => position as i32 + 1,
+                }));
+                indices.finish().value()
+            }
+            _ => {
+                let indices = context.alloc_unfilled::<Real>(positions.len())?;
+                let indices = indices.fill(positions.iter().map(|&position| match position {
+                    NA_POSITION => NA_REAL,
+                    position => position as f64 + 1.0,
+                }));
+                indices.finish().value()
+            }
+        };
+        let call = call.unwrap_or_else(null);
+        let extract = interp().hooks.altrep_extract_subset;
+        if let Some(subset) = extract(context, altrep, indices, call)? {
+            return Ok(subset);
+        }
+    }
+    select(context, object, positions)
+}
+
+/// Whether `subscript` is one integer or double position in `1..=count`, which GNU R's
+/// `makeSubscript` passes on unconverted.
+fn one_position_in_range<'s>(context: &mut Cx<'s>, subscript: Local<'s>, count: usize) -> R<bool> {
+    if handles::length(context, subscript) != 1 {
+        return Ok(false);
+    }
+    Ok(match subscript.r_type() {
+        SexpType::Integer => {
+            let position = int_element(context, subscript, 0)?;
+            position > 0 && position as usize <= count
+        }
+        SexpType::Real => {
+            let position = real_element(context, subscript, 0)?;
+            position >= 1.0 && position <= count as f64
+        }
+        _ => false,
+    })
+}
+
+fn extracts_subsets(object: Local<'_>) -> bool {
+    object
+        .downcast::<Alt>()
+        .is_some_and(|altrep| (interp().hooks.altrep_extracts_subsets)(altrep))
+}
+
+/// Whether `x[i]` reads one element of an atomic vector without attributes, which GNU R does
+/// directly, before any `Extract_subset`: `i` is one finite integer or double in range.
+fn reads_one_element<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    index: Local<'s>,
+    count: usize,
+) -> R<bool> {
+    if !matches!(
+        object.r_type(),
+        SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::Complex | SexpType::Raw
+    ) || has_attributes(context, object)
+        || has_attributes(context, index)
+        || handles::length(context, index) != 1
+    {
+        return Ok(false);
+    }
+    let position = match index.r_type() {
+        SexpType::Integer => match int_element(context, index, 0)? {
+            NA_INTEGER => return Ok(false),
+            position => position as f64,
+        },
+        SexpType::Real => real_element(context, index, 0)?.trunc(),
+        _ => return Ok(false),
+    };
+    Ok(position >= 1.0 && position <= count as f64)
+}
+
 fn gather_plain<'s>(
     context: &mut Cx<'s>,
     object: Local<'s>,
@@ -1394,7 +1498,7 @@ fn subset_value<'s>(
             .into_iter()
             .map(|position| position.unwrap_or(NA_POSITION))
             .collect();
-        return select(context, object, &positions);
+        return extract_subset(context, object, None, &positions, call);
     }
     let count = handles::length(context, object);
     let names = names_of(context, object)?;
@@ -1406,19 +1510,32 @@ fn subset_value<'s>(
         symbol(|symbols| symbols.srcref),
     ));
     let srcrefs = dense::<List>(context, srcrefs)?;
+    let by_class = extracts_subsets(object) && !reads_one_element(context, object, index, count)?;
     // Without names, a source reference or one dimension, the selection keeps no attribute, so
     // the object's other attributes (a matrix's `dim`, a factor's levels) need no further rules.
     if dims.as_ref().is_none_or(|dims| dims.len() != 1)
         && names.r_type() == SexpType::Nil
         && srcrefs.is_none()
+        && !by_class
         && let Some(result) = gather_plain(context, object, index)?
     {
         return Ok(result);
     }
     let (positions, _) = resolve_subscript(context, index, count, names, false, call)?;
-    let selected = select(context, object, &positions)?;
+    let selected = match by_class {
+        true => extract_subset(context, object, Some(index), &positions, call)?,
+        false => select(context, object, &positions)?,
+    };
     let mut result = owned(context, selected)?;
-    if let Some(names) = dense::<Str>(context, names)? {
+    if extracts_subsets(names) {
+        let new_names = extract_subset(context, names, Some(index), &positions, call)?;
+        set_attribute(
+            context,
+            &mut result,
+            symbol(|symbols| symbols.names),
+            new_names,
+        )?;
+    } else if let Some(names) = dense::<Str>(context, names)? {
         let new_names = context.alloc_unfilled::<Str>(positions.len())?;
         let names = names.read(context);
         let new_names = new_names.fill_elements(
@@ -5975,7 +6092,7 @@ fn do_set_dim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     {
         return Ok(object);
     }
-    let mut object = unshared(context, object)?;
+    let mut object = attributes_unshared(context, object)?;
     assign_dim(context, &mut object, dims, Some(arguments.expression()))?;
     remove_attribute(context, &mut object, symbol(|symbols| symbols.names));
     Ok(object.finish())

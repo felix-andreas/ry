@@ -1254,24 +1254,63 @@ fn a_top_level_error_halts_the_script_with_status_one_on_both_runtimes() {
     }
 }
 
+/// GNU R lists a foreign call only where its AST evaluator made it: `f` runs uncompiled at its
+/// first call, and `hot` has a loop, so its JIT compiles it at once.
 #[test]
-fn an_error_in_native_code_lists_the_foreign_call_in_the_traceback_on_both_runtimes() {
+fn an_error_in_native_code_lists_the_foreign_call_where_gnu_r_runs_uncompiled_on_both_runtimes() {
     let directory = tempfile::tempdir().expect("temp dir");
-    fs::write(
-        directory.path().join("native.R"),
-        "f <- function() .Call(utils:::C_crc64, 1)\nf()\n",
-    )
-    .expect("write script");
+    let scripts = [
+        (
+            "f <- function() .Call(utils:::C_crc64, 1)\nf()\n",
+            "Calls: f -> .Call\n",
+        ),
+        (
+            "hot <- function() { for (i in 1:2) NULL; .Call(utils:::C_crc64, 1) }\n\
+             g <- function() hot()\ng()\n",
+            "Calls: g -> hot\n",
+        ),
+    ];
+    for (script, calls) in scripts {
+        fs::write(directory.path().join("native.R"), script).expect("write script");
+        for runtime in runtimes() {
+            let (status, stdout, stderr) = ry_with_input(
+                directory.path(),
+                &[runtime_command(runtime), "native.R"],
+                &[],
+                "",
+            );
+            assert_eq!(status, Some(1), "{runtime}: {stdout}{stderr}");
+            assert!(stderr.contains(calls), "{runtime}: {stderr}");
+        }
+    }
+}
+
+/// In a single-byte locale a parse reads every byte as a character, and `encoding = "latin1"`
+/// marks the literals Latin-1, except one a `\u` escape writes, which is UTF-8.
+const LATIN1_PARSE: &str = r#"show <- function(s) cat(Encoding(s), as.character(charToRaw(s)), "\n")
+show(parse(text = "'caf\xe9'")[[1]])
+code <- parse(text = c("'caf\xe9'", "'\\u00e9'", "'plain'"), encoding = "latin1")
+for (value in code) show(value)
+"#;
+
+#[test]
+fn parse_reads_latin1_text_in_a_single_byte_locale_on_both_runtimes() {
     for runtime in runtimes() {
-        let (status, stdout, stderr) = ry_with_input(
-            directory.path(),
-            &[runtime_command(runtime), "native.R"],
-            &[],
-            "",
-        );
-        assert_eq!(status, Some(1), "{runtime}: {stdout}{stderr}");
-        assert!(
-            stderr.contains("Calls: f -> .Call\n"),
+        let directory = tempfile::tempdir().expect("temp dir");
+        fs::write(directory.path().join("script.R"), LATIN1_PARSE).expect("write script");
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ry"))
+            .args([runtime_command(runtime), "script.R"])
+            .current_dir(directory.path())
+            .env("NO_COLOR", "1")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run the binary");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{runtime}: {stderr}");
+        assert_eq!(
+            stdout,
+            "unknown 63 61 66 e9 \nlatin1 63 61 66 e9 \nUTF-8 c3 a9 \nunknown 70 6c 61 69 6e \n",
             "{runtime}: {stderr}"
         );
     }

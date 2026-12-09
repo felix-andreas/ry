@@ -14,6 +14,7 @@
 
 use std::{
     ffi::{CString, c_char, c_int},
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -130,7 +131,9 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
     let result = match (arguments.split_first(), tools) {
         (_, Some(session)) => run_r(&home, &session),
         (Some((front, rest)), None) if front == "R" => {
-            crate::r_command_line(rest).and_then(|session| run_r(&home, &session))
+            let stdin_is_terminal = std::io::stdin().is_terminal();
+            crate::r_command_line(rest, stdin_is_terminal)
+                .and_then(|session| run_r(&home, &session))
         }
         (Some((front, [path])), None) if front == "write-start-image" => {
             write_start_image(&home, path, None)
@@ -355,6 +358,10 @@ fn run_r(home: &Path, session: &crate::Session) -> crate::Result<i32> {
     else {
         match session {
             crate::Session::Print(text) => print!("{text}"),
+            crate::Session::Fatal(message) => {
+                eprint!("{message}");
+                return Ok(2);
+            }
             crate::Session::Version { rscript } => {
                 print!("{}", crate::version_text(home, *rscript)?)
             }

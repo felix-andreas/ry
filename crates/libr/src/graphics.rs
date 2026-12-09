@@ -14,6 +14,7 @@ use {
     },
     ::graphics::{
         engine::{self, DevDesc, GEContext, GEDevDesc, SystemCallback, Unit},
+        plotmath::adobe_symbol_text,
         routines,
     },
     heap::object::{NA_INTEGER, Sexp, SexpType, is_na_real},
@@ -1096,8 +1097,14 @@ pub unsafe extern "C" fn GEXspline(
             &mut *gc,
             dd,
         )?;
-        let points = [values::real_vector(&xs)?, values::real_vector(&ys)?];
-        values::list_vector(&points)
+        if xs.len() <= 1 {
+            return Ok(values::nil());
+        }
+        let x = values::real_vector(&xs)?;
+        interp::heap().root(x);
+        let y = values::real_vector(&ys)?;
+        interp::heap().root(y);
+        values::list_vector(&[x, y])
     })
 }
 
@@ -1212,7 +1219,18 @@ pub unsafe extern "C" fn GEText(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) {
-    enter(|| engine::text(x, y, &decode(text, encoding), xc, yc, rotation, &*gc, dd))
+    enter(|| {
+        engine::text(
+            x,
+            y,
+            &decode(text, encoding, &*gc, dd),
+            xc,
+            yc,
+            rotation,
+            &*gc,
+            dd,
+        )
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1276,7 +1294,14 @@ pub unsafe extern "C" fn GEGlyph(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn GEPretty(low: *mut f64, high: *mut f64, divisions: *mut c_int) {
-    enter(|| engine::pretty_axis(&mut *low, &mut *high, &mut *divisions))
+    enter(|| {
+        let mut warnings = Vec::new();
+        let pretty = engine::pretty_axis(&mut *low, &mut *high, &mut *divisions, &mut warnings);
+        for warning in warnings {
+            interp::conditions::warning(warning)?;
+        }
+        pretty
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1302,7 +1327,7 @@ pub unsafe extern "C" fn GEStrWidth(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) -> f64 {
-    enter(|| engine::str_width(&decode(text, encoding), &*gc, dd))
+    enter(|| engine::str_width(&decode(text, encoding, &*gc, dd), &*gc, dd))
 }
 
 #[unsafe(no_mangle)]
@@ -1312,7 +1337,7 @@ pub unsafe extern "C" fn GEStrHeight(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) -> f64 {
-    enter(|| engine::str_height(&decode(text, encoding), &*gc, dd))
+    enter(|| engine::str_height(&decode(text, encoding, &*gc, dd), &*gc, dd))
 }
 
 #[unsafe(no_mangle)]
@@ -1327,7 +1352,7 @@ pub unsafe extern "C" fn GEStrMetric(
     dd: *mut GEDevDesc,
 ) {
     enter(|| {
-        let metrics = engine::str_metric(&decode(text, encoding), &*gc, dd)?;
+        let metrics = engine::str_metric(&decode(text, encoding, &*gc, dd), &*gc, dd)?;
         write_metrics(metrics, ascent, descent, width);
         Ok(())
     })
@@ -1465,32 +1490,28 @@ pub unsafe extern "C" fn GEcontourLines(
 }
 
 /// `GAxisPars(&min, &max, &n, log, axis)`: the first and last tick and the interval count of
-/// an axis over `[min, max]`, which are decades on a log axis.
+/// an axis over `[min, max]` (in decades on a log axis), which are decades on a log axis. A
+/// nonzero `axis` names the axis in the warning about a range too small for pretty ticks.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Rf_GAxisPars(
     min: *mut f64,
     max: *mut f64,
     count: *mut c_int,
     log: crate::Rboolean,
-    _axis: c_int,
+    axis: c_int,
 ) {
-    let swap = *min > *max;
-    let (low, high) = if swap { (*max, *min) } else { (*min, *max) };
-    let (mut first, mut last, intervals) = if log != 0 {
-        routines::log_axis(
-            10f64.powf(low.max(-307.0)),
-            10f64.powf(high.min(308.0)),
-            *count,
-        )
-    } else {
-        routines::linear_axis(low, high, *count)
-    };
-    if swap {
-        std::mem::swap(&mut first, &mut last);
-    }
-    *min = first;
-    *max = last;
-    *count = intervals;
+    enter(|| {
+        let mut warnings = Vec::new();
+        let axp = routines::axis_parameters([*min, *max], *count, log != 0, axis, &mut warnings);
+        for warning in warnings {
+            interp::conditions::warning(warning)?;
+        }
+        let [first, last, intervals] = axp?;
+        *min = first;
+        *max = last;
+        *count = intervals as c_int;
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1519,9 +1540,19 @@ unsafe fn text_of(text: *const c_char) -> String {
 }
 
 /// Decodes a string in the encoding (`cetype_t`) native code passes with it.
-unsafe fn decode(text: *const c_char, encoding: c_int) -> String {
+/// The engine's text for a string in `encoding`. Symbol-face text for a device that takes the
+/// symbol font's own encoding is read byte by byte as Adobe Symbol codes, whatever the
+/// string's encoding, as GNU R hands such a device the bytes unchanged.
+unsafe fn decode(
+    text: *const c_char,
+    encoding: c_int,
+    gc: &GEContext,
+    dd: *mut GEDevDesc,
+) -> String {
     let bytes = c_bytes(text);
-    if encoding == CE_LATIN1 {
+    if gc.fontface == 5 && engine::takes_symbol_bytes(gc, dd) {
+        adobe_symbol_text(bytes)
+    } else if encoding == CE_LATIN1 {
         bytes.iter().map(|&byte| char::from(byte)).collect()
     } else {
         String::from_utf8_lossy(bytes).into_owned()

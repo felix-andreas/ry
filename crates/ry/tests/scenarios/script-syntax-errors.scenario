@@ -2,7 +2,8 @@
 # input: every expression a newline or `;` ends before the error runs first, a lexer error
 # counts its line and column from the end of the expression before it, input that ends inside
 # a string or an open bracket is an unexpected end of input, and a NUL ends its line, the
-# newline included, so the next line joins it.
+# newline included, so the next line joins it. With an `options(error =)` handler, a syntax or
+# evaluation error runs the handler and the script goes on at the next line.
 
 requires ry-runtime
 
@@ -24,6 +25,13 @@ file open-string.R
 
 file open-bracket.R
 | cat("first\n"); x <- c(1,
+
+file handled.R
+| options(error = quote(cat("handled\n")))
+| x <- 1 2; cat("skipped\n")
+| cat("after syntax\n")
+| stop("boom"); cat("skipped\n")
+| cat("after error\n")
 
 file make-nul.R
 | writeBin(c(charToRaw("cat('first\\n')\nx <- 1"), as.raw(0), charToRaw("2\ncat('second\\n')\n")), "nul.R")
@@ -58,6 +66,13 @@ run ry run --runtime ry open-bracket.R
 expect exit 1
 expect stdout "first"
 expect stderr "Error: unexpected end of input"
+
+run ry run --runtime ry handled.R
+expect exit 0
+expect stdout "handled\nafter syntax\nhandled\nafter error"
+expect stdout lacks "skipped"
+expect stderr "Error: unexpected numeric constant in \"x <- 1 2\""
+expect stderr "Error: boom"
 
 run ry run --runtime ry make-nul.R
 expect exit 0

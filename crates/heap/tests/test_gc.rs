@@ -1597,6 +1597,35 @@ fn weak_references_follow_ephemeron_rules() {
     }
 }
 
+/// A reference whose finalizer ran early (`R_RunWeakRefFinalizer`) leaves the registry, so it
+/// neither stays alive for the rest of the session nor runs again at exit.
+#[test]
+fn a_cleared_weak_reference_leaves_the_registry() {
+    let mut heap = Heap::new();
+    unsafe {
+        let nil = heap.nil();
+        let key = heap.alloc_environment(nil).expect("env");
+        heap.root(key);
+        let weak = heap
+            .alloc_weak_ref(key, nil, nil, 0x1234, true)
+            .expect("weak");
+        heap.clear_weak_ref(weak);
+        heap.collect(Collection::Major);
+        assert!(heap.take_ready_finalizers().is_empty());
+        assert!(heap.take_exit_finalizers().is_empty());
+
+        let unkeyed = heap
+            .alloc_weak_ref(nil, nil, nil, 0x1234, true)
+            .expect("weak");
+        heap.root(unkeyed);
+        heap.collect(Collection::Major);
+        assert!(
+            heap.take_exit_finalizers().is_empty(),
+            "a reference with a NULL key is never registered"
+        );
+    }
+}
+
 #[test]
 fn environments_bind_look_up_and_remove() {
     let mut heap = Heap::new();

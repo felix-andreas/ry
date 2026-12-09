@@ -1264,6 +1264,8 @@ pub unsafe extern "C" fn optif9(
             &settings,
         )? {
             Ok(minimum) => {
+                // UNCMIN moves `x` along with each accepted iterate.
+                vector(x, size).copy_from_slice(&minimum.previous);
                 vector(xpls, size).copy_from_slice(&minimum.estimate);
                 vector(gpls, size).copy_from_slice(&minimum.gradient);
                 *fpls = minimum.value;

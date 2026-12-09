@@ -4,14 +4,17 @@
 //! fails every transfer the way libcurl fails a protocol it was built without. Failures are
 //! reported in libcurl's words because R code and tests match on them.
 
-use {crate::interp, std::time::Duration};
+use {
+    crate::interp,
+    std::{io::Read, time::Duration},
+};
 
-/// A finished transfer: the content type the server declared, the length it declared, and the
-/// body.
-pub struct Fetched {
+/// A transfer whose response has arrived: the content type and length the server declared,
+/// and the body, read as it arrives.
+pub struct Opened {
     pub content_type: Option<String>,
     pub content_length: Option<u64>,
-    pub body: Vec<u8>,
+    pub body: Box<dyn Read + Send>,
 }
 
 /// Why a transfer failed. `Transport` carries libcurl's error code and its short description,
@@ -46,9 +49,11 @@ pub fn status_text(status: Status) -> String {
     }
 }
 
-/// GETs `url` with the extra request `headers` (each `"Name: value"`), following redirects.
-pub fn fetch(url: &str, headers: &[String]) -> Result<Fetched, FetchError> {
-    (interp().extensions.http.fetch)(url, headers)
+/// GETs `url` with the extra request `headers` (each `"Name: value"`), following redirects,
+/// and returns once the response headers arrive, so the caller reads the body as it streams in.
+/// A body that breaks off fails its read with libcurl's description of the failure.
+pub fn open(url: &str, headers: &[String]) -> Result<Opened, FetchError> {
+    (interp().extensions.http.open)(url, headers)
 }
 
 /// The response headers of `url` as libcurl reports them: for every hop, the status line, one

@@ -128,11 +128,15 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   using "C"` after every other start-up warning, so `l10n_info()` and `iconv(..., "ASCII//TRANSLIT")`
   agree with the C library. Forcing C.UTF-8 instead claimed UTF-8 that GNU R does not have there.
 - **URL transfers use `reqwest`, not libcurl** (`crates/services/src/http.rs`), already linked
-  through polars; it honors the proxy variables and the platform's roots (`SSL_CERT_FILE`). A `url()` connection fetches its whole body on open and reads from memory, like `unz()`. Failures use libcurl's codes
-  and wording, which R code matches on. Each request runs on a scoped thread
-  (`on_transfer_thread`), because the blocking client panics inside an embedder's async runtime; a transfer thread that
-  dies reports libcurl's "Failed initialization" instead of unwinding into R.
-  `curlGetHeaders` follows redirects hop by hop (no proxy CONNECT response). `libcurlVersion()`
+  through polars; it honors the proxy variables and the platform's roots (`SSL_CERT_FILE`). Failures use libcurl's codes
+  and wording, which R code matches on. Each request runs on a thread of its own, because the blocking client panics inside an embedder's async runtime; a transfer thread that
+  dies reports libcurl's "Failed initialization" instead of unwinding into R. `http::open` returns at the response headers and the
+  thread reads the body at most four 64 KiB chunks ahead (a bounded channel), so `url()` and `download.file()` stream: `readLines(con, 1)`
+  on an endless body returns, and a body that breaks off warns libcurl's status, then fails the read with "cannot read from connection"
+  and closes the connection (`url()`), or keeps the partial file and errors "download from '...' failed" (`download.file()`), as GNU R does.
+  While the R thread waits for a chunk it serves the help server (`receive`), as GNU R's transfer loop runs the event loop
+  (oracle case `connections__url_streamed_body`).
+  `curlGetHeaders` asks with HEAD, as GNU R's `CURLOPT_NOBODY` does, follows redirects hop by hop (no proxy CONNECT response) and keeps an HTTP/1 server's own reason phrase. `libcurlVersion()`
   reports 8.5.0, the release whose behavior the transfers follow, so package version checks pass; its attributes say what ry uses (`ssl_version` "rustls", no
   `libssh_version`, protocols file, http and https).
 - **Sockets are blocking `std::net` streams** (`Device::Socket`/`ServerSocket` in
@@ -240,8 +244,15 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
     `range.default` calls `c()`. Compare with GNU R one process at a time: Rscript folds a `3:12`
     in a compiled loop into a shared constant.
   - *Wrappers.* Assigning a sole-owner wrapper unwraps it (`values::unwrap_assigned`). A shallow
-    duplicate shares the wrapped data; every ALTREP instance is not mutable (refcount 65535 in
-    `new_altrep`), so writes copy first. Wrapped data keeps the attributes it had
+    duplicate shares the wrapped data; every package ALTREP instance counts as shared, so writes copy
+    first: its count starts at `heap::ALWAYS_SHARED` (`new_altrep`), below the saturated 65535,
+    so `Sexp::references` still tells one reference from two. An attribute change keeps the class
+    of an instance only a variable holds, as GNU R changes it in place, and copies a shared one
+    as GNU R does, through the class's `Duplicate`, else into ordinary storage below 64 elements
+    and under a wrapper from 64 (`replacement_copy`; `test_altrep.rs`,
+    `an_attribute_change_copies_only_a_shared_instance`). `dim<-` copies the same way, because
+    GNU R 4.6.2's `shallow_duplicate` wraps there too (`altrep__dim_assign_wrapper`). An element write copies into ordinary
+    storage whatever `Duplicate` returns, where GNU R writes through the duplicate's `Dataptr`. Wrapped data keeps the attributes it had
     (`DUPLICATE_ATTRIBUTES`), so `materialize_contents` reuses a stored slot only when it has no
     attributes (else xts's `unclass(x) - 1` dispatched `-.yearmon`). `memory::duplicate` without a
     `Duplicate` method returns fresh storage, because C code writes into duplicates (data.table's
@@ -456,3 +467,18 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   engine against recorded outcomes.
 - `cargo test -p oracle` still drops cases with missing packages, because CI lacks the corpus; the
   merge gate is `oracle compare`.
+
+## A traceback lists a foreign call only where GNU R's AST evaluator made it
+
+**Status:** built.
+
+- GNU R gives `.Call`, `.External`, `.C` and `.Fortran` a builtin context only when its AST
+  evaluator calls them; compiled code's `CALLBUILTIN` makes none. So `Calls:` and `.Traceback`
+  show `f -> .Call` at a small global function's first call, at top level and under `eval`, but
+  `print -> fread` for a package function, which is installed compiled.
+- ry runs closures on its own schedule, so `handles::context_calls` keys the rule on GNU R's JIT
+  state, which `bytecode::schedule` already mirrors in the closure's `MAYBE_JIT` and `NO_JIT`
+  bits, not on whether ry runs the frame compiled.
+  `sys.calls()` and `conditionCall` never see the foreign call in either runtime.
+- Pinned by `an_error_in_native_code_lists_the_foreign_call_where_gnu_r_runs_uncompiled_on_both_runtimes`
+  (`crates/ry/tests/test_repl_e2e.rs`), since the oracle compares no stderr.

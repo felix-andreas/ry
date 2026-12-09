@@ -18,7 +18,7 @@ use {
         vectors::{format_real, xlength},
     },
     heap::{
-        handle::{Chars, Cx, Gc, Local, Value},
+        handle::{Chars, Cx, Gc, Local, Owned, Value},
         object::{NA_INTEGER, Sexp, SexpType},
         strings::Encoding,
     },
@@ -140,6 +140,18 @@ pub(crate) unsafe fn install_interpreter(runtime: &mut Runtime) {
         // Unwrapping clears the wrapper, which held the data until then.
         altrep_unwrap: |context, object| unsafe {
             rooted(context, crate::altrep::try_unwrap(object.raw()))
+        },
+        altrep_duplicate: |context, object| unsafe {
+            let copy = crate::altrep::duplicate(object.raw(), false)?;
+            // The class made the copy for this caller, as GNU R's `duplicate` would.
+            Ok(copy.map(|copy| Owned::assume(rooted(context, copy))))
+        },
+        altrep_extracts_subsets: |object| unsafe {
+            crate::altrep::defines_extract_subset(object.raw())
+        },
+        altrep_extract_subset: |context, object, indices, call| unsafe {
+            let subset = crate::altrep::extract_subset(object.raw(), indices.raw(), call.raw())?;
+            Ok(subset.map(|subset| rooted(context, subset)))
         },
         altrep_sortedness: |_, object| unsafe {
             Ok((
@@ -740,6 +752,15 @@ const NATIVE_BUILTINS: &[BuiltinDef] = &[
     builtin(".Fortran", -1, |call| unsafe {
         foreign_context(call.call, || dot_c(call, RoutineKind::Fortran))
     }),
+    // The R closure of `R_withCallingErrorHandler` calls its C handler through this, as GNU R's
+    // does.
+    internal("C_tryCatchHelper", 3, |call| unsafe {
+        call_native(
+            crate::boundary::ry_try_catch_helper,
+            &[call.arg(0), call.arg(1), call.arg(2)],
+            "C_tryCatchHelper",
+        )
+    }),
     internal("dyn.load", 4, |call| unsafe { do_dyn_load(call) }).invisible(),
     internal("dyn.unload", 1, |call| unsafe { do_dyn_unload(call) }).invisible(),
     internal("getLoadedDLLs", 0, |_| unsafe { loaded_dlls() }),
@@ -949,7 +970,7 @@ unsafe fn native_call(
             {
                 return arity_error(values.len(), arity);
             }
-            c_call(call, function, &values, kind, na_ok)
+            c_call(function, &values, kind, na_ok)
         }
     }
 }
@@ -965,7 +986,6 @@ enum CArgument {
 /// `.C` and `.Fortran`: each argument is copied, the routine receives pointers to the copies'
 /// data, and the result is the list of copies, named as the arguments were.
 unsafe fn c_call(
-    call: Sexp,
     function: crate::boundary::DlFunc,
     values: &[(Sexp, Sexp)],
     kind: RoutineKind,
@@ -985,11 +1005,12 @@ unsafe fn c_call(
                 // checks below read its storage directly.
                 let copy = crate::memory::plain_duplicate(value, false)?;
                 runtime.heap.root(copy);
-                if !na_ok && !c_values_finite(copy)? {
-                    return Err(error_in(
-                        call,
-                        format!("NA/NaN/Inf in foreign function call (arg {})", position + 1),
-                    ));
+                // GNU R reports these with `error()`, so against the calling closure.
+                if !na_ok && let Some(message) = interp::native::non_finite(copy) {
+                    return Err(interp::unwind::error(format!(
+                        "{message} (arg {})",
+                        position + 1
+                    )));
                 }
                 pointers.push(crate::vectors::data_pointer(copy, true)? as *mut std::ffi::c_void);
                 CArgument::Vector(copy)
@@ -1001,13 +1022,8 @@ unsafe fn c_call(
                 let length = xlength(copy)? as usize;
                 let mut strings = Vec::with_capacity(length);
                 for index in 0..length {
+                    // GNU R passes `NA` as the text "NA", whatever `NAOK` says.
                     let element = copy.element(index);
-                    if !na_ok && element == runtime.heap.known().na_string {
-                        return Err(error_in(
-                            call,
-                            format!("NA/NaN/Inf in foreign function call (arg {})", position + 1),
-                        ));
-                    }
                     strings.push(crate::strings::arena_c_string(element.bytes())? as *mut c_char);
                 }
                 let pointer = if kind == RoutineKind::Fortran {
@@ -1031,14 +1047,11 @@ unsafe fn c_call(
                 CArgument::Object(value)
             }
             other => {
-                return Err(error_in(
-                    call,
-                    format!(
-                        "invalid mode ({}) to pass to Fortran (arg {})",
-                        other.name(),
-                        position + 1
-                    ),
-                ));
+                return Err(interp::unwind::error(format!(
+                    "invalid mode ({}) to pass to Fortran (arg {})",
+                    other.name(),
+                    position + 1
+                )));
             }
         };
         arguments.push(argument);
@@ -1077,23 +1090,6 @@ unsafe fn c_call(
         crate::attributes::install_attribute(result, R_NamesSymbol.get(), names)?;
     }
     Ok(result)
-}
-
-/// Whether a numeric vector has no `NA`, `NaN` or infinite element, which `.C` requires
-/// unless `NAOK = TRUE`.
-unsafe fn c_values_finite(value: Sexp) -> ApiResult<bool> {
-    let length = xlength(value)? as usize;
-    Ok(match value.kind() {
-        SexpType::Logical | SexpType::Integer => {
-            (0..length).all(|index| value.slice::<i32>()[index] != NA_INTEGER)
-        }
-        SexpType::Real => value.slice::<f64>().iter().all(|number| number.is_finite()),
-        SexpType::Complex => value
-            .slice::<heap::object::Rcomplex>()
-            .iter()
-            .all(|number| number.r.is_finite() && number.i.is_finite()),
-        _ => true,
-    })
 }
 
 /// A `DLLInfo` object: name, path, lookup flags, and the handle and record pointers.

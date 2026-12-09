@@ -419,22 +419,34 @@ pub fn deep_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
 }
 
 /// The copy a replacement function such as `attr<-` or `[<-` works on when its target is
-/// shared: [`attribute_copy`], except that an ALTREP instance becomes a new instance of its
-/// class over the same data. Every instance counts as shared, so that an element write copies
-/// it into ordinary storage, which means GNU R's in-place change of an unshared instance's
-/// attributes is a copy here; a copy into ordinary storage would drop the class, and with it
-/// methods such as `Serialized_state`.
+/// shared: [`attribute_copy`], except that an ALTREP instance only a variable holds becomes a new
+/// instance of its class over the same data. Every package instance counts as shared, so that an
+/// element write copies it into ordinary storage, which means GNU R's in-place change of an
+/// unshared instance's attributes is a copy here, and it must keep the class, and with it
+/// methods such as `Serialized_state`. A shared instance is copied as GNU R copies it: through
+/// the class's `Duplicate` or into ordinary storage below 64 elements, under a wrapper from 64.
 pub fn replacement_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
     let Some(instance) = value.downcast::<Alt>() else {
         return attribute_copy(context, value);
     };
+    if instance
+        .references()
+        .is_none_or(|references| references > 1)
+    {
+        if length(context, value) < values::WRAP_THRESHOLD
+            && let Some(copy) = (crate::interp().hooks.altrep_duplicate)(context, instance)?
+        {
+            return Ok(copy);
+        }
+        return attribute_copy(context, value);
+    }
     // SAFETY: the instance is rooted, so its class and data, which the new instance shares,
     // stay alive while it allocates, as `&mut Cx` permits, and it is rooted before anything
     // else allocates.
     let twin = unsafe {
         let raw = instance.raw();
         let twin = crate::heap().alloc_altrep(raw.kind(), raw.tag(), raw.car(), raw.cdr())?;
-        twin.mark_not_mutable();
+        twin.mark_always_shared();
         rooted(context, twin)
     };
     let attributes = instance.value().attributes(context);
@@ -6609,17 +6621,41 @@ pub fn restart_entries<'a>(
     })
 }
 
-/// The calls a traceback lists, outermost first, with their srcrefs (`NULL` for none): every
-/// closure frame's, and every foreign call between the frames it was made from and those it
-/// called back into.
+/// The calls a traceback lists, outermost first, with their srcrefs (`NULL` for none): above the
+/// innermost top-level context, every closure frame's, and every foreign call between the frames it was made from and those it
+/// called back into, where GNU R's AST evaluator would have made it.
 pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
     let interp = crate::interp();
-    let mut foreign = interp.foreign_calls.iter().peekable();
+    let jit_disabled = bytecode::jit_disabled();
     let mut calls = Vec::with_capacity(interp.frames.len() + interp.foreign_calls.len());
     // SAFETY: the frames and the foreign calls in progress are traced, and nothing collects
     // while the shared context lends their calls out.
     unsafe {
-        for (depth, frame) in interp.frames.iter().enumerate() {
+        // GNU R gives a foreign call a context only when its AST evaluator makes the call: at top
+        // level, under `eval`, or in a closure its JIT has not compiled, which the bits
+        // `bytecode::schedule` marks as GNU R's JIT does tell (`decisions/r-compat.md`).
+        let mut foreign = interp
+            .foreign_calls
+            .iter()
+            .skip(interp.toplevel.foreign_calls)
+            .filter(|(_, below)| {
+                below.checked_sub(1).is_none_or(|caller| {
+                    let frame = &interp.frames[caller];
+                    let function = frame.function.raw();
+                    jit_disabled
+                        || frame.role == crate::FrameRole::Context
+                        || function.has_gp(gp::CLOSURE_NO_JIT)
+                        || (function.has_gp(gp::CLOSURE_MAYBE_JIT)
+                            && function.cdr().kind() != SexpType::Bytecode)
+                })
+            })
+            .peekable();
+        for (depth, frame) in interp
+            .frames
+            .iter()
+            .enumerate()
+            .skip(interp.toplevel.frames)
+        {
             while let Some(&(call, _)) = foreign.next_if(|(_, below)| *below <= depth) {
                 calls.push((Gc::adopt(call), null().read(context)));
             }

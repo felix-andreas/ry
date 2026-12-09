@@ -1,0 +1,9 @@
+[stdout]
+| [1] 360000600000
+| [1] "object 'k' not found"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "object 'k' not found"

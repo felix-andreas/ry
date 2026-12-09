@@ -1987,6 +1987,13 @@ fn default_options(context: &mut Cx<'_>) -> R<()> {
         Missing,
     }
     let keep_package_source = std::env::var("R_KEEP_PKG_SOURCE").is_ok_and(|value| value == "yes");
+    let interactive = interp().interactive;
+    // R 4.6 dropped `%` so that completion sees `%in%` as one word.
+    let word_breaks = if crate::system::r_at_least(4, 6) {
+        " \t\n\"\\'`><=;,|&{()}"
+    } else {
+        " \t\n\"\\'`><=%;,|&{()}"
+    };
     let defaults = [
         ("prompt", Default::Text("> ")),
         ("continue", Default::Text("+ ")),
@@ -1994,7 +2001,9 @@ fn default_options(context: &mut Cx<'_>) -> R<()> {
         ("width", Default::Integer(80)),
         ("deparse.cutoff", Default::Integer(60)),
         ("digits", Default::Integer(7)),
-        ("echo", Default::Logical(false)),
+        // A session that runs a script is GNU R's `Rscript`, which starts with `--no-echo`.
+        ("echo", Default::Logical(interactive)),
+        ("quiet", Default::Logical(!interactive)),
         ("verbose", Default::Logical(false)),
         ("check.bounds", Default::Logical(false)),
         ("keep.source", Default::Logical(false)),
@@ -2007,10 +2016,18 @@ fn default_options(context: &mut Cx<'_>) -> R<()> {
         ("browserNLdisabled", Default::Logical(false)),
         ("CBoundsCheck", Default::Logical(false)),
         ("matprod", Default::Text("default")),
-        ("PCRE_study", Default::Integer(10)),
+        // GNU R built with PCRE2, as every supported release is, studies no pattern.
+        ("PCRE_study", Default::Logical(false)),
         ("PCRE_use_JIT", Default::Logical(true)),
         ("PCRE_limit_recursion", Default::Missing),
-        ("rl_word_breaks", Default::Text(" \t\n\"\\'`><=%;,|&{()}")),
+        ("max.contour.segments", Default::Integer(25000)),
+        ("warnPartialMatchDollar", Default::Logical(false)),
+        ("warnPartialMatchArgs", Default::Logical(false)),
+        ("warnPartialMatchAttr", Default::Logical(false)),
+        ("showWarnCalls", Default::Logical(false)),
+        ("showErrorCalls", Default::Logical(false)),
+        ("showNCalls", Default::Integer(50)),
+        ("rl_word_breaks", Default::Text(word_breaks)),
         ("warn", Default::Integer(0)),
         ("timeout", Default::Integer(60)),
         ("encoding", Default::Text("native.enc")),
@@ -2018,7 +2035,6 @@ fn default_options(context: &mut Cx<'_>) -> R<()> {
         ("scipen", Default::Integer(0)),
         ("max.print", Default::Integer(99999)),
         ("add.smooth", Default::Logical(true)),
-        ("stringsAsFactors", Default::Logical(false)),
         ("useFancyQuotes", Default::Logical(true)),
         ("catch.script.errors", Default::Logical(false)),
     ];

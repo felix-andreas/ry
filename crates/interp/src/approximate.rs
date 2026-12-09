@@ -1,15 +1,12 @@
-//! Approximate matching: `agrep`, `agrepl` and `adist`, and the approximate regular expressions
-//! of TRE, whose bounds such as `{+}` or `{~1}` allow edits in one part of a pattern
-//! ([`ApproximateRegex`]).
+//! Approximate matching: `agrep`, `agrepl`, `adist` and `aregexec`, and the approximate regular
+//! expressions of TRE, whose bounds such as `{+}` or `{~1}` allow edits in one part of a pattern.
+//! All of them run on one matcher, [`ApproximateRegex`], which follows TRE's approximate matcher
+//! that GNU R uses.
 //!
-//! A pattern, literal or a regular expression, compiles to a Thompson automaton, and the text
-//! runs through it while every automaton state carries the cheapest edit cost that reaches it.
 //! An edit is an insertion (a text character the pattern does not have), a deletion (a pattern
-//! character the text lacks) or a substitution, each with its own cost, as in TRE's approximate
-//! matcher that GNU R uses. The match may start and end anywhere in the text.
-//!
-//! The limits on single kinds of edits are checked against the cheapest path to each state, so
-//! a text that only a costlier path could match within those limits is not found.
+//! character the text lacks) or a substitution, each with its own cost. The match may start and
+//! end anywhere in the text. `adist` without `partial` compares whole strings instead, with a
+//! weighted edit-distance table ([`align`]).
 
 use {
     crate::{
@@ -20,7 +17,7 @@ use {
         unwind::{R, error},
         values::{self, alloc, get_attr, length, set_attr, set_elt, symbols},
     },
-    heap::object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, is_na_real},
+    heap::object::{NA_INTEGER, Sexp, SexpType, is_na_real},
     regex_syntax::{
         ParserBuilder,
         hir::{Class, Hir, HirKind, Look},
@@ -36,7 +33,8 @@ pub const BUILTINS: &[BuiltinDef] = &[
 ];
 
 /// `.Internal(agrep(pattern, x, ignore.case, value, costs, bounds, useBytes, fixed))`, and
-/// `agrepl` with the same arguments.
+/// `agrepl` with the same arguments: the elements of `x` that TRE's `regaexec` finds a match in
+/// within `bounds` and `costs`, which apply to the whole pattern ([`whole_pattern_params`]).
 unsafe fn agrep(call: &Call<'_>, logical: bool) -> R<Sexp> {
     let pattern = call.arg(0);
     let text = call.arg(1);
@@ -55,39 +53,22 @@ unsafe fn agrep(call: &Call<'_>, logical: bool) -> R<Sexp> {
     }
     let count = length(text);
     let Some(pattern) = subject_at(pattern, 0, use_bytes) else {
-        return na_result(text, count, logical, value);
+        return na_result(text, count, value);
     };
     if pattern.is_empty() {
         return Err(call.error("'pattern' must be a non-empty character string"));
     }
-    let expression = if fixed {
-        regex_syntax::escape(&pattern)
-    } else {
-        let translated = translate(&pattern);
-        if let Some(problem) = translated.problem {
-            return Err(call.error(format!(
-                "invalid regular expression '{pattern}', reason '{problem}'"
-            )));
-        }
-        translated.pattern
-    };
-    let hir = regex_syntax::ParserBuilder::new()
-        .case_insensitive(ignore_case)
-        .build()
-        .parse(&expression)
-        .map_err(|failure| {
-            call.error(format!(
-                "invalid regular expression '{pattern}', reason '{failure}'"
-            ))
-        })?;
-    let automaton = Automaton::compile(&hir);
-    let limits = Limits::new(call.arg(4), call.arg(5), pattern.chars().count())?;
+    let regex = compile(&pattern, fixed, ignore_case)
+        .map_err(|reason| call.error(format!("regcomp error:  '{reason}'")))?;
+    let params = whole_pattern_params(call.arg(5), call.arg(4), pattern.chars().count())?;
     let mut hits = Vec::with_capacity(count);
+    let mut characters: Vec<char> = Vec::new();
     for index in 0..count {
         let found = match subject_at(text, index, use_bytes) {
             Some(element) => {
-                let characters: Vec<char> = element.chars().collect();
-                automaton.matches(&characters, &limits)
+                characters.clear();
+                characters.extend(element.chars());
+                regex.search_with(&characters, false, &params)?.is_some()
             }
             None => false,
         };
@@ -120,8 +101,9 @@ unsafe fn agrep(call: &Call<'_>, logical: bool) -> R<Sexp> {
     values::integer_vector(&indices)
 }
 
-/// The result for an `NA` pattern: `NA` for every element, keeping the names when `value`.
-unsafe fn na_result(text: Sexp, count: usize, logical: bool, value: bool) -> R<Sexp> {
+/// The result for an `NA` pattern: `NA` for every element, keeping the names when `value`. GNU
+/// R gives `agrepl` the integer `NA`s of `agrep` too.
+unsafe fn na_result(text: Sexp, count: usize, value: bool) -> R<Sexp> {
     if value {
         let result = alloc(SexpType::String, count)?;
         for index in 0..count {
@@ -133,27 +115,33 @@ unsafe fn na_result(text: Sexp, count: usize, logical: bool, value: bool) -> R<S
         }
         return Ok(result);
     }
-    let result = alloc(
-        if logical {
-            SexpType::Logical
-        } else {
-            SexpType::Integer
-        },
-        count,
-    )?;
-    for index in 0..count {
-        values::ints_mut(result)[index] = if logical { NA_LOGICAL } else { NA_INTEGER };
-    }
+    let result = alloc(SexpType::Integer, count)?;
+    values::ints_mut(result).fill(NA_INTEGER);
     Ok(result)
+}
+
+/// A pattern as TRE compiles it for `agrep`, `adist` and `aregexec`: literal when `fixed`, as
+/// `REG_LITERAL` makes it, or with its approximate scopes. The error is TRE's reason.
+fn compile(pattern: &str, fixed: bool, ignore_case: bool) -> Result<ApproximateRegex, String> {
+    let (expression, scopes) = if fixed {
+        (regex_syntax::escape(pattern), Vec::new())
+    } else {
+        let translated = translate(pattern);
+        if let Some(problem) = translated.problem {
+            return Err(problem.to_owned());
+        }
+        (translated.pattern, translated.scopes)
+    };
+    ApproximateRegex::compile(&expression, &scopes, ignore_case)
 }
 
 /// `.Internal(adist(x, y, costs, counts, fixed, partial, ignore.case, useBytes))`.
 ///
-/// For a whole-string literal comparison, the R wrapper passes `x` and `y` as lists of
-/// character codes and the distances come from a weighted edit-distance table, which also
-/// yields the transformation (`trafos`). Otherwise `x` holds patterns, literal when `fixed`,
-/// and the distance is that of the cheapest approximate match, of a substring of `y` when
-/// `partial`, which also yields its offsets.
+/// Unless `partial`, the R wrapper passes `x` and `y` as lists of character codes and the
+/// distances come from a weighted edit-distance table, which also yields the transformation
+/// (`trafos`). With `partial`, `x` holds patterns, literal when `fixed`, and the distance is the
+/// cost of the best match TRE's `regaexec` finds in `y` with unbounded edits, which also yields
+/// its offsets; a text without one is infinitely far.
 unsafe fn adist(call: &Call<'_>) -> R<Sexp> {
     let (x, y, costs) = (call.arg(0), call.arg(1), call.arg(2));
     let counts = flag(call.arg(3));
@@ -161,17 +149,29 @@ unsafe fn adist(call: &Call<'_>) -> R<Sexp> {
     let partial = flag(call.arg(5));
     let (rows, columns) = (length(x), length(y));
     let cells = rows * columns;
+    if !fixed && !partial {
+        warning("argument 'partial = FALSE' will be ignored")?;
+    }
     let distances = alloc(SexpType::Real, cells)?;
     let edit_counts = alloc(SexpType::Integer, cells * 3)?;
-    let cost_at = |index: usize| -> f64 {
-        if index < length(costs) {
-            real_at(costs, index)
-        } else {
-            1.0
-        }
-    };
     let mut extra = Vec::new();
-    if x.kind() == SexpType::List {
+    if !partial {
+        // GNU R reads the arguments as lists here even when `fixed = FALSE` left them strings.
+        for (argument, needed) in [(x, rows > 0), (y, cells > 0)] {
+            if needed && argument.kind() != SexpType::List {
+                return Err(call.error(format!(
+                    "VECTOR_ELT() can only be applied to a 'list', not a '{}'",
+                    crate::coerce::type_name(argument)
+                )));
+            }
+        }
+        let cost_at = |index: usize| -> f64 {
+            if index < length(costs) {
+                real_at(costs, index)
+            } else {
+                1.0
+            }
+        };
         let (insertion, deletion, substitution) = (cost_at(0), cost_at(1), cost_at(2));
         let trafos = alloc(SexpType::String, cells)?;
         let codes = |list: Sexp, index: usize| -> Option<Vec<i32>> {
@@ -222,76 +222,57 @@ unsafe fn adist(call: &Call<'_>) -> R<Sexp> {
     } else {
         let ignore_case = flag(call.arg(6));
         let use_bytes = flag(call.arg(7));
-        let to_cost = |cost: f64| -> u32 {
-            if cost.is_nan() {
-                1
-            } else {
-                cost.clamp(0.0, f64::from(u32::MAX)) as u32
-            }
-        };
-        let limits = Limits {
-            insertion: to_cost(cost_at(0)),
-            deletion: to_cost(cost_at(1)),
-            substitution: to_cost(cost_at(2)),
-            cost: u32::MAX,
-            insertions: u32::MAX,
-            deletions: u32::MAX,
-            substitutions: u32::MAX,
-            edits: u32::MAX,
+        if costs.kind() != SexpType::Integer || length(costs) < 3 {
+            return Err(error("invalid 'costs' or 'bounds' argument"));
+        }
+        let costs = values::ints(costs);
+        // TRE's `tre_regaparams_default` with the costs: no bound on any edit.
+        let params = Params {
+            insertion_cost: Some(costs[0]),
+            deletion_cost: Some(costs[1]),
+            substitution_cost: Some(costs[2]),
+            cost_limit: NO_BOUND,
+            insertions: NO_BOUND,
+            deletions: NO_BOUND,
+            substitutions: NO_BOUND,
+            edits: NO_BOUND,
         };
         let offsets = alloc(SexpType::Integer, cells * 2)?;
+        let mut characters: Vec<char> = Vec::new();
         for row in 0..rows {
-            let automaton = match subject_at(x, row, use_bytes) {
-                Some(pattern) => {
-                    let expression = if fixed {
-                        regex_syntax::escape(&pattern)
-                    } else {
-                        let translated = translate(&pattern);
-                        if let Some(problem) = translated.problem {
-                            return Err(call.error(format!(
-                                "invalid regular expression '{pattern}', reason '{problem}'"
-                            )));
-                        }
-                        translated.pattern
-                    };
-                    let hir = regex_syntax::ParserBuilder::new()
-                        .case_insensitive(ignore_case)
-                        .build()
-                        .parse(&expression)
-                        .map_err(|failure| {
-                            call.error(format!(
-                                "invalid regular expression '{pattern}', reason '{failure}'"
-                            ))
-                        })?;
-                    Some(Automaton::compile(&hir))
-                }
+            let regex = match subject_at(x, row, use_bytes) {
+                Some(pattern) => Some(
+                    compile(&pattern, fixed, ignore_case)
+                        .map_err(|reason| call.error(format!("regcomp error:  '{reason}'")))?,
+                ),
                 None => None,
             };
             for column in 0..columns {
                 let cell = row + column * rows;
-                let found = match (&automaton, subject_at(y, column, use_bytes)) {
-                    (Some(automaton), Some(text)) => {
-                        let characters: Vec<char> = text.chars().collect();
-                        automaton.best_match(&characters, &limits, !partial)
+                let (distance, entries) = match (&regex, subject_at(y, column, use_bytes)) {
+                    (Some(regex), Some(text)) => {
+                        characters.clear();
+                        characters.extend(text.chars());
+                        match regex.search_costs(&characters, &params)? {
+                            Some(found) => (
+                                f64::from(found.cost),
+                                [
+                                    found.insertions,
+                                    found.deletions,
+                                    found.substitutions,
+                                    found.start as i32 + 1,
+                                    found.end as i32,
+                                ],
+                            ),
+                            None => (f64::INFINITY, [NA_INTEGER, NA_INTEGER, NA_INTEGER, -1, -1]),
+                        }
                     }
-                    _ => None,
+                    _ => (
+                        values::na_real(),
+                        [NA_INTEGER, NA_INTEGER, NA_INTEGER, -1, -1],
+                    ),
                 };
-                let entries = match found {
-                    Some((edits, start, end)) => {
-                        values::reals_mut(distances)[cell] = f64::from(edits.cost);
-                        [
-                            edits.insertions as i32,
-                            edits.deletions as i32,
-                            edits.substitutions as i32,
-                            start as i32 + 1,
-                            end as i32,
-                        ]
-                    }
-                    None => {
-                        values::reals_mut(distances)[cell] = values::na_real();
-                        [NA_INTEGER, NA_INTEGER, NA_INTEGER, -1, -1]
-                    }
-                };
+                values::reals_mut(distances)[cell] = distance;
                 for (kind, &count) in entries.iter().take(3).enumerate() {
                     values::ints_mut(edit_counts)[cell + kind * cells] = count;
                 }
@@ -450,23 +431,9 @@ unsafe fn aregexec(call: &Call<'_>) -> R<Sexp> {
     if pattern_text.is_empty() {
         return Err(call.error("'pattern' must be a non-empty character string"));
     }
-    let (expression, scopes) = if fixed {
-        (regex_syntax::escape(&pattern_text), Vec::new())
-    } else {
-        let translated = translate(&pattern_text);
-        if let Some(problem) = translated.problem {
-            return Err(call.error(format!("regcomp error: '{problem}'")));
-        }
-        (translated.pattern, translated.scopes)
-    };
-    let regex = ApproximateRegex::compile(&expression, &scopes, ignore_case)
+    let regex = compile(&pattern_text, fixed, ignore_case)
         .map_err(|reason| call.error(format!("regcomp error: '{reason}'")))?;
-    let (bounds, costs) = (call.arg(2), call.arg(3));
-    if costs.kind() != SexpType::Integer || length(costs) < 3 || length(bounds) < 5 {
-        return Err(error("invalid 'costs' or 'bounds' argument"));
-    }
-    let bounds: Vec<f64> = (0..5).map(|index| real_at(bounds, index)).collect();
-    let params = whole_pattern_params(&bounds, values::ints(costs), pattern_text.chars().count());
+    let params = whole_pattern_params(call.arg(2), call.arg(3), pattern_text.chars().count())?;
     let match_length = values::install("match.length")?;
     let count = length(text);
     let result = alloc(SexpType::List, count)?;
@@ -514,20 +481,24 @@ unsafe fn aregexec(call: &Call<'_>) -> R<Sexp> {
 /// fraction of the pattern length (times the largest cost, for the cost) rounded up. GNU R reads
 /// the insertion bound as TRE's bound on deletions and the deletion bound as its bound on
 /// insertions, and so does this.
-fn whole_pattern_params(bounds: &[f64], costs: &[i32], pattern_length: usize) -> Params {
+unsafe fn whole_pattern_params(bounds: Sexp, costs: Sexp, pattern_length: usize) -> R<Params> {
+    if costs.kind() != SexpType::Integer || length(costs) < 3 || length(bounds) < 5 {
+        return Err(error("invalid 'costs' or 'bounds' argument"));
+    }
+    let costs = values::ints(costs);
     let cost_at = |index: usize| costs[index];
     let (insertion, deletion, substitution) = (cost_at(0), cost_at(1), cost_at(2));
     let largest = f64::from(insertion.max(deletion).max(substitution));
     let length = pattern_length as f64;
     let bound_at = |index: usize, scale: f64| -> i32 {
-        let bound = bounds[index];
+        let bound = real_at(bounds, index);
         if is_na_real(bound) {
             return NO_BOUND;
         }
         let bound = if bound < 1.0 { bound * scale } else { bound };
         bound.ceil().clamp(f64::from(i32::MIN), f64::from(NO_BOUND)) as i32
     };
-    Params {
+    Ok(Params {
         insertion_cost: Some(insertion),
         deletion_cost: Some(deletion),
         substitution_cost: Some(substitution),
@@ -536,148 +507,10 @@ fn whole_pattern_params(bounds: &[f64], costs: &[i32], pattern_length: usize) ->
         insertions: bound_at(2, length),
         substitutions: bound_at(3, length),
         edits: bound_at(4, length),
-    }
+    })
 }
 
-/// The edit costs and the bounds a match must stay within.
-struct Limits {
-    insertion: u32,
-    deletion: u32,
-    substitution: u32,
-    cost: u32,
-    insertions: u32,
-    deletions: u32,
-    substitutions: u32,
-    edits: u32,
-}
-
-impl Limits {
-    /// Reads `costs` (insertion, deletion and substitution costs) and `bounds` (the maximal
-    /// cost, insertions, deletions, substitutions and edits, `NA` for no bound). A bound below 1
-    /// is a fraction of the pattern length, times the largest edit cost for the cost bound, and
-    /// rounds up.
-    unsafe fn new(costs: Sexp, bounds: Sexp, pattern_length: usize) -> R<Limits> {
-        let cost_at = |index: usize| -> u32 {
-            let cost = if index < length(costs) {
-                real_at(costs, index)
-            } else {
-                1.0
-            };
-            if cost.is_nan() {
-                1
-            } else {
-                cost.clamp(0.0, f64::from(u32::MAX)) as u32
-            }
-        };
-        let (insertion, deletion, substitution) = (cost_at(0), cost_at(1), cost_at(2));
-        let largest = insertion.max(deletion).max(substitution);
-        let bound_at = |index: usize, scale: f64| -> R<u32> {
-            if index >= length(bounds) {
-                return Ok(u32::MAX);
-            }
-            let bound = real_at(bounds, index);
-            if is_na_real(bound) || bound.is_nan() {
-                return Ok(u32::MAX);
-            }
-            if bound < 0.0 {
-                return Err(error("match distance components must be non-negative"));
-            }
-            let bound = if bound < 1.0 {
-                (bound * scale).ceil()
-            } else {
-                bound.ceil()
-            };
-            Ok(if bound >= f64::from(u32::MAX) {
-                u32::MAX
-            } else {
-                bound as u32
-            })
-        };
-        let length = pattern_length as f64;
-        Ok(Limits {
-            insertion,
-            deletion,
-            substitution,
-            cost: bound_at(0, length * f64::from(largest))?,
-            insertions: bound_at(1, length)?,
-            deletions: bound_at(2, length)?,
-            substitutions: bound_at(3, length)?,
-            edits: bound_at(4, length)?,
-        })
-    }
-}
-
-/// The edits on a path through the automaton.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Edits {
-    cost: u32,
-    insertions: u32,
-    deletions: u32,
-    substitutions: u32,
-    /// The text position the path started at, so a best match can report its offsets.
-    start: usize,
-}
-
-impl Edits {
-    const NONE: Edits = Edits {
-        cost: 0,
-        insertions: 0,
-        deletions: 0,
-        substitutions: 0,
-        start: 0,
-    };
-
-    fn count(self) -> u32 {
-        self.insertions + self.deletions + self.substitutions
-    }
-
-    fn better_than(self, other: Edits) -> bool {
-        (self.cost, self.count()) < (other.cost, other.count())
-    }
-
-    fn insert(self, limits: &Limits) -> Option<Edits> {
-        Edits {
-            cost: self.cost.checked_add(limits.insertion)?,
-            insertions: self.insertions + 1,
-            ..self
-        }
-        .within(limits)
-    }
-
-    fn delete(self, limits: &Limits) -> Option<Edits> {
-        Edits {
-            cost: self.cost.checked_add(limits.deletion)?,
-            deletions: self.deletions + 1,
-            ..self
-        }
-        .within(limits)
-    }
-
-    fn substitute(self, limits: &Limits) -> Option<Edits> {
-        Edits {
-            cost: self.cost.checked_add(limits.substitution)?,
-            substitutions: self.substitutions + 1,
-            ..self
-        }
-        .within(limits)
-    }
-
-    fn within(self, limits: &Limits) -> Option<Edits> {
-        (self.cost <= limits.cost
-            && self.insertions <= limits.insertions
-            && self.deletions <= limits.deletions
-            && self.substitutions <= limits.substitutions
-            && self.count() <= limits.edits)
-            .then_some(self)
-    }
-}
-
-/// A Thompson automaton; `start` is the entry state.
-struct Automaton {
-    states: Vec<State>,
-    start: usize,
-}
-
+/// A state of the Thompson automaton that [`ApproximateRegex::compile`] folds into positions.
 enum State {
     /// Consumes one character in `ranges`.
     Character {
@@ -701,126 +534,6 @@ enum State {
         next: usize,
     },
     Match,
-}
-
-impl Automaton {
-    fn compile(hir: &Hir) -> Automaton {
-        let mut states = vec![State::Match];
-        let start = compile_hir(hir, 0, &mut states, &capture_roles(hir));
-        Automaton { states, start }
-    }
-
-    /// Whether some part of `text` matches within `limits`.
-    fn matches(&self, text: &[char], limits: &Limits) -> bool {
-        self.run(text, limits, false, |_, _| true)
-    }
-
-    /// The cheapest match within `limits` and the text range it covers. Among equally cheap
-    /// matches, fewer insertions and deletions win, and then the one that ends first. When
-    /// `anchored`, the match must cover the whole text.
-    fn best_match(
-        &self,
-        text: &[char],
-        limits: &Limits,
-        anchored: bool,
-    ) -> Option<(Edits, usize, usize)> {
-        let mut best: Option<(Edits, usize, usize)> = None;
-        let rank = |edits: Edits| (edits.cost, edits.insertions + edits.deletions);
-        self.run(text, limits, anchored, |edits, end| {
-            if best.is_none_or(|(known, _, _)| rank(edits) < rank(known)) {
-                best = Some((edits, edits.start, end));
-            }
-            false
-        });
-        best
-    }
-
-    /// Runs `text` through the automaton, calling `on_match` with the edits and the end
-    /// position of every match reached, until it returns true. Returns whether it did.
-    fn run(
-        &self,
-        text: &[char],
-        limits: &Limits,
-        anchored: bool,
-        mut on_match: impl FnMut(Edits, usize) -> bool,
-    ) -> bool {
-        let mut current: Vec<Option<Edits>> = vec![None; self.states.len()];
-        let mut worklist = Vec::new();
-        for position in 0..=text.len() {
-            if !anchored || position == 0 {
-                let start = Edits {
-                    start: position,
-                    ..Edits::NONE
-                };
-                relax(&mut current, &mut worklist, self.start, start);
-            }
-            while let Some(state) = worklist.pop() {
-                let Some(edits) = current[state] else {
-                    continue;
-                };
-                match &self.states[state] {
-                    State::Match => {
-                        if (!anchored || position == text.len()) && on_match(edits, position) {
-                            return true;
-                        }
-                    }
-                    State::Split(targets) => {
-                        for &target in targets {
-                            relax(&mut current, &mut worklist, target, edits);
-                        }
-                    }
-                    State::Look { look, next } => {
-                        if look_holds(*look, text, position) {
-                            relax(&mut current, &mut worklist, *next, edits);
-                        }
-                    }
-                    State::Save { next, .. } | State::Settings { next, .. } => {
-                        relax(&mut current, &mut worklist, *next, edits);
-                    }
-                    State::Character { next, .. } => {
-                        if let Some(edits) = edits.delete(limits) {
-                            relax(&mut current, &mut worklist, *next, edits);
-                        }
-                    }
-                }
-            }
-            let Some(&character) = text.get(position) else {
-                break;
-            };
-            let mut following: Vec<Option<Edits>> = vec![None; self.states.len()];
-            for (state, edits) in current.iter().enumerate() {
-                let Some(edits) = *edits else { continue };
-                if let Some(inserted) = edits.insert(limits) {
-                    relax(&mut following, &mut worklist, state, inserted);
-                }
-                if let State::Character { ranges, next } = &self.states[state] {
-                    let hit = ranges
-                        .iter()
-                        .any(|&(low, high)| low <= character && character <= high);
-                    let consumed = if hit {
-                        Some(edits)
-                    } else {
-                        edits.substitute(limits)
-                    };
-                    if let Some(consumed) = consumed {
-                        relax(&mut following, &mut worklist, *next, consumed);
-                    }
-                }
-            }
-            current = following;
-        }
-        false
-    }
-}
-
-fn relax(states: &mut [Option<Edits>], worklist: &mut Vec<usize>, state: usize, edits: Edits) {
-    let Some(slot) = states.get_mut(state) else {
-        return;
-    };
-    if slot.is_none_or(|known| edits.better_than(known)) {
-        *slot = Some(edits);
-        worklist.push(state);
-    }
 }
 
 /// Compiles `hir` into states that continue at `next`, and returns its entry state.
@@ -900,10 +613,13 @@ fn compile_hir(hir: &Hir, next: usize, states: &mut Vec<State>, roles: &[Option<
             .rev()
             .fold(next, |next, part| compile_hir(part, next, states, roles)),
         HirKind::Alternation(branches) => {
-            let entries = branches
+            // The last branch first, so that states are made in reverse pattern order.
+            let mut entries: Vec<usize> = branches
                 .iter()
+                .rev()
                 .map(|branch| compile_hir(branch, next, states, roles))
                 .collect();
+            entries.reverse();
             push(states, State::Split(entries))
         }
         HirKind::Repetition(repetition) => {
@@ -943,28 +659,6 @@ fn compile_hir(hir: &Hir, next: usize, states: &mut Vec<State>, roles: &[Option<
 fn push(states: &mut Vec<State>, state: State) -> usize {
     states.push(state);
     states.len() - 1
-}
-
-fn look_holds(look: Look, text: &[char], position: usize) -> bool {
-    let before = position
-        .checked_sub(1)
-        .and_then(|index| text.get(index))
-        .copied();
-    let after = text.get(position).copied();
-    let word = |character: Option<char>| {
-        character.is_some_and(|character| character.is_alphanumeric() || character == '_')
-    };
-    match look {
-        Look::Start => position == 0,
-        Look::End => position == text.len(),
-        Look::StartLF | Look::StartCRLF => before.is_none_or(|character| character == '\n'),
-        Look::EndLF | Look::EndCRLF => after.is_none_or(|character| character == '\n'),
-        Look::WordAscii | Look::WordUnicode => word(before) != word(after),
-        Look::WordAsciiNegate | Look::WordUnicodeNegate => word(before) == word(after),
-        Look::WordStartAscii | Look::WordStartUnicode => !word(before) && word(after),
-        Look::WordEndAscii | Look::WordEndUnicode => word(before) && !word(after),
-        _ => true,
-    }
 }
 
 /// What a capture group of a translated pattern stands for.
@@ -1216,10 +910,13 @@ impl ApproximateRegex {
             .count();
         let mut states = vec![State::Match];
         let start = compile_hir(&hir, 0, &mut states, &roles);
+        // TRE numbers positions in pattern order with the final one last, and an equally costly
+        // path through a lower position wins. States are made in reverse pattern order after the
+        // final one, so they are numbered backwards.
         let mut position_of = vec![usize::MAX; states.len()];
         let mut positions = Vec::new();
-        for (index, state) in states.iter().enumerate() {
-            let ranges = match state {
+        for index in (1..states.len()).rev().chain([0]) {
+            let ranges = match &states[index] {
                 State::Character { ranges, .. } => ranges.clone(),
                 State::Match => Vec::new(),
                 _ => continue,
@@ -1265,6 +962,15 @@ impl ApproximateRegex {
         self.search_with(text, not_bol, &DEFAULT_PARAMS)
     }
 
+    /// The best match as TRE's `regaexec` reports it to `adist`, with its cost and edits.
+    fn search_costs(&self, text: &[char], defaults: &Params) -> R<Option<Found>> {
+        if self.scoped {
+            self.search_levels::<{ MOST_DEPTH + 1 }>(text, false, defaults)
+        } else {
+            self.search_levels::<1>(text, false, defaults)
+        }
+    }
+
     /// [`search`](Self::search) as TRE's `regaexec` runs it, with `defaults` as the settings
     /// of the whole pattern, which its approximate scopes start from.
     pub(crate) fn search_with(
@@ -1273,11 +979,12 @@ impl ApproximateRegex {
         not_bol: bool,
         defaults: &Params,
     ) -> R<Option<ApproximateMatch>> {
-        if self.scoped {
-            self.search_levels::<{ MOST_DEPTH + 1 }>(text, not_bol, defaults)
+        let found = if self.scoped {
+            self.search_levels::<{ MOST_DEPTH + 1 }>(text, not_bol, defaults)?
         } else {
-            self.search_levels::<1>(text, not_bol, defaults)
-        }
+            self.search_levels::<1>(text, not_bol, defaults)?
+        };
+        Ok(found.map(|found| (found.start, found.end, found.groups)))
     }
 
     fn search_levels<const LEVELS: usize>(
@@ -1285,7 +992,7 @@ impl ApproximateRegex {
         text: &[char],
         not_bol: bool,
         defaults: &Params,
-    ) -> R<Option<ApproximateMatch>> {
+    ) -> R<Option<Found>> {
         let count = self.positions.len();
         let slot_count = 2 * self.group_count;
         let mut table = ParamsTable(vec![*defaults]);
@@ -1297,7 +1004,7 @@ impl ApproximateRegex {
         let mut best = Best {
             end: -1,
             start: -1,
-            cost: NO_BOUND,
+            level: [NO_BOUND, 0, 0, 0],
             slots: vec![-1; slot_count],
         };
         // The deletion phase's worklist, read from `head` on.
@@ -1322,7 +1029,7 @@ impl ApproximateRegex {
         loop {
             let here = position as i32;
             // Initial positions join until a match without edits is found.
-            if best.cost > 0 {
+            if best.level[COST] > 0 {
                 for (transition, initial) in self.initial.iter().zip(&initial_entries) {
                     let target = transition.target;
                     if reach_next[target].at >= here
@@ -1551,26 +1258,47 @@ impl ApproximateRegex {
                 _ => None,
             })
             .collect();
-        Ok(Some((best.start as usize, best.end as usize, groups)))
+        let [cost, insertions, deletions, substitutions] = best.level;
+        Ok(Some(Found {
+            start: best.start as usize,
+            end: best.end as usize,
+            groups,
+            cost,
+            insertions,
+            deletions,
+            substitutions,
+        }))
     }
+}
+
+/// A match with what it cost: TRE's `regamatch_t`.
+struct Found {
+    start: usize,
+    end: usize,
+    groups: Vec<Option<(usize, usize)>>,
+    cost: i32,
+    insertions: i32,
+    deletions: i32,
+    substitutions: i32,
 }
 
 /// The best match found so far.
 struct Best {
     end: i32,
     start: i32,
-    cost: i32,
+    /// The total cost and edit counts of the match ([`Reach::costs`] level 0).
+    level: [i32; 4],
     slots: Vec<i32>,
 }
 
 impl Best {
     /// Takes a match ending at `end` if it is cheaper, or as cheap and starts no later.
     fn record<const LEVELS: usize>(&mut self, end: i32, entry: &Reach<LEVELS>, slots: &[i32]) {
-        let cost = entry.costs[0][COST];
-        if self.end < 0 || cost < self.cost || (cost == self.cost && entry.start <= self.start) {
+        let (cost, known) = (entry.costs[0][COST], self.level[COST]);
+        if self.end < 0 || cost < known || (cost == known && entry.start <= self.start) {
             self.end = end;
             self.start = entry.start;
-            self.cost = cost;
+            self.level = entry.costs[0];
             self.slots.copy_from_slice(slots);
         }
     }

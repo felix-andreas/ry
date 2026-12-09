@@ -125,7 +125,7 @@ use {
         base_fast_paths::{Entry, RoutinePlan},
         builtins::{Arg, BuiltinDef, Kind},
         conditions::{Handler, HandlerStack, RestartStack},
-        handles::{Alt, Chars, Cx, Held, Local},
+        handles::{Alt, Chars, Cx, Held, Local, Owned},
         unwind::{R, Unwind},
     },
     heap::{
@@ -550,6 +550,14 @@ pub struct Hooks {
     /// its class's `Sum`, `Min` or `Max` method, or `None` when the class has no answer.
     pub altrep_summary:
         for<'s> fn(&mut Cx<'s>, Local<'s, Alt>, AltrepSummary, bool) -> R<Option<Local<'s>>>,
+    /// Whether an ALTREP vector's class defines `Extract_subset`, so that `x[i]` hands it the
+    /// selection instead of reading the elements.
+    pub altrep_extracts_subsets: fn(Local<'_, Alt>) -> bool,
+    /// `x[i]` of an ALTREP vector from its class's `Extract_subset`, given GNU R's subscript (an
+    /// integer or double vector of 1-based positions) and the call, or `None` when the method
+    /// declines and the interpreter selects the elements itself.
+    pub altrep_extract_subset:
+        for<'s> fn(&mut Cx<'s>, Local<'s, Alt>, Local<'s>, Local<'s>) -> R<Option<Local<'s>>>,
     /// An ALTREP vector's `*_IS_SORTED` and `*_NO_NA` metadata, GNU R's sortedness enum
     /// (`NA_INTEGER` when unknown) and whether it knows the vector holds no missing value.
     pub altrep_sortedness: fn(&mut Cx<'_>, Local<'_, Alt>) -> R<(i32, bool)>,
@@ -567,6 +575,9 @@ pub struct Hooks {
     /// GNU R's `R_tryUnwrap`: the data under a wrapper that vouches for nothing and that only
     /// its binding holds, with the wrapper's attributes moved onto it, or the value itself.
     pub altrep_unwrap: for<'s> fn(&mut Cx<'s>, Local<'s, Alt>) -> Local<'s>,
+    /// GNU R's `ALTREP_DUPLICATE_EX`, shallow: the class's own copy with the attributes, or
+    /// `None` where the class leaves copying to the default.
+    pub altrep_duplicate: for<'s> fn(&mut Cx<'s>, Local<'_, Alt>) -> R<Option<Owned<'s>>>,
     /// Runs finalizers whose objects died, at a safe point.
     pub run_finalizers: fn(&mut Cx<'_>),
     /// Runs the finalizers registered with `onexit = TRUE`, as the session ends.
@@ -663,6 +674,9 @@ pub struct Interp {
     /// number of frames below it. GNU R gives them a builtin context, which tracebacks list and
     /// `sys.calls()` does not, so they live beside the frames rather than among them.
     pub foreign_calls: Vec<(Sexp, usize)>,
+    /// Where the innermost top-level context (`R_ToplevelExec`, a finalizer) begins. A traceback
+    /// lists only the calls above it, as GNU R's stops at a `CTXT_TOPLEVEL` context.
+    pub toplevel: TopLevel,
     /// The handler and restart stacks in effect, which every frame saves and restores.
     pub handlers: HandlerStack,
     pub restarts: RestartStack,
@@ -844,6 +858,13 @@ pub struct Interp {
 /// three-element integer vector a reference to a slot frame's variable keeps as its attribute.
 /// A reference to compiled code in an environment keeps the code there instead until it is
 /// released ([`eval::release_references`]).
+/// The frames and foreign calls in progress when a top-level context began.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TopLevel {
+    pub frames: usize,
+    pub foreign_calls: usize,
+}
+
 #[derive(Clone, Copy)]
 pub struct PooledReference {
     pub promise: Sexp,
@@ -964,6 +985,7 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
         frame_closures: Vec::new(),
         pending_closures: Vec::new(),
         foreign_calls: Vec::new(),
+        toplevel: TopLevel::default(),
         handlers: None,
         restarts: None,
         global_handlers: None,
@@ -1073,11 +1095,14 @@ pub fn default_hooks() -> Hooks {
         altrep_real_elt: |_, _, _| Err(unwind::error("ALTREP objects need the libR host")),
         altrep_string_elt: |_, _, _| Err(unwind::error("ALTREP objects need the libR host")),
         altrep_summary: |_, _, _, _| Ok(None),
+        altrep_extracts_subsets: |_| false,
+        altrep_extract_subset: |_, _, _, _| Ok(None),
         altrep_sortedness: |_, _| Ok((NA_INTEGER, false)),
         defer_strings: |_, _| Ok(None),
         share_strings: |_, _| Ok(None),
         altrep_wrap: |context, object| Ok(handles::shallow_copy(context, object)?.finish()),
         altrep_unwrap: |_, object| object.value(),
+        altrep_duplicate: |_, _| Ok(None),
         run_finalizers: |_| {},
         run_exit_finalizers: |_| {},
         run_task_callbacks: |_, _, _, _, _| Ok(()),

@@ -28,6 +28,7 @@ use {
     smallvec::SmallVec,
     std::{
         borrow::Cow,
+        io::{Read, Write},
         num::NonZeroU32,
         path::{Path, PathBuf},
         sync::atomic::{AtomicBool, Ordering},
@@ -882,7 +883,7 @@ fn append_file(target: &str, source: &str) -> std::io::Result<()> {
         .append(true)
         .create(true)
         .open(target)?;
-    std::io::Write::write_all(&mut file, &bytes)
+    file.write_all(&bytes)
 }
 
 pub(crate) unsafe fn do_sys_getenv(call: &Call<'_>) -> R<Sexp> {
@@ -4103,6 +4104,7 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
     let urls = call.arg(0);
     let destinations = call.arg(1);
     let quiet = values::as_logical_scalar(call.arg(2)) == 1;
+    let append = values::require_str(call.arg(3), "mode")?.starts_with('a');
     let headers = crate::connections::header_lines(call.arg(5));
     let count = length(urls);
     if count == 0 {
@@ -4122,9 +4124,35 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
         if !quiet {
             crate::write_console(format!("trying URL '{url}'\n").as_bytes(), true);
         }
-        let fetched = match crate::http::fetch(&url, &headers) {
-            Ok(fetched) => fetched,
+        // GNU R opens every destination before it starts a transfer.
+        let path = crate::connections::expand_path(&destination);
+        let opened_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(append)
+            .truncate(!append)
+            .open(&path);
+        let mut file = match opened_file {
+            Ok(file) => file,
             Err(failure) => {
+                crate::conditions::warning(format!(
+                    "URL {url}: cannot open destfile '{destination}', reason '{}'",
+                    crate::connections::os_message(&failure)
+                ))?;
+                if count == 1 {
+                    return Err(error(format!("cannot open URL '{url}'")));
+                }
+                statuses[index] = 1;
+                continue;
+            }
+        };
+        let mut opened = match crate::http::open(&url, &headers) {
+            Ok(opened) => opened,
+            Err(failure) => {
+                drop(file);
+                // GNU R deletes a destination that received nothing from a failed transfer,
+                // and the transfer's own failure is what it reports, not a failed deletion.
+                drop(std::fs::remove_file(&path));
                 let message = match failure {
                     FetchError::Status(status) => format!(
                         "cannot open URL '{url}': HTTP status was '{}'",
@@ -4143,15 +4171,8 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
                 continue;
             }
         };
-        let path = crate::connections::expand_path(&destination);
-        std::fs::write(&path, &fetched.body).map_err(|failure| {
-            error(format!(
-                "cannot open destfile '{destination}', reason '{failure}'"
-            ))
-        })?;
         if !quiet && count == 1 {
-            let size = fetched.body.len() as u64;
-            let length = match fetched.content_length {
+            let length = match opened.content_length {
                 Some(length) => {
                     let scaled = transfer_size(length);
                     if scaled.ends_with("bytes") {
@@ -4163,12 +4184,49 @@ unsafe fn do_curl_download(call: &Call<'_>) -> R<Sexp> {
                 None => "length unknown".to_owned(),
             };
             let report = format!(
-                "Content type '{}' {length}\n{}\ndownloaded {}\n\n",
-                fetched.content_type.as_deref().unwrap_or("unknown"),
-                "=".repeat(50),
-                transfer_size(size)
+                "Content type '{}' {length}\n",
+                opened.content_type.as_deref().unwrap_or("unknown"),
             );
             crate::write_console(report.as_bytes(), true);
+        }
+        let mut chunk = vec![0; 64 * 1024];
+        let mut size = 0u64;
+        let broken = loop {
+            match opened.body.read(&mut chunk) {
+                Ok(0) => break None,
+                Ok(read) => {
+                    file.write_all(&chunk[..read]).map_err(|failure| {
+                        error(format!(
+                            "cannot write destfile '{destination}', reason '{}'",
+                            crate::connections::os_message(&failure)
+                        ))
+                    })?;
+                    size += read as u64;
+                }
+                Err(failure) => break Some(failure.to_string()),
+            }
+        };
+        drop(file);
+        if !quiet && count == 1 {
+            let report = format!("{}\ndownloaded {}\n\n", "=".repeat(50), transfer_size(size));
+            crate::write_console(report.as_bytes(), true);
+        }
+        if count == 1
+            && let Some(length) = opened.content_length.filter(|&length| length != size)
+        {
+            crate::conditions::warning(format!(
+                "downloaded length {size} != reported length {length}"
+            ))?;
+        }
+        if let Some(message) = broken {
+            crate::conditions::warning(format!(
+                "URL '{}': status was '{message}'",
+                crate::http::normalized(&url)
+            ))?;
+            if count == 1 {
+                return Err(error(format!("download from '{url}' failed")));
+            }
+            statuses[index] = 1;
         }
     }
     if count == 1 {

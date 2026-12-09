@@ -1,0 +1,103 @@
+[stdout]
+| [1] 1 2 4
+| [1] 1 3 4
+| [1]  TRUE  TRUE  TRUE  TRUE FALSE FALSE  TRUE FALSE
+| [1] "abcd"     "abd"      "abxcd"    "xxabcdxx" "ab"      
+| [1] 1 2 3 5
+| [1] 1 4
+| [1] NA NA NA NA NA NA NA NA
+| [1] NA NA NA NA NA NA NA NA
+| [1] "regcomp error:  'Missing ')''"
+| [1] 1 2 3 4 5
+|      [,1] [,2] [,3] [,4]
+| [1,]    1    0    2   NA
+| attr(,"counts")
+| , , ins
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    0    0    0   NA
+| 
+| , , del
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    0    0    0   NA
+| 
+| , , sub
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    1    0    2   NA
+| 
+| attr(,"offsets")
+| , , first
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    1    3    1   -1
+| 
+| , , last
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    3    6    2   -1
+| 
+| , , ins
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    0    0    0   NA
+| 
+| , , del
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    0    0    0   NA
+| 
+| , , sub
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    1    0    2   NA
+| 
+| , , first
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    1    3    1   -1
+| 
+| , , last
+| 
+|      [,1] [,2] [,3] [,4]
+| [1,]    3    6    2   -1
+| 
+|      [,1] [,2]
+| [1,]    0    3
+| attr(,"counts")
+| , , ins
+| 
+|      [,1] [,2]
+| [1,]    0    0
+| 
+| , , del
+| 
+|      [,1] [,2]
+| [1,]    0    1
+| 
+| , , sub
+| 
+|      [,1] [,2]
+| [1,]    0    0
+| 
+| attr(,"offsets")
+| , , first
+| 
+|      [,1] [,2]
+| [1,]    2    1
+| 
+| , , last
+| 
+|      [,1] [,2]
+| [1,]    3    1
+| 
+| [1] "argument 'partial = FALSE' will be ignored"
+| [1] "VECTOR_ELT() can only be applied to a 'list', not a 'character'"
+| [1] "TRE pattern compilation error 'Missing ')''"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "TRE pattern compilation error 'Missing ')''"

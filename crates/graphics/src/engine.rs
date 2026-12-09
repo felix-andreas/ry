@@ -43,6 +43,7 @@
 //! cannot unwind through `extern "C"`, so it reports a failure with [`fail`] instead.
 
 use {
+    crate::plotmath::adobe_symbol_bytes,
     heap::{
         Marker,
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType},
@@ -1693,7 +1694,8 @@ pub unsafe fn line(
 
 /// `GEXspline`: the points of the X-spline through control points `x`, `y` in device units,
 /// drawn as a polyline (open) or polygon (closed) when `draw` is set, and returned in device
-/// units.
+/// units. GNU R scales y by the device's aspect ratio while it samples, so the curve is drawn
+/// through the scaled points and returned unscaled.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn xspline(
     x: &[f64],
@@ -1705,11 +1707,33 @@ pub unsafe fn xspline(
     gc: &mut GEContext,
     dd: *mut GEDevDesc,
 ) -> R<(Vec<f64>, Vec<f64>)> {
-    let inches = [
-        from_device_width(1.0, Unit::Inches, dd).abs(),
-        from_device_height(1.0, Unit::Inches, dd).abs(),
-    ];
-    let (xs, ys) = xspline_points(x, y, shapes, open, repeat_ends, inches);
+    let ipr = (*(*dd).dev).ipr;
+    let aspect = ipr[0] / ipr[1];
+    let control_x: Vec<f64> = x
+        .iter()
+        .map(|value| from_device_x(*value, Unit::Inches, dd) * 1200.0)
+        .collect();
+    let control_y: Vec<f64> = y
+        .iter()
+        .map(|value| from_device_y(value * aspect, Unit::Inches, dd) * 1200.0)
+        .collect();
+    let width = from_device_width(to_device_width(1.0, Unit::Ndc, dd), Unit::Inches, dd) * 1200.0;
+    let height =
+        from_device_height(to_device_height(1.0, Unit::Ndc, dd), Unit::Inches, dd) * 1200.0;
+    let (xs, mut ys) = xspline_points(
+        &control_x,
+        &control_y,
+        shapes,
+        open,
+        repeat_ends,
+        (width * width + height * height).sqrt(),
+        |[x, y]| {
+            [
+                to_device_x(x / 1200.0, Unit::Inches, dd),
+                to_device_y(y / 1200.0, Unit::Inches, dd),
+            ]
+        },
+    )?;
     if draw {
         if open {
             polyline(&xs, &ys, gc, dd)?;
@@ -1717,177 +1741,260 @@ pub unsafe fn xspline(
             polygon(&xs, &ys, gc, dd)?;
         }
     }
+    for value in &mut ys {
+        *value /= aspect;
+    }
     Ok((xs, ys))
 }
 
 /// The points of an X-spline (Blanc and Schlick, "X-splines: a spline model designed for the
-/// end-user", 1995) through the control points `x`, `y`, with shape `shapes[k]` at point `k`
-/// recycled: 0 passes through the point as a corner, a positive shape approximates it as a
-/// B-spline does, and a negative shape interpolates it. An open spline with `repeat_ends`
-/// starts and ends at its end points, and its end shapes are taken as 0. `inches` is the size of
-/// one coordinate unit in inches on each axis, which sets how finely each segment is sampled.
+/// end-user", 1995) through the control points `x`, `y`, sampled as GNU R's `xspline.c` does.
+/// Shape `shapes[k]` belongs to point `k`: 0 passes through the point as a corner, a positive
+/// shape approximates it as a B-spline does, and a negative shape interpolates it. An open
+/// spline with `repeat_ends` starts and ends at its end points.
+///
+/// Control points are in 1200ths of an inch, the unit the step sizes are tuned for, and
+/// `diagonal` is the device's diagonal in that unit. `output` converts a sampled point to the
+/// unit returned. GNU R compares a new point with the previous one after converting only the
+/// previous one, so its check for repeated points almost never fires; it is kept as it is,
+/// because the number of points shows in `xspline(draw = FALSE)`.
 pub fn xspline_points(
     x: &[f64],
     y: &[f64],
     shapes: &[f64],
     open: bool,
     repeat_ends: bool,
-    inches: [f64; 2],
-) -> (Vec<f64>, Vec<f64>) {
+    diagonal: f64,
+    output: impl Fn([f64; 2]) -> [f64; 2],
+) -> R<(Vec<f64>, Vec<f64>)> {
     let count = x.len().min(y.len());
-    let shape_at = |index: usize| {
-        if shapes.is_empty() {
-            0.0
-        } else {
-            shapes[index % shapes.len()].clamp(-1.0, 1.0)
+    if open && repeat_ends && count < 2 {
+        return Err(error("there must be at least two control points"));
+    }
+    if open && !repeat_ends && count < 4 {
+        return Err(error("there must be at least four control points"));
+    }
+    if !open && count < 3 {
+        return Err(error("There must be at least three control points"));
+    }
+    // GNU R reads index -1 for the last segment of a two-point open spline; that point's
+    // weight is 0, so any point of the spline serves.
+    let window = |indices: [usize; 4]| -> Window {
+        let index = |offset: usize| indices[offset] % count;
+        Window {
+            points: std::array::from_fn(|offset| [x[index(offset)], y[index(offset)]]),
+            s1: shape_of(shapes, index(1)),
+            s2: shape_of(shapes, index(2)),
         }
     };
-    let mut control: Vec<([f64; 2], f64)> = Vec::with_capacity(count + 2);
-    if open {
-        if repeat_ends {
-            if count < 2 {
-                return (x[..count].to_vec(), y[..count].to_vec());
+    let mut sampler = Sampler {
+        xs: Vec::new(),
+        ys: Vec::new(),
+        diagonal,
+        output,
+    };
+    if open && repeat_ends {
+        let mut current = window([0, 0, 1, if count == 2 { 1 } else { 2 }]);
+        let mut segment = 0;
+        loop {
+            sampler.segment(segment, &current)?;
+            if segment + 3 >= count {
+                break;
             }
-            control.push(([x[0], y[0]], 0.0));
+            current = window([segment, segment + 1, segment + 2, segment + 3]);
+            segment += 1;
         }
-        for index in 0..count {
-            let shape = if repeat_ends && (index == 0 || index + 1 == count) {
-                0.0
-            } else {
-                shape_at(index)
-            };
-            control.push(([x[index], y[index]], shape));
+        let last = window([count + count - 3, count - 2, count - 1, count - 1]);
+        sampler.segment(segment, &last)?;
+        sampler.add(last.points[3])?;
+    } else if open {
+        for segment in 0..count - 3 {
+            sampler.segment(
+                segment,
+                &window([segment, segment + 1, segment + 2, segment + 3]),
+            )?;
         }
-        if repeat_ends {
-            control.push(([x[count - 1], y[count - 1]], 0.0));
-        }
-        if control.len() < 4 {
-            return (x[..count].to_vec(), y[..count].to_vec());
-        }
-    } else {
-        if count < 3 {
-            return (x[..count].to_vec(), y[..count].to_vec());
-        }
-        for index in 0..count {
-            control.push(([x[index], y[index]], shape_at(index)));
-        }
-    }
-    let segments = if open {
-        control.len() - 3
-    } else {
-        control.len()
-    };
-    let length = control.len();
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
-    for segment in 0..segments {
-        // A closed spline's first segment runs from its first control point to its second.
-        let first = if open { segment } else { segment + length - 1 };
-        let window: [([f64; 2], f64); 4] =
-            std::array::from_fn(|offset| control[(first + offset) % length]);
-        let points = window.map(|(point, _)| point);
-        let (s1, s2) = (window[1].1, window[2].1);
-        let start = blend_point(&points, xspline_weights(0.0, s1, s2));
-        let end = blend_point(&points, xspline_weights(1.0, s1, s2));
-        let distance = (((end[0] - start[0]) * inches[0]).powi(2)
-            + ((end[1] - start[1]) * inches[1]).powi(2))
-        .sqrt();
-        // A segment between two corners is straight and needs only its start. Others are
-        // sampled more finely the longer they are: about 17 points an inch, and at least 5.
-        let step = if s1 == 0.0 && s2 == 0.0 {
-            1.0
-        } else {
-            (2.0 / (distance * 1200.0).sqrt()).min(0.2)
-        };
-        let step_count = (1.0 / step).ceil() as usize;
-        for index in 0..step_count {
-            let t = index as f64 * step;
-            let [px, py] = blend_point(&points, xspline_weights(t, s1, s2));
-            xs.push(px);
-            ys.push(py);
-        }
-    }
-    if open {
-        // The curve ends where its last segment does, which is the second last control point
-        // only when that point's shape is 0.
-        let window: [([f64; 2], f64); 4] =
-            std::array::from_fn(|offset| control[length - 4 + offset]);
-        let [last_x, last_y] = blend_point(
-            &window.map(|(point, _)| point),
-            xspline_weights(1.0, window[1].1, window[2].1),
+        let last = window([count - 4, count - 3, count - 2, count - 1]);
+        let weights = blend(
+            count - 4,
+            1.0,
+            last.s1,
+            last.s2,
+            last.s1 < 0.0,
+            last.s2 < 0.0,
         );
-        xs.push(last_x);
-        ys.push(last_y);
-    }
-    (xs, ys)
-}
-
-fn blend_point(points: &[[f64; 2]; 4], weights: [f64; 4]) -> [f64; 2] {
-    let total: f64 = weights.iter().sum();
-    let mut point = [0.0; 2];
-    for (control, weight) in points.iter().zip(weights) {
-        point[0] += control[0] * weight;
-        point[1] += control[1] * weight;
-    }
-    [point[0] / total, point[1] / total]
-}
-
-/// The weights of the four control points of a segment at parameter `t`, given the shapes of
-/// the segment's start (`s1`) and end (`s2`) points.
-fn xspline_weights(t: f64, s1: f64, s2: f64) -> [f64; 4] {
-    let (first, third) = if s1 < 0.0 {
-        (interpolating_tail(-t, -s1), interpolating_body(t, -s1))
+        sampler.add(last.point(weights))?;
     } else {
-        (
-            if t < s1 {
-                approximating(t - s1, -1.0 - s1)
-            } else {
-                0.0
-            },
-            approximating(t + s1, 1.0 + s1),
-        )
-    };
-    let (second, fourth) = if s2 < 0.0 {
-        (
-            interpolating_body(1.0 - t, -s2),
-            interpolating_tail(t - 1.0, -s2),
-        )
-    } else {
-        (
-            approximating(t - 1.0 - s2, -1.0 - s2),
-            if t > 1.0 - s2 {
-                approximating(t - 1.0 + s2, 1.0 + s2)
-            } else {
-                0.0
-            },
-        )
-    };
-    [first, second, third, fourth]
+        let mut current = window([count - 1, 0, 1, 2]);
+        for segment in 0..count {
+            sampler.segment(segment, &current)?;
+            current = window([segment, segment + 1, segment + 2, segment + 3]);
+        }
+    }
+    Ok((sampler.xs, sampler.ys))
 }
 
-/// The quintic blending function of an approximating (non-negative) shape, at `numerator`
-/// along a span of `denominator`.
-fn approximating(numerator: f64, denominator: f64) -> f64 {
+/// GNU R stops at this many points (`MAXNUMPTS`, reached in steps of 200).
+const XSPLINE_MAX_POINTS: usize = 25_000;
+
+/// The four control points of one segment and the shapes of its two inner points.
+struct Window {
+    points: [[f64; 2]; 4],
+    s1: f64,
+    s2: f64,
+}
+
+impl Window {
+    fn point(&self, weights: [f64; 4]) -> [f64; 2] {
+        let total = weights[0] + weights[1] + weights[2] + weights[3];
+        let axis = |dimension: usize| {
+            (weights[0] * self.points[0][dimension]
+                + weights[1] * self.points[1][dimension]
+                + weights[2] * self.points[2][dimension]
+                + weights[3] * self.points[3][dimension])
+                / total
+        };
+        [axis(0), axis(1)]
+    }
+}
+
+struct Sampler<F> {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    diagonal: f64,
+    output: F,
+}
+
+impl<F: Fn([f64; 2]) -> [f64; 2]> Sampler<F> {
+    fn segment(&mut self, segment: usize, window: &Window) -> R<()> {
+        let step = xspline_step(segment, window, self.diagonal);
+        let (negative_s1, negative_s2) = (window.s1 < 0.0, window.s2 < 0.0);
+        let mut t = 0.0;
+        while t < 1.0 {
+            let weights = blend(segment, t, window.s1, window.s2, negative_s1, negative_s2);
+            self.add(window.point(weights))?;
+            t += step;
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, point: [f64; 2]) -> R<()> {
+        if self.xs.len() >= XSPLINE_MAX_POINTS {
+            return Err(error(format!(
+                "add_point - reached MAXNUMPTS ({})",
+                XSPLINE_MAX_POINTS + 200
+            )));
+        }
+        if self.xs.last() == Some(&point[0]) && self.ys.last() == Some(&point[1]) {
+            return Ok(());
+        }
+        let [x, y] = (self.output)(point);
+        self.xs.push(x);
+        self.ys.push(y);
+        Ok(())
+    }
+}
+
+fn shape_of(shapes: &[f64], index: usize) -> f64 {
+    if shapes.is_empty() {
+        0.0
+    } else {
+        shapes[index % shapes.len()]
+    }
+}
+
+/// GNU R's `step_computing`: the parameter step for one segment, finer the farther apart its
+/// ends are (up to the device's diagonal) and the sharper the angle at its middle.
+fn xspline_step(segment: usize, window: &Window, diagonal: f64) -> f64 {
+    let (s1, s2) = (window.s1, window.s2);
+    if s1 == 0.0 && s2 == 0.0 {
+        return 1.0;
+    }
+    let start = if s1 > 0.0 {
+        window.point(blend(segment, 0.0, s1, s2, false, s2 < 0.0))
+    } else {
+        window.points[1]
+    };
+    let end = if s2 > 0.0 {
+        window.point(blend(segment, 1.0, s1, s2, s1 < 0.0, false))
+    } else {
+        window.points[2]
+    };
+    let (negative_s1, negative_s2) = if s2 > 0.0 {
+        (s1 < 0.0, false)
+    } else {
+        (s1 < 0.0, true)
+    };
+    let middle = window.point(blend(segment, 0.5, s1, s2, negative_s1, negative_s2));
+    let (xv1, yv1) = (start[0] - middle[0], start[1] - middle[1]);
+    let (xv2, yv2) = (end[0] - middle[0], end[1] - middle[1]);
+    let product = xv1 * xv2 + yv1 * yv2;
+    let sides = ((xv1 * xv1 + yv1 * yv1) * (xv2 * xv2 + yv2 * yv2)).sqrt();
+    let angle_cos = if sides == 0.0 { 0.0 } else { product / sides };
+    let (xlength, ylength) = (end[0] - start[0], end[1] - start[1]);
+    let distance = (xlength * xlength + ylength * ylength).sqrt().min(diagonal);
+    let steps = distance.sqrt() / 2.0 + f64::from(((1.0 + angle_cos) * 10.0) as i32);
+    let step = if steps == 0.0 { 1.0 } else { 1.0 / steps };
+    if step > 0.2 || step == 0.0 { 0.2 } else { step }
+}
+
+/// The weights of a segment's four control points at parameter `t`. `segment` is the
+/// segment's index, which GNU R adds to the knot positions and so to the rounding; a negative
+/// flag selects the interpolating blend for that end.
+fn blend(
+    segment: usize,
+    t: f64,
+    s1: f64,
+    s2: f64,
+    negative_s1: bool,
+    negative_s2: bool,
+) -> [f64; 4] {
+    let k = segment as f64;
+    let (a0, a2) = if negative_s1 {
+        (h_blend(-t, -s1), g_blend(t, -s1))
+    } else {
+        let knot = k + 1.0 + s1;
+        let a0 = if t + k + 1.0 < knot {
+            f_blend(t + k + 1.0 - knot, k - knot)
+        } else {
+            0.0
+        };
+        let knot = k + 1.0 - s1;
+        (a0, f_blend(t + k + 1.0 - knot, k + 2.0 - knot))
+    };
+    let (a1, a3) = if negative_s2 {
+        (g_blend(1.0 - t, -s2), h_blend(t - 1.0, -s2))
+    } else {
+        let knot = k + 2.0 + s2;
+        let a1 = f_blend(t + k + 1.0 - knot, k + 1.0 - knot);
+        let knot = k + 2.0 - s2;
+        let a3 = if t + k + 1.0 > knot {
+            f_blend(t + k + 1.0 - knot, k + 3.0 - knot)
+        } else {
+            0.0
+        };
+        (a1, a3)
+    };
+    [a0, a1, a2, a3]
+}
+
+/// The quintic blending function of an approximating (non-negative) shape.
+fn f_blend(numerator: f64, denominator: f64) -> f64 {
     let p = 2.0 * denominator * denominator;
     let u = numerator / denominator;
     let u2 = u * u;
     u * u2 * (10.0 - p + (2.0 * p - 15.0) * u + (6.0 - p) * u2)
 }
 
-/// The blending function of an interpolating (negative) shape for the segment's own end
-/// points, with tension `q`; it is the approximating function at `q` 0.
-fn interpolating_body(u: f64, q: f64) -> f64 {
-    let p = 2.0;
-    u * (q + u
-        * (2.0 * q
-            + u * (10.0 - 12.0 * q - p
-                + u * (2.0 * p + 14.0 * q - 15.0 + u * (6.0 - 5.0 * q - p)))))
+/// The interpolating blend of a segment's own end point, with tension `q`.
+fn g_blend(u: f64, q: f64) -> f64 {
+    u * (q + u * (2.0 * q + u * (8.0 - 12.0 * q + u * (14.0 * q - 11.0 + u * (4.0 - 5.0 * q)))))
 }
 
-/// The blending function of an interpolating shape for the neighbour beyond the segment,
-/// which pulls the curve through the point it interpolates.
-fn interpolating_tail(u: f64, q: f64) -> f64 {
-    u * (q + u * (2.0 * q + u * u * (-2.0 * q - u * q)))
+/// The interpolating blend of the neighbour beyond the segment.
+fn h_blend(u: f64, q: f64) -> f64 {
+    let u2 = u * u;
+    u * (q + u * (2.0 * q + u2 * (-2.0 * q - u * q)))
 }
 
 /// `GEPolyline`.
@@ -2280,7 +2387,13 @@ unsafe fn text_encoding(gc: &GEContext, dd: *mut GEDevDesc) -> TextEncoding {
 /// The character codes `metricInfo` expects for `text`: bytes for ASCII and the symbol font,
 /// negated code points for UTF-8, and code points in the native (UTF-8) encoding.
 fn metric_codes(text: &str, encoding: TextEncoding) -> Vec<c_int> {
-    if encoding == TextEncoding::Symbol || text.is_ascii() {
+    if encoding == TextEncoding::Symbol {
+        return adobe_symbol_bytes(text)
+            .into_iter()
+            .map(c_int::from)
+            .collect();
+    }
+    if text.is_ascii() {
         return text.bytes().map(c_int::from).collect();
     }
     text.chars()
@@ -2291,8 +2404,22 @@ fn metric_codes(text: &str, encoding: TextEncoding) -> Vec<c_int> {
         .collect()
 }
 
-unsafe fn device_string(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap_or_default()
+/// The bytes a device gets for a line of text: the Adobe Symbol codes of symbol-face text
+/// for a device that takes that encoding, UTF-8 otherwise.
+fn device_string(text: &str, encoding: TextEncoding) -> CString {
+    let mut bytes = if encoding == TextEncoding::Symbol {
+        adobe_symbol_bytes(text)
+    } else {
+        text.as_bytes().to_vec()
+    };
+    bytes.retain(|&byte| byte != 0);
+    CString::new(bytes).unwrap_or_default()
+}
+
+/// Whether symbol-face text reaches the device in the symbol font's own encoding, so a
+/// string's bytes are Adobe Symbol codes, as GNU R's `reEnc` to `CE_SYMBOL` leaves them.
+pub unsafe fn takes_symbol_bytes(gc: &GEContext, dd: *mut GEDevDesc) -> bool {
+    text_encoding(gc, dd) == TextEncoding::Symbol
 }
 
 /// `GEMetricInfo`: the ascent, descent and width of character `code`, in device units.
@@ -2316,7 +2443,8 @@ fn is_hershey(gc: &GEContext) -> bool {
 /// `GEStrWidth`: the width of the widest line of `text`, in device units.
 pub unsafe fn str_width(text: &str, gc: &GEContext, dd: *mut GEDevDesc) -> R<f64> {
     let dev = (*dd).dev;
-    let utf8 = (*dev).has_text_utf8 == 1 && text_encoding(gc, dd) == TextEncoding::Utf8;
+    let encoding = text_encoding(gc, dd);
+    let utf8 = (*dev).has_text_utf8 == 1 && encoding == TextEncoding::Utf8;
     let measure = if utf8 {
         (*dev).str_width_utf8
     } else {
@@ -2330,7 +2458,7 @@ pub unsafe fn str_width(text: &str, gc: &GEContext, dd: *mut GEDevDesc) -> R<f64
         return Ok(0.0);
     }
     for line in text.split('\n') {
-        let line = device_string(line);
+        let line = device_string(line, encoding);
         widest = widest.max(guarded(|| measure(line.as_ptr(), gc, dev))?);
     }
     Ok(widest)
@@ -2510,7 +2638,7 @@ unsafe fn clip_text(
     let Some(draw) = draw else {
         return Ok(());
     };
-    let string = device_string(line);
+    let string = device_string(line, encoding);
     let draw_text = || guarded(|| draw(x, y, string.as_ptr(), rotation, hadj, gc, dev));
     if device_clips(dd) {
         return draw_text();
@@ -2802,8 +2930,14 @@ pub unsafe fn symbol(
 }
 
 /// `GEPretty`: widens `[low, high]` to about `divisions` intervals of 1, 2 or 5 times a power
-/// of ten, never past the original bounds by more than rounding.
-pub fn pretty_axis(low: &mut f64, high: &mut f64, divisions: &mut c_int) -> R<()> {
+/// of ten, never past the original bounds by more than rounding. `R_pretty`'s warnings about a
+/// range it had to clamp go to `warnings`.
+pub fn pretty_axis(
+    low: &mut f64,
+    high: &mut f64,
+    divisions: &mut c_int,
+    warnings: &mut Vec<String>,
+) -> R<()> {
     if *divisions <= 0 {
         return Err(error(format!(
             "invalid axis extents [GEPretty(.,.,n={divisions})"
@@ -2826,6 +2960,7 @@ pub fn pretty_axis(low: &mut f64, high: &mut f64, divisions: &mut c_int) -> R<()
         2,
         false,
     );
+    warnings.extend(rounded.warnings);
     let (mut start, mut end, unit) = (rounded.low, rounded.high, rounded.unit);
     *divisions = rounded.count;
     const ROUNDING: f64 = 1e-10;

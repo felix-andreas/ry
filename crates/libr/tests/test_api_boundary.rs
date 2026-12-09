@@ -2,7 +2,7 @@
 //! each operation on its direct path and again with every function forced down its slow path,
 //! under collection pressure, and requires the same result, the same error and the same
 //! attributes in the same order. An instruction-count test pins what one call of each costs, and
-//! the environment accessors' errors are pinned to GNU R's.
+//! the environment accessors' errors and `R_withCallingErrorHandler`'s timing are pinned to GNU R's.
 
 #![cfg(unix)]
 
@@ -81,6 +81,73 @@ fn fuzz_direct_paths_match_slow_paths() {
         }
         r.release_to(mark);
     });
+}
+
+/// `R_withCallingErrorHandler`'s handler runs where the error is signalled, as GNU R's does:
+/// it sees the frames that raised the error, can invoke a restart the body established, runs
+/// after the R handlers inside the body and before those outside, and never sees an error
+/// caught inside. Each expected value is GNU R's.
+#[test]
+fn calling_error_handler_runs_before_the_stack_unwinds() {
+    let r = r_with_base();
+    rytest(&r);
+    r.eval_text(
+        r#"run <- function(expr, h) .Call("rytest_calling_error_handler", substitute(expr), h)
+           inner <- function() stop("boom")
+           note <- function(text) seen <<- c(seen, text)"#,
+    )
+    .expect("define the helpers");
+    let cases = [
+        (
+            r#"local({
+                 found <- NA
+                 is_inner <- function(x) identical(x[[1]], quote(inner))
+                 tryCatch(run(inner(), function(cond) found <<- any(vapply(sys.calls(), is_inner, NA))),
+                          error = function(e) NULL)
+                 as.character(found)
+               })"#,
+            "TRUE",
+        ),
+        (
+            r#"run(withRestarts(stop("boom"), skip = function() "restarted"),
+                   function(cond) invokeRestart("skip"))"#,
+            "restarted",
+        ),
+        (
+            r#"{
+                 seen <- character()
+                 tryCatch(run(withCallingHandlers(stop("boom"), error = function(e) note("inner")),
+                              function(cond) note("native")),
+                          error = function(e) note("outer"))
+                 paste(seen, collapse = " ")
+               }"#,
+            "inner native outer",
+        ),
+        (
+            r#"run(tryCatch(stop("boom"), error = function(e) "caught inside"), function(cond) stop("ran"))"#,
+            "caught inside",
+        ),
+        (
+            r#"tryCatch(run(stop("boom"), function(cond) stop("from handler")),
+                        error = function(e) conditionMessage(e))"#,
+            "from handler",
+        ),
+        (
+            r#"local({
+                 class <- NULL
+                 tryCatch(run(log(-1, base = "a"), function(cond) class <<- paste(class(cond), collapse = " ")),
+                          error = function(e) NULL)
+                 class
+               })"#,
+            "simpleError error condition",
+        ),
+    ];
+    for (code, expected) in cases {
+        let value = r
+            .eval_text(code)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+        assert_eq!(r.strings(value), vec![Some(expected.to_owned())], "{code}");
+    }
 }
 
 /// The `...` and binding accessors reject what they were not asked for with GNU R's messages,

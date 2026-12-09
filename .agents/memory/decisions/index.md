@@ -404,6 +404,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Known oracle failures live in a committed file
 - A crash is never a known failure
 - The oracle refuses a partial run and finds the corpus library itself
+- A traceback lists a foreign call only where GNU R's AST evaluator made it
 
 ## JIT and SSA
 

@@ -117,7 +117,25 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   size and omits `%%Orientation`; the bounding box is rounded), pinned by `graphics__device_files`. JPEG uses
   `jpeg-encoder` on the PNG device's raster.
 - **The native codeset follows `LC_CTYPE`** (`l10n_info`, `iconv("")`), so the C locale reports
-  ASCII and escaping under `LC_ALL=C` matches GNU R.
+  ASCII and escaping under `LC_ALL=C` matches GNU R: a byte that is not valid UTF-8 prints as
+  `\xNN` in a UTF-8 locale and in octal in a single-byte one (`format::push_invalid_byte`).
+- **Srcref and parse-data positions follow GNU R's lexer, quirks included** (`lower::SourceMap`).
+  In a UTF-8 locale each multibyte character inside a string literal or backquoted name adds its
+  byte length less one to the byte columns of the rest of its line, because GNU R's lexer reads
+  those bytes twice. Columns count bytes unless `parse` knows the text to be UTF-8:
+  `encoding = "UTF-8"`, or a UTF-8 locale and every non-ASCII line marked (oracle case
+  `parse__srcref_bytes_multibyte`).
+- **A script or console expression's srcfile is the text GNU R's console reads for it**
+  (`lower::lower_script_expression`): `lines` is one string from just after the previous `;` or
+  newline (blank and comment-only lines dropped) through the `;` or newline that ends the
+  expression, and positions count from its start, so an expression after `;` starts in column 1.
+  `fixedNewlines` is absent until `getSrcLines` splits `lines` (oracle case `parse__console_srcfile`).
+- **A finalizer, `R_ToplevelExec` and the help server's handler run in a top-level context**
+  (`Interp::toplevel`, `libr::boundary::handlers_enter`): they see no outer handlers or restarts,
+  and the `Calls:` line and `.Traceback` list only the calls above the context, as GNU R's walks
+  stop at `CTXT_TOPLEVEL`; `sys.calls()` still lists every frame. A script records `.Traceback`
+  and carries on after an error only under an `error` option or `catch.script.errors`, as GNU
+  R's `check_session_exit` decides (oracle case `conditions__finalizer_toplevel`).
 - **A C `LC_CTYPE` from the environment becomes C.UTF-8 at startup** unless `LC_ALL` is set and non-empty
   (`system::init_locale`, after PEP 538). The string builtins read native strings as UTF-8 in
   every locale, which is more useful than GNU R's escapes and errors in a container that sets no
@@ -130,6 +148,13 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   symbol (rlang's "env_get() survives native encoding" and data-mask tests). So rlang's
   "env_poke() ... unrepresentable characters" test finds no unrepresentable string on ry and
   skips its assertion.
+- **The parser reads a byte past ASCII as a character in a single-byte locale**, as GNU R's lexer
+  does, so `parse(text = "'caf\xe9'")` under `LC_ALL=C` keeps the native byte where a UTF-8 locale
+  reports an invalid multibyte character (`multibyte_failure`). `parse(encoding = "latin1")` in
+  such a locale marks native non-ASCII literals Latin-1 and leaves a `\u` escape UTF-8 (`do_parse`); it carries the bytes as stand-ins, not as decoded characters, so the lexer tells
+  the two literal kinds apart. GNU R in the C locale differs in two artifacts of its `iconv` to
+  ASCII, which ry does not copy: `keep.source = TRUE` text shows `<ef>` escapes and
+  `source(encoding = "latin1")` stops with "invalid input".
 
 ## The interpreter's call path, lookups and allocation
 

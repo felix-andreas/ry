@@ -1,0 +1,19 @@
+[stdout]
+| [1] "line 1" "line 2"
+| [1] "line 3"
+| [1] 300000
+| [1] "line 300000"
+| [1] 00 01 02 03 04
+| [1] 1023995
+| [1] 1024000
+| [1] "cannot open URL 'http://127.0.0.1:PORT/custom/stream/nothing': HTTP status was '404 Not Found'"
+| [1] FALSE
+| [1] "URL http://127.0.0.1:PORT/custom/stream/bytes: cannot open destfile 'TMP/absent/f', reason 'No such file or directory'"
+[messages]
+- starting httpd help server ...
+-  done
+[warnings]
+[errors]
+[value]
+integer
+| 0L

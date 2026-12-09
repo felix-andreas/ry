@@ -1,0 +1,17 @@
+[stdout]
+| [1] TRUE
+| List of 4
+|  $ MBCS   : logi FALSE
+|  $ UTF-8  : logi FALSE
+|  $ Latin-1: logi FALSE
+|  $ codeset: chr "ANSI_X3.4-1968"
+| List of 3
+|  $ MBCS   : logi TRUE
+|  $ UTF-8  : logi TRUE
+|  $ Latin-1: logi FALSE
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

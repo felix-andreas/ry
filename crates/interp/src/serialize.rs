@@ -24,7 +24,8 @@ use {
 pub const BUILTINS: &[BuiltinDef] = &[
     builtin("lazyLoadDBfetch", 4, do_lazy_load_fetch),
     internal("unserializeFromConn", 2, do_unserialize_from_conn),
-    internal("serializeInfoFromConn", 1, do_serialize_info_from_conn),
+    internal("serializeInfoFromConn", 1, do_stream_info),
+    internal("loadInfoFromConn2", 1, do_stream_info),
     internal("unserialize", 2, do_unserialize),
     internal("lazyLoadDBflush", 1, |call| unsafe {
         forget_database(&values::require_str(call.arg(0), "file")?);
@@ -1244,11 +1245,12 @@ unsafe fn unserialize_into(
 
 /// Reads one object from an open connection, and no further.
 pub unsafe fn unserialize_connection(con: Rconnection, hook: Sexp) -> R<Sexp> {
-    Ok(read_object(connection_reader(con, hook)?)?.0)
+    Ok(read_object(connection_reader(con, hook, false)?)?.0)
 }
 
-/// A reader positioned after the format code of the stream on `con`.
-unsafe fn connection_reader(con: Rconnection, hook: Sexp) -> R<Reader<'static>> {
+/// A reader positioned after the format code of the stream on `con`, which follows the magic
+/// number of a `save()` file when `saved` is set.
+unsafe fn connection_reader(con: Rconnection, hook: Sexp, saved: bool) -> R<Reader<'static>> {
     let mut reader = Reader {
         input: Input::Connection {
             con,
@@ -1261,6 +1263,22 @@ unsafe fn connection_reader(con: Rconnection, hook: Sexp) -> R<Reader<'static>> 
         hook,
         closures: None,
     };
+    if saved {
+        let mut magic = SmallVec::<[u8; 5]>::new();
+        while magic.len() < 5
+            && let Some(byte) = reader.next_byte()?
+        {
+            magic.push(byte);
+        }
+        if magic.is_empty() {
+            return Err(error("no input is available"));
+        }
+        if !is_save_magic(&magic) {
+            return Err(error(
+                "the input does not start with a magic number compatible with loading from a connection",
+            ));
+        }
+    }
     let mut start = reader.take(2)?.to_vec();
     if start == b"\nA" {
         start = vec![b'A', reader.next_byte()?.unwrap_or(0)];
@@ -1360,7 +1378,9 @@ pub fn compress_record(stream: &[u8], kind: i32) -> R<Vec<u8>> {
             Some((b'2', encoder.finish().map_err(failed)?))
         }
         3 => {
-            let options = lzma_rust2::Lzma2Options::with_preset(9);
+            // GNU R reads these records with preset 6's dictionary, so a larger one written
+            // here would make long records undecodable there.
+            let options = lzma_rust2::Lzma2Options::with_preset(6);
             let mut encoder = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
             encoder.write_all(stream).map_err(failed)?;
             Some((b'Z', encoder.finish().map_err(failed)?))
@@ -1657,10 +1677,12 @@ unsafe fn do_unserialize_from_conn(call: &Call<'_>) -> R<Sexp> {
     crate::connections::with_binary_input(call.arg(0), |con| unserialize_connection(con, hook))
 }
 
-/// `serializeInfoFromConn(con)`: the header of the serialized stream on `con`.
-unsafe fn do_serialize_info_from_conn(call: &Call<'_>) -> R<Sexp> {
+/// `serializeInfoFromConn(con)`, the header of the serialized stream on `con`, or
+/// `loadInfoFromConn2(con)`, the header of the `save()` file on `con`.
+unsafe fn do_stream_info(call: &Call<'_>) -> R<Sexp> {
+    let saved = call.name() == "loadInfoFromConn2";
     let (format, header) = crate::connections::with_binary_input(call.arg(0), |con| {
-        let mut reader = connection_reader(con, nil())?;
+        let mut reader = connection_reader(con, nil(), saved)?;
         let header = read_header(&mut reader);
         reader.settle()?;
         Ok((reader.format, header?))
@@ -1708,9 +1730,9 @@ unsafe fn do_load_from_conn(call: &Call<'_>) -> R<Sexp> {
         return Err(error("invalid 'envir' argument"));
     }
     let bytes = crate::connections::read_binary(call.arg(0))?;
-    let body = match bytes.get(..5) {
-        // The stream carries its own format header, so XDR, ASCII and binary read alike.
-        Some(b"RDX2\n" | b"RDX3\n" | b"RDA2\n" | b"RDA3\n" | b"RDB2\n" | b"RDB3\n") => &bytes[5..],
+    // The stream carries its own format header, so XDR, ASCII and binary read alike.
+    let body = match bytes.split_at_checked(5) {
+        Some((magic, body)) if is_save_magic(magic) => body,
         _ => {
             return Err(error(
                 "the input does not start with a magic number compatible with loading from a connection",
@@ -1727,6 +1749,14 @@ unsafe fn do_load_from_conn(call: &Call<'_>) -> R<Sexp> {
         bindings = bindings.cdr();
     }
     values::string_vector(&names)
+}
+
+/// Whether `magic` opens a file of save version 2 or 3, in any of its formats.
+fn is_save_magic(magic: &[u8]) -> bool {
+    matches!(
+        magic,
+        b"RDX2\n" | b"RDX3\n" | b"RDA2\n" | b"RDA3\n" | b"RDB2\n" | b"RDB3\n"
+    )
 }
 
 /// `load(file, envir)`: the reader `load()` falls back to for a file that does not start with
@@ -1830,7 +1860,7 @@ unsafe fn do_mem_compress(call: &Call<'_>) -> R<Sexp> {
                 .map_err(|failure| call.error(failure.to_string()))?
         }
         4 => {
-            let options = crate::connections::xz_options(9);
+            let options = crate::connections::xz_options(-9);
             let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
                 .map_err(|failure| call.error(failure.to_string()))?;
             std::io::Write::write_all(&mut encoder, from)
@@ -2867,5 +2897,44 @@ impl Decoder<'_, '_> {
             nil()
         };
         Ok((levels, flags & 1 != 0, attributes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::compress_record, std::io::Read};
+
+    /// GNU R's `R_decompress3` decodes an LZMA2 record with preset 6's 8 MiB dictionary, so a
+    /// record whose repeats lie further apart than that must not refer back to them.
+    #[test]
+    fn an_lzma_record_decodes_with_gnu_r_dictionary() {
+        let mut state = 1u64;
+        let block: Vec<u8> = (0..9_000_000)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 56) as u8
+            })
+            .collect();
+        let stream = [block.as_slice(), block.as_slice()].concat();
+        let Ok(record) = compress_record(&stream, 3) else {
+            panic!("compressing the record failed");
+        };
+        assert_eq!(record[..4], (stream.len() as u32).to_be_bytes());
+        let payload = &record[5..];
+        let mut output = Vec::new();
+        match record[4] {
+            b'0' => output.extend_from_slice(payload),
+            b'Z' => {
+                if let Err(failure) =
+                    lzma_rust2::Lzma2Reader::new(payload, 1 << 23, None).read_to_end(&mut output)
+                {
+                    panic!("GNU R's dictionary cannot decode the record: {failure}");
+                }
+            }
+            other => panic!("unexpected record type {other}"),
+        }
+        assert!(output == stream);
     }
 }

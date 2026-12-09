@@ -20,9 +20,20 @@ show(nlminb(c(-1.2, 1), logged(rosen, "f")))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g")))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g"), logged(rosen_hessian, "h")))
 
-# Bounded, with the bound on x[1] active at the solution. Rosenbrock in a box without a Hessian
-# still leaves GNU R's iterates after a few steps (see the backlog), so only the Hessian runs.
+# Bounded, with the bound on x[1] active at the solution, in all three modes.
+show(nlminb(c(-1.2, 1), logged(rosen, "f"), lower = c(-2, -2), upper = c(0.5, 2)))
+show(nlminb(c(-1.2, 1), logged(rosen, "f"), logged(rosen_gradient, "g"), lower = c(-2, -2), upper = c(0.5, 2)))
 show(nlminb(c(-1.2, 1), logged(rosen, "f"), rosen_gradient, rosen_hessian, lower = c(-2, -2), upper = c(0.5, 2)))
+
+# An objective that is NaN, Inf or undefined past a wall restores the last good point and
+# shrinks the step.
+walled_inf <- function(p) if (p[2] < 1.5) Inf else rosen(p)
+walled_nan <- function(p) if (p[2] < 1.5) NaN else rosen(p)
+walled_log <- function(p) rosen(p) + log(p[2] - 1)
+show(nlminb(c(0, 3), logged(walled_inf, "f")))
+show(nlminb(c(0, 3), logged(walled_nan, "f"), rosen_gradient, lower = -5, upper = 5))
+show(nlminb(c(0, 3), logged(walled_inf, "f"), rosen_gradient, rosen_hessian))
+show(suppressWarnings(nlminb(c(0, 3), logged(walled_log, "f"), lower = c(-0.5, 1.2), upper = c(0.5, 3))))
 
 # A quadratic whose minimum lies outside the box in two coordinates.
 target <- c(3, -1, 2, -4)
@@ -75,6 +86,23 @@ show(nlminb(c(0, 1), function(x) sum(x), lower = c(0, 0), upper = c(5, 5)))
 show(nlminb(c(-1.2, 1), rosen, scale = c(1, 0)))
 print(tryCatch(nlminb(c(-1.2, 1), rosen, control = list(rel.tol = 1)), error = function(e) conditionMessage(e)))
 show(nlminb(c(-1.2, 1), rosen, control = list(rel.tol = 0.5)))
+
+# Every variable ends on a bound: relative convergence unless the objective is 0 there.
+quadratic <- function(x) sum((x - 3)^2)
+show(nlminb(1, quadratic, lower = 0, upper = 2))
+show(nlminb(1, quadratic, function(x) 2 * (x - 3), lower = 0, upper = 2))
+show(nlminb(2, quadratic, lower = 2, upper = 2))
+show(nlminb(c(0, 0), function(x) sum(x^2), lower = 0, upper = 0))
+
+# A gradient is coerced to double; a Hessian must be a double square matrix.
+attempt <- function(expr) tryCatch(show(expr), error = function(e) print(conditionMessage(e)))
+quadratic_gradient <- function(x) 2 * (x - 3)
+attempt(nlminb(c(1, 2), quadratic, function(x) as.list(2 * (x - 3))))
+attempt(nlminb(c(1, 2), quadratic, function(x) list(1:2, 3)))
+attempt(nlminb(c(1, 2), quadratic, function(x) NULL))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) diag(2L, 2)))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) as.list(diag(2, 2))))
+attempt(nlminb(c(1, 2), quadratic, quadratic_gradient, hessian = function(x) diag(2, 3)))
 
 # The final .par holds the solution with the start's names.
 fit <- nlminb(c(a = -1.2, b = 1), rosen, rosen_gradient)
