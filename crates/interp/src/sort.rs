@@ -3314,7 +3314,7 @@ pub(crate) unsafe fn duplicated_elements(
             hash: hashes[index],
             element: x.element(index),
         };
-        let mut table = PositionTable::new(count);
+        let mut table = PositionTable::new(count, false);
         for index in visit {
             let key = key_at(index);
             let same = |left: ListElement, right: ListElement| {
@@ -3526,7 +3526,7 @@ fn hashed_matches<K: TableKey + Eq>(
     x_key: impl Fn(usize) -> K,
     out: &mut [i32],
 ) -> bool {
-    let mut table = PositionTable::new(table_count);
+    let mut table = PositionTable::new(table_count, false);
     for index in 0..table_count {
         let key = table_key(index);
         if table.find_or_insert(key, index, &table_key).is_none() && !key.exact() {
@@ -3553,7 +3553,7 @@ fn hashed_duplicates<K: TableKey + Eq>(
     first_only: bool,
     key_at: impl Fn(usize) -> K,
 ) -> Option<Bits> {
-    let mut table = PositionTable::new(count);
+    let mut table = PositionTable::new(count, first_only);
     let mut duplicated = Bits::new(count);
     let words = duplicated.words.len();
     for step in 0..words {
@@ -3747,11 +3747,10 @@ impl TableKey for Sexp {
 /// half, leaving the keys in their vector: a probe reads a stored key only when the hash bits
 /// agree, so a miss on a large table costs one random read rather than one per occupied slot,
 /// and growing rehashes from the slots alone. Probing is linear over a power-of-two array kept
-/// at most half full, and the slot comes from the hash's high bits. The table starts with two
-/// slots per element, so a vector of up to [`PositionTable::PRESIZED`] / 2 elements never
-/// rehashes, and doubles past that cap only as distinct keys arrive: a million strings with
-/// four distinct values zero 512 KB once and probe a few cache lines of it, where sizing by
-/// elements would take 16 MB.
+/// at most five eighths full, and the slot comes from the hash's high bits. The table starts
+/// inline with 32 slots and grows to the size that the share of distinct keys among the
+/// lookups so far predicts, so `unique()` of 5000 strings with five distinct values allocates
+/// nothing, and 5000 distinct strings rehash only the first twenty slots once.
 struct PositionTable {
     /// The smallest table lives inline, so a lookup among up to 16 keys allocates nothing.
     slots: SmallVec<[u64; 32]>,
@@ -3764,22 +3763,28 @@ struct PositionTable {
     /// the distinct keys still to come.
     lookups: usize,
     capacity: usize,
+    /// The caller may stop long before `capacity` lookups, so a step grows at most eightfold.
+    stops_early: bool,
 }
 
 impl PositionTable {
-    /// The most slots a table starts with. Growing by doubling zeroes each new array and moves
-    /// every stored slot, which costs more than zeroing this many slots up front.
-    const PRESIZED: usize = 1 << 16;
+    const INLINE: usize = 32;
 
-    fn new(count: usize) -> Self {
-        let size = (2 * count).clamp(32, Self::PRESIZED).next_power_of_two();
+    fn new(capacity: usize, stops_early: bool) -> Self {
         Self {
-            slots: smallvec![0; size],
-            shift: 32 - size.trailing_zeros(),
-            room: size / 2 + 1,
+            slots: smallvec![0; Self::INLINE],
+            shift: 32 - Self::INLINE.trailing_zeros(),
+            room: Self::room(Self::INLINE),
             lookups: 0,
-            capacity: count,
+            capacity,
+            stops_early,
         }
+    }
+
+    /// Inserts a table of `size` slots takes before it is more than five eighths full, plus one
+    /// for the countdown.
+    fn room(size: usize) -> usize {
+        size / 2 + size / 8 + 1
     }
 
     /// The position of the first key equal to `key`, or `None` after recording `position` for
@@ -3849,21 +3854,25 @@ impl PositionTable {
 
     /// Moves every stored slot, by its stored hash bits, into a table at least twice as large:
     /// large enough for the distinct keys that the share of distinct keys so far predicts for
-    /// the remaining lookups, so that a vector of distinct values grows a few times rather than
-    /// once per doubling, each of which zeroes a new array and moves every slot again. A step
-    /// grows at most eightfold, because `anyDuplicated` often stops long before the end and
-    /// would otherwise zero a table sized for the whole vector.
+    /// the remaining lookups, so that a vector of distinct values grows once rather than once per
+    /// doubling, each of which zeroes a new array and moves every slot again. A caller that
+    /// stops early (`anyDuplicated`) grows at most eightfold per step, because a table sized
+    /// for the whole vector would be zeroed for a scan that ends after a few words.
     #[cold]
     fn grow(&mut self) {
-        let distinct = self.slots.len() / 2;
+        let distinct = Self::room(self.slots.len());
         let predicted = distinct
             .saturating_mul(self.capacity)
             .checked_div(self.lookups)
             .unwrap_or(0)
             .min(self.capacity);
-        let size = (2 * predicted)
-            .next_power_of_two()
-            .clamp(2 * self.slots.len(), 8 * self.slots.len());
+        let wanted = (predicted + predicted / 2 + 1).next_power_of_two();
+        let largest = if self.stops_early {
+            8 * self.slots.len()
+        } else {
+            usize::MAX
+        };
+        let size = wanted.clamp(2 * self.slots.len(), largest);
         let bigger = smallvec![0; size];
         let old = std::mem::replace(&mut self.slots, bigger);
         self.shift -= size.trailing_zeros() - old.len().trailing_zeros();
@@ -3878,7 +3887,7 @@ impl PositionTable {
             slots[slot & mask] = stored;
             moved += 1;
         }
-        self.room = slots.len() / 2 + 1 - moved;
+        self.room = Self::room(slots.len()) - moved;
     }
 }
 
