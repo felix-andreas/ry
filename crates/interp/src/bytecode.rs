@@ -928,14 +928,34 @@ pub fn release_registers(length: usize) {
 
 #[inline(never)]
 fn grow_registers(length: usize) -> R<()> {
-    let registers = &mut interp().bytecode.registers;
-    if length > registers.capacity() {
+    let registers = &interp().bytecode.registers;
+    if !fill_registers(registers.len(), length) {
         return Err(error(
             "evaluation nested too deeply: the register file is full",
         ));
     }
-    let start = registers.len();
-    if length > start {
+    Ok(())
+}
+
+/// Clears the registers from `start` to `end`, growing the file to `end` when it is shorter:
+/// the window of a compiled body's slot root cells and inlined calls, which its code expects
+/// to hold `NULL` at every entry. Answers false when the file cannot hold `end`. Unlike
+/// [`reserve_registers`] followed by a clear, the entry makes no call.
+#[inline(always)]
+pub fn clear_window(start: usize, end: usize) -> bool {
+    fill_registers(start, end)
+}
+
+/// Sets the registers from `start` (or the file's length, when that is lower) to `length` to
+/// `NULL`, growing the file to `length`. Answers false when the capacity is below `length`.
+#[inline(always)]
+fn fill_registers(start: usize, length: usize) -> bool {
+    let registers = &mut interp().bytecode.registers;
+    if length > registers.capacity() {
+        return false;
+    }
+    let start = start.min(registers.len());
+    if length > registers.len() {
         // Every call grows the file past the registers the last call released, so this runs
         // once per call: `fill` stores the `NULL`s as wide writes, where `resize` cloned them
         // one at a time. Clearing is what lets a collection inside the new window free what a
@@ -947,9 +967,11 @@ fn grow_registers(length: usize) -> R<()> {
         // SAFETY: the capacity covers `length`, and `Sexp` is a plain pointer the next line
         // initializes before anything reads it.
         unsafe { registers.set_len(length) };
-        registers[start..length].fill(nil());
     }
-    Ok(())
+    if let Some(window) = registers.get_mut(start..length) {
+        window.fill(nil());
+    }
+    true
 }
 
 /// Runs a byte-code object that appears as an expression, which only happens when code reads a

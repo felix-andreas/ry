@@ -2880,11 +2880,11 @@ unsafe fn boxed(activation: *mut Activation, make: impl FnOnce() -> R<Sexp>) -> 
 }
 
 pub unsafe extern "C" fn jit_box_integer(activation: *mut Activation, value: i32) -> *mut Header {
-    unsafe { boxed(activation, || values::scalar_integer(value)) }
+    unsafe { box_scalar(activation, SexpType::Integer, u64::from(value as u32)) }
 }
 
 pub unsafe extern "C" fn jit_box_double(activation: *mut Activation, value: f64) -> *mut Header {
-    unsafe { boxed(activation, || values::scalar_real(value)) }
+    unsafe { box_scalar(activation, SexpType::Real, value.to_bits()) }
 }
 
 /// Boxes a [`crate::analysis::Ty::Num`]: an integer when `integer` is nonzero, else a double.
@@ -2894,7 +2894,7 @@ pub unsafe extern "C" fn jit_box_num(
     integer: i32,
 ) -> *mut Header {
     if integer == 0 {
-        return unsafe { boxed(activation, || values::scalar_real(value)) };
+        return unsafe { box_scalar(activation, SexpType::Real, value.to_bits()) };
     }
     // The double came from an integer, so it converts back exactly; `NA` became NaN.
     let value = if value.is_nan() {
@@ -2902,11 +2902,35 @@ pub unsafe extern "C" fn jit_box_num(
     } else {
         value as i32
     };
-    unsafe { boxed(activation, || values::scalar_integer(value)) }
+    unsafe { box_scalar(activation, SexpType::Integer, u64::from(value as u32)) }
 }
 
 pub unsafe extern "C" fn jit_box_logical(activation: *mut Activation, value: i32) -> *mut Header {
-    unsafe { boxed(activation, || values::scalar_logical(value)) }
+    unsafe { box_scalar(activation, SexpType::Logical, u64::from(value as u32)) }
+}
+
+/// A scalar of `kind` holding `payload`, from the heap's free cells when it has one without
+/// collecting. That path cannot fail or collect, so it skips the guard and the handle scope of
+/// [`boxed`], which cost more than the allocation. Neither path leaves the box rooted, because
+/// [`boxed`] releases its handles before it returns.
+#[inline(always)]
+unsafe fn box_scalar(activation: *mut Activation, kind: SexpType, payload: u64) -> *mut Header {
+    unsafe {
+        if let Some(value) = heap().try_alloc_scalar(kind, [payload, 0]) {
+            return value.as_ptr();
+        }
+        boxed(activation, || box_collecting(kind, payload))
+    }
+}
+
+unsafe fn box_collecting(kind: SexpType, payload: u64) -> R<Sexp> {
+    unsafe {
+        match kind {
+            SexpType::Real => values::scalar_real(f64::from_bits(payload)),
+            SexpType::Logical => values::scalar_logical(payload as u32 as i32),
+            _ => values::scalar_integer(payload as u32 as i32),
+        }
+    }
 }
 
 /// A record, tuple or tag of `layout` whose `count` slots are `(kind, bits)` pairs in the

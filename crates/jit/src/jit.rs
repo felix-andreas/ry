@@ -89,9 +89,11 @@ const ENTRY_THRESHOLD: i32 = 3000;
 const COMPILE_FIXED: u64 = 2_000_000;
 const COMPILE_PER_WORD: u64 = 50_000;
 /// What one call of a loop-free body saves in compiled code, in instructions. Entering
-/// compiled code from tier 0 costs about [`ENTRY_COST`] more than starting the same body in
-/// the dispatch loop: the tier's entry checks, the activation record, the register window of
-/// the root cells, and a boxed result. Against that, an instruction compiled code runs
+/// compiled code from tier 0 costs more than starting the same body in the dispatch loop: the
+/// tier's entry checks, the activation record, the register window of the root cells, and a
+/// boxed result. [`ENTRY_COST`] sits above that measured cost, because it also covers what the
+/// estimates below over-credit (`.agents/memory/decisions/jit-ssa.md`, "The compiled entry
+/// boxes from free cells and clears its window inline"). Against that, an instruction compiled code runs
 /// natively saves about [`SAVING_PER_NATIVE`], which includes the variable loads and stores
 /// around it that stay in machine registers, and a call it inlines into the caller's frame
 /// saves about [`SAVING_PER_CALL`]. A variable the call reads from its frame is not in a
@@ -113,7 +115,7 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// left ([`analysis::IN_PLACE_SLOTS`]) costs about [`REWRITE_COST`].
 ///
 /// `development/design/generic-tier.md` holds the measurements behind these numbers.
-const ENTRY_COST: u64 = 560;
+const ENTRY_COST: u64 = 450;
 const LOAD_COST: u64 = 60;
 const SAVING_PER_NATIVE: u64 = 130;
 const SAVING_PER_CALL: u64 = 1000;
@@ -1196,15 +1198,11 @@ unsafe fn run(machine: &mut Machine<'_>, compiled: &Compiled, entry_pc: usize) -
         let body = compiled.frames.first()?;
         let cells = machine.base + body.registers;
         // The slot root cells, then the windows of the inlined calls, which start as `NULL`
-        // like any register. Growing the file clears what it adds, so only registers the
-        // file already held need clearing.
+        // like any register.
         let root_top = cells + body.slots.len();
-        let held = bytecode::register_top().clamp(cells, root_top + compiled.extent);
-        if bytecode::reserve_registers(root_top + compiled.extent).is_err() {
+        if !bytecode::clear_window(cells, root_top + compiled.extent) {
             return None;
         }
-        std::slice::from_raw_parts_mut(bytecode::register_address(cells), held - cells)
-            .fill(values::nil());
         // Most compiled bodies have at most a few loops, so their state lives in a stack array.
         // A `SmallVec` here would be built by value and moved, copying its whole inline buffer
         // on every call, which costs a body without loops more than the loop state itself.
