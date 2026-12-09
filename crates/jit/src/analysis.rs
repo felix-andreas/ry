@@ -1420,12 +1420,24 @@ pub struct Work {
     /// window, which save the call's setup and return but run the callee's instructions as
     /// the callee's plan has them.
     pub frames: usize,
+    /// The assignments of a variable compiled code keeps in a register rather than tier 0's
+    /// frame.
+    pub assignments: usize,
+    /// The `for` loops compiled code starts, setting up the sequence and the counter itself.
+    pub loop_starts: usize,
     /// The instructions compiled code hands to tier 0 one at a time.
     pub steps: usize,
-    /// The instructions compiled code runs through tier 0's fast handler or a builtin's
-    /// direct entry, which skip the step's write-back and reload but still cost more than
-    /// tier 0 running them.
-    pub fast: usize,
+    /// The closure calls compiled code hands to tier 0, which make the call without tier 0's
+    /// fast closure call.
+    pub call_steps: usize,
+    /// The reads of `[`, `[[` or `$` compiled code runs through tier 0's fast handler, which
+    /// skip the step's write-back and reload.
+    pub fast_reads: usize,
+    /// The stores into a vector compiled code runs through tier 0's fast handler.
+    pub fast_stores: usize,
+    /// The builtin calls compiled code makes through the builtin's direct entry, which boxes
+    /// the arguments again for the call.
+    pub direct_entries: usize,
     /// The variables compiled code writes back to the frame before those instructions: one
     /// for each variable that may differ from the frame before each step that can read it.
     pub writes: usize,
@@ -1447,8 +1459,13 @@ impl Work {
             native: self.native + weight * other.native,
             calls: self.calls + weight * other.calls,
             frames: self.frames + weight * other.frames,
+            assignments: self.assignments + weight * other.assignments,
+            loop_starts: self.loop_starts + weight * other.loop_starts,
             steps: self.steps + weight * other.steps,
-            fast: self.fast + weight * other.fast,
+            call_steps: self.call_steps + weight * other.call_steps,
+            fast_reads: self.fast_reads + weight * other.fast_reads,
+            fast_stores: self.fast_stores + weight * other.fast_stores,
+            direct_entries: self.direct_entries + weight * other.direct_entries,
             writes: self.writes + weight * other.writes,
             rewrites: self.rewrites + weight * other.rewrites,
             loads: self.loads + weight * other.loads,
@@ -1463,8 +1480,13 @@ impl Work {
             native: self.native.saturating_sub(part.native),
             calls: self.calls.saturating_sub(part.calls),
             frames: self.frames.saturating_sub(part.frames),
+            assignments: self.assignments.saturating_sub(part.assignments),
+            loop_starts: self.loop_starts.saturating_sub(part.loop_starts),
             steps: self.steps.saturating_sub(part.steps),
-            fast: self.fast.saturating_sub(part.fast),
+            call_steps: self.call_steps.saturating_sub(part.call_steps),
+            fast_reads: self.fast_reads.saturating_sub(part.fast_reads),
+            fast_stores: self.fast_stores.saturating_sub(part.fast_stores),
+            direct_entries: self.direct_entries.saturating_sub(part.direct_entries),
             writes: self.writes.saturating_sub(part.writes),
             rewrites: self.rewrites.saturating_sub(part.rewrites),
             loads: self.loads.saturating_sub(part.loads),
@@ -1493,6 +1515,8 @@ pub struct Shape {
     pub calls: usize,
     /// The closure calls, each of which the plan may inline with a frame of its own.
     pub frames: usize,
+    /// The variable assignments, each of which the plan may keep in a register.
+    pub assignments: usize,
 }
 
 impl Shape {
@@ -1507,6 +1531,7 @@ impl Shape {
             native: self.native,
             calls: self.calls,
             frames: self.frames,
+            assignments: self.assignments,
             ..Work::default()
         }
     }
@@ -1520,6 +1545,7 @@ pub unsafe fn shape(code: Sexp) -> Shape {
         native: 0,
         calls: 0,
         frames: 0,
+        assignments: 0,
     };
     if values::length(constants.element(bytecode::LOOPS)) > 0 {
         return unbounded;
@@ -1527,6 +1553,7 @@ pub unsafe fn shape(code: Sexp) -> Shape {
     let mut native = 0;
     let mut calls = 0;
     let mut frames = 0;
+    let mut assignments = 0;
     let mut pc = 0;
     while pc < words.len() {
         let Some(op) = bytecode::op_of(words[pc] as u32) else {
@@ -1569,11 +1596,14 @@ pub unsafe fn shape(code: Sexp) -> Shape {
                     }
                 }
             }
+            Op::SetVar => {
+                assignments += 1;
+                false
+            }
             Op::Constant
             | Op::GetVar
             | Op::Argument
             | Op::Subscript
-            | Op::SetVar
             | Op::GetFun
             | Op::BranchUnlessBuiltin
             | Op::BranchUnlessSame
@@ -1618,6 +1648,7 @@ pub unsafe fn shape(code: Sexp) -> Shape {
         native,
         calls,
         frames,
+        assignments,
     }
 }
 
@@ -1755,16 +1786,26 @@ impl Plan<'_> {
                 },
                 // A step that runs tier 0's fast handler, or a builtin's direct entry, makes
                 // no round trip through the stepping helper and writes nothing back.
-                Action::Step { effect, fast, .. }
-                    if *fast != Fast::No
-                        || (*effect == Effect::PureUnlessObserved
-                            && inst.op == Op::CallBuiltin) =>
-                {
-                    Work {
-                        fast: 1,
-                        ..Work::default()
-                    }
-                }
+                Action::Step {
+                    fast: Fast::Read, ..
+                } => Work {
+                    fast_reads: 1,
+                    ..Work::default()
+                },
+                Action::Step {
+                    fast: Fast::Store(_),
+                    ..
+                } => Work {
+                    fast_stores: 1,
+                    ..Work::default()
+                },
+                Action::Step {
+                    effect: Effect::PureUnlessObserved,
+                    ..
+                } if inst.op == Op::CallBuiltin => Work {
+                    direct_entries: 1,
+                    ..Work::default()
+                },
                 // A step that may run R code writes back every variable that may be dirty.
                 Action::Step {
                     effect: Effect::Opaque,
@@ -1782,8 +1823,10 @@ impl Plan<'_> {
                     if depth == 0 || dirty > IN_PLACE_SLOTS {
                         scalars = 0;
                     }
+                    let call = inst.op == Op::CallGeneric;
                     Work {
-                        steps: 1,
+                        steps: usize::from(!call),
+                        call_steps: usize::from(call),
                         writes: dirty - scalars,
                         rewrites: scalars,
                         ..Work::default()
@@ -1797,12 +1840,20 @@ impl Plan<'_> {
                     arithmetic: 1,
                     ..Work::default()
                 },
-                Action::Comparison { .. } | Action::LogicLeft { .. } | Action::LogicRight { .. } => {
-                    Work {
-                        comparisons: 1,
-                        ..Work::default()
-                    }
-                }
+                Action::SetVar { .. } => Work {
+                    assignments: 1,
+                    ..Work::default()
+                },
+                Action::ForInit { .. } => Work {
+                    loop_starts: 1,
+                    ..Work::default()
+                },
+                Action::Comparison { .. }
+                | Action::LogicLeft { .. }
+                | Action::LogicRight { .. } => Work {
+                    comparisons: 1,
+                    ..Work::default()
+                },
                 action if native(action) || backward(inst) => Work {
                     native: 1,
                     ..Work::default()

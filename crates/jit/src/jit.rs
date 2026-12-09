@@ -88,19 +88,22 @@ const ENTRY_THRESHOLD: i32 = 3000;
 /// costs 4.5M, `isTRUE`'s 188 words 11M).
 const COMPILE_FIXED: u64 = 2_000_000;
 const COMPILE_PER_WORD: u64 = 50_000;
-/// What one call of a loop-free body saves in compiled code, in instructions. Entering
-/// compiled code from tier 0 costs more than starting the same body in the dispatch loop: the
-/// tier's entry checks, the activation record, the register window of the root cells, and a
-/// boxed result. [`ENTRY_COST`] sits above that measured cost, because it also covers what the
-/// estimates below over-credit (`.agents/memory/decisions/jit-ssa.md`, "The compiled entry
-/// boxes from free cells and clears its window inline"). Against that, an instruction compiled code runs
-/// natively saves about [`SAVING_PER_NATIVE`], which includes the variable loads and stores
-/// around it that stay in machine registers, and a call it inlines into the caller's frame
-/// saves about [`SAVING_PER_CALL`]. A variable the call reads from its frame is not in a
-/// machine register: against one that is, the read costs about [`LOAD_COST`], between a read
-/// the inline probe answers and one that forces an argument's promise in the runtime. A body
-/// whose saving does not exceed these costs never compiles on its own, however hot it is; its
-/// calls from compiled code can still be inlined there.
+/// What one call of a body saves in compiled code, in callgrind instructions against tier 0,
+/// each measured on bodies called from a bytecode function's loop. Entering compiled code costs
+/// [`ENTRY_COST`] more than starting the body in the dispatch loop (the tier's entry checks, the
+/// scheduled entry, the activation record and a boxed result), and each argument the body reads
+/// from its frame rather than a machine register costs [`LOAD_COST`]. An instruction compiled
+/// code runs natively saves by its kind: [`SAVING_PER_ARITHMETIC`] for scalar arithmetic,
+/// [`SAVING_PER_COMPARISON`] for a comparison or a `&&` or `||` operand, and
+/// [`SAVING_PER_NATIVE`], the least the other kinds saved, for the rest, a loop's backward jump
+/// included. Each includes the variable reads that feed the instruction, which stay in machine
+/// registers. An assignment to a variable saves [`SAVING_PER_ASSIGNMENT`] and starting a `for`
+/// loop [`SAVING_PER_LOOP_START`]. A call compiled code inlines into the caller's frame saves
+/// about [`SAVING_PER_CALL`], an estimate. Running an instruction through tier 0's fast handler
+/// costs more than tier 0 does: [`FAST_READ_COST`] for an element read and [`FAST_STORE_COST`]
+/// for a store, while a builtin call through its direct entry, which boxes the arguments again,
+/// costs [`DIRECT_ENTRY_COST`]. A body whose saving does not exceed these costs never compiles
+/// on its own, however hot it is; its calls from compiled code can still be inlined there.
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation
@@ -109,21 +112,31 @@ const COMPILE_PER_WORD: u64 = 50_000;
 ///
 /// An instruction compiled code hands back to tier 0 costs about [`STEP_COST`] more than the
 /// same instruction in the dispatch loop: the helper call with its panic guard and the
-/// registers read again after it. Each variable written back before it costs about
+/// registers read again after it. A closure call handed back costs [`CALL_STEP_COST`], because
+/// it makes the call through the general call path and the JIT's entry check rather than
+/// tier 0's fast closure call. Each variable written back before it costs about
 /// [`WRITE_BACK_COST`] more than tier 0's assignment, which stores into the frame as it goes.
 /// A write-back inside a loop that compiled code stores itself into the box the pass before
 /// left ([`analysis::IN_PLACE_SLOTS`]) costs about [`REWRITE_COST`].
 ///
-/// `development/design/generic-tier.md` holds the measurements behind these numbers.
-const ENTRY_COST: u64 = 450;
-const LOAD_COST: u64 = 60;
-const SAVING_PER_ARITHMETIC: u64 = 130;
-const SAVING_PER_COMPARISON: u64 = 130;
+/// `development/design/generic-tier.md` holds the measurements behind these numbers, and
+/// [`SAVING_PER_NATIVE`] must stay the largest saving per instruction of a loop-free body other
+/// than a call, because [`analysis::Shape::work`] counts every native instruction at it as an
+/// upper bound.
+const ENTRY_COST: u64 = 375;
+const LOAD_COST: u64 = 40;
+const SAVING_PER_ARITHMETIC: u64 = 120;
+const SAVING_PER_COMPARISON: u64 = 85;
 const SAVING_PER_NATIVE: u64 = 130;
-const FAST_STEP_COST: u64 = 0;
+const SAVING_PER_ASSIGNMENT: u64 = 75;
+const SAVING_PER_LOOP_START: u64 = 260;
+const FAST_READ_COST: u64 = 30;
+const FAST_STORE_COST: u64 = 130;
+const DIRECT_ENTRY_COST: u64 = 155;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
+const CALL_STEP_COST: u64 = 490;
 const WRITE_BACK_COST: u64 = 170;
 const REWRITE_COST: u64 = 30;
 /// A body's expected calls are its share of the closure calls the session made over its
@@ -330,26 +343,23 @@ fn lost(work: Work) -> u64 {
 }
 
 fn saved(work: Work) -> u64 {
-    tuned("ARITH", SAVING_PER_ARITHMETIC) * work.arithmetic as u64
-        + tuned("CMP", SAVING_PER_COMPARISON) * work.comparisons as u64
-        + tuned("NATIVE", SAVING_PER_NATIVE) * work.native as u64
+    SAVING_PER_ARITHMETIC * work.arithmetic as u64
+        + SAVING_PER_COMPARISON * work.comparisons as u64
+        + SAVING_PER_NATIVE * work.native as u64
+        + SAVING_PER_ASSIGNMENT * work.assignments as u64
+        + SAVING_PER_LOOP_START * work.loop_starts as u64
         + SAVING_PER_CALL * work.calls as u64
         + SAVING_PER_FRAME * work.frames as u64
 }
 
 fn handed_back(work: Work) -> u64 {
     STEP_COST * work.steps as u64
-        + tuned("FAST", FAST_STEP_COST) * work.fast as u64
+        + CALL_STEP_COST * work.call_steps as u64
+        + FAST_READ_COST * work.fast_reads as u64
+        + FAST_STORE_COST * work.fast_stores as u64
+        + DIRECT_ENTRY_COST * work.direct_entries as u64
         + WRITE_BACK_COST * work.writes as u64
         + REWRITE_COST * work.rewrites as u64
-}
-
-// PROBE ONLY: remove before committing.
-fn tuned(name: &str, value: u64) -> u64 {
-    std::env::var(format!("RY_JIT_COST_{name}"))
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(value)
 }
 
 /// What one call of a body with loops is expected to save when tier 0 enters its compiled code
@@ -369,14 +379,14 @@ unsafe fn saving_per_call_with_loops(
         let entries = u64::try_from(profile[profile::ENTRIES]).unwrap_or(0).max(1);
         let jumps = runtime::back_edges_seen(profile);
         let looped = jumps.saturating_mul(saving(pass)) / (entries * loops.max(1) as u64);
-        (saving(outside) + looped).saturating_sub(tuned("ENTRY", ENTRY_COST) + LOAD_COST * outside.loads as u64)
+        (saving(outside) + looped).saturating_sub(ENTRY_COST + LOAD_COST * outside.loads as u64)
     }
 }
 
 /// What one call of a body is expected to save when tier 0 enters its compiled code: zero when
 /// entering costs more than the body's work saves.
 fn saving_per_call(work: Work) -> u64 {
-    saving(work).saturating_sub(tuned("ENTRY", ENTRY_COST) + LOAD_COST * work.loads as u64)
+    saving(work).saturating_sub(ENTRY_COST + LOAD_COST * work.loads as u64)
 }
 
 /// What compiling the body costs, in the tier-0 instructions the savings are counted in.
@@ -490,7 +500,7 @@ unsafe fn short_loop(
         }
         let passes = machine.loops.get(step.operand(0))?.count as u64;
         let saved = saving(outside) + passes.saturating_mul(saving(hot));
-        if saved > lost(outside) + tuned("ENTRY", ENTRY_COST) + LOAD_COST * outside.loads as u64 {
+        if saved > lost(outside) + ENTRY_COST + LOAD_COST * outside.loads as u64 {
             return None;
         }
         let profile = values::ints_mut(machine.code.cdr().element(PROFILE));
@@ -915,15 +925,20 @@ unsafe fn compile_in<'a>(
                 if logging() {
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
-                         {} calls, {} frames, {} fast, {} steps, {} writes): {}",
+                         {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
+                         {} direct entries, {} steps, {} call steps, {} writes): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
                         work.whole.comparisons,
                         work.whole.native,
                         work.whole.calls,
                         work.whole.frames,
-                        work.whole.fast,
+                        work.whole.assignments,
+                        work.whole.fast_reads,
+                        work.whole.fast_stores,
+                        work.whole.direct_entries,
                         work.whole.steps,
+                        work.whole.call_steps,
                         work.whole.writes,
                         tier0_steps(&plan, machine.code)
                     );
@@ -976,7 +991,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} fast, {} steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -988,8 +1003,12 @@ unsafe fn compile_in<'a>(
                 work.whole.comparisons,
                 work.whole.native,
                 work.whole.calls + work.whole.frames,
-                work.whole.fast,
+                work.whole.assignments,
+                work.whole.fast_reads,
+                work.whole.fast_stores,
+                work.whole.direct_entries,
                 work.whole.steps,
+                work.whole.call_steps,
                 work.whole.writes,
                 plan.actions
                     .iter()

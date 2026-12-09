@@ -69,27 +69,36 @@ often costs more than the callee's body.
 ## What compiled code costs against tier 0
 
 Each number is a difference in callgrind instructions between the compiled path and tier 0's path
-for the same work. The cost model's constants (`crates/jit/src/jit.rs`) follow these numbers:
-`LOAD_COST`, `STEP_COST`, `WRITE_BACK_COST`, `REWRITE_COST` and `SAVING_PER_FRAME` are measured,
-`SAVING_PER_NATIVE` and `SAVING_PER_CALL` are the model's estimates for work that varies with the
-instruction, and `ENTRY_COST` is the measured entry raised to cover what those estimates over-credit.
+for the same work, measured on bodies called from a loop in a bytecode function, as real callers
+call them. The cost model's constants (`crates/jit/src/jit.rs`) are these numbers; only
+`SAVING_PER_CALL` is an estimate. A saving per instruction includes the variable loads and stores
+around the instruction that compiled code keeps in machine registers.
 
 | Mechanism | Against tier 0 | Constant |
 |---|---|---|
-| Entering compiled code instead of starting the body in the dispatch loop | About 100 more, the first read of an argument included: the tier's entry (260), the scheduled entry's dispatch and return path, and the code's prologue, less tier 0's own start and return. Four bodies on one argument (`a + a + a + a + a` and the same with 7, 9 and 13 operands, each called from a loop) fit tier 0 at 1,056 plus 126 per addition and compiled code at 1,156 plus 36. The constant is higher, at 450, because the model over-credits the work around the entry: `SAVING_PER_NATIVE` is about 90 for these additions and about 65 for comparisons and `&&`, and a fast step or a builtin's direct entry, which the model counts as free, costs about 30 more than tier 0. At 230, the measured entry with the model's other constants, the app-suite workload compiles cli's `match_selector_node`, which runs 740 more instructions a call compiled than in tier 0 | `ENTRY_COST` |
-| A variable read from the frame, against one kept in a machine register | About 30 more when the inline probe answers, about 125 more when the runtime forces an argument's promise. A body that adds five arguments runs 130 more than one that adds one argument five times | `LOAD_COST` (60) |
+| Entering compiled code instead of starting the body in the dispatch loop | About 375 more, plus about 40 for each argument the body reads: the tier's entry (260), the scheduled entry's dispatch (284), the boxed result and the code's prologue, less tier 0's return (229). Bodies that add one, two, four and eight arguments (`a1 + a2 + 1`) fit 375 plus 39 per argument once their additions' savings are added back | `ENTRY_COST` (375) |
+| A variable read from the frame, against one kept in a machine register | About 40 for an argument passed as a constant | `LOAD_COST` (40) |
 | An instruction handed to tier 0 (a step) | 60 to 70 more for the helper call alone; about 180 with the registers reloaded after it | `STEP_COST` |
+| A closure call handed to tier 0 | About 490 more (489 for `g(a)` where `g` loops, so it is not inlined; 533 for `z <- g(a)`, whose `z` is written back before the next call): compiled code makes the call through `step_call` and the tier's entry check (`jit::enter`), while tier 0 uses its fast closure call (`fast_call_generic`) | `CALL_STEP_COST` (490) |
 | A variable written back to the frame before a step that can run R code | About 170 to 210 more than tier 0's assignment, which stores into the frame as it goes. In a body of 20 lines whose plan has seven such write-backs, the write-back path (the flush, the boxed scalar, the assignment) runs 1,940 instructions a call against 435 for tier 0's assignments. The first write of a variable in an activation allocates its box in both tiers, and the helper path around it costs about 280 a variable ("Measured", "Write-backs") | `WRITE_BACK_COST` |
-| A variable written back inside a loop, stored by compiled code into the box its slot holds from the pass before | About 33, which is less than tier 0's assignment (about 60). The model charges it in full, because `SAVING_PER_NATIVE` already credits the assignment | `REWRITE_COST` (30) |
+| A variable written back inside a loop, stored by compiled code into the box its slot holds from the pass before | About 33, which is less than tier 0's assignment (about 60). The model charges it in full, because the saving of the native instruction already credits the assignment | `REWRITE_COST` (30) |
 | A call inlined with a frame, no arguments | About 600 fewer. The functions involved account for 585: tier 0's call (368) and return (459), less the first start (152), the start (12), the register window (40) and the compiled code (38). The `f()` row of "Measured" with the entry added back gives about 640 | `SAVING_PER_FRAME` |
 | A call inlined with a frame, three arguments | 510 to 630 fewer | |
 | The first start of an inlined call in an entry | 152, once per entry of the compiled body for each call | |
-| A native arithmetic instruction with its loads and stores | about 130 fewer | `SAVING_PER_NATIVE` |
+| Scalar arithmetic | 134 fewer on doubles (`a + a`, `a * a`), 117 on integers | `SAVING_PER_ARITHMETIC` (120) |
+| A scalar comparison, or one operand of `&&` or `||` | 86 to 97 fewer for a comparison with a constant (`x <- a > 1` against `x <- a`, and `a > 0 &&` against `a &&`), 84 for each of the two logic instructions of an operand | `SAVING_PER_COMPARISON` (85) |
+| Another native instruction | `!` 132 fewer, `is.null` 145, an element store `x[[1L]] <- a` 84 and `x[i] <- a` 211, `length` 222, `a[2L]` 271, `a[[2L]]` 342, `sqrt` 540 | `SAVING_PER_NATIVE` (130) |
+| An assignment of a variable compiled code keeps in a register | `x <- 1` 75 fewer, `x <- a` 94, `x <- y` 96 | `SAVING_PER_ASSIGNMENT` (75) |
+| Starting a `for` loop | About 260 fewer: compiled code sets up the sequence and the counter itself. Loops of one, three and ten passes over `seq_len` leave 262 to 397 unexplained once their passes are priced | `SAVING_PER_LOOP_START` (260) |
+| A read through tier 0's fast handler | `x <- a$p` 65 fewer with its assignment, so the read itself costs about 30 more | `FAST_READ_COST` (30) |
+| A store through tier 0's fast handler | `x$p <- a` 128 more | `FAST_STORE_COST` (130) |
+| A builtin call through its direct entry | `trunc(a)` 158 more, `max(a, 1)` 151 more: the arguments are boxed again for the call | `DIRECT_ENTRY_COST` (155) |
+| A statement tier 0 runs as one fused pass (`x <- a * 2 + 1` on a vector) | 165 more: compiled code calls the pass through a helper. The model charges the statement's instructions as steps instead, which is more | |
 | An inlined body, a native call or a traversal | The call and its boxing, estimated at 1,000 fewer | `SAVING_PER_CALL` |
 
 Two facts in the table shape the design. A step can never be free, so a body that is one step
 after another loses in compiled code whatever the entry costs, and such a body is not compiled.
-And one inlined call covers the entry with 70 instructions to spare, so a thin wrapper around one
+And one call inlined with a frame covers the entry and one argument read with about 185 instructions to spare, so a thin wrapper around one
 small callee is worth compiling only narrowly, and a body with two inlined calls clearly.
 
 ## The design
@@ -223,8 +232,14 @@ the compile (`jit.rs`, `unpaid`). The saving is counted in tier-0 instructions t
 |---|---|
 | An inlined frame | `SAVING_PER_FRAME`, plus what the callee's own plan saves |
 | An inlined body, a native call, a traversal | `SAVING_PER_CALL` |
-| A native instruction | `SAVING_PER_NATIVE` |
+| A native instruction | `SAVING_PER_ARITHMETIC`, `SAVING_PER_COMPARISON` or `SAVING_PER_NATIVE`, by its kind |
+| An assignment kept in a register | `SAVING_PER_ASSIGNMENT` |
+| The start of a `for` loop | `SAVING_PER_LOOP_START` |
+| A read through tier 0's fast handler | Minus `FAST_READ_COST` |
+| A store through tier 0's fast handler | Minus `FAST_STORE_COST` |
+| A builtin call through its direct entry | Minus `DIRECT_ENTRY_COST` |
 | A step | Minus `STEP_COST` |
+| A closure call handed to tier 0 | Minus `CALL_STEP_COST` |
 | A variable that may differ from the frame before a step that can run R code | Minus `WRITE_BACK_COST` |
 | The same inside a loop, for an unboxed scalar at a site with at most six such variables | Minus `REWRITE_COST` |
 | The entry | Minus `ENTRY_COST` |
@@ -236,13 +251,8 @@ body that returns early on every call, such as `match.fun` given a function, has
 calls on a path it never runs, and a model that counts them compiles it for savings it never
 makes.
 
-Three kinds of step count as zero in the model, because compiled code runs them at about tier 0's
-cost:
-
-- a call that never ran while tier 0 recorded, such as the `stop()` under an argument check, and
-  the function lookup that feeds it;
-- an element read or store that compiled code runs through tier 0's fast handler;
-- a builtin call that runs no R code and so needs no variables written back.
+A call that never ran while tier 0 recorded, such as the `stop()` under an argument check, counts
+as no work, and so does the function lookup that feeds it.
 
 A body is refused for good when its saving per call would not cover the compile even if it were
 called `HORIZON_CALLS` times, which includes every body whose saving is zero or less. A body that
@@ -486,10 +496,17 @@ compile before stretches and direct calls.
 
 The entry boxes a scalar result from the heap's free cells without the helper's handle scope, and
 clears its register window inline: a body of eight additions on one argument runs 1,517
-instructions a call compiled against 2,029 in tier 0. The workload compiles one body all the same,
-because the model's other errors hold `ENTRY_COST` above the entry's cost ("What compiled code costs
-against tier 0"), so the next lever is the model: savings per native instruction by kind, and a
-cost for fast steps.
+instructions a call compiled against 2,029 in tier 0. With every constant of the model at its
+measured value ("What compiled code costs against tier 0"), the workload compiles nothing: the
+`bodies` driver loop is refused because each pass hands its closure call to tier 0, which costs
+more compiled than the rest of the pass saves. At `SCALE=0.3` the JIT on runs 26.006G
+instructions against 25.952G with it off (+0.21%) and 26.012G with the model that compiled the
+driver loop. cli's `match_selector`, a `while`
+loop around two closure calls, shows the model's remaining error: it predicts about 65
+instructions saved per call where compiled code runs about 65 more (30,414 against 30,349), and
+it is refused only because it runs too rarely. Most of the work in the bodies the model refuses
+is closure calls handed to tier 0, so the next lever is a cheaper call from compiled code, not
+the model.
 
 ### Write-backs
 
