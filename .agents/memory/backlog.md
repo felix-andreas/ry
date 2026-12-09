@@ -2838,8 +2838,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     device through one affine map in inches (`user_axes`, `Device::to_device`), where GNU R
     composes `win2fig` and `fig2dev`, so an antialiased vertex can round differently in the last
     bit. The others are not yet diagnosed.
-  - GNU R's `R_pretty`
-    warnings on subnormal axis ranges are missing.
   - Matrix is not in the corpus library; its image methods match GNU R pixel for pixel with the archived Matrix 1.6-5 (the current release needs R 4.4).
   - Rendering speed (release build, `ORACLE_RY=target/release/ry oracle gallery --repeats 4`):
     the whole gallery takes 23.7 s on GNU R and 29.1 s on ry. Base graphics (2.8 s against 2.2 s)
@@ -2866,8 +2864,9 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   debug traces) plus these gaps:
   - `memCompress(type = "gzip")` output differs byte for byte at level 9 (zlib-rs picks
     different matches than zlib), though it decompresses to the same data.
-- **The help server is not implemented** (`tools::startDynamicHelp`). `Rprof` samples only the
-  call stack, without memory, GC or line profiling.
+- **`Rprof` samples only the call stack**: `memory.profiling`, `gc.profiling` and
+  `line.profiling` add nothing to the file, so `summaryRprof(memory = "both")` fails with
+  "profile does not contain memory information".
 - **Native hazards GNU R shares.** A C++ exception thrown from a package's static initializer
   unwinds through Rust during `dlopen`, and unserializing from a `NativeSource` trusts a corrupt
   length enough to allocate before the read fails. Bound the allocation by the bytes remaining

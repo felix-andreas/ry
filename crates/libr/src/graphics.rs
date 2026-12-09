@@ -1276,7 +1276,14 @@ pub unsafe extern "C" fn GEGlyph(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn GEPretty(low: *mut f64, high: *mut f64, divisions: *mut c_int) {
-    enter(|| engine::pretty_axis(&mut *low, &mut *high, &mut *divisions))
+    enter(|| {
+        let mut warnings = Vec::new();
+        let pretty = engine::pretty_axis(&mut *low, &mut *high, &mut *divisions, &mut warnings);
+        for warning in warnings {
+            interp::conditions::warning(warning)?;
+        }
+        pretty
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1465,32 +1472,28 @@ pub unsafe extern "C" fn GEcontourLines(
 }
 
 /// `GAxisPars(&min, &max, &n, log, axis)`: the first and last tick and the interval count of
-/// an axis over `[min, max]`, which are decades on a log axis.
+/// an axis over `[min, max]` (in decades on a log axis), which are decades on a log axis. A
+/// nonzero `axis` names the axis in the warning about a range too small for pretty ticks.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Rf_GAxisPars(
     min: *mut f64,
     max: *mut f64,
     count: *mut c_int,
     log: crate::Rboolean,
-    _axis: c_int,
+    axis: c_int,
 ) {
-    let swap = *min > *max;
-    let (low, high) = if swap { (*max, *min) } else { (*min, *max) };
-    let (mut first, mut last, intervals) = if log != 0 {
-        routines::log_axis(
-            10f64.powf(low.max(-307.0)),
-            10f64.powf(high.min(308.0)),
-            *count,
-        )
-    } else {
-        routines::linear_axis(low, high, *count)
-    };
-    if swap {
-        std::mem::swap(&mut first, &mut last);
-    }
-    *min = first;
-    *max = last;
-    *count = intervals;
+    enter(|| {
+        let mut warnings = Vec::new();
+        let axp = routines::axis_parameters([*min, *max], *count, log != 0, axis, &mut warnings);
+        for warning in warnings {
+            interp::conditions::warning(warning)?;
+        }
+        let [first, last, intervals] = axp?;
+        *min = first;
+        *max = last;
+        *count = intervals as c_int;
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]

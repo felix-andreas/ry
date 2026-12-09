@@ -2802,8 +2802,14 @@ pub unsafe fn symbol(
 }
 
 /// `GEPretty`: widens `[low, high]` to about `divisions` intervals of 1, 2 or 5 times a power
-/// of ten, never past the original bounds by more than rounding.
-pub fn pretty_axis(low: &mut f64, high: &mut f64, divisions: &mut c_int) -> R<()> {
+/// of ten, never past the original bounds by more than rounding. `R_pretty`'s warnings about a
+/// range it had to clamp go to `warnings`.
+pub fn pretty_axis(
+    low: &mut f64,
+    high: &mut f64,
+    divisions: &mut c_int,
+    warnings: &mut Vec<String>,
+) -> R<()> {
     if *divisions <= 0 {
         return Err(error(format!(
             "invalid axis extents [GEPretty(.,.,n={divisions})"
@@ -2826,6 +2832,7 @@ pub fn pretty_axis(low: &mut f64, high: &mut f64, divisions: &mut c_int) -> R<()
         2,
         false,
     );
+    warnings.extend(rounded.warnings);
     let (mut start, mut end, unit) = (rounded.low, rounded.high, rounded.unit);
     *divisions = rounded.count;
     const ROUNDING: f64 = 1e-10;

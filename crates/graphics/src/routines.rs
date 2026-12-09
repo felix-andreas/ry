@@ -2056,16 +2056,20 @@ unsafe fn set_par(
                 return Err(invalid_par(name));
             }
             pars.usr = usr;
-            // The ticks follow the new limits, measured in data units on a log axis.
-            let data = |low: f64, high: f64, log: bool| {
-                if log {
-                    [10f64.powf(low), 10f64.powf(high)]
+            // The ticks are pretty values over the new limits in data units, as GNU R's
+            // `GSetupAxis` takes them, unsorted and linear even on a log axis.
+            let mut ticks = |limits: [f64; 2], log: bool, intervals: i32| -> R<[f64; 3]> {
+                let [mut low, mut high] = if log {
+                    limits.map(|end| 10f64.powf(end))
                 } else {
-                    [low, high]
-                }
+                    limits
+                };
+                let mut count = intervals;
+                engine::pretty_axis(&mut low, &mut high, &mut count, warnings)?;
+                Ok([low, high, f64::from(count)])
             };
-            pars.xaxp = axis_parameters(data(usr[0], usr[1], pars.xlog), pars.lab[0], false);
-            pars.yaxp = axis_parameters(data(usr[2], usr[3], pars.ylog), pars.lab[1], false);
+            pars.xaxp = ticks([usr[0], usr[1]], pars.xlog, pars.lab[0])?;
+            pars.yaxp = ticks([usr[2], usr[3]], pars.ylog, pars.lab[1])?;
         }
         "xaxp" => pars.xaxp = three(&par_reals(value, name, 3)?),
         "yaxp" => pars.yaxp = three(&par_reals(value, name, 3)?),
@@ -2182,8 +2186,11 @@ unsafe fn do_plot_new(call: &NativeCall<'_>) -> R<Sexp> {
         pars.xlog = false;
         pars.ylog = false;
         let lab = pars.lab;
-        let (x, xaxp) = scale_axis([0.0, 1.0], pars.xaxs, false, lab[0]);
-        let (y, yaxp) = scale_axis([0.0, 1.0], pars.yaxs, false, lab[1]);
+        // The unit square is never too small for pretty ticks, so nothing warns.
+        let mut warnings = Vec::new();
+        let (x, xaxp) = scale_axis([0.0, 1.0], pars.xaxs, false, lab[0], 1, &mut warnings)?;
+        let (y, yaxp) = scale_axis([0.0, 1.0], pars.yaxs, false, lab[1], 2, &mut warnings)?;
+        debug_assert!(warnings.is_empty());
         pars.usr = [x[0], x[1], y[0], y[1]];
         pars.window = window;
         pars.xaxp = xaxp;
@@ -2215,12 +2222,18 @@ unsafe fn inline_style(call: &NativeCall<'_>, name: &str, default: char) -> R<ch
 unsafe fn do_plot_window(call: &NativeCall<'_>) -> R<Sexp> {
     let limits = |index: usize, name: &str| -> R<[f64; 2]> {
         let value = call.arg(index);
-        let reals = if values::is_numeric_type(value.kind()) && length(value) == 2 {
-            let reals = coerce_vector(value, SexpType::Real)?;
-            [values::reals(reals)[0], values::reals(reals)[1]]
-        } else {
-            [values::na_real(); 2]
-        };
+        if !values::is_numeric_type(value.kind()) || length(value) != 2 {
+            return Err(error(format!("invalid '{name}' value")));
+        }
+        if value.kind() == SexpType::Integer {
+            let ints = values::ints(value);
+            if ints.contains(&NA_INTEGER) {
+                return Err(error(format!("NAs not allowed in '{name}'")));
+            }
+            return Ok([f64::from(ints[0]), f64::from(ints[1])]);
+        }
+        let reals = coerce_vector(value, SexpType::Real)?;
+        let reals = [values::reals(reals)[0], values::reals(reals)[1]];
         if reals.iter().all(|limit| limit.is_finite()) {
             Ok(reals)
         } else {
@@ -2267,46 +2280,45 @@ unsafe fn do_plot_window(call: &NativeCall<'_>) -> R<Sexp> {
     let mut warnings = Vec::new();
     with_device(|device| {
         let lab = lab.unwrap_or([device.pars.lab[0], device.pars.lab[1]]);
-        // A zero limit on a log axis is -Inf in decades, which GNU R corrects to 1e-320 with
-        // a warning.
-        let mut logged = |limits: [f64; 2], log: bool, axis: i32| {
-            if !log {
-                return limits;
-            }
-            let decades = limits.map(f64::log10);
-            if decades.iter().any(|end| !end.is_finite()) {
-                warnings.push(format!(
-                    "nonfinite axis={axis} limits [GScale({},{},..); log=TRUE] -- corrected now",
-                    interp::format::format_g(decades[0]),
-                    interp::format::format_g(decades[1]),
-                ));
-            }
-            decades.map(|end| if end.is_finite() { end } else { -320.0 })
-        };
-        let mut x = logged(xlim, xlog, 1);
-        let mut y = logged(ylim, ylog, 2);
-        if asp.is_finite() && asp > 0.0 {
+        let (mut x, mut y) = (xlim, ylim);
+        // A log axis ignores `asp`. Otherwise the limits widen about their centres until a
+        // unit spans `asp` times as far up as across.
+        if asp.is_finite() && asp > 0.0 && !xlog && !ylog {
             let pin = device.plot_size();
-            let (x_range, y_range) = ((x[1] - x[0]).abs(), (y[1] - y[0]).abs());
-            let x_needed = pin[0] * y_range / (asp * pin[1]);
-            let (x_range, y_range) = if x_needed >= x_range {
-                (x_needed, y_range)
+            let x_delta = (x[1] - x[0]).abs() / asp;
+            let y_delta = (y[1] - y[0]).abs();
+            let (mut x_add, mut y_add) = if x_delta == 0.0 && y_delta == 0.0 {
+                // Equal limits spread as an equal axis does in `scale_axis`.
+                let add = if x[0] == 0.0 { 1.0 } else { 0.4 } * asp;
+                (add * asp, add)
             } else {
-                (x_range, x_range * asp * pin[1] / pin[0])
+                let scale = (pin[0] / x_delta).min(pin[1] / y_delta);
+                (
+                    0.5 * (pin[0] / scale - x_delta) * asp,
+                    0.5 * (pin[1] / scale - y_delta),
+                )
             };
-            x = centred(x, x_range);
-            y = centred(y, y_range);
+            if x[1] < x[0] {
+                x_add = -x_add;
+            }
+            if y[1] < y[0] {
+                y_add = -y_add;
+            }
+            x = [x[0] - x_add, x[1] + x_add];
+            y = [y[0] - y_add, y[1] + y_add];
         }
-        let (x, xaxp) = scale_axis(x, xaxs, xlog, lab[0]);
-        let (y, yaxp) = scale_axis(y, yaxs, ylog, lab[1]);
         let window = device.plot_region();
         let pars = &mut device.pars;
         pars.xlog = xlog;
         pars.ylog = ylog;
-        pars.usr = [x[0], x[1], y[0], y[1]];
-        pars.window = window;
+        // The x axis is set before the y axis is scaled, so an error there leaves it set.
+        let (x, xaxp) = scale_axis(x, xaxs, xlog, lab[0], 1, &mut warnings)?;
+        [pars.usr[0], pars.usr[1]] = x;
         pars.xaxp = xaxp;
+        let (y, yaxp) = scale_axis(y, yaxs, ylog, lab[1], 2, &mut warnings)?;
+        [pars.usr[2], pars.usr[3]] = y;
         pars.yaxp = yaxp;
+        pars.window = window;
         Ok(())
     })?;
     for warning in warnings {
@@ -2315,72 +2327,183 @@ unsafe fn do_plot_window(call: &NativeCall<'_>) -> R<Sexp> {
     Ok(nil())
 }
 
-/// `limits` widened or narrowed to `range` about their centre, keeping their direction.
-fn centred(limits: [f64; 2], range: f64) -> [f64; 2] {
-    let centre = (limits[0] + limits[1]) / 2.0;
-    let half = if limits[1] >= limits[0] {
-        range / 2.0
-    } else {
-        -range / 2.0
-    };
-    [centre - half, centre + half]
-}
-
-/// The user limits of an axis spanning `limits` (in decades on a log axis) and its tick
-/// parameters: equal limits are spread apart, and style `"r"` extends the range by 4% at
-/// each end.
-fn scale_axis(limits: [f64; 2], style: char, log: bool, intervals: i32) -> ([f64; 2], [f64; 3]) {
-    let [mut low, mut high] = limits;
-    if low == high {
-        if low == 0.0 {
-            low = -1.0;
-            high = 1.0;
-        } else {
-            low -= 0.4 * low.abs();
-            high += 0.4 * high.abs();
-        }
+/// GNU R's `GScale`: the user limits of an axis over the data `limits` (in decades on a log
+/// axis) and its `par("xaxp")`. `axis` (1 for x, 2 for y) names the axis in warnings.
+fn scale_axis(
+    limits: [f64; 2],
+    style: char,
+    log: bool,
+    intervals: i32,
+    axis: i32,
+    warnings: &mut Vec<String>,
+) -> R<([f64; 2], [f64; 3])> {
+    let [mut low, mut high] = if log { limits.map(f64::log10) } else { limits };
+    if !low.is_finite() || !high.is_finite() {
+        warnings.push(format!(
+            "nonfinite axis={axis} limits [GScale({},{},..); log={}] -- corrected now",
+            interp::format::format_g(low),
+            interp::format::format_g(high),
+            if log { "TRUE" } else { "F" },
+        ));
+        // A log axis is corrected to the decades of the smallest subnormal and just below
+        // the largest double.
+        let corrected = |end: f64| match (end.is_finite(), log) {
+            (true, _) => end,
+            (false, true) if end < 0.0 => -320.0,
+            (false, true) => 308.254715559,
+            (false, false) => 0.45 * f64::MAX.copysign(end),
+        };
+        low = corrected(low);
+        high = corrected(high);
     }
-    if style == 'r' || style == 'e' || style == 's' {
-        // The range may overflow, so extend by each end's share; an end pushed past the
-        // largest double stays at it.
-        let extension = high * 0.04 - low * 0.04;
-        low = (low - extension).max(-f64::MAX);
-        high = (high + extension).min(f64::MAX);
+    let mut magnitude = low.abs().max(high.abs());
+    if magnitude == 0.0 {
+        low = -1.0;
+        high = 1.0;
+    } else if (high - low).abs() < small_range(magnitude) {
+        magnitude *= if low == high { 0.4 } else { 1e-2 };
+        low -= magnitude;
+        high += magnitude;
+    }
+    match style {
+        'r' => {
+            // A range over 100 may overflow, so each end's share is taken apart.
+            let extension = if magnitude > 100.0 {
+                0.04 * high - 0.04 * low
+            } else {
+                0.04 * (high - low)
+            };
+            if log {
+                low -= extension;
+                high += extension;
+            } else {
+                let bounded = |end: f64| {
+                    if end.is_finite() {
+                        end
+                    } else {
+                        f64::MAX.copysign(end)
+                    }
+                };
+                low = bounded(low - extension);
+                high = bounded(high + extension);
+            }
+        }
+        'i' => {}
+        _ => return Err(error(format!("axis style \"{style}\" unimplemented"))),
     }
     // A log axis keeps its upper end 1% below the largest double, and a lower end that
-    // underflows to zero is pulled up to 1% above the smallest normal double, as in GNU R.
+    // underflows to zero is pulled up to 1% above the smallest normal double.
     if log {
-        high = high.min((0.99 * f64::MAX).log10());
         if 10f64.powf(low) == 0.0 {
             low = (1.01 * f64::MIN_POSITIVE).log10();
         }
+        if high >= 308.25035 {
+            high = (0.99 * f64::MAX).log10();
+        }
     }
-    let data = if log {
-        [10f64.powf(low), 10f64.powf(high)]
-    } else {
-        [low, high]
-    };
-    ([low, high], axis_parameters(data, intervals, log))
+    let axp = axis_parameters([low, high], intervals, log, axis, warnings)?;
+    Ok(([low, high], axp))
 }
 
-/// `par("xaxp")` for an axis spanning `limits` in data units, in their direction.
-fn axis_parameters(limits: [f64; 2], intervals: i32, log: bool) -> [f64; 3] {
+/// GNU R's `GAxisPars`: `par("xaxp")` for an axis spanning `limits` (in decades on a log axis),
+/// in their direction. A range too small for pretty ticks gets one interval just inside it, with
+/// a warning unless `axis` is 0.
+pub fn axis_parameters(
+    limits: [f64; 2],
+    intervals: i32,
+    log: bool,
+    axis: i32,
+    warnings: &mut Vec<String>,
+) -> R<[f64; 3]> {
     let reversed = limits[0] > limits[1];
-    let (low, high) = if reversed {
-        (limits[1], limits[0])
+    let [original_low, original_high] = if reversed {
+        [limits[1], limits[0]]
     } else {
-        (limits[0], limits[1])
+        limits
     };
-    let (first, last, count) = if log {
-        log_axis(low, high, intervals)
+    let (mut low, mut high, mut count) = (original_low, original_high, intervals);
+    if log {
+        if high > 308.0 {
+            high = 308.0;
+            low = low.min(high);
+        }
+        if low < -307.0 {
+            low = -307.0;
+            high = high.max(low);
+        }
+        low = 10f64.powf(low);
+        high = 10f64.powf(high);
+        log_pretty(&mut low, &mut high, &mut count, warnings)?;
     } else {
-        linear_axis(low, high, intervals)
-    };
-    if reversed {
-        [last, first, f64::from(count)]
-    } else {
-        [first, last, f64::from(count)]
+        engine::pretty_axis(&mut low, &mut high, &mut count, warnings)?;
     }
+    let magnitude = high.abs().max(low.abs());
+    if (high - low).abs() <= small_range(magnitude) {
+        if axis != 0 {
+            warnings.push(format!(
+                "axis({axis}, *): range of values ({:>5}) is small wrt |M| = {:>7} --> not pretty()",
+                interp::format::c_general((high - low).abs(), 2, false),
+                interp::format::c_general(magnitude, 2, false),
+            ));
+        }
+        let margin = 0.005 * (original_high - original_low);
+        low = original_low + margin;
+        high = original_high - margin;
+        if log {
+            low = 10f64.powf(low);
+            high = 10f64.powf(high);
+        }
+        count = 1;
+    }
+    Ok(if reversed {
+        [high, low, f64::from(count)]
+    } else {
+        [low, high, f64::from(count)]
+    })
+}
+
+/// A range at most this far apart is too small to scale or tick around `magnitude`: 16 rounding
+/// steps, computed so that neither factor overflows or underflows first.
+fn small_range(magnitude: f64) -> f64 {
+    let tolerance = if magnitude > 1.0 {
+        (magnitude * f64::EPSILON) * 16.0
+    } else {
+        (magnitude * 16.0) * f64::EPSILON
+    };
+    if tolerance == 0.0 {
+        f64::MIN_POSITIVE
+    } else {
+        tolerance
+    }
+}
+
+/// GNU R's `GLPretty`: the decades a log axis over `[low, high]` (not logged) ticks, with the tick
+/// code of `par("xaxp")` (1 for powers of ten, 2 for 1 and 5 times them, 3 for 1, 2 and 5 times
+/// them), or pretty linear ticks with a negative count when the range spans too few decades.
+fn log_pretty(low: &mut f64, high: &mut f64, count: &mut i32, warnings: &mut Vec<String>) -> R<()> {
+    let (log_low, log_high) = (low.log10(), high.log10());
+    let mut first = log_low.ceil();
+    let mut last = log_high.floor();
+    if last <= first && *high / *low > 10.0 {
+        first = (log_low - 0.5).ceil();
+        last = (log_high + 0.5).floor();
+    }
+    if last <= first {
+        engine::pretty_axis(low, high, count, warnings)?;
+        *count = -*count;
+    } else {
+        *low = 10f64.powf(first);
+        *high = 10f64.powf(last);
+        let decades = last - first;
+        *count = if decades <= 2.0 {
+            3
+        } else if decades <= 3.0 {
+            2
+        } else {
+            1
+        };
+    }
+    Ok(())
 }
 
 /// `layout(rows, columns, matrix, figures, widths, heights, cm.widths, cm.heights, respect,
@@ -3482,6 +3605,7 @@ unsafe fn do_persp(call: &NativeCall<'_>) -> R<Sexp> {
         let image = transform_point([point[0], point[1], point[2], 1.0], &transform);
         [image[0] / image[3], image[1] / image[3]]
     };
+    let mut warnings = Vec::new();
     let window = with_inline_pars(call, 24, |device| {
         let background = device.pars.bg;
         let colours = if length(col) == 0 {
@@ -3526,13 +3650,17 @@ unsafe fn do_persp(call: &NativeCall<'_>) -> R<Sexp> {
             pars.xaxs,
             false,
             pars.lab[0],
-        );
+            1,
+            &mut warnings,
+        )?;
         let (y_window, yaxp) = scale_axis(
             [extent[1][0] - pad[1], extent[1][1] + pad[1]],
             pars.yaxs,
             false,
             pars.lab[1],
-        );
+            2,
+            &mut warnings,
+        )?;
         pars.usr = [x_window[0], x_window[1], y_window[0], y_window[1]];
         pars.window = plot_region;
         pars.xaxp = xaxp;
@@ -3625,6 +3753,9 @@ unsafe fn do_persp(call: &NativeCall<'_>) -> R<Sexp> {
         }
         Ok(window)
     })?;
+    for warning in warnings {
+        call.warning(warning)?;
+    }
     with_device(|device| {
         let pars = &mut device.pars;
         (pars.usr, pars.window, pars.xaxp, pars.yaxp) = window;
@@ -3837,14 +3968,18 @@ unsafe fn draw_persp_axis(
     let slack = 0.1 * (high - low);
     let mut intervals = (axes.ticks - 1).max(1);
     let mut tries = intervals;
-    engine::pretty_axis(&mut low, &mut high, &mut intervals)?;
+    let mut warnings = Vec::new();
+    engine::pretty_axis(&mut low, &mut high, &mut intervals, &mut warnings)?;
     // A pretty range rarely reaches far past the limits; when it does, ask for more steps.
     while (low < range[0] - slack || range[1] + slack < high) && tries < 20 {
         tries += 1;
         intervals = tries;
         low = range[0];
         high = range[1];
-        engine::pretty_axis(&mut low, &mut high, &mut intervals)?;
+        engine::pretty_axis(&mut low, &mut high, &mut intervals, &mut warnings)?;
+    }
+    for warning in warnings {
+        interp::conditions::warning(warning)?;
     }
     let start = BOX_VERTICES[AXIS_STARTS[axis]];
     let along = |value: f64| {
@@ -3999,11 +4134,20 @@ unsafe fn do_dend_window(call: &NativeCall<'_>) -> R<Sexp> {
         Ok(ymax - pin / (pin - label_inches[deepest]) * yrange)
     })?;
     let ymax = tree.heights.iter().copied().fold(tree.heights[0], f64::max);
+    let mut warnings = Vec::new();
     with_started_plot(|device| {
         let window = device.plot_region();
         let pars = &mut device.pars;
-        let (x, xaxp) = scale_axis([1.0, (merges + 1) as f64], pars.xaxs, false, pars.lab[0]);
-        let (y, yaxp) = scale_axis([ymin, ymax], pars.yaxs, false, pars.lab[1]);
+        let x_limits = [1.0, (merges + 1) as f64];
+        let (x, xaxp) = scale_axis(x_limits, pars.xaxs, false, pars.lab[0], 1, &mut warnings)?;
+        let (y, yaxp) = scale_axis(
+            [ymin, ymax],
+            pars.yaxs,
+            false,
+            pars.lab[1],
+            2,
+            &mut warnings,
+        )?;
         pars.xlog = false;
         pars.ylog = false;
         pars.usr = [x[0], x[1], y[0], y[1]];
@@ -4012,6 +4156,9 @@ unsafe fn do_dend_window(call: &NativeCall<'_>) -> R<Sexp> {
         pars.yaxp = yaxp;
         Ok(())
     })?;
+    for warning in warnings {
+        call.warning(warning)?;
+    }
     Ok(nil())
 }
 
@@ -7425,7 +7572,7 @@ unsafe fn do_chull(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `R_GAxisPars(usr, log, nintLog)`: `list(axp = c(first, last), n = intervals)` for the ticks
 /// an axis spanning `usr` gets. On a log axis `usr` is in decades and `n` is the tick code of
-/// `par("xaxp")`: 1 for powers of ten, 2 for 1 and 5 times them, 3 for 1, 2 and 5 times them.
+/// `par("xaxp")`.
 unsafe fn do_axis_pars(call: &NativeCall<'_>) -> R<Sexp> {
     let usr = coerce_vector(call.arg(0), SexpType::Real)?;
     if length(usr) != 2 {
@@ -7433,85 +7580,15 @@ unsafe fn do_axis_pars(call: &NativeCall<'_>) -> R<Sexp> {
     }
     let log = values::as_logical_scalar(call.arg(1)) == 1;
     let intervals = values::as_integer_scalar(call.arg(2));
-    let [mut low, mut high] = [values::reals(usr)[0], values::reals(usr)[1]];
-    if !low.is_finite() || !high.is_finite() {
-        return Err(error("'usr' must be finite"));
+    let usr = [values::reals(usr)[0], values::reals(usr)[1]];
+    let mut warnings = Vec::new();
+    let axp = axis_parameters(usr, intervals, log, 0, &mut warnings);
+    for warning in warnings {
+        call.warning(warning)?;
     }
-    if high < low {
-        std::mem::swap(&mut low, &mut high);
-    }
-    let (first, last, count) = if log {
-        log_axis(10f64.powf(low), 10f64.powf(high), intervals)
-    } else {
-        linear_axis(low, high, intervals)
-    };
+    let [first, last, count] = axp?;
     let axp = values::real_vector(&[first, last])?;
-    values::named_list(&[("axp", axp), ("n", scalar_integer(count)?)])
-}
-
-/// The ticks of a linear axis: the pretty values inside `[low, high]`.
-pub fn linear_axis(low: f64, high: f64, intervals: i32) -> (f64, f64, i32) {
-    let pretty = interp::arith::pretty(low, high, intervals, 1, 0.25, [0.8, 1.7, 1.125], 2, false);
-    let unit = pretty.unit;
-    let mut first = pretty.low;
-    let mut last = pretty.high;
-    let mut count = pretty.count;
-    if last >= first + 1.0 {
-        let tolerance = 1e-10 * unit;
-        if first * unit < low - tolerance {
-            first += 1.0;
-        }
-        if last > first + 1.0 && last * unit > high + tolerance {
-            last -= 1.0;
-        }
-        count = (last - first) as i32;
-    }
-    (first * unit, last * unit, count)
-}
-
-/// The ticks of a log axis spanning `[low, high]` (not logged): decades with a tick code, or a
-/// linear axis with a negative count when the range is too short for decades.
-pub fn log_axis(low: f64, high: f64, intervals: i32) -> (f64, f64, i32) {
-    // A range past the largest double has no decades to tick, and an end that overflows
-    // or underflows is pulled back to the last decade that still is a normal double.
-    if low.is_infinite() {
-        return (f64::INFINITY, f64::INFINITY, 1);
-    }
-    let high = if high > 1e308 && low < 1e308 {
-        1e308
-    } else {
-        high
-    };
-    let low = if low < 1e-307 && high >= 1e-307 {
-        1e-307
-    } else {
-        low
-    };
-    let (log_low, log_high) = (low.log10(), high.log10());
-    let mut first = log_low.ceil();
-    let mut last = log_high.floor();
-    if last <= first && log_high - log_low > 1.0 {
-        first = (log_low - 0.5).ceil();
-        last = (log_high + 0.5).floor();
-    }
-    // Subnormal numbers are too coarse for decades or pretty steps, so the axis keeps its
-    // limits and ticks once per decade.
-    if 10f64.powf(first.min(last)) < f64::MIN_POSITIVE {
-        return (low, high, 1);
-    }
-    if last <= first {
-        let (first, last, count) = linear_axis(low, high, intervals);
-        return (first, last, -count);
-    }
-    let decades = last - first;
-    let code = if decades <= 2.0 {
-        3
-    } else if decades <= 3.0 {
-        2
-    } else {
-        1
-    };
-    (10f64.powf(first), 10f64.powf(last), code)
+    values::named_list(&[("axp", axp), ("n", scalar_integer(count as i32)?)])
 }
 
 /// `R_CreateAtVector(axp, usr, nint, log)`: the tick positions for `par("xaxp")`-style `axp`
@@ -7535,29 +7612,35 @@ unsafe fn do_create_at_vector(call: &NativeCall<'_>) -> R<Sexp> {
 
 pub fn at_vector(axp: [f64; 3], usr: [f64; 2], intervals: i32, log: bool) -> Vec<f64> {
     let [first, last, code] = axp;
-    let count = code.round() as i32;
-    if !log || count < 0 {
-        let count = count.unsigned_abs().max(1) as usize;
-        // Each end is divided first, since the span of an axis across the whole double range
-        // overflows.
-        let step = last / count as f64 - first / count as f64;
-        return (0..=count)
-            .map(|index| {
-                let mut tick = first + index as f64 * step;
-                if !tick.is_finite() {
-                    // Halving is exact, so the halved sum is the same tick without the
-                    // intermediate overflow.
-                    tick = (first / 2.0 + index as f64 * (step / 2.0)) * 2.0;
-                }
-                // A tick that should be zero but is off by rounding is shown as zero.
-                if tick.abs() < 1e-10 * step.abs() {
-                    0.0
-                } else {
-                    tick
-                }
-            })
-            .collect();
+    if !log || code < 0.0 {
+        // `count` intervals, so a count of zero is the one tick at `first`. A tick within a
+        // hundredth of a step of zero is zero.
+        let count = (code.abs() + 0.25) as usize;
+        let divisions = count.max(1) as f64;
+        let range = last - first;
+        let zeroed = |tick: f64, small: f64| if tick.abs() < small { 0.0 } else { tick };
+        if range.is_finite() {
+            let small = range.abs() / 100.0 / divisions;
+            return (0..=count)
+                .map(|index| zeroed(first + (index as f64 / divisions) * range, small))
+                .collect();
+        }
+        // The span overflows, so the step divides each end first, and each half of the ticks
+        // is counted from its own end so that none passes through infinity.
+        let step = last / divisions - first / divisions;
+        let small = step.abs() / 100.0;
+        let half = count / 2;
+        let mut ticks = vec![0.0; count + 1];
+        for (index, tick) in ticks.iter_mut().enumerate() {
+            *tick = if index <= half {
+                zeroed(first + index as f64 * step, small)
+            } else {
+                zeroed(last - (count - index) as f64 * step, small)
+            };
+        }
+        return ticks;
     }
+    let count = (code + 0.5) as i32;
     if !(first > 0.0 && last.is_finite() && last >= first) {
         return Vec::new();
     }
