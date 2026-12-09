@@ -113,6 +113,7 @@ Human engineers stage work, keep diffs small, and avoid rewrites that look scary
 - **Refactor strategically as soon as the direction looks wrong.** A large architectural refactor is encouraged, not something to postpone.
 - **Never choose a watered-down design because the full version is a big change.** Starting over after a failed attempt is cheap; shipping the wrong shape is not.
 - **File size is not a problem.** Do not split, reorganize, or flag a file just because it is large (the LSP server module is fine as one file). Split only when a genuinely new logical component appears. Otherwise add to an existing file, never create a directory for a single file, and never start a knowledge file for something small.
+- **Aim absurdly high** (user directive). Current models underestimate what they can do, so set goals that feel a little delusional: make it 100x faster, delete half the code without breaking anything, turn every bug ever fixed into a property test, find every implicit invariant and prove it or find a counterexample. Settle for less only after the measurement or the counterexample says so, never in advance.
 
 ## How work lands
 
