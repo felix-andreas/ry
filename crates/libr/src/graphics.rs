@@ -14,6 +14,7 @@ use {
     },
     ::graphics::{
         engine::{self, DevDesc, GEContext, GEDevDesc, SystemCallback, Unit},
+        plotmath::adobe_symbol_text,
         routines,
     },
     heap::object::{NA_INTEGER, Sexp, SexpType, is_na_real},
@@ -1218,7 +1219,18 @@ pub unsafe extern "C" fn GEText(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) {
-    enter(|| engine::text(x, y, &decode(text, encoding), xc, yc, rotation, &*gc, dd))
+    enter(|| {
+        engine::text(
+            x,
+            y,
+            &decode(text, encoding, &*gc, dd),
+            xc,
+            yc,
+            rotation,
+            &*gc,
+            dd,
+        )
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1315,7 +1327,7 @@ pub unsafe extern "C" fn GEStrWidth(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) -> f64 {
-    enter(|| engine::str_width(&decode(text, encoding), &*gc, dd))
+    enter(|| engine::str_width(&decode(text, encoding, &*gc, dd), &*gc, dd))
 }
 
 #[unsafe(no_mangle)]
@@ -1325,7 +1337,7 @@ pub unsafe extern "C" fn GEStrHeight(
     gc: *mut GEContext,
     dd: *mut GEDevDesc,
 ) -> f64 {
-    enter(|| engine::str_height(&decode(text, encoding), &*gc, dd))
+    enter(|| engine::str_height(&decode(text, encoding, &*gc, dd), &*gc, dd))
 }
 
 #[unsafe(no_mangle)]
@@ -1340,7 +1352,7 @@ pub unsafe extern "C" fn GEStrMetric(
     dd: *mut GEDevDesc,
 ) {
     enter(|| {
-        let metrics = engine::str_metric(&decode(text, encoding), &*gc, dd)?;
+        let metrics = engine::str_metric(&decode(text, encoding, &*gc, dd), &*gc, dd)?;
         write_metrics(metrics, ascent, descent, width);
         Ok(())
     })
@@ -1528,9 +1540,19 @@ unsafe fn text_of(text: *const c_char) -> String {
 }
 
 /// Decodes a string in the encoding (`cetype_t`) native code passes with it.
-unsafe fn decode(text: *const c_char, encoding: c_int) -> String {
+/// The engine's text for a string in `encoding`. Symbol-face text for a device that takes the
+/// symbol font's own encoding is read byte by byte as Adobe Symbol codes, whatever the
+/// string's encoding, as GNU R hands such a device the bytes unchanged.
+unsafe fn decode(
+    text: *const c_char,
+    encoding: c_int,
+    gc: &GEContext,
+    dd: *mut GEDevDesc,
+) -> String {
     let bytes = c_bytes(text);
-    if encoding == CE_LATIN1 {
+    if gc.fontface == 5 && engine::takes_symbol_bytes(gc, dd) {
+        adobe_symbol_text(bytes)
+    } else if encoding == CE_LATIN1 {
         bytes.iter().map(|&byte| char::from(byte)).collect()
     } else {
         String::from_utf8_lossy(bytes).into_owned()

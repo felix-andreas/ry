@@ -2820,9 +2820,10 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
     mark's bounds and a per-definition cache of rendered pixmaps would fix both.
   - Metrics are Helvetica's AFM tables on every built-in device; GNU R's bitmap devices measure
     with cairo's font, so `strwidth` on `png()` differs slightly.
-  - Hershey fonts fall back to ordinary text, and a symbol-face string that is not valid UTF-8
-    (`symbol("\256")`) is measured as replacement characters, where GNU R reads the bytes as
-    Adobe Symbol codes.
+  - Hershey fonts fall back to ordinary text.
+  - A string that is not valid UTF-8 in an ordinary face is measured as replacement characters.
+    GNU R's `pdf()` stops in base graphics (`strwidth("\256")`: "conversion failure from UTF-8 to
+    latin1") and grid measures it narrower (`stringWidth("\256")` 0.0463 inches against ry's 0.0927).
   - `savedSnapshot` is never kept, `NewFrameConfirm` never prompts, graphics events
     (`getGraphicsEvent`) are unsupported, and `Rf_eval_with_gd` is a plain eval.
   - Bitmap pages are written when the device closes rather than per page.

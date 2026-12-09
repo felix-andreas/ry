@@ -33,7 +33,7 @@ use {
         GEContext, GEDevDesc, Unit, from_device_height, from_device_x, from_device_y, metric_info,
         polyline, str_width, text, to_device_height, to_device_width, to_device_x, to_device_y,
     },
-    heap::object::{NA_INTEGER, Sexp, SexpType},
+    heap::object::{NA_INTEGER, Sexp, SexpType, gp},
     interp::{
         format::{
             Settings, format_complex_alone, format_integer, format_real_common, format_real_with,
@@ -348,6 +348,53 @@ pub(crate) fn adobe_symbol_code(character: u32) -> Option<u32> {
         .map(|index| index as u32 + 32)
 }
 
+/// Symbol-face text as ry's engine carries it: each Adobe Symbol code of `bytes` as the Unicode
+/// character [`ADOBE_SYMBOL_UNICODE`] gives it. A code the font leaves undefined, or one that
+/// shares its character with an earlier code (the sans-serif registered sign), keeps its byte
+/// as a Latin-1 character, so [`adobe_symbol_bytes`] restores every byte.
+pub fn adobe_symbol_text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| {
+            let unicode = ADOBE_SYMBOL_UNICODE
+                .get(usize::from(byte).wrapping_sub(32))
+                .map_or(u32::from(byte), |&unicode| u32::from(unicode));
+            let own = if unicode < 128 {
+                unicode == u32::from(byte)
+            } else {
+                adobe_symbol_code(unicode) == Some(u32::from(byte))
+            };
+            if own {
+                char::from_u32(unicode).unwrap_or(char::from(byte))
+            } else {
+                char::from(byte)
+            }
+        })
+        .collect()
+}
+
+/// The Adobe Symbol codes of symbol-face text, the bytes GNU R hands a device that takes the
+/// symbol font's own encoding: ASCII is its own code, a character [`adobe_symbol_text`] maps
+/// a code to is that code, another Latin-1 character is its byte, and any other character
+/// keeps its UTF-8 bytes.
+pub(crate) fn adobe_symbol_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for character in text.chars() {
+        let unicode = character as u32;
+        match adobe_symbol_code(unicode).and_then(|code| u8::try_from(code).ok()) {
+            Some(code) => bytes.push(code),
+            None => match u8::try_from(unicode) {
+                Ok(byte) => bytes.push(byte),
+                Err(_) => {
+                    let mut buffer = [0; 4];
+                    bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+                }
+            },
+        }
+    }
+    bytes
+}
+
 /// Adobe Symbol codes 32 to 255 as Unicode, as GNU R's `AdobeSymbol2utf8` maps them when the
 /// private use area is off: bracket and brace pieces become the Unicode bracket-piece code
 /// points, which UTF-8 devices such as ragg draw with ordinary text fonts.
@@ -519,15 +566,22 @@ impl Layout {
                 self.set_font(previous);
                 bbox
             }
-            SexpType::String => {
-                let text = if length(expression) > 0 {
-                    values::string_at(expression, 0)
-                        .map_or_else(|| "NA".to_owned(), |text| text.into_owned())
+            SexpType::String if length(expression) > 0 => {
+                // GNU R's `translateChar` in a UTF-8 session: a Latin-1 or byte-marked string as
+                // UTF-8 text, any other string's bytes unchanged, so the symbol face reads a
+                // string that is not valid UTF-8 as Adobe Symbol codes.
+                let charsxp = expression.element(0);
+                if charsxp == values::na_string() {
+                    self.string(b"NA", draw)
+                } else if charsxp.has_gp(gp::LATIN1 | gp::BYTES) {
+                    self.string(values::char_str(charsxp).as_bytes(), draw)
                 } else {
-                    String::new()
-                };
-                self.string(text.as_bytes(), draw)
+                    let bytes = charsxp.bytes();
+                    let end = values::find_byte(0, bytes).unwrap_or(bytes.len());
+                    self.string(&bytes[..end], draw)
+                }
             }
+            SexpType::String => self.string(b"", draw),
             _ => Ok(BBox::default()),
         }
     }
@@ -1649,23 +1703,26 @@ impl Layout {
         text(x, y, &string, 0.0, 0.0, self.angle, &self.gc, self.dd)
     }
 
-    /// The text the engine hands the device for `bytes`. The symbol font's text is
-    /// re-encoded as UTF-8 for a device that wants that, and a device that wants Latin-1
-    /// symbol text (`NA`) gets drawn text re-encoded from Latin-1. A device that takes the
-    /// Adobe encoding itself also gets UTF-8, because the engine's text is a Rust string.
+    /// The engine's text for `bytes`. The symbol font's text becomes UTF-8 for a device that
+    /// wants that, and Latin-1 for drawing on one that wants Latin-1 (`NA`). For a device that
+    /// takes the Adobe encoding it is carried as [`adobe_symbol_text`], which the engine
+    /// encodes back to the same bytes.
     unsafe fn device_string(&self, bytes: &[u8], encoding: Encoding, drawing: bool) -> String {
         let symbol_target = self.gc.fontface == SYMBOL || encoding == Encoding::Symbol;
         let want = (*(*self.dd).dev).want_symbol_utf8;
         if symbol_target && want == heap::object::NA_LOGICAL && drawing {
             return bytes.iter().map(|&byte| char::from(byte)).collect();
         }
-        if symbol_target && encoding == Encoding::Symbol {
+        if symbol_target && encoding == Encoding::Symbol && want == 1 {
             return bytes
                 .iter()
                 .map(|&byte| {
                     char::from_u32(adobe_symbol_unicode(c_int::from(byte)) as u32).unwrap_or(' ')
                 })
                 .collect();
+        }
+        if symbol_target && encoding == Encoding::Symbol {
+            return adobe_symbol_text(bytes);
         }
         String::from_utf8_lossy(bytes).into_owned()
     }

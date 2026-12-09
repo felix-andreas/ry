@@ -43,6 +43,7 @@
 //! cannot unwind through `extern "C"`, so it reports a failure with [`fail`] instead.
 
 use {
+    crate::plotmath::adobe_symbol_bytes,
     heap::{
         Marker,
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType},
@@ -2386,7 +2387,13 @@ unsafe fn text_encoding(gc: &GEContext, dd: *mut GEDevDesc) -> TextEncoding {
 /// The character codes `metricInfo` expects for `text`: bytes for ASCII and the symbol font,
 /// negated code points for UTF-8, and code points in the native (UTF-8) encoding.
 fn metric_codes(text: &str, encoding: TextEncoding) -> Vec<c_int> {
-    if encoding == TextEncoding::Symbol || text.is_ascii() {
+    if encoding == TextEncoding::Symbol {
+        return adobe_symbol_bytes(text)
+            .into_iter()
+            .map(c_int::from)
+            .collect();
+    }
+    if text.is_ascii() {
         return text.bytes().map(c_int::from).collect();
     }
     text.chars()
@@ -2397,8 +2404,22 @@ fn metric_codes(text: &str, encoding: TextEncoding) -> Vec<c_int> {
         .collect()
 }
 
-unsafe fn device_string(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap_or_default()
+/// The bytes a device gets for a line of text: the Adobe Symbol codes of symbol-face text
+/// for a device that takes that encoding, UTF-8 otherwise.
+fn device_string(text: &str, encoding: TextEncoding) -> CString {
+    let mut bytes = if encoding == TextEncoding::Symbol {
+        adobe_symbol_bytes(text)
+    } else {
+        text.as_bytes().to_vec()
+    };
+    bytes.retain(|&byte| byte != 0);
+    CString::new(bytes).unwrap_or_default()
+}
+
+/// Whether symbol-face text reaches the device in the symbol font's own encoding, so a
+/// string's bytes are Adobe Symbol codes, as GNU R's `reEnc` to `CE_SYMBOL` leaves them.
+pub unsafe fn takes_symbol_bytes(gc: &GEContext, dd: *mut GEDevDesc) -> bool {
+    text_encoding(gc, dd) == TextEncoding::Symbol
 }
 
 /// `GEMetricInfo`: the ascent, descent and width of character `code`, in device units.
@@ -2422,7 +2443,8 @@ fn is_hershey(gc: &GEContext) -> bool {
 /// `GEStrWidth`: the width of the widest line of `text`, in device units.
 pub unsafe fn str_width(text: &str, gc: &GEContext, dd: *mut GEDevDesc) -> R<f64> {
     let dev = (*dd).dev;
-    let utf8 = (*dev).has_text_utf8 == 1 && text_encoding(gc, dd) == TextEncoding::Utf8;
+    let encoding = text_encoding(gc, dd);
+    let utf8 = (*dev).has_text_utf8 == 1 && encoding == TextEncoding::Utf8;
     let measure = if utf8 {
         (*dev).str_width_utf8
     } else {
@@ -2436,7 +2458,7 @@ pub unsafe fn str_width(text: &str, gc: &GEContext, dd: *mut GEDevDesc) -> R<f64
         return Ok(0.0);
     }
     for line in text.split('\n') {
-        let line = device_string(line);
+        let line = device_string(line, encoding);
         widest = widest.max(guarded(|| measure(line.as_ptr(), gc, dev))?);
     }
     Ok(widest)
@@ -2616,7 +2638,7 @@ unsafe fn clip_text(
     let Some(draw) = draw else {
         return Ok(());
     };
-    let string = device_string(line);
+    let string = device_string(line, encoding);
     let draw_text = || guarded(|| draw(x, y, string.as_ptr(), rotation, hadj, gc, dev));
     if device_clips(dd) {
         return draw_text();

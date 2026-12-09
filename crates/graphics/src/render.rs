@@ -10,7 +10,7 @@ use {
             DevDesc, GEContext, Rboolean, TRANSPARENT_WHITE, VERSION_GLYPHS, VERSION_GROUP,
             add_device_named, check_device_available, create_device, fail, fail_with,
         },
-        plotmath::adobe_symbol_code,
+        plotmath::{adobe_symbol_code, adobe_symbol_text},
         routines::{Colour, SYMBOL_BOX, parse_colour_spec, symbol_metrics, text_width_ems},
     },
     heap::object::{Sexp, SexpType},
@@ -4413,7 +4413,7 @@ unsafe extern "C" fn device_str_width(
     dd: *mut DevDesc,
 ) -> f64 {
     let device = render_device(dd);
-    let text = CStr::from_ptr(text).to_string_lossy();
+    let text = device_text_string(CStr::from_ptr(text), (*gc).fontface);
     text_width_ems(&text, (*gc).fontface) * text_points(device, &*gc) / 72.0 / device.unit_inches
 }
 
@@ -4428,7 +4428,7 @@ unsafe extern "C" fn device_text(
 ) {
     let device = render_device(dd);
     let origin = device.point(x, y);
-    let text = CStr::from_ptr(text).to_string_lossy().into_owned();
+    let text = device_text_string(CStr::from_ptr(text), (*gc).fontface);
     let gc = &*gc;
     let (colour, warning) = device.checked(gc.col);
     warn(warning);
@@ -4444,6 +4444,17 @@ unsafe extern "C" fn device_text(
             colour,
         },
     );
+}
+
+/// The text of a string the engine hands this device. The device takes the symbol font in its
+/// own encoding, so symbol-face text arrives as Adobe Symbol codes.
+fn device_text_string(text: &CStr, fontface: c_int) -> String {
+    let bytes = text.to_bytes();
+    if fontface == 5 {
+        adobe_symbol_text(bytes)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
 }
 
 // The metrics below are extracted and reformatted from Adobe's Core 14 AFM files (Helvetica.afm),

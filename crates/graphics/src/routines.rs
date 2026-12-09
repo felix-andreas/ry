@@ -25,7 +25,7 @@
 use {
     crate::{
         engine::{self, DevDesc, Event, GEContext, GEDevDesc, Unit, guarded, guarded_sexp},
-        plotmath::adobe_symbol_code,
+        plotmath::{adobe_symbol_code, adobe_symbol_text},
         render::{self, Format, Paper, Rect, Stroke},
     },
     bincode::{Decode, Encode},
@@ -43,6 +43,7 @@ use {
     },
     numeric::rmath::r_pow_di,
     std::{
+        borrow::Cow,
         cell::{Cell, RefCell},
         ffi::{c_int, c_uint},
     },
@@ -3194,7 +3195,7 @@ pub(crate) fn symbol_metrics(code: u32) -> [i16; 3] {
 /// One label of a text argument: lines of plain text, or a plotmath expression.
 #[derive(Clone)]
 enum Label {
-    Lines(Vec<String>),
+    Lines(Vec<Line>),
     Math(Sexp),
 }
 
@@ -3206,8 +3207,37 @@ impl Label {
     /// The label as plain text, an expression by its deparsed source.
     unsafe fn text(&self) -> String {
         match self {
-            Label::Lines(lines) => lines.join(" "),
+            Label::Lines(lines) => lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
             Label::Math(expression) => interp::deparse::deparse_one_line(*expression),
+        }
+    }
+}
+
+/// One line of a text label: its text, and the string's own bytes when they are not that
+/// text's UTF-8 (a Latin-1 string, or one that is not valid UTF-8).
+#[derive(Clone)]
+struct Line {
+    text: String,
+    bytes: Option<Vec<u8>>,
+}
+
+impl Line {
+    fn plain(text: String) -> Line {
+        Line { text, bytes: None }
+    }
+
+    /// The line as the engine takes it in face `font`. GNU R hands the symbol face a string's
+    /// bytes unchanged, whatever its encoding, and the device reads them as Adobe Symbol codes.
+    fn in_face(&self, font: i32) -> Cow<'_, str> {
+        if font == 5 {
+            let bytes = self.bytes.as_deref().unwrap_or(self.text.as_bytes());
+            Cow::Owned(adobe_symbol_text(bytes))
+        } else {
+            Cow::Borrowed(&self.text)
         }
     }
 }
@@ -3216,25 +3246,40 @@ impl Label {
 /// line, other atomic values as text, and each element of an expression vector, or a lone
 /// call or symbol, as plotmath.
 unsafe fn labels_of(labels: Sexp) -> R<Vec<Label>> {
-    let split = |text: &str| Label::Lines(text.split('\n').map(str::to_owned).collect());
     match labels.kind() {
         SexpType::Nil => Ok(Vec::new()),
         SexpType::Expression => Ok((0..length(labels))
             .map(|index| Label::Math(values::list_elt(labels, index)))
             .collect()),
         SexpType::Language | SexpType::Symbol => Ok(vec![Label::Math(labels)]),
-        SexpType::String => Ok((0..length(labels))
-            .map(|index| match values::string_at(labels, index) {
-                Some(text) => split(&text),
-                None => Label::Lines(Vec::new()),
-            })
-            .collect()),
         _ => {
-            let strings = coerce_vector(labels, SexpType::String)?;
+            let strings = if labels.kind() == SexpType::String {
+                labels
+            } else {
+                coerce_vector(labels, SexpType::String)?
+            };
             Ok((0..length(strings))
                 .map(|index| {
-                    values::string_at(strings, index)
-                        .map_or_else(|| Label::Lines(Vec::new()), |text| split(&text))
+                    let Some(text) = values::string_at(strings, index) else {
+                        return Label::Lines(Vec::new());
+                    };
+                    let bytes = strings.element(index).bytes();
+                    let bytes = values::find_byte(0, bytes).map_or(bytes, |end| &bytes[..end]);
+                    let lines = text.split('\n');
+                    if bytes == text.as_bytes() {
+                        return Label::Lines(
+                            lines.map(|line| Line::plain(line.to_owned())).collect(),
+                        );
+                    }
+                    Label::Lines(
+                        lines
+                            .zip(bytes.split(|&byte| byte == b'\n'))
+                            .map(|(line, raw)| Line {
+                                text: line.to_owned(),
+                                bytes: Some(raw.to_vec()),
+                            })
+                            .collect(),
+                    )
                 })
                 .collect())
         }
@@ -4762,8 +4807,12 @@ fn push_label(
 ) -> R<()> {
     let expression = match label {
         Label::Lines(lines) => {
+            let lines: Vec<String> = lines
+                .iter()
+                .map(|line| line.in_face(font).into_owned())
+                .collect();
             return push_text(
-                device, clip, anchor, lines, rotation, hadj, yadj, cex, font, colour,
+                device, clip, anchor, &lines, rotation, hadj, yadj, cex, font, colour,
             );
         }
         Label::Math(expression) => *expression,
@@ -4789,7 +4838,7 @@ fn label_inches(device: &Device, label: &Label, cex: f64, font: i32) -> R<f64> {
         Label::Lines(lines) => {
             let mut widest: f64 = 0.0;
             for line in lines {
-                widest = widest.max(text_inches(device, line, cex, font)?);
+                widest = widest.max(text_inches(device, &line.in_face(font), cex, font)?);
             }
             Ok(widest)
         }
@@ -4809,7 +4858,10 @@ fn label_inches(device: &Device, label: &Label, cex: f64, font: i32) -> R<f64> {
 fn label_height_inches(device: &Device, label: &Label, cex: f64, font: i32) -> R<f64> {
     match label {
         Label::Lines(lines) if lines.is_empty() => Ok(0.0),
-        Label::Lines(lines) => text_height_inches(device, &lines.join("\n"), cex, font),
+        Label::Lines(lines) => {
+            let text: Vec<Cow<'_, str>> = lines.iter().map(|line| line.in_face(font)).collect();
+            text_height_inches(device, &text.join("\n"), cex, font)
+        }
         Label::Math(expression) => {
             let gc = text_context(device, cex, font);
             // SAFETY: as in `push_label`.
@@ -5270,11 +5322,11 @@ unsafe fn axis_labels(labels: Sexp, at: &[f64]) -> R<Option<Vec<Label>>> {
             Ok(Some(
                 at.iter()
                     .map(|value| {
-                        Label::Lines(vec![
+                        Label::Lines(vec![Line::plain(
                             interp::format::format_real_with(*value, format, "NA")
                                 .trim()
                                 .to_owned(),
-                        ])
+                        )])
                     })
                     .collect(),
             ))
@@ -5615,13 +5667,13 @@ unsafe fn do_title(call: &NativeCall<'_>) -> R<Sexp> {
                 }
                 Label::Lines(lines) => {
                     let first = 0.5 * (lines.len() as f64 - 1.0) + position;
-                    for (index, text) in lines.iter().enumerate() {
+                    for (index, line) in lines.iter().enumerate() {
                         let anchor = [along_x, margin_line(device, 3, first - index as f64, outer)];
                         push_text(
                             device,
                             clip,
                             anchor,
-                            std::slice::from_ref(text),
+                            &[line.in_face(pars.font_main).into_owned()],
                             0.0,
                             pars.adj,
                             yadj,
