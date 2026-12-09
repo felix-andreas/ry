@@ -6092,7 +6092,7 @@ fn do_set_dim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     {
         return Ok(object);
     }
-    let mut object = unshared(context, object)?;
+    let mut object = attributes_unshared(context, object)?;
     assign_dim(context, &mut object, dims, Some(arguments.expression()))?;
     remove_attribute(context, &mut object, symbol(|symbols| symbols.names));
     Ok(object.finish())

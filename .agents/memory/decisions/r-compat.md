@@ -246,7 +246,8 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
     of an instance only a variable holds, as GNU R changes it in place, and copies a shared one
     as GNU R does, through the class's `Duplicate`, else into ordinary storage below 64 elements
     and under a wrapper from 64 (`replacement_copy`; `test_altrep.rs`,
-    `an_attribute_change_copies_only_a_shared_instance`). An element write copies into ordinary
+    `an_attribute_change_copies_only_a_shared_instance`). `dim<-` copies the same way, because
+    GNU R 4.6.2's `shallow_duplicate` wraps there too (`altrep__dim_assign_wrapper`). An element write copies into ordinary
     storage whatever `Duplicate` returns, where GNU R writes through the duplicate's `Dataptr`. Wrapped data keeps the attributes it had
     (`DUPLICATE_ATTRIBUTES`), so `materialize_contents` reuses a stored slot only when it has no
     attributes (else xts's `unclass(x) - 1` dispatched `-.yearmon`). `memory::duplicate` without a

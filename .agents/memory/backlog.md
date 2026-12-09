@@ -2806,8 +2806,6 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
   families (the distributions record in `distributions.rs`'s module comment).
 - **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
   connection fetches the whole body when it opens instead of streaming it.
-- **`dim<-` on a shared vector of 64 elements or more copies its data**, where GNU R 4.6.2 puts
-  it under a wrapper as `names<-` and `attr<-` do (`.Internal(inspect())` shows the wrapper).
 - **Approximate matching breaks ties between group boundaries unlike TRE.** Equally costly paths
   are ordered by the POSIX subexpression rule over the capture slots (`loses`,
   `crates/interp/src/approximate.rs`), but TRE compares the tag vector that `tre_add_tags` places
