@@ -1404,7 +1404,13 @@ pub const SMALL: &str = "the body does too little natively to repay entering com
 /// What compiled code does itself and what it hands to tier 0, as instruction counts.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Work {
-    /// The instructions compiled code runs itself, other than [`Work::calls`].
+    /// The scalar arithmetic instructions compiled code runs itself.
+    pub arithmetic: usize,
+    /// The scalar comparisons and the `&&` and `||` operands compiled code runs itself.
+    pub comparisons: usize,
+    /// The other instructions compiled code runs itself, other than [`Work::calls`]: an
+    /// intrinsic or an inspection in place of a builtin call, an element assignment, a
+    /// backward jump.
     pub native: usize,
     /// The calls compiled code makes itself other than [`Work::frames`]: closure calls it
     /// inlines into the caller's frame, native calls, and calls of a builtin it runs as a loop
@@ -1416,6 +1422,10 @@ pub struct Work {
     pub frames: usize,
     /// The instructions compiled code hands to tier 0 one at a time.
     pub steps: usize,
+    /// The instructions compiled code runs through tier 0's fast handler or a builtin's
+    /// direct entry, which skip the step's write-back and reload but still cost more than
+    /// tier 0 running them.
+    pub fast: usize,
     /// The variables compiled code writes back to the frame before those instructions: one
     /// for each variable that may differ from the frame before each step that can read it.
     pub writes: usize,
@@ -1426,6 +1436,40 @@ pub struct Work {
     /// call reads them once. A variable first read inside a loop is read from the frame on the
     /// first pass only, so it is not counted.
     pub loads: usize,
+}
+
+impl Work {
+    /// This work and `weight` times `other`.
+    pub fn plus(self, other: Work, weight: usize) -> Work {
+        Work {
+            arithmetic: self.arithmetic + weight * other.arithmetic,
+            comparisons: self.comparisons + weight * other.comparisons,
+            native: self.native + weight * other.native,
+            calls: self.calls + weight * other.calls,
+            frames: self.frames + weight * other.frames,
+            steps: self.steps + weight * other.steps,
+            fast: self.fast + weight * other.fast,
+            writes: self.writes + weight * other.writes,
+            rewrites: self.rewrites + weight * other.rewrites,
+            loads: self.loads + weight * other.loads,
+        }
+    }
+
+    /// The work of this that `part` does not do, where `part` is a part of it.
+    pub fn without(self, part: Work) -> Work {
+        Work {
+            arithmetic: self.arithmetic.saturating_sub(part.arithmetic),
+            comparisons: self.comparisons.saturating_sub(part.comparisons),
+            native: self.native.saturating_sub(part.native),
+            calls: self.calls.saturating_sub(part.calls),
+            frames: self.frames.saturating_sub(part.frames),
+            steps: self.steps.saturating_sub(part.steps),
+            fast: self.fast.saturating_sub(part.fast),
+            writes: self.writes.saturating_sub(part.writes),
+            rewrites: self.rewrites.saturating_sub(part.rewrites),
+            loads: self.loads.saturating_sub(part.loads),
+        }
+    }
 }
 
 /// The most variables a write-back site inside a loop stores in place itself, where each is
@@ -1463,10 +1507,7 @@ impl Shape {
             native: self.native,
             calls: self.calls,
             frames: self.frames,
-            steps: 0,
-            writes: 0,
-            rewrites: 0,
-            loads: 0,
+            ..Work::default()
         }
     }
 }
@@ -1660,9 +1701,12 @@ impl Plan<'_> {
                 work.outside.loads += 1;
                 work.whole.loads += 1;
             }
-            let (native, calls, frames, steps, writes, rewrites) = match action {
+            let done = match action {
                 Action::Inline { .. } | Action::Traverse { .. } | Action::NativeCall { .. } => {
-                    (0, 1, 0, 0, 0, 0)
+                    Work {
+                        calls: 1,
+                        ..Work::default()
+                    }
                 }
                 Action::Frame {
                     callee, function, ..
@@ -1674,15 +1718,14 @@ impl Plan<'_> {
                             .work(values::ints(constants.element(FEEDBACK)), None)
                             .whole
                     };
-                    (
-                        inner.native,
-                        inner.calls,
-                        inner.frames + 1,
-                        inner.steps,
+                    Work {
+                        frames: inner.frames + 1,
                         // An inlined call's variables are written back by the helper alone.
-                        inner.writes + inner.rewrites,
-                        0,
-                    )
+                        writes: inner.writes + inner.rewrites,
+                        rewrites: 0,
+                        loads: 0,
+                        ..inner
+                    }
                 }
                 Action::Step { .. }
                     if matches!(inst.op, Op::CallGeneric | Op::CallBuiltin | Op::Internal)
@@ -1706,15 +1749,21 @@ impl Plan<'_> {
                 Action::Step {
                     fast: Fast::Inspect { .. },
                     ..
-                } => (1, 0, 0, 0, 0, 0),
+                } => Work {
+                    native: 1,
+                    ..Work::default()
+                },
                 // A step that runs tier 0's fast handler, or a builtin's direct entry, makes
-                // no round trip through the stepping helper, so it costs what tier 0 pays.
+                // no round trip through the stepping helper and writes nothing back.
                 Action::Step { effect, fast, .. }
                     if *fast != Fast::No
                         || (*effect == Effect::PureUnlessObserved
                             && inst.op == Op::CallBuiltin) =>
                 {
-                    continue;
+                    Work {
+                        fast: 1,
+                        ..Work::default()
+                    }
                 }
                 // A step that may run R code writes back every variable that may be dirty.
                 Action::Step {
@@ -1733,10 +1782,31 @@ impl Plan<'_> {
                     if depth == 0 || dirty > IN_PLACE_SLOTS {
                         scalars = 0;
                     }
-                    (0, 0, 0, 1, dirty - scalars, scalars)
+                    Work {
+                        steps: 1,
+                        writes: dirty - scalars,
+                        rewrites: scalars,
+                        ..Work::default()
+                    }
                 }
-                Action::Step { .. } => (0, 0, 0, 1, 0, 0),
-                action if native(action) || backward(inst) => (1, 0, 0, 0, 0, 0),
+                Action::Step { .. } => Work {
+                    steps: 1,
+                    ..Work::default()
+                },
+                Action::Arithmetic { .. } => Work {
+                    arithmetic: 1,
+                    ..Work::default()
+                },
+                Action::Comparison { .. } | Action::LogicLeft { .. } | Action::LogicRight { .. } => {
+                    Work {
+                        comparisons: 1,
+                        ..Work::default()
+                    }
+                }
+                action if native(action) || backward(inst) => Work {
+                    native: 1,
+                    ..Work::default()
+                },
                 _ => continue,
             };
             let (part, weight) = match depth.checked_sub(1) {
@@ -1758,12 +1828,7 @@ impl Plan<'_> {
                 (&mut work.whole, 1),
                 (&mut work.hot, usize::from(in_hot)),
             ] {
-                part.native += weight * native;
-                part.calls += weight * calls;
-                part.frames += weight * frames;
-                part.steps += weight * steps;
-                part.writes += weight * writes;
-                part.rewrites += weight * rewrites;
+                *part = part.plus(done, weight);
             }
         }
         work

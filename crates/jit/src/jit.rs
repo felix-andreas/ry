@@ -117,7 +117,10 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// `development/design/generic-tier.md` holds the measurements behind these numbers.
 const ENTRY_COST: u64 = 450;
 const LOAD_COST: u64 = 60;
+const SAVING_PER_ARITHMETIC: u64 = 130;
+const SAVING_PER_COMPARISON: u64 = 130;
 const SAVING_PER_NATIVE: u64 = 130;
+const FAST_STEP_COST: u64 = 0;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
@@ -327,15 +330,26 @@ fn lost(work: Work) -> u64 {
 }
 
 fn saved(work: Work) -> u64 {
-    SAVING_PER_NATIVE * work.native as u64
+    tuned("ARITH", SAVING_PER_ARITHMETIC) * work.arithmetic as u64
+        + tuned("CMP", SAVING_PER_COMPARISON) * work.comparisons as u64
+        + tuned("NATIVE", SAVING_PER_NATIVE) * work.native as u64
         + SAVING_PER_CALL * work.calls as u64
         + SAVING_PER_FRAME * work.frames as u64
 }
 
 fn handed_back(work: Work) -> u64 {
     STEP_COST * work.steps as u64
+        + tuned("FAST", FAST_STEP_COST) * work.fast as u64
         + WRITE_BACK_COST * work.writes as u64
         + REWRITE_COST * work.rewrites as u64
+}
+
+// PROBE ONLY: remove before committing.
+fn tuned(name: &str, value: u64) -> u64 {
+    std::env::var(format!("RY_JIT_COST_{name}"))
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(value)
 }
 
 /// What one call of a body with loops is expected to save when tier 0 enters its compiled code
@@ -355,14 +369,14 @@ unsafe fn saving_per_call_with_loops(
         let entries = u64::try_from(profile[profile::ENTRIES]).unwrap_or(0).max(1);
         let jumps = runtime::back_edges_seen(profile);
         let looped = jumps.saturating_mul(saving(pass)) / (entries * loops.max(1) as u64);
-        (saving(outside) + looped).saturating_sub(ENTRY_COST + LOAD_COST * outside.loads as u64)
+        (saving(outside) + looped).saturating_sub(tuned("ENTRY", ENTRY_COST) + LOAD_COST * outside.loads as u64)
     }
 }
 
 /// What one call of a body is expected to save when tier 0 enters its compiled code: zero when
 /// entering costs more than the body's work saves.
 fn saving_per_call(work: Work) -> u64 {
-    saving(work).saturating_sub(ENTRY_COST + LOAD_COST * work.loads as u64)
+    saving(work).saturating_sub(tuned("ENTRY", ENTRY_COST) + LOAD_COST * work.loads as u64)
 }
 
 /// What compiling the body costs, in the tier-0 instructions the savings are counted in.
@@ -476,7 +490,7 @@ unsafe fn short_loop(
         }
         let passes = machine.loops.get(step.operand(0))?.count as u64;
         let saved = saving(outside) + passes.saturating_mul(saving(hot));
-        if saved > lost(outside) + ENTRY_COST + LOAD_COST * outside.loads as u64 {
+        if saved > lost(outside) + tuned("ENTRY", ENTRY_COST) + LOAD_COST * outside.loads as u64 {
             return None;
         }
         let profile = values::ints_mut(machine.code.cdr().element(PROFILE));
@@ -884,15 +898,7 @@ unsafe fn compile_in<'a>(
             } else if trigger == Trigger::HotEntry {
                 // A backward jump of the body is a pass through one of its loops, so the mean
                 // pass is what one is expected to save.
-                let pass = Work {
-                    native: work.whole.native.saturating_sub(work.outside.native),
-                    calls: work.whole.calls.saturating_sub(work.outside.calls),
-                    frames: work.whole.frames.saturating_sub(work.outside.frames),
-                    steps: work.whole.steps.saturating_sub(work.outside.steps),
-                    writes: work.whole.writes.saturating_sub(work.outside.writes),
-                    rewrites: work.whole.rewrites,
-                    loads: 0,
-                };
+                let pass = work.whole.without(work.outside);
                 unpaid(
                     machine,
                     saving_per_call_with_loops(
@@ -908,12 +914,15 @@ unsafe fn compile_in<'a>(
             if let Some(reason) = reason {
                 if logging() {
                     eprintln!(
-                        "jit: {} would leave to tier 0 ({} native, {} calls, {} frames, {} steps, \
-                         {} writes): {}",
+                        "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
+                         {} calls, {} frames, {} fast, {} steps, {} writes): {}",
                         describe(machine.code),
+                        work.whole.arithmetic,
+                        work.whole.comparisons,
                         work.whole.native,
                         work.whole.calls,
                         work.whole.frames,
+                        work.whole.fast,
                         work.whole.steps,
                         work.whole.writes,
                         tier0_steps(&plan, machine.code)
@@ -967,7 +976,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} native, {} calls, {} steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} fast, {} steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -975,8 +984,11 @@ unsafe fn compile_in<'a>(
                 generated.as_micros(),
                 speculations.len(),
                 if portable { ", portable" } else { "" },
+                work.whole.arithmetic,
+                work.whole.comparisons,
                 work.whole.native,
                 work.whole.calls + work.whole.frames,
+                work.whole.fast,
                 work.whole.steps,
                 work.whole.writes,
                 plan.actions
