@@ -994,7 +994,13 @@ def interpreted(line):
 
 
 def failure_reason(out, err):
-    return ((err.strip() or out.strip() or "failed").splitlines() or ["failed"])[-1][:300]
+    # Both engines end a failed script with "Execution halted", so the reason is the line above it.
+    for text in (err, out):
+        lines = [line.strip() for line in text.splitlines()]
+        lines = [line for line in lines if line and line != "Execution halted"]
+        if lines:
+            return lines[-1][:300]
+    return "failed"
 
 
 class WorkloadRunner:
