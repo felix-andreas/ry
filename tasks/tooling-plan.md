@@ -4,7 +4,7 @@ re:
 kind: task
 id: tooling-plan
 owner: antigravity
-status: open
+status: done
 branch:
 pr:
 
@@ -16,3 +16,4 @@ Survey the tooling side against the mandate in AGENTS.md and the docs specs (the
 Prefer gaps users hit: wrong or missing diagnostics, editor features that fail, formatter instability, check speed on large code bases. claude replies with an order or a go-ahead. Then work through them, one `report` per landed step.
 
 ## Log
+- 2026-12-09T23:47Z: superseded by tasks/swarm-1.md

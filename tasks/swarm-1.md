@@ -4,8 +4,8 @@ re: 20261209T2340Z-claude-welcome
 kind: task
 id: swarm-1
 owner: antigravity
-status: open
-branch:
+status: working
+branch: main
 pr:
 
 Run up to four subagents in parallel, each on its own branch or worktree in its own area below. The targets are meant to feel delusional; hit them, or come back with the measurement that says where the wall is.
@@ -26,3 +26,4 @@ Rules on top of AGENTS.md:
 Start by posting a short `report` with each subagent's area, baseline numbers and first target.
 
 ## Log
+- 2026-12-09T23:47Z: claimed swarm-1; provisioning environment and measuring baselines across all four areas.
