@@ -1378,7 +1378,9 @@ pub fn compress_record(stream: &[u8], kind: i32) -> R<Vec<u8>> {
             Some((b'2', encoder.finish().map_err(failed)?))
         }
         3 => {
-            let options = lzma_rust2::Lzma2Options::with_preset(9);
+            // GNU R reads these records with preset 6's dictionary, so a larger one written
+            // here would make long records undecodable there.
+            let options = lzma_rust2::Lzma2Options::with_preset(6);
             let mut encoder = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
             encoder.write_all(stream).map_err(failed)?;
             Some((b'Z', encoder.finish().map_err(failed)?))
@@ -1858,7 +1860,7 @@ unsafe fn do_mem_compress(call: &Call<'_>) -> R<Sexp> {
                 .map_err(|failure| call.error(failure.to_string()))?
         }
         4 => {
-            let options = crate::connections::xz_options(9);
+            let options = crate::connections::xz_options(-9);
             let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
                 .map_err(|failure| call.error(failure.to_string()))?;
             std::io::Write::write_all(&mut encoder, from)
@@ -2895,5 +2897,44 @@ impl Decoder<'_, '_> {
             nil()
         };
         Ok((levels, flags & 1 != 0, attributes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::compress_record, std::io::Read};
+
+    /// GNU R's `R_decompress3` decodes an LZMA2 record with preset 6's 8 MiB dictionary, so a
+    /// record whose repeats lie further apart than that must not refer back to them.
+    #[test]
+    fn an_lzma_record_decodes_with_gnu_r_dictionary() {
+        let mut state = 1u64;
+        let block: Vec<u8> = (0..9_000_000)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 56) as u8
+            })
+            .collect();
+        let stream = [block.as_slice(), block.as_slice()].concat();
+        let Ok(record) = compress_record(&stream, 3) else {
+            panic!("compressing the record failed");
+        };
+        assert_eq!(record[..4], (stream.len() as u32).to_be_bytes());
+        let payload = &record[5..];
+        let mut output = Vec::new();
+        match record[4] {
+            b'0' => output.extend_from_slice(payload),
+            b'Z' => {
+                if let Err(failure) =
+                    lzma_rust2::Lzma2Reader::new(payload, 1 << 23, None).read_to_end(&mut output)
+                {
+                    panic!("GNU R's dictionary cannot decode the record: {failure}");
+                }
+            }
+            other => panic!("unexpected record type {other}"),
+        }
+        assert!(output == stream);
     }
 }

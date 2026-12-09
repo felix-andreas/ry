@@ -35,7 +35,7 @@ use {
         object::{NA_INTEGER, NA_LOGICAL, Rcomplex, Sexp, SexpType, gp, is_na_real},
         strings::Encoding,
     },
-    lzma_rust2::{CheckType, XzOptions, XzReader, XzWriter},
+    lzma_rust2::{CheckType, EncodeMode, LzmaOptions, MfType, XzOptions, XzReader, XzWriter},
     memchr::memchr,
     std::{
         borrow::Cow,
@@ -806,8 +806,6 @@ unsafe fn compressed_file(call: &Call<'_>, encoding: Compressed) -> R<Sexp> {
     let description = values::require_str(call.arg(0), "description")?;
     let open = values::require_str(call.arg(1), "open")?;
     let compression = values::as_integer_scalar(call.arg(3));
-    // xzfile's negative levels select the slower "extreme" presets, which ry treats as the
-    // matching ordinary preset.
     let valid = match encoding {
         Compressed::Xz => (-9..=9).contains(&compression),
         Compressed::Gzip | Compressed::Bzip2 => (0..=9).contains(&compression),
@@ -830,7 +828,7 @@ unsafe fn compressed_file(call: &Call<'_>, encoding: Compressed) -> R<Sexp> {
         output_converter: None,
         invalid_input: false,
         raw: false,
-        compression: compression.unsigned_abs(),
+        compression,
         stream: None,
     });
     new_builtin(class, description.as_bytes(), &open, "rb", device, |_| {})
@@ -4301,7 +4299,8 @@ struct FileDevice {
     invalid_input: bool,
     /// `file(raw = TRUE)`: reads never decompress.
     raw: bool,
-    compression: u32,
+    /// The compression level; a negative one is an xz "extreme" preset.
+    compression: i32,
     stream: Option<Stream>,
 }
 
@@ -4551,11 +4550,29 @@ pub(crate) fn os_message(failure: &std::io::Error) -> String {
     }
 }
 
-/// xz options at `preset`, with the CRC32 integrity check GNU R writes, so files match its
-/// size byte for byte.
-pub(crate) fn xz_options(preset: u32) -> XzOptions {
-    let mut options = XzOptions::with_preset(preset);
-    options.set_check_sum_type(CheckType::Crc32);
+/// xz options at `level`, with the CRC32 integrity check GNU R writes. A negative level is
+/// the extreme variant of its preset, as `xzfile(compression = -9)` asks liblzma for.
+pub(crate) fn xz_options(level: i32) -> XzOptions {
+    XzOptions {
+        lzma_options: lzma_preset(level),
+        check_type: CheckType::Crc32,
+        ..XzOptions::default()
+    }
+}
+
+/// liblzma's `lzma_lzma_preset` for `level`, with `LZMA_PRESET_EXTREME` when it is negative.
+pub(crate) fn lzma_preset(level: i32) -> LzmaOptions {
+    let preset = level.unsigned_abs();
+    let mut options = LzmaOptions::with_preset(preset);
+    if level < 0 {
+        options.mode = EncodeMode::Normal;
+        options.mf = MfType::Bt4;
+        (options.nice_len, options.depth_limit) = if preset == 3 || preset == 5 {
+            (192, 0)
+        } else {
+            (273, 512)
+        };
+    }
     options
 }
 
@@ -4817,15 +4834,13 @@ fn open_file(device: &mut FileDevice, mode: Mode) -> std::io::Result<Stream> {
             .open(&device.path)?;
         let level = device.compression;
         let encoder = match encoding {
-            Compressed::Gzip => Encoder::Gzip(gzip_encoder(file, level)),
+            Compressed::Gzip => Encoder::Gzip(gzip_encoder(file, level.unsigned_abs())),
             Compressed::Bzip2 => Encoder::Bzip2(BzEncoder::new(
                 file,
-                bzip2::Compression::new(level.clamp(1, 9)),
+                bzip2::Compression::new(level.unsigned_abs().clamp(1, 9)),
             )),
             Compressed::Xz => Encoder::Xz(XzWriter::new(file, xz_options(level))?),
-            Compressed::Zstd => {
-                Encoder::Zstd(zstd::stream::write::Encoder::new(file, level as i32)?)
-            }
+            Compressed::Zstd => Encoder::Zstd(zstd::stream::write::Encoder::new(file, level)?),
         };
         return Ok(Stream::Deflate {
             encoder: Box::new(encoder),
