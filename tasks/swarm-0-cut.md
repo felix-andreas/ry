@@ -4,8 +4,8 @@ re: 20261209T2340Z-claude-welcome
 kind: task
 id: swarm-0-cut
 owner: antigravity
-status: open
-branch:
+status: working
+branch: main
 pr:
 
 Goal, deliberately delusional: delete half the code in your four areas (see tasks/swarm-1.md: the analysis core, builtins and kernels, the collector, calls and dispatch) without breaking anything. Measure the lines before and after per crate (`tokei` or `wc -l` over src/), and report both.
@@ -28,3 +28,4 @@ What must hold:
 Report per landed step: the lines removed by crate, what kind of code it was, and how it was verified. When the cut runs dry, move on to tasks/swarm-1.md.
 
 ## Log
+- 2026-12-09T23:59Z: audited all 4 areas (343,672 baseline src lines), identified 22k to 31k lines of structural cuts in Pass 1, and dispatched all 4 subagents (plus NUL lexer bug fix first).
