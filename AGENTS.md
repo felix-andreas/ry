@@ -98,7 +98,7 @@ These rules cover everything an agent writes: docs, code comments, commit messag
 - Make the answer self-contained: assume the reader has not followed the conversation, give the context, then make your point.
 - Keep answers short. The user asks for details when they want them.
 - Cut everything from a recommendation that does not change the choice.
-- When two options seem to conflict, look for the third option that resolves the conflict, and name it instead of presenting a false choice.
+- When two options seem to conflict, look for a third that resolves it instead of presenting a false choice.
 - Never use the interactive question tool (`AskUserQuestion`); ask in plain text in your reply, with a numbered list for options (user directive).
 
 # Process (user directives)
@@ -107,13 +107,13 @@ These rules cover everything an agent writes: docs, code comments, commit messag
 
 Velocity is the top priority, so do not de-risk. Committing broken code to main is allowed, and so is not waiting for CI. Main may stay broken for the next two to three weeks, because stability comes after something works. Fixtures and tests are still the semantics contract and still get written and kept honest, but they do not block landing during this phase.
 
-Human engineers stage work, keep diffs small, and avoid rewrites that look scary, because their time is scarce and starting over is expensive for them. Neither is true for an agent, so here those instincts pick the wrong strategy.
+Human engineers stage work and avoid scary rewrites because their time is scarce. Neither holds for an agent, so those instincts pick the wrong strategy here.
 
-- **Go directly to the intended end shape in one change**, however large and invasive. Splitting a redesign into small steps to manage risk trades the right design for ceremony.
-- **Refactor strategically as soon as the direction looks wrong.** A large architectural refactor is encouraged, not something to postpone.
-- **Never choose a watered-down design because the full version is a big change.** Starting over after a failed attempt is cheap; shipping the wrong shape is not.
+- **Go directly to the intended end shape in one change**, however large. Splitting a redesign into small steps to manage risk trades the right design for ceremony.
+- **Refactor as soon as the direction looks wrong.** A large architectural refactor is encouraged, not postponed.
+- **Never water down a design because the full version is a big change.** Starting over after a failed attempt is cheap; shipping the wrong shape is not.
 - **File size is not a problem.** Do not split, reorganize, or flag a file just because it is large (the LSP server module is fine as one file). Split only when a genuinely new logical component appears. Otherwise add to an existing file, never create a directory for a single file, and never start a knowledge file for something small.
-- **Aim absurdly high** (user directive). Current models underestimate what they can do, so set goals that feel a little delusional: make it 100x faster, delete half the code without breaking anything, turn every bug ever fixed into a property test, find every implicit invariant and prove it or find a counterexample. Settle for less only after the measurement or the counterexample says so, never in advance.
+- **Aim absurdly high** (user directive): models underrate themselves. Set goals that feel delusional (100x faster, half the code deleted, every fixed bug a property test); settle for less only when measured.
 
 ## How work lands
 
@@ -246,4 +246,4 @@ Editing or clarifying an existing rule is always welcome. A new rule must be:
 
 A rule for a single crate belongs in that crate's `AGENTS.md`. Its `CLAUDE.md` (`@AGENTS.md`) loads it; other agents read it.
 
-Do not describe a crate's architecture (module layout, data flow, key types): it goes stale fast, and the code shows it. A rule marks a trap to avoid, not a map to follow.
+Do not describe a crate's architecture: it goes stale fast, and the code shows it. A rule marks a trap, not a map.
