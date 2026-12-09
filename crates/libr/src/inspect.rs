@@ -11,7 +11,7 @@ use {
         boundary::{ApiResult, enter, write_console},
         vectors,
     },
-    heap::object::{Sexp, SexpType, gp},
+    heap::object::{REFCOUNT_MAX, Sexp, SexpType, gp},
     interp::{
         builtins::{BuiltinDef, Call, internal},
         format::format_g,
@@ -73,8 +73,9 @@ unsafe fn tree(pre: c_int, object: Sexp, deep: c_int, pvec: c_int) -> ApiResult<
     if object.is_object() {
         flags.push("OBJ".into());
     }
-    if object.refcount() > 0 {
-        flags.push(format!("REF({})", object.refcount()));
+    let references = object.references().unwrap_or(REFCOUNT_MAX);
+    if references > 0 {
+        flags.push(format!("REF({references})"));
     }
     if object.has_gp(gp::S4_OBJECT) && kind != SexpType::Char {
         flags.push("S4".into());

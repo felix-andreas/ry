@@ -1146,9 +1146,11 @@ pub unsafe fn new_altrep(class: AltrepClass, data1: Sexp, data2: Sexp) -> ApiRes
     let object = runtime()
         .heap
         .alloc_altrep(kind, class.pointer, data1, data2)?;
-    // The interpreter then copies an instance (into ordinary storage) before it modifies one,
-    // instead of storing through a `Set_elt` method that most classes do not provide.
-    object.mark_not_mutable();
+    // The interpreter then copies an instance (into ordinary storage) before it modifies its
+    // elements, instead of storing through a `Set_elt` method that most classes do not provide.
+    // Its references are still counted, so an attribute change tells a shared instance, which
+    // GNU R copies, from one only a variable holds, which it changes in place.
+    object.mark_always_shared();
     runtime().heap.root(object);
     Ok(object)
 }

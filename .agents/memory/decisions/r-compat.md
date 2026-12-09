@@ -240,8 +240,14 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
     `range.default` calls `c()`. Compare with GNU R one process at a time: Rscript folds a `3:12`
     in a compiled loop into a shared constant.
   - *Wrappers.* Assigning a sole-owner wrapper unwraps it (`values::unwrap_assigned`). A shallow
-    duplicate shares the wrapped data; every ALTREP instance is not mutable (refcount 65535 in
-    `new_altrep`), so writes copy first. Wrapped data keeps the attributes it had
+    duplicate shares the wrapped data; every package ALTREP instance counts as shared, so writes copy
+    first: its count starts at `heap::ALWAYS_SHARED` (`new_altrep`), below the saturated 65535,
+    so `Sexp::references` still tells one reference from two. An attribute change keeps the class
+    of an instance only a variable holds, as GNU R changes it in place, and copies a shared one
+    as GNU R does, through the class's `Duplicate`, else into ordinary storage below 64 elements
+    and under a wrapper from 64 (`replacement_copy`; `test_altrep.rs`,
+    `an_attribute_change_copies_only_a_shared_instance`). An element write copies into ordinary
+    storage whatever `Duplicate` returns, where GNU R writes through the duplicate's `Dataptr`. Wrapped data keeps the attributes it had
     (`DUPLICATE_ATTRIBUTES`), so `materialize_contents` reuses a stored slot only when it has no
     attributes (else xts's `unclass(x) - 1` dispatched `-.yearmon`). `memory::duplicate` without a
     `Duplicate` method returns fresh storage, because C code writes into duplicates (data.table's

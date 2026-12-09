@@ -1599,11 +1599,8 @@ pub unsafe fn shallow_duplicate_attr(object: Sexp) -> R<Sexp> {
 }
 
 /// The copy a replacement function such as `attr<-` or `[<-` works on when its target is shared:
-/// [`shallow_duplicate_attr`], except that an ALTREP instance becomes a new instance of its class
-/// over the same data. Every instance counts as shared, so that an element write copies it into
-/// ordinary storage, which means GNU R's in-place change of an unshared instance's attributes is
-/// a copy here; a copy into ordinary storage would drop the class, and with it methods such as
-/// `Serialized_state`. A caller that writes elements into the copy itself must use
+/// [`shallow_duplicate_attr`], except that an ALTREP instance only a variable holds becomes a new
+/// instance of its class over the same data ([`handles::replacement_copy`] says why). A caller that writes elements into the copy itself must use
 /// [`shallow_duplicate`], because the wrapper `shallow_duplicate_attr` makes of a long vector
 /// has no storage to write into.
 pub unsafe fn replacement_copy(object: Sexp) -> R<Sexp> {

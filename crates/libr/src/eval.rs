@@ -18,7 +18,7 @@ use {
         vectors::{format_real, xlength},
     },
     heap::{
-        handle::{Chars, Cx, Gc, Local, Value},
+        handle::{Chars, Cx, Gc, Local, Owned, Value},
         object::{NA_INTEGER, Sexp, SexpType},
         strings::Encoding,
     },
@@ -140,6 +140,11 @@ pub(crate) unsafe fn install_interpreter(runtime: &mut Runtime) {
         // Unwrapping clears the wrapper, which held the data until then.
         altrep_unwrap: |context, object| unsafe {
             rooted(context, crate::altrep::try_unwrap(object.raw()))
+        },
+        altrep_duplicate: |context, object| unsafe {
+            let copy = crate::altrep::duplicate(object.raw(), false)?;
+            // The class made the copy for this caller, as GNU R's `duplicate` would.
+            Ok(copy.map(|copy| Owned::assume(rooted(context, copy))))
         },
         altrep_extracts_subsets: |object| unsafe {
             crate::altrep::defines_extract_subset(object.raw())

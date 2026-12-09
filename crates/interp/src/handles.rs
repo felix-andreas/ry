@@ -419,22 +419,34 @@ pub fn deep_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
 }
 
 /// The copy a replacement function such as `attr<-` or `[<-` works on when its target is
-/// shared: [`attribute_copy`], except that an ALTREP instance becomes a new instance of its
-/// class over the same data. Every instance counts as shared, so that an element write copies
-/// it into ordinary storage, which means GNU R's in-place change of an unshared instance's
-/// attributes is a copy here; a copy into ordinary storage would drop the class, and with it
-/// methods such as `Serialized_state`.
+/// shared: [`attribute_copy`], except that an ALTREP instance only a variable holds becomes a new
+/// instance of its class over the same data. Every package instance counts as shared, so that an
+/// element write copies it into ordinary storage, which means GNU R's in-place change of an
+/// unshared instance's attributes is a copy here, and it must keep the class, and with it
+/// methods such as `Serialized_state`. A shared instance is copied as GNU R copies it: through
+/// the class's `Duplicate` or into ordinary storage below 64 elements, under a wrapper from 64.
 pub fn replacement_copy<'s>(context: &mut Cx<'s>, value: Local<'_>) -> R<Owned<'s>> {
     let Some(instance) = value.downcast::<Alt>() else {
         return attribute_copy(context, value);
     };
+    if instance
+        .references()
+        .is_none_or(|references| references > 1)
+    {
+        if length(context, value) < values::WRAP_THRESHOLD
+            && let Some(copy) = (crate::interp().hooks.altrep_duplicate)(context, instance)?
+        {
+            return Ok(copy);
+        }
+        return attribute_copy(context, value);
+    }
     // SAFETY: the instance is rooted, so its class and data, which the new instance shares,
     // stay alive while it allocates, as `&mut Cx` permits, and it is rooted before anything
     // else allocates.
     let twin = unsafe {
         let raw = instance.raw();
         let twin = crate::heap().alloc_altrep(raw.kind(), raw.tag(), raw.car(), raw.cdr())?;
-        twin.mark_not_mutable();
+        twin.mark_always_shared();
         rooted(context, twin)
     };
     let attributes = instance.value().attributes(context);

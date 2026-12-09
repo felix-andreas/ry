@@ -112,6 +112,51 @@ fn the_expectation_is_gnu_r_s_report() {
     );
 }
 
+/// An attribute change copies a shared instance as GNU R does: through the class's `Duplicate`,
+/// else into ordinary storage below 64 elements and under a wrapper from 64. An instance only a
+/// variable holds keeps its class, as GNU R changes it in place. The classes are GNU R 4.6.2's.
+#[test]
+fn an_attribute_change_copies_only_a_shared_instance() {
+    let r = r_with_base();
+    altreptest(&r);
+    let code = r#"
+        class_name <- function(v) {
+            class <- .Call("altreptest_class", v)
+            if (is.null(class)) "plain" else class[[1]]
+        }
+        view <- .Call("altreptest_view", 1:10 + 0L)
+        invisible(.Call("altreptest_counters"))
+        shared_view <- view
+        names(shared_view) <- letters[1:10]
+        duplicates <- .Call("altreptest_counters")[[3]]
+        own_view <- .Call("altreptest_view", 1:10 + 0L)
+        names(own_view) <- letters[1:10]
+        short <- .Call("altreptest_make", "pointer", 10)
+        shared_short <- short
+        attr(shared_short, "k") <- 1
+        long <- .Call("altreptest_make", "pointer", 100)
+        shared_long <- long
+        attr(shared_long, "k") <- 1
+        own_short <- .Call("altreptest_make", "pointer", 10)
+        class(own_short) <- "k"
+        c(class_name(shared_view), duplicates, class_name(own_view), class_name(shared_short),
+          class_name(shared_long), class_name(short), class_name(own_short))
+    "#;
+    let classes = r.eval_text(code).expect("the classes");
+    assert_eq!(
+        r.strings(classes).into_iter().flatten().collect::<Vec<_>>(),
+        [
+            "allocating",
+            "1",
+            "allocating",
+            "plain",
+            "wrap_real",
+            "pointer",
+            "pointer"
+        ]
+    );
+}
+
 #[test]
 fn classes_have_gnu_r_s_layout_and_names() {
     let r = r();

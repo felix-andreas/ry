@@ -511,6 +511,11 @@ pub(crate) mod flag_bits {
 /// The reference count saturates here, and a saturated count is sticky, as in GNU R.
 pub const REFCOUNT_MAX: u16 = u16::MAX;
 
+/// The count a package's ALTREP instance starts from ([`Sexp::mark_always_shared`]): far
+/// above 1, so every write treats the instance as shared and copies it, yet below
+/// [`REFCOUNT_MAX`], so the references above it are still counted.
+pub const ALWAYS_SHARED: u16 = REFCOUNT_MAX - 256;
+
 #[repr(C)]
 pub(crate) struct VectorObject {
     pub header: Header,
@@ -1037,6 +1042,23 @@ impl Sexp {
     /// `MARK_NOT_MUTABLE`: saturate the count, so the object is shared from now on.
     pub unsafe fn mark_not_mutable(self) {
         unsafe { self.header().refcount.set(REFCOUNT_MAX) }
+    }
+
+    /// Start a new object's count at [`ALWAYS_SHARED`]: every write copies it, as for
+    /// [`Sexp::mark_not_mutable`], while [`Sexp::references`] still tells one reference from two.
+    pub unsafe fn mark_always_shared(self) {
+        unsafe { self.header().refcount.set(ALWAYS_SHARED) }
+    }
+
+    /// The references GNU R would count: the count itself, or, for an object marked
+    /// [`Sexp::mark_always_shared`], the count above [`ALWAYS_SHARED`]. `None` for a saturated
+    /// count.
+    pub unsafe fn references(self) -> Option<u16> {
+        match unsafe { self.refcount() } {
+            REFCOUNT_MAX => None,
+            count if count >= ALWAYS_SHARED => Some(count - ALWAYS_SHARED),
+            count => Some(count),
+        }
     }
 
     // Vectors. The caller guarantees the object has the vector shape and is not ALTREP.

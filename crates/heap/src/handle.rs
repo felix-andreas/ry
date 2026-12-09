@@ -1167,6 +1167,14 @@ impl<'s, T: Kind> Local<'s, T> {
         unsafe { self.raw.refcount() > 1 }
     }
 
+    /// How many references reach this object, counted above the floor a package's ALTREP
+    /// instance starts from ([`Sexp::references`]), or `None` once the count saturated.
+    #[inline]
+    pub fn references(self) -> Option<u16> {
+        // SAFETY: the object is rooted.
+        unsafe { self.raw.references() }
+    }
+
     /// Whether this and `other` are one object. Strings have no such test, because one text
     /// can be several objects: compare them with `interp::handles::same_text`.
     #[inline]

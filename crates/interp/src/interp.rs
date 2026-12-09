@@ -124,7 +124,7 @@ use {
         base_fast_paths::{Entry, RoutinePlan},
         builtins::{Arg, BuiltinDef, Kind},
         conditions::{Handler, HandlerStack, RestartStack},
-        handles::{Alt, Chars, Cx, Held, Local},
+        handles::{Alt, Chars, Cx, Held, Local, Owned},
         unwind::{R, Unwind},
     },
     heap::{
@@ -574,6 +574,9 @@ pub struct Hooks {
     /// GNU R's `R_tryUnwrap`: the data under a wrapper that vouches for nothing and that only
     /// its binding holds, with the wrapper's attributes moved onto it, or the value itself.
     pub altrep_unwrap: for<'s> fn(&mut Cx<'s>, Local<'s, Alt>) -> Local<'s>,
+    /// GNU R's `ALTREP_DUPLICATE_EX`, shallow: the class's own copy with the attributes, or
+    /// `None` where the class leaves copying to the default.
+    pub altrep_duplicate: for<'s> fn(&mut Cx<'s>, Local<'_, Alt>) -> R<Option<Owned<'s>>>,
     /// Runs finalizers whose objects died, at a safe point.
     pub run_finalizers: fn(&mut Cx<'_>),
     /// Runs the finalizers registered with `onexit = TRUE`, as the session ends.
@@ -1098,6 +1101,7 @@ pub fn default_hooks() -> Hooks {
         share_strings: |_, _| Ok(None),
         altrep_wrap: |context, object| Ok(handles::shallow_copy(context, object)?.finish()),
         altrep_unwrap: |_, object| object.value(),
+        altrep_duplicate: |_, _| Ok(None),
         run_finalizers: |_| {},
         run_exit_finalizers: |_| {},
         run_task_callbacks: |_, _, _, _, _| Ok(()),

@@ -2807,11 +2807,8 @@ What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pres
 - **Connections gaps:** `fifo()` is Unix only, where GNU R uses named pipes on Windows. A URL
   connection fetches the whole body when it opens instead of streaming it.
   `xzfile()`'s negative (extreme) compression levels use the ordinary preset.
-- **Copying a shared native ALTREP vector keeps its class.** `z <- x; names(z) <- ...` on an
-  object of a package's ALTREP class gives ry a twin of the same class sharing its data
-  (`replacement_copy` in `crates/interp/src/handles.rs`), where GNU R calls the class's
-  `Duplicate` and, when that declines, copies into an ordinary vector below 64 elements and wraps
-  from 64. Later `Extract_subset` and `Dataptr` calls then reach the class where GNU R's do not.
+- **`dim<-` on a shared vector of 64 elements or more copies its data**, where GNU R 4.6.2 puts
+  it under a wrapper as `names<-` and `attr<-` do (`.Internal(inspect())` shows the wrapper).
 - **Approximate matching has two engines.** POSIX patterns with TRE bounds such as `{+}` run on
   `ApproximateRegex` (`decisions/builtins.md`, "TRE approximate regular expressions"), but `agrep`,
   `agrepl` and `adist` still use the older edit-cost NFA in `crates/interp/src/approximate.rs`.
