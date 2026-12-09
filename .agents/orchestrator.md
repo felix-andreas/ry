@@ -47,8 +47,8 @@ The goal, the mandate and the benchmark are in `AGENTS.md`. On top of them:
 
 PLAN 2026-12-06 (user): ONE worker at a time until the limit; then a full release. User 12-08: stay on 0.5.x (only the maintainer picks a minor bump). User 12-06: they delete the merged branches themselves.
 - Worker session_0111kWqEBeYdvPHBJyjpVcXt (Opus high). Merged: #809 (1970e371a), #811 fmt (7cfba6777), #810 runtime gaps (063b5e762), #813 release 0.5.1 bump+news+notices (a106a9731). CI 47735838039 on 063b5e762 green incl. stress.
-- Release run 48082237635 (0.5.1, all platforms, vscode=false: Marketplace trusted publishing unconfirmed): gate, stress, fixtures, macOS green; blocked by the Windows build (ungated unix_mkfifo) and the fuzz pass (parse_verdict finding; uutils timeout exit 137).
-- #815 (Windows feature gate, 5 parse_verdict/ide fuzz findings, fuzz-all judges by artifacts) merged as e68461efc; release.yml 0.5.1 rerun 48127732523 dispatched 12-08 18:15Z. First run's Linux build passed. #814 (fix/runtime-gaps-1208, draft) resumed (nlme).
+- RELEASED 0.5.1 (12-09) from e68461efc, run 48127732523, all platforms, vscode=false (Marketplace trusted publishing unconfirmed): https://github.com/felix-andreas/ry/releases/tag/0.5.1. #815 fixed the first run's blockers (Windows feature gate, fuzz findings).
+- #814 (fix/runtime-gaps-1208, draft): worker continues the 'Open: the runtime' items, then the ci recipe, full oracle on both engines and test_scenarios before its final report; merge after that report.
 - Waiting on the user: table relicense to GPL-2.0-or-later (branch license/table-gpl, 78fd8f82); marking nightlies 20261110 and 20261105 pre-release (403 for agents).
 - Draft PRs opened 12-01 for all unmerged work: #802 (memory safety), #803 (typed ry), and stale branches #804-#808 (climb baseline, record params, typed/aot, tier1 shared frames, new-object prototype). User 2026-11-26: only the two Opus high sessions below keep working; every other session stays idle. User 2026-11-27: the orchestrator decides what to merge.
 
