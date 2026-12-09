@@ -2410,54 +2410,56 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
             continue;
         }
         let element_format;
-        let written = match &single_format {
-            Some(written) => written,
-            None => {
-                element_format = format_at(context, index % format_count);
-                &element_format
-            }
-        };
-        let written = written.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S");
-        // GNU R writes the seconds of the first `%OS` itself, with the digits that follow it or
-        // else `second_digits`, at most 6, truncated so that a second never prints as 60. With
-        // no digits it becomes `%S`. Any later `%OS` is left to `strftime`, which reads it as
-        // `%S`, so `"%OS3 %OS2"` prints `07.123 072`.
-        let format = match written.find("%OS") {
-            None => written,
-            Some(at) => {
-                let digit = written[at + 3..]
-                    .chars()
-                    .next()
-                    .and_then(|character| character.to_digit(10));
-                let (digits, used) = match digit {
-                    Some(digit) => (digit as i32, 4),
-                    None => (second_digits, 3),
-                };
-                let digits = digits.min(6);
-                let replacement = if digits > 0 {
-                    let second = second_column.at(context, index);
-                    let scale = 10f64.powi(digits);
-                    let truncated = (second * scale).trunc() / scale;
-                    format!(
-                        "{truncated:0width$.digits$}",
-                        width = digits as usize + 3,
-                        digits = digits as usize
-                    )
-                } else {
-                    "%S".to_owned()
-                };
-                format.clear();
-                format.push_str(written);
-                format.replace_range(at..at + used, &replacement);
-                format.as_str()
-            }
-        };
         let compiled;
-        let pieces = match &single_pieces {
-            Some(pieces) => pieces,
-            None => {
+        let (format, pieces) = match (&single_format, &single_pieces) {
+            (Some(written), Some(pieces)) => {
+                (written.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S"), pieces)
+            }
+            _ => {
+                let written = match &single_format {
+                    Some(written) => written,
+                    None => {
+                        element_format = format_at(context, index % format_count);
+                        &element_format
+                    }
+                };
+                let written = written.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S");
+                // GNU R writes the seconds of the first `%OS` itself, with the digits that
+                // follow it or else `second_digits`, at most 6, truncated so that a second never
+                // prints as 60. With no digits it becomes `%S`. Any later `%OS` is left to
+                // `strftime`, which reads it as `%S`, so `"%OS3 %OS2"` prints `07.123 072`.
+                let format = match written.find("%OS") {
+                    None => written,
+                    Some(at) => {
+                        let digit = written[at + 3..]
+                            .chars()
+                            .next()
+                            .and_then(|character| character.to_digit(10));
+                        let (digits, used) = match digit {
+                            Some(digit) => (digit as i32, 4),
+                            None => (second_digits, 3),
+                        };
+                        let digits = digits.min(6);
+                        let replacement = if digits > 0 {
+                            let second = second_column.at(context, index);
+                            let scale = 10f64.powi(digits);
+                            let truncated = (second * scale).trunc() / scale;
+                            format!(
+                                "{truncated:0width$.digits$}",
+                                width = digits as usize + 3,
+                                digits = digits as usize
+                            )
+                        } else {
+                            "%S".to_owned()
+                        };
+                        format.clear();
+                        format.push_str(written);
+                        format.replace_range(at..at + used, &replacement);
+                        format.as_str()
+                    }
+                };
                 compiled = compile_format(format);
-                &compiled
+                (format, &compiled)
             }
         };
         // Only `%Z`, `%z`, `%s` and `usetz` read the zone or the offset, and finding an unknown

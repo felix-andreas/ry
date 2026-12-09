@@ -5471,20 +5471,23 @@ unsafe fn do_which(call: &Call<'_>) -> R<Sexp> {
     if operand.kind() != SexpType::Logical {
         return Err(call.error("argument to 'which' is not logical"));
     }
-    let flags = values::ints(operand);
-    // Counting first sizes the result exactly, and the fill stores every position up to the last
-    // `TRUE` and advances only past a `TRUE`, so neither loop branches on the data.
-    let count = flags.iter().filter(|&&value| value == 1).count();
-    let end = flags
-        .iter()
-        .rposition(|&value| value == 1)
-        .map_or(0, |last| last + 1);
+    // Each chunk of 64 flags becomes a mask of its `TRUE`s in a loop that vectorizes, so
+    // counting is a popcount per word and the fill visits only the set bits.
+    let count: usize = values::ints(operand)
+        .chunks(64)
+        .map(|chunk| true_mask(chunk).count_ones() as usize)
+        .sum();
     let result = values::alloc_uninit(SexpType::Integer, count)?;
     let positions = values::ints_mut(result);
     let mut written = 0;
-    for (index, &value) in values::ints(operand)[..end].iter().enumerate() {
-        positions[written] = index as i32 + 1;
-        written += usize::from(value == 1);
+    for (chunk_index, chunk) in values::ints(operand).chunks(64).enumerate() {
+        let mut mask = true_mask(chunk);
+        let base = chunk_index * 64 + 1;
+        while mask != 0 {
+            positions[written] = (base + mask.trailing_zeros() as usize) as i32;
+            written += 1;
+            mask &= mask - 1;
+        }
     }
     let names = values::names(operand);
     if names != nil() {
@@ -5496,6 +5499,22 @@ unsafe fn do_which(call: &Call<'_>) -> R<Sexp> {
         values::set_attr(result, symbols().names, selected)?;
     }
     Ok(result)
+}
+
+/// Bit `i` set when `chunk[i]` is `TRUE`, for a chunk of at most 64 logicals. The flags narrow
+/// to bytes in a loop that vectorizes, and a multiply gathers each eight bytes' low bits into
+/// the top byte, where byte `i` lands on bit `i`.
+#[inline(always)]
+fn true_mask(chunk: &[i32]) -> u64 {
+    let mut bytes = [0u8; 64];
+    for (byte, &value) in bytes.iter_mut().zip(chunk) {
+        *byte = u8::from(value == 1);
+    }
+    let (groups, _) = bytes.as_chunks::<8>();
+    groups.iter().enumerate().fold(0, |mask, (group, &eight)| {
+        let gathered = u64::from_le_bytes(eight).wrapping_mul(0x0102_0408_1020_4080) >> 56;
+        mask | gathered << (8 * group)
+    })
 }
 
 unsafe fn which_extreme(call: &Call<'_>, is_max: bool) -> R<Sexp> {

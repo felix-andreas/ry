@@ -1479,11 +1479,14 @@ impl<'s, T: Atomic> Unfilled<'s, T> {
                 self.raw.length() as usize,
             )
         };
-        let mut slots = slots.iter_mut();
-        for (element, slot) in elements.zip(slots.by_ref()) {
+        // The slots lead the zip, so a slice-backed `elements` takes the zip's indexed path,
+        // which vectorizes, rather than a loop that tests both iterators' ends per element.
+        let mut written = 0;
+        for (slot, element) in slots.iter_mut().zip(elements) {
             slot.write(element);
+            written += 1;
         }
-        let rest = slots.into_slice();
+        let rest = &mut slots[written..];
         // SAFETY: zero bytes are a valid number of every atomic element type.
         unsafe { std::ptr::write_bytes(rest.as_mut_ptr(), 0, rest.len()) };
         Fresh {
