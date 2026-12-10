@@ -406,7 +406,7 @@ Design and measurements: `development/design/slot-frames.md`.
   passes constants as references too, because lazyeval-style native code reads a promise's
   environment. Each reference's attribute vector lives in `Interp.reference_targets`. The AST
   evaluator plans through `call_plan`/`call_with_plan`, so planned calls have one binding
-  path. A `...` callee plans with `DOTS_SOURCE`; `detach_reference` converts in place so a shared
+  path. A `...` callee plans with `DOTS_SOURCE`; `eval::detach` converts in place so a shared
   reference is not forced twice. A call passing `...` has the single plan `MATCH_PER_CALL`
   (`call_matching`). Tier 1 lowers a direct call's argument code in the caller's frame, so
   `lower_block` refuses an assignment there (`Lowering.inlined`), which would drop the caller's
@@ -465,7 +465,7 @@ Design and measurements: `development/design/slot-frames.md`.
   (`eval::slot_binding`, `dots_binding`, `slot_is_missing`). Arguments are pooled references on
   every slot path: closure calls, S3 methods (`dispatch::use_method_in_slots`) and the frame's own
   defaults (`eval::default_promises`). A reference becomes a real promise only where something
-  outliving the call can hold it (`detach_reference`: a heap-frame callee, a variable that gets a
+  outliving the call can hold it (`eval::detach`: a heap-frame callee, a variable that gets a
   cell, native typed entries, non-closure methods). `.GenericCallEnv` is read through
   `eval::method_variable` when the caller has no environment.
 - **Why.** One request for the frame's identity used to pay for every variable, while most
@@ -950,9 +950,9 @@ without cells, promise forcing in the loop, and one observer word on the general
   only an uncounted promise holds reads as unreferenced, and the closure's `unclass(value)` would
   strip the class in place. A frame that dies with the call releases its promises
   (`Heap::release_slots`), which leaves the target unshared for the next update, and a frame that
-  outlives the call keeps counting, so the caller's next update copies. `assign_slot_element` does
+  outlives the call keeps counting, so the caller's next update copies. `assign_element` does
   the same for `[<-`, `[[<-` and `$<-`, including on an object without a method, and
-  `assign_slot_matrix_element` for an element of a plain matrix. A target with a method, a closure
+  `assign_matrix_element` for an element of a plain matrix. A target with a method, a closure
   setter with computed arguments and a nested target still take `complex_assign`.
 - **Chosen shape for element calls.** A body with `.Internal(lapply(...))` or
   `.Internal(vapply(...))` gets a slot for `i` (`binds_element_index`), and `ElementCalls`

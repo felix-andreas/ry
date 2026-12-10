@@ -4953,14 +4953,23 @@ impl Compiler {
         let mark = self.next_register;
         let value = self.allocate();
         self.expression(args[1].1, value)?;
-        // An object dispatches to a replacement method, which must get subscripts as promises,
-        // unless every subscript is self-evaluating or a local assigned earlier in the block.
+        // An object dispatches to a replacement method, which must get the subscripts as
+        // promises it may never force, or force in another environment (`[<-.data.table`
+        // evaluates `i` inside the table). So the target is read before any subscript runs, and
+        // an object leaves the whole assignment to `complex_assign`; only the builtin replacement
+        // takes the subscripts evaluated. A constant subscript, or a local variable assigned
+        // earlier in the block ([`Compiler::assigned`]), is the same either way: `SubAssign`
+        // hands a method the forced promise of its code, and reading it runs nothing. Such
+        // subscripts skip the probe, which keeps `x[[k]] <- v` and `x[i] <- v` in a loop as
+        // cheap as before. A callee may have removed the local since, so it is read by
+        // `Op::Subscript`, which leaves an unbound one to `complex_assign`.
         let registers: SmallVec<[u32; 2]> = subscripts.iter().map(|_| self.allocate()).collect();
         let eager = subscripts
             .iter()
             .all(|subscript| self_evaluating(*subscript) || self.assigned.contains(subscript));
         // The probe reads the target into the first subscript's register, which the subscript
-        // then overwrites so no register keeps a stale reference to the target (`slot_owns`).
+        // then overwrites: a register still holding the target would make the store copy it
+        // instead of changing it in place (`slot_owns`).
         let dispatching = match registers.first() {
             Some(&object) if !eager => {
                 self.expression(target.cdr().car(), object)?;
@@ -4970,6 +4979,8 @@ impl Compiler {
         };
         for (&subscript, &register) in subscripts.iter().zip(&registers) {
             if self.formals.contains(&subscript) {
+                // A missing argument selects everything, which only the general assignment
+                // does, so the instruction looks the formal up itself (see `resolve_subscript`).
                 let symbol = self.constant(subscript);
                 self.emit(Op::Constant, &[register, symbol]);
             } else if eager
@@ -5017,8 +5028,12 @@ impl Compiler {
         self.cold_fallback(&guards, call, dst)
     }
 
-    /// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` with one constant or variable
-    /// subscript, guarded by both `<<-` and the replacement function.
+    /// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` with one subscript that is a
+    /// constant or a variable, guarded by both `<<-` and the replacement function. The
+    /// instruction reads a variable subscript itself, after it has seen that the target takes
+    /// no replacement method, because a method gets the subscript as a promise it may never
+    /// force. A subscript that is a call has no such late reading and takes the general
+    /// assignment.
     #[allow(clippy::too_many_arguments)]
     unsafe fn enclosed_element_assignment(
         &mut self,
@@ -10034,7 +10049,7 @@ unsafe fn at_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
 /// ALTREP, at a plain numeric position within bounds or an existing ASCII name. The
 /// value is a plain scalar of the vector's own type, anything but `NULL` for a list's `[[` or
 /// `$`, and a one-element list or a plain scalar for a list's `[`. The element is written in
-/// place, which is what [`assign_slot_element`] does for that case, without its call. Owning
+/// place, which is what [`assign_element`] does for that case, without its call. Owning
 /// is [`slot_owns`]'s rule for the innermost frame's body, and no move may be in progress, since
 /// [`moves::modifying`] would end it.
 #[inline(always)]
@@ -14200,6 +14215,8 @@ unsafe fn op_sub_assign(state: &mut Activation<'_, '_>, instruction: Instruction
     let setter_call = state.constant(instruction, 6);
     let run = |state: &Activation<'_, '_>, env: Option<Sexp>| {
         handles::in_caller_scope(|context| {
+            // SAFETY: the frame's environment, the constants and the registers hold every operand
+            // until the instruction ends.
             assign_element(
                 context,
                 (RunningFrame { state }, env.map(|env| Local::adopt(env))),
@@ -14231,7 +14248,12 @@ unsafe fn op_super_sub_assign(state: &mut Activation<'_, '_>, instruction: Instr
     let call = state.constant(instruction, 4);
     let value = instruction.input(3);
     let kind = ElementKind::from_operand(instruction.operand(5));
+    // The subscript's value once the assignment read it, which the general assignment then
+    // takes instead of evaluating the subscript again. The handle stack roots it until the
+    // instruction ends.
     let declined = handles::in_caller_scope(|context| {
+        // SAFETY: the constants, the registers and the frame's environment hold every operand
+        // until the instruction ends.
         let mut index = handles::held(context, state.constant(instruction, 2));
         let done = assign_enclosed_element(
             context,
@@ -14267,6 +14289,7 @@ unsafe fn op_sub_assign_matrix(
         return fallback_complex_assign(state, instruction, call, value, env, false, &[]);
     }
     let codes = [target.cdr().cdr().car(), target.cdr().cdr().cdr().car()];
+    // As in `op_sub_assign`, a symbol other than the subscript's own is a computed one.
     let lookups = subscripts
         .iter()
         .zip(codes)
@@ -14274,6 +14297,8 @@ unsafe fn op_sub_assign_matrix(
     let slot_const = instruction.operand(1);
     let run = |state: &Activation<'_, '_>, env: Option<Sexp>| {
         handles::in_caller_scope(|context| {
+            // SAFETY: the frame's environment, the constants and the registers hold every operand
+            // until the instruction ends.
             assign_matrix_element(
                 context,
                 (RunningFrame { state }, env.map(|env| Local::adopt(env))),
@@ -14301,8 +14326,13 @@ unsafe fn op_replace(state: &mut Activation<'_, '_>, instruction: Instruction) -
     let whole = state.constant(instruction, 7);
     let (first, count) = (instruction.operand(5), instruction.operand(6));
     let value = instruction.register(first + count - 1);
+    // The constants and the frame's environment hold their operands until the instruction
+    // ends, and the argument registers hold theirs: only this instruction writes them, each
+    // time with a value the handle stack roots.
     let replace = |state: &Activation<'_, '_>, env: Option<Sexp>| {
         handles::in_caller_scope(|context| {
+            // SAFETY: the constants, the frame's environment and the argument registers hold
+            // every operand until the instruction ends.
             replace_variable(
                 context,
                 (RunningFrame { state }, env.map(|env| Local::adopt(env))),
@@ -14502,36 +14532,40 @@ fn slot_value<'f, 's>(
         .then_some(value))
 }
 
-/// Resolves a compiled assignment's subscript register: a symbol holds a formal left for lookup,
-/// returning `None` when missing or when forcing reified a slot frame.
+/// Resolves a compiled assignment's subscript register without running R code: a symbol holds a
+/// formal left for lookup, and returns `None` when missing, an active binding, or an unforced
+/// promise so `complex_assign` runs in GNU R's order (target read before subscript forced).
 fn resolve_subscript<'f, 's>(
-    context: &mut Cx<'s>,
+    context: &Cx<'s>,
     frame: RunningFrame<'f, '_, '_>,
     environment: Option<Local<'s, Environment>>,
     index: Local<'s>,
-) -> R<Option<Local<'s>>> {
+) -> Option<Local<'s>> {
     let Some(symbol) = index.downcast::<Symbol>() else {
-        return Ok(Some(index));
+        return Some(index);
     };
-    match environment {
-        None => match frame.slot_named(symbol) {
-            Some(slot) => slot_value(context, frame, slot),
-            None => Ok(None),
-        },
+    let held = match environment {
+        None => frame.read(context, frame.slot_named(symbol)?),
         Some(environment) => {
-            if eval::expression_is_missing(
-                context,
-                symbol.read(context).value(),
-                environment.read(context),
-            )? {
-                return Ok(None);
+            match eval::visible_binding(context, symbol.read(context), environment.read(context)) {
+                Ok(Some(cell)) if !cell.is_active() => cell.content(),
+                _ => return None,
             }
-            Ok(Some(eval::symbol_value(context, symbol, environment)?))
         }
-    }
+    };
+    let value = match held.downcast::<Promise>() {
+        Some(promise) => promise.result(),
+        None => held,
+    };
+    let value = context.root(value);
+    (value.raw() != unbound()
+        && !handles::is_missing_argument(value)
+        && value.r_type() != SexpType::Promise)
+        .then_some(value)
 }
 
-/// Whether the element replacements tier 0 runs itself may change `target`.
+/// Whether the element replacements tier 0 runs itself may change `target`: `NULL`, an atomic
+/// vector or a list. An environment is the one other value, which `[[<-` and `$<-` change.
 fn replaceable(target: Local<'_>) -> bool {
     matches!(
         target.r_type(),
@@ -14547,10 +14581,14 @@ fn replaceable(target: Local<'_>) -> bool {
     )
 }
 
+/// Whether `index` is the one name `$<-` takes.
 fn one_name(index: Local<'_>) -> bool {
     index.standard::<Str>().is_some_and(|name| name.len() == 1)
 }
 
+/// Whether the element replacement of `kind` on the object `target` could run a method in
+/// place of the base primitive's own code ([`dispatch::has_internal_method`]), called from the
+/// frame of `caller`, or from a slot frame that has none.
 fn may_dispatch_replacement(
     context: &mut Cx<'_>,
     target: Local<'_>,
@@ -14564,8 +14602,8 @@ fn may_dispatch_replacement(
     handles::has_internal_method(context, definition, function, target, caller)
 }
 
-/// The base primitive's own code for the element replacement `kind` of `object`, reporting errors
-/// against `whole` via `setter_call`.
+/// The base primitive's own code for the element replacement `kind` of `object`, run as the
+/// call `setter_call` of the assignment `whole`, which an error it signals names.
 fn replace_element<'s>(
     context: &mut Cx<'s>,
     kind: ElementKind,
@@ -14587,10 +14625,15 @@ fn replace_element<'s>(
             None => Err(error("internal error: `$<-` without one name")),
         },
     };
+    // An error is signalled while the assignment is the call it reports.
     result.map_err(|unwind| handles::builtin_failure(context, unwind))
 }
 
-/// `x[i] <- value`, `x[[i]] <- value` or `x$name <- value` on a slot or local binding.
+/// `x[i] <- value`, `x[[i]] <- value` or `x$name <- value` on a slot or local binding, without
+/// making a slot frame's environment for any `x` that has no replacement method. A value the
+/// variable alone holds changes in place; a shared value (such as another variable's after
+/// `y <- x` or a formal's forced argument) is copied first. Returns `false`, changing nothing,
+/// when the general assignment must run.
 fn assign_element<'f, 's>(
     context: &mut Cx<'s>,
     (frame, environment): (RunningFrame<'f, '_, '_>, Option<Local<'s, Environment>>),
@@ -14598,11 +14641,11 @@ fn assign_element<'f, 's>(
     (index, value, kind): (Local<'s>, Local<'s>, ElementKind),
     (whole, setter_call): (Local<'s>, Local<'s>),
 ) -> R<bool> {
-    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
-    else {
+    let Some(index) = resolve_subscript(context, frame, environment, index) else {
         return Ok(false);
     };
-    let Some(index) = resolve_subscript(context, frame, environment, index)? else {
+    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
+    else {
         return Ok(false);
     };
     let claim = |context: &Cx<'s>, target| home.claim(context, frame, target);
@@ -14648,14 +14691,18 @@ fn assign_element<'f, 's>(
                 frame.bind(context, (slot, variable), result)?;
                 return Ok(true);
             }
+            // Forcing a formal's promise ran code that may have given the frame its environment.
             if frame.has_environment() {
                 return Ok(false);
             }
             let current = frame.read(context, slot);
+            // Whether the slot holds the target itself, rather than a promise of it or nothing.
             let direct = current.r_type() != SexpType::Promise && current.raw() != unbound();
             let target = if let Some(promise) = current.downcast::<Promise>() {
                 context.root(promise.result())
             } else if current.raw() == unbound() {
+                // A name the frame has not bound is read from the enclosure, and the assignment
+                // binds the changed value in the frame.
                 let enclosure = frame.enclosure(context);
                 let outer = eval::enclosed_value(context, variable, enclosure)?;
                 if frame.has_environment() {
@@ -14665,7 +14712,10 @@ fn assign_element<'f, 's>(
             } else {
                 context.root(current)
             };
+            // An environment is changed where it is, which only `[[<-` and `$<-` do.
             let is_env = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
+            // An object with a replacement method dispatches to it, which `complex_assign` does
+            // with the frame's environment. Without a method the builtin's own code replaces.
             if !(replaceable(target) || is_env)
                 || (kind == ElementKind::Dollar && !one_name(index))
                 || (handles::is_object(target)
@@ -14688,8 +14738,13 @@ fn assign_element<'f, 's>(
     }
 }
 
-/// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` on the enclosing variable without
-/// making the running frame's environment. `index` is replaced by its forced value if read.
+/// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` on the variable `<<-` finds from
+/// the closure's enclosure, without making the running frame's environment, for any `x` that
+/// has no method for the replacement. The steps are GNU R's: `x` is read, then the subscript,
+/// then the base replacement's own code runs on `x`'s value, which changes in place when the
+/// binding alone holds it, and the result is bound as `x <<- result` binds it. `index` is a
+/// constant or the subscript's symbol, which is replaced by the variable's value once that is
+/// read. Returns `false`, having changed nothing, when the general assignment must run.
 fn assign_enclosed_element<'s>(
     context: &mut Cx<'s>,
     frame: RunningFrame<'_, '_, '_>,
@@ -14698,6 +14753,7 @@ fn assign_enclosed_element<'s>(
     (whole, setter_call): (Local<'s>, Local<'s>),
 ) -> R<bool> {
     let enclosure = frame.enclosure(context);
+    // A walk past the namespace registry fails in the general assignment.
     let Ok(Some((home, binding))) =
         eval::enclosing_binding(context, variable.read(context), enclosure.read(context))
     else {
@@ -14708,18 +14764,23 @@ fn assign_enclosed_element<'s>(
     }
     let (home, binding) = (context.root(home), context.root(binding));
     let current = context.root(binding.read(context).content());
+    // A forced promise holds a value its caller may also hold, so the update goes to a copy.
     let through_promise = current.r_type() == SexpType::Promise;
     let target = match current.downcast::<Promise>() {
         Some(promise) => context.root(promise.read(context).result()),
         None => current,
     };
     let is_env = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
+    // A method takes the subscript unevaluated, so an object is asked before the subscript is
+    // read.
     if !(replaceable(target) || is_env)
         || (handles::is_object(target)
             && may_dispatch_replacement(context, target, kind, frame.environment(context))?)
     {
         return Ok(false);
     }
+    // Forcing the subscript's promise may rebind `x`. The replacement then works on a copy of
+    // the value read before, as GNU R's `*tmp*` holds it, and `<<-` finds the binding again.
     let mut rebound = false;
     if let Some(symbol) = index.downcast::<Symbol>() {
         let (slot, from) = match frame.environment(context) {
@@ -14737,6 +14798,9 @@ fn assign_enclosed_element<'s>(
             Some(promise) => {
                 let forces = promise.result().raw() == unbound();
                 let promise = context.root(promise);
+                // GNU R keeps the value in `*tmp*` while the subscript runs, so a store the
+                // subscript's code makes into `x` goes to a copy, which this store then
+                // replaces.
                 let read = handles::force_holding(context, promise, target)?;
                 rebound = forces
                     && (!eval::enclosing_binding(
@@ -14789,11 +14853,16 @@ fn assign_enclosed_element<'s>(
         handles::assignment_copy(context, target, AssignmentCopy::Storage)?
     };
     let result = replace_element(context, kind, object, (index, value), (whole, setter_call))?;
+    // A warning's calling handler may have rebound the variable, so `<<-` finds it again.
     eval::assign_outward(context, variable, result, enclosure)?;
     Ok(true)
 }
 
-/// `variable[row, column] <- value` on a plain atomic matrix in a slot or local binding.
+/// `variable[row, column] <- value` on a plain atomic matrix in a slot or local binding, done
+/// in place when the variable owns the matrix, `value` is one element of its type, and both
+/// subscripts are in bounds. A shared matrix in a slot (such as a formal's forced argument) is
+/// copied first and the copy is bound in the slot; a shared local binding declines to
+/// `complex_assign`.
 fn assign_matrix_element<'f, 's>(
     context: &mut Cx<'s>,
     (frame, environment): (RunningFrame<'f, '_, '_>, Option<Local<'s, Environment>>),
@@ -14801,14 +14870,14 @@ fn assign_matrix_element<'f, 's>(
     (row, column): (Local<'s>, Local<'s>),
     value: Local<'s>,
 ) -> R<bool> {
-    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
-    else {
+    let (Some(row), Some(column)) = (
+        resolve_subscript(context, frame, environment, row),
+        resolve_subscript(context, frame, environment, column),
+    ) else {
         return Ok(false);
     };
-    let (Some(row), Some(column)) = (
-        resolve_subscript(context, frame, environment, row)?,
-        resolve_subscript(context, frame, environment, column)?,
-    ) else {
+    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
+    else {
         return Ok(false);
     };
     let target = match home {
@@ -14818,13 +14887,16 @@ fn assign_matrix_element<'f, 's>(
             None => return Ok(false),
         },
     };
-    let copy_if_shared = matches!(home, Home::Slot(_));
+    let shared = match home {
+        Home::Binding(_, _) => Shared::Declined,
+        Home::Slot(_) => Shared::Copied,
+    };
     let Some(object) = store_matrix_element(
         context,
         target,
         (row, column),
         value,
-        copy_if_shared,
+        shared,
         |context, target| home.claim(context, frame, target),
     )?
     else {
@@ -14913,8 +14985,7 @@ impl_atomic_stored!(Integer, i32, |context, value, converts| {
     })
 });
 
-impl_atomic_stored!(Logical, i32, |context, value, converts| {
-    let _ = converts;
+impl_atomic_stored!(Logical, i32, |context, value, _converts| {
     bare_scalar::<Logical>(context, value)
 });
 
@@ -15041,6 +15112,9 @@ fn store_element_of<'s, T: Stored + Growable>(
     let position = match element_position(context, vector, index) {
         Some(Position::At(position)) => position,
         Some(Position::Named(name)) => {
+            // Appending a name: `x` grows in place where it has room when nothing else sees it,
+            // as the replacement call would extend `x` itself, and is otherwise copied with room
+            // to grow, so repeated appends are amortized.
             handles::modifying(context, vector.value())?;
             let owned = claim(context, vector.value());
             return subset::append(context, vector, owned, Some(name), |context, vector, at| {
@@ -15050,7 +15124,11 @@ fn store_element_of<'s, T: Stored + Growable>(
         }
         None => return Ok(None),
     };
+    // Assigning one past the end of a vector without attributes appends, in place where a
+    // previous growth left room, and otherwise into a vector with room to grow, so repeated
+    // appends are amortized (see `subset::grow`).
     let appends = position == count as f64 + 1.0 && bare;
+    // NaN fails both comparisons, and `x[[2.7]]` truncates to the second element.
     if !appends && !(position >= 1.0 && position < count as f64 + 1.0) {
         return Ok(None);
     }
@@ -15068,8 +15146,12 @@ fn store_element_of<'s, T: Stored + Growable>(
     Ok(Some(vector.finish().value()))
 }
 
+/// Where a one-element subscript puts an element of `vector`.
 enum Position<'s> {
+    /// The one-based position a number names, or the position of the element a name matches.
+    /// It may lie outside the vector.
     At(f64),
+    /// A name no element has, with nothing but names in the way of appending it.
     Named(Local<'s, Chars>),
 }
 
@@ -15091,6 +15173,8 @@ fn plain_number_position(context: &Cx<'_>, index: Local<'_>) -> Option<f64> {
     Some(position)
 }
 
+/// The position `index` names in `vector`, or `None` for a subscript the replacement function
+/// has to interpret: anything but one plain number, or one name that is neither empty nor `NA`.
 #[inline(always)]
 fn element_position<'s, T: Vector>(
     context: &Cx<'s>,
@@ -15106,6 +15190,8 @@ fn element_position<'s, T: Vector>(
     named_position(context, vector, index.standard::<Str>()?)
 }
 
+/// The position of the element `name` names: `$<-` and a character subscript replace the first
+/// element whose name matches exactly, and a name `vector` lacks appends an element.
 #[inline(never)]
 fn named_position<'s, T: Vector>(
     context: &Cx<'s>,
@@ -15133,12 +15219,24 @@ fn named_position<'s, T: Vector>(
     }
 }
 
+/// What a matrix element store does with a matrix its variable does not own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shared {
+    /// The store goes to a copy, which the caller binds.
+    Copied,
+    /// The store declines to `complex_assign`.
+    Declined,
+}
+
+/// `target[row, column] <- value` on a plain atomic matrix when the store changes no type,
+/// length or attribute: the matrix the caller's variable holds afterwards, or `None` for any
+/// other assignment.
 fn store_matrix_element<'s>(
     context: &mut Cx<'s>,
     target: Local<'s>,
     subscripts: (Local<'s>, Local<'s>),
     value: Local<'s>,
-    copy_if_shared: bool,
+    shared: Shared,
     claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
 ) -> R<Option<Local<'s>>> {
     if target.is(value) || handles::is_object(target) {
@@ -15147,7 +15245,7 @@ fn store_matrix_element<'s>(
     dispatch_stored!(
         context,
         target,
-        store_matrix_element_of(subscripts, value, copy_if_shared, claim),
+        store_matrix_element_of(subscripts, value, shared, claim),
         Real,
         Integer,
         Logical,
@@ -15160,7 +15258,7 @@ fn store_matrix_element_of<'s, T: Stored>(
     matrix: Local<'s, T>,
     (row, column): (Local<'s>, Local<'s>),
     value: Local<'s>,
-    copy_if_shared: bool,
+    shared: Shared,
     claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
 ) -> R<Option<Local<'s>>> {
     let Some(item) = T::item(context, value, ElementKind::Single, false) else {
@@ -15176,21 +15274,27 @@ fn store_matrix_element_of<'s, T: Stored>(
         return Ok(None);
     };
     let position = row + column * rows as usize;
+    // A `dim` attribute that does not describe the storage is some other code's error to report.
     if position >= matrix.len() {
         return Ok(None);
     }
     handles::modifying(context, matrix.value())?;
     let owned = claim(context, matrix.value());
-    if owned.is_none() && !copy_if_shared {
+    if owned.is_none() && shared == Shared::Declined {
         return Ok(None);
     }
+    // The copy has storage of its own: `writable` copies a vector known to have storage with
+    // the copy that keeps it, never with the wrapper an attribute change may use.
     let mut matrix = handles::writable(context, matrix, owned)?;
     T::put(context, &mut matrix, position, item);
     Ok(Some(matrix.finish().value()))
 }
 
+/// The zero-based position a one-element numeric matrix subscript selects in a dimension of
+/// `extent`, or `None` when it is out of bounds, NA, or anything but a plain number.
 fn matrix_subscript(context: &Cx<'_>, index: Local<'_>, extent: i32) -> Option<usize> {
     let position = plain_number_position(context, index)?;
+    // NaN fails both comparisons, and `x[2.7, 1]` truncates to the second row.
     (position >= 1.0 && position < f64::from(extent) + 1.0).then(|| position as usize - 1)
 }
 
@@ -15214,8 +15318,16 @@ unsafe fn evaluated_arguments(target: Sexp, registers: &[Sexp]) -> R<SmallVec<[S
     Ok(arguments)
 }
 
-/// [`Op::Replace`]'s one-level update of a local variable through a builtin replacement, a
-/// special's direct entry, or a closure whose other arguments are constants.
+/// [`Op::Replace`]'s one-level update of a local variable, as `complex_assign` runs it, through
+/// a builtin replacement, a special's direct entry, or a closure whose other arguments are
+/// constants: `false` leaves the assignment to `complex_assign`, as does a target with a
+/// method for the replacement. `args` are the call's argument registers, the first for the
+/// variable's value and the last holding the value assigned.
+///
+/// A variable in a slot (no `environment`) is updated without making the frame's environment,
+/// which a closure replacement's frame finds below its own if it asks. Its value changes in
+/// place only when the slot alone holds it, which keeps `y <- x; names(x) <- v` from changing
+/// `y`.
 fn replace_variable<'f, 's>(
     context: &mut Cx<'s>,
     (frame, environment): (RunningFrame<'f, '_, '_>, Option<Local<'s, Environment>>),
@@ -15229,12 +15341,16 @@ fn replace_variable<'f, 's>(
     };
     let held = home.read(context, frame);
     let promise = held.downcast::<Promise>();
+    // Whether the variable holds the target itself, rather than a promise of it.
     let mut direct = promise.is_none();
     let mut target = context.root(promise.map_or(held, |promise| promise.result()));
     let promise = promise.map(|promise| context.root(promise));
     if let Home::Slot(_) = home
         && target.raw() == unbound()
     {
+        // An argument nothing has read yet is forced, and a name the frame has not bound is
+        // read from the enclosure, as `complex_assign` reads the variable. Either may run code
+        // that gives the frame its environment, which then holds the variable.
         target = match promise {
             Some(promise) => handles::force(context, promise.value())?,
             None => {
@@ -15247,16 +15363,23 @@ fn replace_variable<'f, 's>(
             return Ok(false);
         }
     }
+    // `complex_assign` reads the variable before it looks the replacement up, so a missing
+    // variable is the error both report.
     if target.raw() == unbound() || handles::is_missing_argument(target) {
         return Ok(false);
     }
     let function = frame.function(context, setter, lookup, environment)?;
+    // Looking the replacement up may have forced a promise that gave the frame its environment.
     if matches!(home, Home::Slot(_)) && frame.has_environment() {
         return Ok(false);
     }
     let builtin = match function.r_type() {
         SexpType::Builtin => {
+            // An object with a replacement method dispatches to it, and `complex_assign` calls
+            // the method with the `*tmp*` and value promises it expects. Without a method the
+            // builtin replaces as it does for any other value.
             let definition = handles::builtin_definition(function)?;
+            // A group generic dispatches on any operand, so on the value too.
             if definition.generic != Generic::None
                 && (definition.generic != Generic::Internal
                     || handles::has_internal_method(
@@ -15272,7 +15395,10 @@ fn replace_variable<'f, 's>(
             Some(definition)
         }
         SexpType::Special => {
+            // A special such as `[<-` evaluates its own arguments, so only its direct entry can
+            // take the registers; anything that entry declines goes to `complex_assign`.
             let definition = handles::builtin_definition(function)?;
+            // `@<-` dispatches only for an S3 object, which its direct entry declines.
             let slot_of_s4 =
                 setter.is(handles::symbol(|symbols| symbols.at_assign)) && handles::is_s4(target);
             if (handles::is_object(target) && !slot_of_s4)
@@ -15283,17 +15409,23 @@ fn replace_variable<'f, 's>(
             }
             Some(definition)
         }
+        // A closure gets its other arguments as promises, which only a constant's value can
+        // stand for.
         SexpType::Closure if replacement_constants(context, setter_call) => None,
         _ => return Ok(false),
     };
     let special = function.r_type() == SexpType::Special;
     handles::modifying(context, target)?;
     if matches!(home, Home::Slot(_)) {
-        // Clear stale value from the previous run so `slot_owns` does not treat it as shared.
+        // The first argument register still holds the value the previous run of this
+        // instruction replaced, which is no reason to copy (`slot_owns`).
         args[0] = handles::null();
     }
     let shared =
         (!direct && matches!(home, Home::Slot(_))) || home.claim(context, frame, target).is_none();
+    // Registers count no reference, so an argument that is the target itself, as in
+    // `names(x) <- x`, must not watch the replacement change it. An environment is changed
+    // where it is, whoever else holds it.
     if (shared || args[1..].iter().any(|argument| argument.is(target)))
         && target.r_type() != SexpType::Environment
     {
@@ -15352,6 +15484,9 @@ fn replace_variable<'f, 's>(
     Ok(true)
 }
 
+/// Whether a replacement call's arguments are untagged but for the trailing `value`, the shape
+/// `complex_assign` builds and a [`BuiltinDef::direct`] entry takes in formal order. Only a
+/// special's entry, which sees subscripts as `[<-` does, takes an empty one (`x[i, ]`).
 fn replacement_arguments(context: &Cx<'_>, setter_call: Local<'_>, empty_allowed: bool) -> bool {
     let Some(call) = setter_call.read(context).downcast::<Language>() else {
         return false;
@@ -15372,6 +15507,9 @@ fn replacement_arguments(context: &Cx<'_>, setter_call: Local<'_>, empty_allowed
     true
 }
 
+/// Whether a replacement call's arguments between the target and the value are constants,
+/// which a replacement closure can take as values: it cannot tell a constant from a promise of
+/// one.
 #[inline]
 fn replacement_constants(context: &Cx<'_>, setter_call: Local<'_>) -> bool {
     let Some(call) = setter_call.read(context).downcast::<Language>() else {
@@ -15398,6 +15536,15 @@ fn replacement_constants(context: &Cx<'_>, setter_call: Local<'_>) -> bool {
     true
 }
 
+/// Calls the replacement closure `function` as `` `f<-`(`*tmp*`, ..., value = <code>) `` from
+/// the frame with `environment`, or from a slot frame that has none, which the closure's frame
+/// finds below its own. `args` are the target, the constant arguments and the value. The
+/// target and the value go in forced promises that count them for as long as the closure's
+/// frame holds the promises: the closure reads both as shared, so `unclass(value)` copies, and
+/// a frame that outlives the call keeps the caller from updating the target in place. A frame
+/// that dies with the call releases the promises (`Heap::release_slots`), which leaves the
+/// target unshared for the next update. The call names the value's code and not its promise,
+/// which the call would otherwise hold past the frame.
 fn replace_with_closure<'s>(
     context: &mut Cx<'s>,
     function: Local<'s>,
@@ -15411,6 +15558,7 @@ fn replace_with_closure<'s>(
     };
     let last = args.len() - 1;
     let tmp = handles::permanent_symbol(|symbols| symbols.tmp).value();
+    // `whole` is `` `<-`(f(x), value) ``.
     let value_code = whole
         .read(context)
         .downcast::<Language>()

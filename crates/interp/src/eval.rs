@@ -10106,6 +10106,7 @@ fn replace_levels<'s>(
         ..
     } = *assignment;
     let tmp = handles::permanent_symbol(|s| s.tmp).value();
+    // Values of each level, innermost first: the variable, then each getter applied to it.
     let mut levels: SmallVec<[Local<'s>; 4]> = smallvec![base];
     let mut shared = false;
     for getter in getters.iter().skip(1).rev() {
@@ -10118,6 +10119,8 @@ fn replace_levels<'s>(
             Some((_, tag, rest)) => (context.root(tag), context.root(rest)),
             None => (handles::null(), handles::null()),
         };
+        // The call names `*tmp*`, as GNU R's does, while the argument it is evaluated with is
+        // the promise holding the level below.
         let first = handles::cons(context, tag, tmp, rest)?;
         let getter_call = handles::language(context, head, first)?;
         let arguments = handles::cons(context, tag, promise.value(), rest)?;
@@ -10144,6 +10147,10 @@ fn replace_levels<'s>(
         let setter = replacement_function(context, head, whole)?;
         let function = head_function(context, setter, environment)?;
         let primitive = function.r_type() != SexpType::Closure;
+        // A closure reports its errors against its own call, `` `f<-`(`*tmp*`, value = v) ``,
+        // as GNU R's does, so only a primitive replacement names the assignment. A level past
+        // the first reports as GNU R does, against the assignment of that level's target, such
+        // as `` names(x) <- `*vtmp*` `` in `names(x)[2] <- "b"`.
         let reported = if !primitive || depth == 0 {
             whole
         } else {
@@ -10165,8 +10172,12 @@ fn replace_levels<'s>(
             handles::language(context, assign, arguments)?.value()
         };
         if primitive {
+            // The level's target stands for the replacement call, which only an error that
+            // names it builds (`generated_replacement_call`).
             let _published = AssignmentCall::enter(context, getter.value(), reported);
             let level_arguments = if depth == 0 { evaluated } else { &[] };
+            // An inner level belongs to the variable's value, which the level's own arguments
+            // may share, as `names(x)[{ keep <- x; 2 }]` does after the getters ran.
             let owner = (depth + 1 < levels.len()).then_some(base);
             if let Some(result) = replace_through_primitive(
                 context,
@@ -10182,7 +10193,13 @@ fn replace_levels<'s>(
             }
         }
         count_assignment(context, assignment)?;
+        // The object promise is the `*tmp*` GNU R binds: it must not count as a reference, or
+        // the replacement function would always see its target as shared and copy it.
         let object_promise = handles::uncounted_forced_promise(context, tmp, object)?;
+        // The outermost replacement's value promise carries the right-hand side's expression,
+        // which `substitute(value)` returns; an inner one carries the value itself, as in GNU R.
+        // GNU R's value promise does not count either, so a replacement that updated its target
+        // in place stays uniquely referenced for the next update.
         let value_code = if depth == 0 {
             right_hand_side
         } else {
@@ -10205,6 +10222,9 @@ fn replace_levels<'s>(
         let tail = handles::cell_fields(setter_args.read(context))
             .map_or_else(handles::null, |(_, _, tail)| context.root(tail));
         let setter_call = handles::language(context, setter, setter_args)?;
+        // The call `` `f<-`(`*tmp*`, ..., value = v) `` and the argument list it is applied
+        // with differ only in their first argument, so they share the cells after it, unless
+        // the arguments are already evaluated: then the call keeps their code.
         let argument_tail =
             if depth == 0 && !evaluated.is_empty() && evaluated.len() == indices.len() {
                 let mut arguments: SmallVec<[Tagged<'s>; 6]> = indices
@@ -10248,8 +10268,17 @@ fn count_assignment(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
     Ok(())
 }
 
-/// One level of a complex assignment through the replacement primitive `function` itself,
-/// avoiding `*tmp*`/value promise and call construction when no method dispatches.
+/// One level of a complex assignment through the replacement primitive `function` itself:
+/// `object` and `value` go to the primitive as they are, with the level's other arguments
+/// evaluated between them, so the level builds no `*tmp*` and value promises and no argument
+/// list. `evaluated` is [`complex_assign`]'s, for the outermost level. `None` leaves the level
+/// to the call `complex_assign` builds: an `object` with a method for the replacement, which
+/// receives the promises, and a special that reads its arguments' code.
+///
+/// The primitive runs with `getter` as its call, which the caller has published as the
+/// replacement call of the assignment in progress ([`crate::Interp::assignment_call`]), so its
+/// errors report against `reported`. `owner` is the variable's value when `object` is an inner
+/// level of it.
 fn replace_through_primitive<'s>(
     context: &mut Cx<'s>,
     function: Local<'s>,
@@ -10262,10 +10291,12 @@ fn replace_through_primitive<'s>(
     let definition = handles::builtin_definition(function)?;
     let special = function.r_type() == SexpType::Special;
     let dollar = definition.symbol == Some(symbols().dollar_assign);
+    // Of the specials, `[<-` and `[[<-` evaluate every argument, and `$<-` all but the name.
     if special && !dollar && !definition.is_dispatch_or_eval() {
         return Ok(None);
     }
     let internal = special || definition.generic == Generic::Internal;
+    // A group generic dispatches on any operand, the value included.
     if (!internal && definition.generic != Generic::None)
         || (internal
             && handles::has_internal_method(
@@ -10301,6 +10332,8 @@ fn replace_through_primitive<'s>(
         if observed && activity::profile_ticked() {
             handles::record_profile_sample(context, definition.name)?;
         }
+        // An error is signalled here, as a builtin call signals its own, while the assignment
+        // is the call it reports.
         let result = crate::subset::argument_name(context, name)
             .and_then(|name| {
                 crate::subset::assign_dollar(context, object, name, value, getter.value())
@@ -10329,6 +10362,7 @@ fn replace_through_primitive<'s>(
             keep_missing,
         )?;
     } else {
+        // Declining after a variable was read would read it a second time in the built call.
         let dots = handles::symbol(|s| s.dots);
         let unevaluated = evaluated.iter().any(|argument| match argument.r_type() {
             SexpType::Symbol => {
@@ -10347,6 +10381,8 @@ fn replace_through_primitive<'s>(
             };
             let (tag, next) = (context.root(tag), context.root(next));
             cell = next;
+            // A forced promise holds the value compiled code evaluated. Anything else is the
+            // argument's code: a constant, an empty argument, or a formal left for this lookup.
             let value = match argument.downcast::<Symbol>() {
                 _ if argument.r_type() == SexpType::Promise => handles::force(context, argument)?,
                 Some(_) if handles::is_missing_argument(argument) => argument,
@@ -10366,6 +10402,8 @@ fn replace_through_primitive<'s>(
             arguments.push(Tagged { tag, value });
         }
     }
+    // GNU R's getter marks an attribute it returns as not mutable, so the level is a copy by
+    // the time it is written. Here it is copied only when its owner became shared meanwhile.
     if owner.is_some_and(|owner| owner.is_shared()) && arguments[0].value.is(object) {
         arguments[0].value = handles::assignment_copy(context, object, AssignmentCopy::Storage)?;
     }
