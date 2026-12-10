@@ -126,8 +126,12 @@ gives both lengths. `Expr.is_in(expr, values)` tests each value for membership i
 vector or an expression, and is `FALSE` for every value, `NA` included, when `values` is `NULL`.
 R's `%in%` cannot build an expression, so `Expr.col("x") %in% values` stops with an error that
 points to `Expr.is_in`.
-`%%` and `%/%` give R's values in every case, such as `1e308 %% 5` being `0` and `NA %% 0` being
-`NaN`, but a column never raises R's "probable complete loss of accuracy in modulus" warning.
+`%/%` gives R's value in every case, and `%%` does too, such as `-7 %% 2` being `1` and
+`NA %% 0` being `NaN`, wherever R's remainder is exact: whole numbers below 2^53, and a quotient
+below 2^11. Beyond that R's remainder carries the rounding error of its extended precision, which
+R's `?Arithmetic` calls platform-dependent, and a column gives the exact remainder instead, so
+`1e308 %% 5` is `1` where R gives `0`. A column never raises R's "probable complete loss of
+accuracy in modulus" warning.
 
 Aggregations reduce a column to one value: `Expr.sum`, `Expr.mean`, `Expr.median`, `Expr.min`,
 `Expr.max`, `Expr.first`, `Expr.last`, `Expr.std`, `Expr.var`, `Expr.count` and `Expr.n_unique`,
@@ -228,7 +232,8 @@ fill by their labels and give a factor. A `Date` or date-time fills only from th
 `Expr.cast(expr, type)` converts a column to `"logical"`, `"integer"`, `"double"`, `"character"`,
 `"factor"` or `"Date"`, as R's `as.logical`, `as.integer` and the others do: a double prints with
 15 significant digits, text reads as `as.numeric` reads it (surrounding blanks and hexadecimal
-such as `"0x10"` are allowed, anything else becomes `NA`), a factor converts to its integer codes,
+such as `"0x10"` are allowed, anything else becomes `NA`) but always rounds a decimal to the
+nearest double, where R is one unit in the last place off for about one text in five thousand, a factor converts to its integer codes,
 and `"T"` or `"false"` become logical values. A conversion R has no meaning for, such as a logical
 to a date, is an error.
 

@@ -769,7 +769,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Verbs take R vectors as values, and only a single string names a column
 - DataFrame.concat and unique, and base generics on a DataFrame
 - A verb taking columns through `...` has no formal before them
-- `Expr` `%%` and `%/%` on doubles are GNU R's `myfmod` and `myfloor`
+- The table engine computes `%%`, `%/%` and `as.numeric` itself, exactly
 - The frame fuzz kind's reference is a base-R model of the documented contract
 - A DataFrame sort puts missing values last and compares text by bytes
 - Column functions follow Polars' names and R's values
