@@ -501,6 +501,14 @@ grepl("abc", ...)
 #++++
 clean
 
+#---- partial_argument_names_match_by_r_rules
+grepl(pat = "abc", x)
+grepl("abc", x, f = TRUE)
+grepl(p = "abc", x)
+#++++
+12..17 warning[fixed-regex] this pattern has no regular expression syntax, so grepl() matches it faster with `fixed = TRUE`
+  unsafe fix 20..20 ", fixed = TRUE"
+
 #==== which-grepl
 #---- which_of_grepl_warns
 which(grepl("a", x, fixed = TRUE))

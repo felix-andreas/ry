@@ -13,8 +13,8 @@ use {
         hir::Symbol,
         item_naming, item_spans,
         metadata::{
-            Call, CallArgument, NamespaceSpec, call_parts, description_field,
-            parse_description_depends, parse_namespace_spec, string_content,
+            Call, NamespaceSpec, call_parts, description_field, parse_description_depends,
+            parse_namespace_spec, string_content,
         },
         parse,
         top_level::{TopLevel, item_effect_free, item_super_assigned_names, item_top_level},
@@ -850,8 +850,8 @@ fn registrations(node: &SyntaxNode) -> Vec<Registration> {
     };
     // The S4 functions match their arguments as R does. Other callees take a name, then the
     // unnamed arguments in order.
-    let matched =
-        s4_formals(&callee).map(|formals| (formals, match_arguments(&arguments, formals)));
+    let matched = crate::s4::s4_formals(&callee)
+        .map(|formals| (formals, crate::match_syntax_arguments(&arguments, formals)));
     let argument = |position: usize, name: &str| -> Option<&SyntaxNode> {
         if let Some((formals, matched)) = &matched {
             let index = formals.iter().position(|formal| *formal == name)?;
@@ -934,138 +934,6 @@ fn registrations(node: &SyntaxNode) -> Vec<Registration> {
     registration.into_iter().collect()
 }
 
-/// The formal arguments of the methods package's definition functions, in GNU R's order.
-/// `setReplaceMethod(f, ..., where)` passes its other arguments on to `setMethod()`, which
-/// matches them, so its list is `setMethod()`'s with `where` behind the `...`.
-fn s4_formals(callee: &str) -> Option<&'static [&'static str]> {
-    Some(match callee {
-        "setClass" => &[
-            "Class",
-            "representation",
-            "prototype",
-            "contains",
-            "validity",
-            "access",
-            "where",
-            "version",
-            "sealed",
-            "package",
-            "S3methods",
-            "slots",
-        ],
-        "setRefClass" => &[
-            "Class",
-            "fields",
-            "contains",
-            "methods",
-            "where",
-            "inheritPackage",
-            "...",
-        ],
-        "setGeneric" => &[
-            "name",
-            "def",
-            "group",
-            "valueClass",
-            "where",
-            "package",
-            "signature",
-            "useAsDefault",
-            "genericFunction",
-            "simpleInheritanceOnly",
-        ],
-        "setMethod" => &[
-            "f",
-            "signature",
-            "definition",
-            "where",
-            "valueClass",
-            "sealed",
-        ],
-        "setReplaceMethod" => &[
-            "f",
-            "signature",
-            "definition",
-            "valueClass",
-            "sealed",
-            "...",
-            "where",
-        ],
-        "setValidity" => &["Class", "method", "where"],
-        "setClassUnion" => &["name", "members", "where"],
-        "setAs" => &["from", "to", "def", "replace", "where"],
-        _ => return None,
-    })
-}
-
-/// R's argument matching for a call to a function with `formals`: exact names first, then
-/// unique partial names of the formals before `...`, then the unnamed arguments in order into
-/// the formals before `...`. A `...` formal takes every argument left over. `None` where R
-/// signals an error: an argument left over without `...`, a partial name that matches more than
-/// one formal, or a formal matched twice. The `...` slot itself is always `None`.
-fn match_arguments<'a>(
-    arguments: &'a [CallArgument],
-    formals: &[&str],
-) -> Option<Vec<Option<&'a SyntaxNode>>> {
-    let dots = formals.iter().position(|formal| *formal == "...");
-    let before_dots = dots.unwrap_or(formals.len());
-    let mut matched: Vec<Option<&SyntaxNode>> = vec![None; formals.len()];
-    let mut used = vec![false; arguments.len()];
-    for (index, argument) in arguments.iter().enumerate() {
-        let Some(name) = argument.name.as_deref() else {
-            continue;
-        };
-        if let Some(formal) = formals
-            .iter()
-            .position(|formal| *formal == name && *formal != "...")
-        {
-            if matched[formal].is_some() {
-                return None;
-            }
-            matched[formal] = Some(&argument.value);
-            used[index] = true;
-        }
-    }
-    let exact: Vec<bool> = matched.iter().map(Option::is_some).collect();
-    for (index, argument) in arguments.iter().enumerate() {
-        let Some(name) = argument.name.as_deref() else {
-            continue;
-        };
-        if used[index] {
-            continue;
-        }
-        let mut candidates =
-            (0..before_dots).filter(|&formal| !exact[formal] && formals[formal].starts_with(name));
-        match (candidates.next(), candidates.next()) {
-            (Some(formal), None) => {
-                if matched[formal].is_some() {
-                    return None;
-                }
-                matched[formal] = Some(&argument.value);
-                used[index] = true;
-            }
-            (Some(_), Some(_)) => return None,
-            (None, _) if dots.is_some() => used[index] = true,
-            (None, _) => return None,
-        }
-    }
-    let free: Vec<usize> = (0..before_dots)
-        .filter(|&formal| matched[formal].is_none())
-        .collect();
-    let mut free = free.into_iter();
-    for (index, argument) in arguments.iter().enumerate() {
-        if argument.name.is_some() || used[index] {
-            continue;
-        }
-        match free.next() {
-            Some(formal) => matched[formal] = Some(&argument.value),
-            None if dots.is_some() => {}
-            None => return None,
-        }
-    }
-    Some(matched)
-}
-
 /// The [`S4Definition`] `node` is, if it has that shape.
 fn s4_definition(node: &SyntaxNode) -> Option<S4Definition> {
     let (call, generator) = match binding_definition(node) {
@@ -1078,8 +946,8 @@ fn s4_definition(node: &SyntaxNode) -> Option<S4Definition> {
     if generator && callee != "setClass" {
         return None;
     }
-    let formals = s4_formals(&callee)?;
-    let matched = match_arguments(&arguments, formals)?;
+    let formals = crate::s4::s4_formals(&callee)?;
+    let matched = crate::match_syntax_arguments(&arguments, formals)?;
     let argument = |name: &str| -> Option<&SyntaxNode> {
         let index = formals.iter().position(|formal| *formal == name)?;
         matched.get(index).copied().flatten()

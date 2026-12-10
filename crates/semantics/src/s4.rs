@@ -4,12 +4,106 @@
 use {
     crate::{
         Db, DocumentKind, ProjectFiles, SourceFile,
-        hir::{Argument, ExprId, ExpressionKind, LiteralKind, Module, Symbol},
-        item_hir, item_tree,
+        hir::{ExprId, ExpressionKind, LiteralKind, Module, Symbol},
+        item_hir, item_tree, match_hir_arguments,
         types::QueryName,
     },
     std::collections::BTreeMap,
+    syntax::{SyntaxKind, SyntaxNode, TextRange, TextSize},
 };
+
+/// The formal arguments of S4/methods functions in GNU R's order.
+pub const SET_CLASS_FORMALS: &[&str] = &[
+    "Class",
+    "representation",
+    "prototype",
+    "contains",
+    "validity",
+    "access",
+    "where",
+    "version",
+    "sealed",
+    "package",
+    "S3methods",
+    "slots",
+];
+pub const SET_GENERIC_FORMALS: &[&str] = &[
+    "name",
+    "def",
+    "group",
+    "valueClass",
+    "where",
+    "package",
+    "signature",
+    "useAsDefault",
+    "genericFunction",
+    "simpleInheritanceOnly",
+];
+pub const SET_METHOD_FORMALS: &[&str] = &[
+    "f",
+    "signature",
+    "definition",
+    "where",
+    "valueClass",
+    "sealed",
+];
+pub const STANDARD_GENERIC_FORMALS: &[&str] = &["f", "fdef"];
+pub const NEW_FORMALS: &[&str] = &["Class", "..."];
+
+/// The formal arguments of the methods package's definition functions, in GNU R's order.
+/// `setReplaceMethod(f, ..., where)` forwards its other arguments to `setMethod()`, so its
+/// list is `setMethod()`'s with `where` behind the `...`.
+pub fn s4_formals(callee: &str) -> Option<&'static [&'static str]> {
+    Some(match callee {
+        "setClass" => SET_CLASS_FORMALS,
+        "setRefClass" => &[
+            "Class",
+            "fields",
+            "contains",
+            "methods",
+            "where",
+            "inheritPackage",
+            "...",
+        ],
+        "setGeneric" => SET_GENERIC_FORMALS,
+        "setMethod" => SET_METHOD_FORMALS,
+        "setReplaceMethod" => &[
+            "f",
+            "signature",
+            "definition",
+            "valueClass",
+            "sealed",
+            "...",
+            "where",
+        ],
+        "setValidity" => &["Class", "method", "where"],
+        "setClassUnion" => &["name", "members", "where"],
+        "setAs" => &["from", "to", "def", "replace", "where"],
+        _ => return None,
+    })
+}
+
+/// The unquoted content and inner range of a plain (non-raw, non-empty) string-literal node.
+pub fn string_content(node: &SyntaxNode) -> Option<(String, TextRange)> {
+    let token = node
+        .children_with_tokens()
+        .filter_map(|element| element.into_token())
+        .find(|token| token.kind() == SyntaxKind::STRING)?;
+    let text = token.text();
+    if text.len() < 2 || !text.starts_with(['"', '\'']) {
+        return None;
+    }
+    let name = text
+        .get(1..text.len() - 1)
+        .filter(|name| !name.is_empty())?;
+    Some((
+        name.to_owned(),
+        TextRange::at(
+            token.text_range().start() + TextSize::from(1),
+            TextSize::of(name),
+        ),
+    ))
+}
 
 /// The S4 facts a file's top-level statements declare.
 #[derive(Debug, Clone, Default, PartialEq, Eq, salsa::SalsaValue)]
@@ -38,7 +132,7 @@ pub struct ClassShape {
 /// `None` when any class on the way is unknown, computed, defined twice, a basic type, or
 /// has its own `initialize` method. Sorted by spelling.
 #[salsa::tracked(returns(ref))]
-pub fn class_slots<'db>(
+pub(crate) fn class_slots<'db>(
     db: &'db dyn Db,
     file: SourceFile,
     class: QueryName<'db>,
@@ -142,7 +236,7 @@ pub fn file_classes(db: &dyn Db, file: SourceFile) -> FileClasses {
         let arguments = &module[arguments];
         match methods_function(module, *callee) {
             Some("setClass") => {
-                let matched = match_arguments(module, arguments, &SET_CLASS_FORMALS);
+                let matched = match_hir_arguments(module, arguments, SET_CLASS_FORMALS);
                 let Some(class) = matched[0].and_then(|value| string(module, value)) else {
                     continue;
                 };
@@ -152,7 +246,7 @@ pub fn file_classes(db: &dyn Db, file: SourceFile) -> FileClasses {
                 });
             }
             Some("setMethod") => {
-                let matched = match_arguments(module, arguments, &["f", "signature"]);
+                let matched = match_hir_arguments(module, arguments, SET_METHOD_FORMALS);
                 if matched[0]
                     .and_then(|value| string(module, value))
                     .map(Symbol::as_str)
@@ -176,22 +270,6 @@ pub fn file_classes(db: &dyn Db, file: SourceFile) -> FileClasses {
     }
     classes
 }
-
-/// `setClass`'s formals in R's order, which positional arguments fill.
-const SET_CLASS_FORMALS: [&str; 12] = [
-    "Class",
-    "representation",
-    "prototype",
-    "contains",
-    "validity",
-    "access",
-    "where",
-    "version",
-    "sealed",
-    "package",
-    "S3methods",
-    "slots",
-];
 
 fn class_shape(module: &Module, matched: &[Option<ExprId>]) -> Option<ClassShape> {
     let mut shape = ClassShape {
@@ -260,36 +338,6 @@ pub(crate) fn methods_function(module: &Module, callee: ExprId) -> Option<&'stat
         } if package.as_str() == "methods" => Some(name.as_str()),
         _ => None,
     }
-}
-
-/// R's matching of `arguments` to `formals` by exact name, then by position for the rest.
-pub(crate) fn match_arguments(
-    module: &Module,
-    arguments: &[Argument],
-    formals: &[&str],
-) -> Vec<Option<ExprId>> {
-    let mut matched = vec![None; formals.len()];
-    let mut positional = Vec::new();
-    for argument in arguments {
-        match module.argument_name(argument) {
-            Some(name) => {
-                if let Some(index) = formals.iter().position(|formal| name == *formal) {
-                    matched[index] = argument.value;
-                }
-            }
-            None => positional.push(argument.value),
-        }
-    }
-    let mut positional = positional.into_iter();
-    for slot in &mut matched {
-        if slot.is_none() {
-            match positional.next() {
-                Some(value) => *slot = value,
-                None => break,
-            }
-        }
-    }
-    matched
 }
 
 pub(crate) fn string(module: &Module, value: ExprId) -> Option<Symbol> {

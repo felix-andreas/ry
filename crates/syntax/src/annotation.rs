@@ -266,7 +266,7 @@ pub fn expanded_declaration(annotation: &SyntaxNode) -> Declaration {
 /// The function signature a `#:` block declares for a function literal to be checked against,
 /// or `None` for a block that declares none: a refused block, a block whose directives are out
 /// of order, a coercion, or a type that is not written as a function type.
-pub fn block_declaration(annotation: &SyntaxNode) -> Option<Declaration> {
+pub(crate) fn block_declaration(annotation: &SyntaxNode) -> Option<Declaration> {
     if block_refusal(annotation).is_some()
         || has_coercion(annotation)
         || !misplaced_directives(annotation).is_empty()

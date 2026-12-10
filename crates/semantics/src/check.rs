@@ -20,6 +20,7 @@ use {
             RecordMismatch, Snapshot, UNCHECKED_WITNESS, UnifyError, apply_definition,
             constraint_rejects, numeric_join,
         },
+        match_hir_arguments,
         metadata::{
             imported_by_name, imports_every_name, is_own_package, own_package_reaches,
             registered_methods,
@@ -955,7 +956,7 @@ pub trait GlobalEnv<'db> {
 pub static CHECK_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[allow(clippy::too_many_arguments)]
-pub fn check_item_with_annotation<'db>(
+pub(crate) fn check_item_with_annotation<'db>(
     db: &'db dyn Db,
     module: &Module,
     naming: &ItemNaming,
@@ -16415,7 +16416,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 known.then(|| frame_with_columns_and_row(db, frame_kind(lazy), result, row))
             }
             DataFrameVerb::WithRowIndex { lazy } => {
-                let given = match_formals(module, rest, &["name"])
+                let given = match_hir_arguments(module, rest, &["name"])
                     .first()
                     .copied()
                     .flatten();
@@ -16451,7 +16452,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ))
             }
             DataFrameVerb::Unpivot { lazy } => {
-                let matched = match_formals(
+                let matched = match_hir_arguments(
                     module,
                     rest,
                     &["on", "index", "variable_name", "value_name"],
@@ -16740,7 +16741,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         } else {
             &["other", "on", "how", "left_on", "right_on", "suffix"]
         };
-        let matched = match_formals(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals);
         let other = matched[0]?;
         let other_ty = *self.recorded.get(&other)?;
         let (right, right_row) = match *self.structural(other_ty).kind(db) {
@@ -17154,7 +17155,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             );
                         }
                         if name.as_str() == "Expr.str_slice"
-                            && let Some(Some(length)) = match_formals(
+                            && let Some(Some(length)) = match_hir_arguments(
                                 module,
                                 &module[arguments],
                                 &["expr", "start", "length"],
@@ -17187,7 +17188,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             &column,
                             ExpressionNeeds::Temporal,
                         );
-                        let by = match_formals(module, &module[arguments], &["expr", "by"])
+                        let by = match_hir_arguments(module, &module[arguments], &["expr", "by"])
                             .get(1)
                             .copied()
                             .flatten();
@@ -17288,7 +17289,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                     "Expr.cast" => {
                         let column = argument(self)?;
                         let target =
-                            *match_formals(module, &module[arguments], &["expr", "type"]).get(1)?;
+                            *match_hir_arguments(module, &module[arguments], &["expr", "type"])
+                                .get(1)?;
                         let target = target?;
                         let ExpressionKind::Literal(LiteralKind::String(text)) =
                             module.kind(target)
@@ -17464,7 +17466,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         columns: &[RecordField<'db>],
         frame: Option<Symbol>,
     ) -> Option<Vec<(ExprId, ComputedColumn<'db>)>> {
-        let matched = match_formals(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals);
         let mut operands = Vec::with_capacity(matched.len());
         for (position, value) in matched.into_iter().enumerate() {
             let value = value?;
@@ -17874,7 +17876,8 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fread_type(&mut self, arguments: &[Argument]) -> Ty<'db> {
         let unknown_columns = Ty::new(self.db, TyKind::Frame(FrameKind::DataTable, None, None));
         let module = self.module;
-        let matched = match_formals(self.module, arguments, &["input", "file", "text", "cmd"]);
+        let matched =
+            match_hir_arguments(self.module, arguments, &["input", "file", "text", "cmd"]);
         let literal = |position: usize| {
             matched[position].and_then(|value| match module.kind(value) {
                 ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text]),
@@ -17961,7 +17964,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             FrameKind::LazyFrame => &["path"],
             _ => &["path", "strings_as_factors"],
         };
-        let matched = match_formals(module, arguments, formals);
+        let matched = match_hir_arguments(module, arguments, formals);
         let path = match module.kind(matched[0]?) {
             ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text])?,
             _ => return None,
@@ -17994,7 +17997,8 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn set_names(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["x", "old", "new", "skip_absent"]);
+        let matched =
+            match_hir_arguments(self.module, arguments, &["x", "old", "new", "skip_absent"]);
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let kind = self.frame_kind_of(subject);
@@ -18051,7 +18055,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn set_column_order(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(
+        let matched = match_hir_arguments(
             self.module,
             arguments,
             &["x", "neworder", "before", "after"],
@@ -18137,7 +18141,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn check_column_vector(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["x", "cols"]);
+        let matched = match_hir_arguments(self.module, arguments, &["x", "cols"]);
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let frame = variable_name(module, subject);
@@ -18160,7 +18164,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         let db = self.db;
         let unknown_columns = Ty::new(db, TyKind::Frame(FrameKind::DataTable, None, None));
-        let matched = match_formals(self.module, arguments, &["l", "use.names", "fill", "idcol"]);
+        let matched =
+            match_hir_arguments(self.module, arguments, &["l", "use.names", "fill", "idcol"]);
         let Some(list) = matched[0] else {
             return unknown_columns;
         };
@@ -18244,7 +18249,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["test", "yes", "no", "na"]);
+        let matched = match_hir_arguments(self.module, arguments, &["test", "yes", "no", "na"]);
         let mut shared: Option<(Atomic, &'static str, Ty<'db>)> = None;
         for (position, formal) in [(1, "yes"), (2, "no"), (3, "na")] {
             let Some(value) = matched[position] else {
@@ -18295,7 +18300,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn ifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["test", "yes", "no"]);
+        let matched = match_hir_arguments(self.module, arguments, &["test", "yes", "no"]);
         let test = matched[0]?;
         let scalar_test = match self.structural(*self.recorded.get(&test)?).kind(db) {
             // A comparison on a matrix, and `is.na` of one, type as a scalar (`Compare.matrix`),
@@ -18352,7 +18357,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn melt_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(
+        let matched = match_hir_arguments(
             self.module,
             arguments,
             &[
@@ -20025,16 +20030,16 @@ impl<'db, 'a> Checker<'db, 'a> {
         if name.as_str() != "Reduce" || !self.calls_base(callee) {
             return None;
         }
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
-        if bound.value(2).is_some() {
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
+        if bound[2].is_some() {
             return None;
         }
-        let x = bound.value(1)?;
+        let x = bound[1]?;
         Some(FoldStart {
             argument: arguments
                 .iter()
                 .position(|argument| argument.value == Some(x))?,
-            from_right: self.literal_flag(bound.value(3), false) == Some(true),
+            from_right: self.literal_flag(bound[3], false) == Some(true),
         })
     }
 
@@ -24141,8 +24146,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ExpressionKind::Call { callee, arguments } = module.kind(value) else {
             return None;
         };
-        let bound = bind_formals(module, &module[arguments], &["X", "FUN"]);
-        let subset = bound.value(0)?;
+        let bound = match_hir_arguments(module, &module[arguments], &["X", "FUN", "..."]);
+        let subset = bound[0]?;
         if variable_name(module, *callee).as_deref() != Some("lapply")
             || self.naming.resolutions.contains_key(callee)
             || !matches!(module.kind(subset), ExpressionKind::NameRef(name) if name == ".SD")
@@ -24161,7 +24166,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let mut applied = Some(Vec::with_capacity(columns.len()));
         // An overloaded `f` passed by name is a set of functions, not one function type, so
         // `lapply` cannot pick its result per element; calling it on each column directly can.
-        let callback = bound.value(1).and_then(|function| self.callback(function));
+        let callback = bound[1].and_then(|function| self.callback(function));
         let overloads_used = callback.is_some();
         if let Some(callback) = callback {
             let rows: Vec<Vec<Ty<'db>>> = columns.iter().map(|column| vec![column.ty]).collect();
@@ -24309,17 +24314,17 @@ impl<'db, 'a> Checker<'db, 'a> {
             return None;
         }
         let (formals, named_only): (&[&str], &[&str]) = match family {
-            "lapply" => (&["X", "FUN"], &[]),
-            "sapply" => (&["X", "FUN"], &["simplify", "USE.NAMES"]),
-            "vapply" => (&["X", "FUN", "FUN.VALUE"], &["USE.NAMES"]),
+            "lapply" => (&["X", "FUN", "..."], &[]),
+            "sapply" => (&["X", "FUN", "..."], &["simplify", "USE.NAMES"]),
+            "vapply" => (&["X", "FUN", "FUN.VALUE", "..."], &["USE.NAMES"]),
             "Reduce" => (REDUCE_FORMALS, &[]),
             _ => return None,
         };
-        let bound = bind_formals(self.module, arguments, formals);
+        let bound = match_hir_arguments(self.module, arguments, formals);
         let (x, function) = if family == "Reduce" {
-            (bound.value(1)?, bound.value(0)?)
+            (bound[1]?, bound[0]?)
         } else {
-            (bound.value(0)?, bound.value(1)?)
+            (bound[0]?, bound[1]?)
         };
         let callback = match self.callback(function) {
             Some(callback) => callback,
@@ -24332,15 +24337,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         let (elements, named) = element_types(db, x_ty);
 
         if family == "Reduce" {
-            if let Some(init) = bound.value(2) {
+            if let Some(init) = bound[2] {
                 self.infer(init);
             }
             self.check_reduce_flags(&bound);
-            let Some(right) = self.literal_flag(bound.value(3), false) else {
+            let Some(right) = self.literal_flag(bound[3], false) else {
                 return Some(unknown(db));
             };
             let element = self.join_all(&elements);
-            let start = match bound.value(2) {
+            let start = match bound[2] {
                 Some(init) => self
                     .recorded
                     .get(&init)
@@ -24373,7 +24378,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 if next == accumulator {
                     break;
                 }
-                accumulator = if bound.value(2).is_some() {
+                accumulator = if bound[2].is_some() {
                     next
                 } else {
                     self.join_types(start, next)
@@ -24382,7 +24387,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             return Some(accumulator);
         }
 
-        let consumed = [Some(x), Some(function), bound.value(2)];
+        let consumed = [Some(x), Some(function), bound.get(2).copied().flatten()];
         let forwarded: Vec<Argument> = arguments
             .iter()
             .filter(|argument| {
@@ -24436,7 +24441,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             // `FUN.VALUE` is a length-one template such as `integer(1)`, and the result is a
             // vector of its type whatever the callback returns, because `vapply` errors otherwise.
             "vapply" => {
-                let template = bound.value(2)?;
+                let template = bound[2]?;
                 let template = self.infer(template);
                 let template = self.structural(template);
                 match template.kind(db) {
@@ -24465,15 +24470,23 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn simplified_apply(&mut self, family: &str, arguments: &[Argument]) -> Option<Ty<'db>> {
         let db = self.db;
         let (function, items, flag) = if family == "sapply" {
-            let bound = bind_formals(self.module, arguments, &["X", "FUN"]);
-            (bound.value(1)?, bound.value(0), Some("simplify"))
+            let bound = match_hir_arguments(
+                self.module,
+                arguments,
+                &["X", "FUN", "...", "simplify", "USE.NAMES"],
+            );
+            (bound[1]?, bound[0], Some("simplify"))
         } else {
-            let (formal, flag) = if family == "Map" {
-                ("f", None)
+            let (formals, formal, flag): (&[&str], &str, Option<&str>) = if family == "Map" {
+                (&["f", "..."], "f", None)
             } else {
-                ("FUN", Some("SIMPLIFY"))
+                (
+                    &["FUN", "...", "MoreArgs", "SIMPLIFY", "USE.NAMES"],
+                    "FUN",
+                    Some("SIMPLIFY"),
+                )
             };
-            let function = bind_formals(self.module, arguments, &[formal]).value(0)?;
+            let function = match_hir_arguments(self.module, arguments, formals)[0]?;
             // The first argument `...` takes is the one whose names the result keeps.
             let items = arguments
                 .iter()
@@ -24574,8 +24587,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// disagrees is reported against `V[] | V`; this names the callback and its return instead.
     fn name_vapply_callback(&mut self, errors_before: usize, arguments: &[Argument]) {
         let db = self.db;
-        let bound = bind_formals(self.module, arguments, &["X", "FUN", "FUN.VALUE"]);
-        let (Some(function), Some(template)) = (bound.value(1), bound.value(2)) else {
+        let bound = match_hir_arguments(
+            self.module,
+            arguments,
+            &["X", "FUN", "FUN.VALUE", "...", "USE.NAMES"],
+        );
+        let (Some(function), Some(template)) = (bound[1], bound[2]) else {
             return;
         };
         let template_range = self.module.range(template);
@@ -24648,13 +24665,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             return None;
         }
         let db = self.db;
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
         let fold = match self.infer_apply(id, callee, "Reduce", arguments) {
             Some(fold) => fold,
             None => self.infer_ordinary_call(id, range, callee, arguments),
         };
-        let simplify = self.literal_flag(bound.value(5), true);
-        Some(match self.literal_flag(bound.value(4), false) {
+        let simplify = self.literal_flag(bound[5], true);
+        Some(match self.literal_flag(bound[4], false) {
             Some(false) => fold,
             Some(true) => self.accumulated(fold, simplify),
             None => union_of(db, [fold, self.accumulated(fold, simplify)]),
@@ -24663,8 +24680,8 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// Whether a `Reduce` call passes `right = TRUE`, so its callback takes the element first.
     fn reduces_from_the_right(&self, arguments: &[Argument]) -> bool {
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
-        self.literal_flag(bound.value(3), false) == Some(true)
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
+        self.literal_flag(bound[3], false) == Some(true)
     }
 
     /// A logical argument's value: `default` when it is left out, the literal when it is `TRUE`,
@@ -24685,9 +24702,9 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// Checks `Reduce`'s `right`, `accumulate` and `simplify` as the logical flags R reads them as.
-    fn check_reduce_flags(&mut self, bound: &BoundFormals) {
+    fn check_reduce_flags(&mut self, bound: &[Option<ExprId>]) {
         let logical = scalar(self.db, Atomic::Logical);
-        for &flag in bound.values[3..].iter().flatten() {
+        for &flag in bound[3..].iter().flatten() {
             let ty = self.infer(flag);
             self.unify_or_report(self.module.range(flag), logical, ty);
         }
@@ -24748,12 +24765,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         &mut self,
         id: ExprId,
         callee: ExprId,
-        bound: &BoundFormals,
+        bound: &[Option<ExprId>],
     ) -> Option<Ty<'db>> {
         let db = self.db;
         let module = self.module;
-        let function = bound.value(0)?;
-        let x = bound.value(1)?;
+        let function = bound[0]?;
+        let x = bound[1]?;
         let named_function = |name: ExprId| matches!(module.kind(name), ExpressionKind::NameRef(_));
         let eligible = named_function(function)
             || matches!(
@@ -24764,7 +24781,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !eligible {
             return None;
         }
-        let right = self.literal_flag(bound.value(3), false)?;
+        let right = self.literal_flag(bound[3], false)?;
         let recorded_errors = self.errors.len();
         let recorded_origins = self.strict_origins.len();
         let first_var = self.table.next_var().0;
@@ -24786,7 +24803,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let x_ty = self.structural(x_ty);
         let (elements, _) = element_types(db, x_ty);
         let element = self.join_all(&elements);
-        let init = bound.value(2);
+        let init = bound[2];
         let accumulator = match init {
             Some(init) => self.infer(init),
             None => element,
@@ -27005,59 +27022,6 @@ struct FoldStart {
     from_right: bool,
 }
 
-/// The arguments of a call to an R function with these `formals`, bound as R binds them:
-/// exact names first, then a name that is the prefix of one formal alone, then the unnamed
-/// arguments in order. Every formal given precedes the function's `...`, as R partially
-/// matches only those.
-fn bind_formals(module: &Module, arguments: &[Argument], formals: &[&str]) -> BoundFormals {
-    let names: SmallVec<[Option<Symbol>; 8]> = arguments
-        .iter()
-        .map(|argument| module.argument_name(argument))
-        .collect();
-    let exact = |formal: &str| {
-        names
-            .iter()
-            .position(|name| name.as_deref() == Some(formal))
-    };
-    let mut values: Vec<Option<ExprId>> = formals
-        .iter()
-        .map(|formal| exact(formal).and_then(|index| arguments[index].value))
-        .collect();
-    for (index, name) in names.iter().enumerate() {
-        let Some(name) = name else { continue };
-        if formals.contains(&&**name) {
-            continue;
-        }
-        let mut open = formals
-            .iter()
-            .enumerate()
-            .filter(|&(_, formal)| formal.starts_with(&**name) && exact(formal).is_none());
-        if let (Some((slot, _)), None) = (open.next(), open.next()) {
-            values[slot] = arguments[index].value;
-        }
-    }
-    let mut positional = arguments
-        .iter()
-        .filter(|argument| argument.name.is_none())
-        .filter_map(|argument| argument.value);
-    for slot in values.iter_mut() {
-        if slot.is_none() {
-            *slot = positional.next();
-        }
-    }
-    BoundFormals { values }
-}
-
-struct BoundFormals {
-    values: Vec<Option<ExprId>>,
-}
-
-impl BoundFormals {
-    fn value(&self, position: usize) -> Option<ExprId> {
-        self.values.get(position).copied().flatten()
-    }
-}
-
 /// An overloaded function passed by name as a callback.
 struct Callback<'db> {
     function: ExprId,
@@ -27156,38 +27120,6 @@ enum TableFunction {
     Melt,
     Fifelse,
     Ifelse,
-}
-
-/// Each formal's argument, matched as R matches them: exact names first, then the unnamed
-/// arguments fill the remaining formals in order.
-fn match_formals(module: &Module, arguments: &[Argument], formals: &[&str]) -> Vec<Option<ExprId>> {
-    let mut matched: Vec<Option<ExprId>> = formals
-        .iter()
-        .map(|formal| {
-            arguments
-                .iter()
-                .find(|argument| module.argument_name(argument).as_deref() == Some(*formal))
-                .and_then(|argument| argument.value)
-        })
-        .collect();
-    let named: Vec<bool> = formals
-        .iter()
-        .map(|formal| {
-            arguments
-                .iter()
-                .any(|argument| module.argument_name(argument).as_deref() == Some(*formal))
-        })
-        .collect();
-    let mut open = (0..formals.len()).filter(|&position| !named[position]);
-    for argument in arguments.iter().filter(|argument| argument.name.is_none()) {
-        let Some(position) = open.next() else {
-            break;
-        };
-        if let Some(slot) = matched.get_mut(position) {
-            *slot = argument.value;
-        }
-    }
-    matched
 }
 
 /// A string literal's value with R's common escapes decoded, since the syntax tree keeps

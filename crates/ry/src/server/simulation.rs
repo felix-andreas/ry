@@ -190,7 +190,7 @@ impl Simulation {
     }
 
     /// Runs the jobs already queued, and no idle work.
-    pub fn run_queued_jobs(&mut self) {
+    fn run_queued_jobs(&mut self) {
         while let Ok(job) = self.receiver.try_recv() {
             run_job(&mut self.seed, &mut self.worker, Some(job));
             self.poll_requests();
@@ -438,7 +438,7 @@ impl Simulation {
         self.responses.remove(&id)
     }
 
-    pub fn is_pending(&self, id: RequestId) -> bool {
+    fn is_pending(&self, id: RequestId) -> bool {
         self.in_flight.iter().any(|(candidate, _)| *candidate == id)
     }
 
@@ -458,7 +458,7 @@ impl Simulation {
     /// Runs one step during which `notification` arrives: the cancellation token flips at the
     /// step's `checkpoint`-th cancellable query, then the notification is enqueued. This is the
     /// interleaving a real edit produces when it lands while the worker is busy.
-    pub fn step_interrupted(
+    fn step_interrupted(
         &mut self,
         checkpoint: usize,
         notification: impl Into<SimulatedNotification>,
@@ -484,10 +484,6 @@ impl Simulation {
         self.poll_requests();
     }
 
-    pub fn is_idle(&self) -> bool {
-        !self.worker.as_ref().is_some_and(Worker::has_idle_work)
-    }
-
     pub fn outgoing(&self) -> Vec<Outgoing> {
         self.outbox.lock().expect("simulation outbox lock").clone()
     }
@@ -497,7 +493,7 @@ impl Simulation {
     }
 
     /// The text the server holds for `uri`, when it tracks the document as an analyzed file.
-    pub fn document_text(&mut self, uri: &Url) -> Option<String> {
+    fn document_text(&mut self, uri: &Url) -> Option<String> {
         let worker = self.worker.as_mut()?;
         worker.document(uri).map(|(_, text)| text)
     }

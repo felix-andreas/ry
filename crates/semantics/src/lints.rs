@@ -2911,34 +2911,37 @@ fn fixed_regex_lint(
     });
 }
 
-/// R's argument matching for exact names and positions: each named argument takes its formal,
-/// and the positional ones fill the remaining formals in order. `None` when an argument is
-/// `...`, its name is not exactly a formal (R would try a partial match), or there are more
-/// arguments than formals.
+/// Matches `arguments` to `formals` by R's rules, returning `None` when any argument is empty
+/// or forwards `...` (which may supply `fixed`/`perl`/`ignore.case`), or when R would signal a
+/// matching error.
 fn match_formals<'a>(
     arguments: &'a [CallArgument],
     formals: &[&str],
 ) -> Option<Vec<Option<&'a SyntaxNode>>> {
-    let mut matched: Vec<Option<&SyntaxNode>> = vec![None; formals.len()];
-    for argument in arguments {
-        let value = argument.value.as_ref()?;
-        if value.kind() == SyntaxKind::NAME && value.text() == "..." {
-            return None;
-        }
-        if let Some((name, _)) = &argument.name {
-            let index = formals.iter().position(|formal| formal == name)?;
-            *matched.get_mut(index)? = Some(value);
-        }
+    if arguments.iter().any(|argument| {
+        argument
+            .value
+            .as_ref()
+            .is_none_or(|value| value.kind() == SyntaxKind::NAME && value.text() == "...")
+    }) {
+        return None;
     }
-    let mut free = (0..formals.len())
-        .filter(|index| matched[*index].is_none())
-        .collect::<Vec<_>>()
-        .into_iter();
-    for argument in arguments.iter().filter(|argument| argument.name.is_none()) {
-        let index = free.next()?;
-        *matched.get_mut(index)? = argument.value.as_ref();
+    let matched = crate::match_r_arguments(
+        formals,
+        arguments
+            .iter()
+            .map(|argument| argument.name.as_ref().map(|(name, _)| name.as_str())),
+    );
+    if matched.error.is_some() {
+        return None;
     }
-    Some(matched)
+    Some(
+        matched
+            .formals
+            .into_iter()
+            .map(|slot| slot.and_then(|index| arguments[index].value.as_ref()))
+            .collect(),
+    )
 }
 
 /// Whether `node` sits inside `quote()`, `bquote()`, `substitute()` or `expression()`, which

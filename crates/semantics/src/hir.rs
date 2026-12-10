@@ -1379,7 +1379,7 @@ pub struct PatternField {
     pub pattern: PatId,
 }
 
-pub fn lower_item(root: &SyntaxNode) -> Module {
+pub(crate) fn lower_item(root: &SyntaxNode) -> Module {
     let mut lowering = LOWERING.take();
     let root_id = lowering.lower_expression(root.node_ref());
     // The scratch arrays keep their capacity for the next item this thread lowers, which saves

@@ -41,6 +41,7 @@ use {
         },
     },
     rustc_hash::{FxHashMap, FxHashSet},
+    smallvec::SmallVec,
     std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, mem, ops::Range},
     syntax::{
         SyntaxKind, SyntaxNode, TextRange, TextSize,
@@ -939,7 +940,19 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 continue;
             }
             let arguments = &module[arguments];
-            let Some(class) = s4::match_arguments(module, arguments, &["Class"])[0]
+            let names: SmallVec<[Option<Symbol>; 8]> = arguments
+                .iter()
+                .map(|argument| module.argument_name(argument))
+                .collect();
+            let matched = crate::match_r_arguments(
+                s4::NEW_FORMALS,
+                names.iter().map(|name| name.map(Symbol::as_str)),
+            );
+            let Some(class_index) = matched.formals[0] else {
+                continue;
+            };
+            let Some(class) = arguments[class_index]
+                .value
                 .and_then(|value| s4::string(module, value))
             else {
                 continue;
@@ -948,14 +961,13 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
             else {
                 continue;
             };
-            for argument in arguments {
-                let (Some(name), Some(name_range)) = (
-                    module.argument_name(argument),
-                    module.argument_name_range(argument),
-                ) else {
+            for (index, argument) in arguments.iter().enumerate() {
+                let (Some(name), Some(name_range)) =
+                    (names[index], module.argument_name_range(argument))
+                else {
                     continue;
                 };
-                if name == "Class" || slots.contains(&name) {
+                if index == class_index || slots.contains(&name) {
                     continue;
                 }
                 let advice = match nearest_name(&name, slots.iter().map(|slot| slot.as_str())) {
@@ -2445,19 +2457,8 @@ fn generic_over_existing_function(db: &dyn Db, item: crate::Item<'_>) -> bool {
     if callee_name != Some("setGeneric") {
         return false;
     }
-    let arguments = &module[arguments];
-    let named = |wanted: &str| {
-        arguments
-            .iter()
-            .any(|argument| module.argument_name(argument).as_deref() == Some(wanted))
-    };
-    let has_def = named("def")
-        || arguments
-            .iter()
-            .filter(|argument| argument.name.is_none())
-            .nth(1)
-            .is_some();
-    !(has_def && named("useAsDefault"))
+    let matched = crate::match_hir_arguments(module, &module[arguments], s4::SET_GENERIC_FORMALS);
+    !(matched[1].is_some() && matched[7].is_some())
 }
 
 #[salsa::tracked(returns(ref))]

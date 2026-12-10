@@ -2082,52 +2082,54 @@ fn formals_signature(
     }
 }
 
-/// R's matching for the cursor's argument: every exactly named argument takes its formal first,
-/// then positional arguments fill the open formals before `...` in order, and whatever is left
-/// goes to `...`.
+/// R's matching for the cursor's argument: exact names first, then unique partial names and
+/// unnamed arguments into open formals before `...`, with leftovers going to `...`.
+fn active_parameter_for_formals(
+    formal_names: &[&str],
+    arguments: &[Argument],
+    hir: &Module,
+    cursor_index: usize,
+) -> Option<usize> {
+    if formal_names.is_empty() {
+        return None;
+    }
+    let dots = formal_names.iter().position(|formal| *formal == "...");
+    let arg_count = arguments.len().max(cursor_index + 1);
+    let arg_names: Vec<Option<Symbol>> = (0..arg_count)
+        .map(|index| {
+            arguments
+                .get(index)
+                .and_then(|argument| hir.argument_name(argument))
+        })
+        .collect();
+    let matched = semantics::match_r_arguments(
+        formal_names,
+        arg_names.iter().map(|name| name.map(Symbol::as_str)),
+    );
+    let target = match matched.targets.get(cursor_index).copied() {
+        Some(semantics::MatchedTarget::Formal(slot)) => Some(slot),
+        Some(semantics::MatchedTarget::Dots) => dots,
+        Some(semantics::MatchedTarget::Unmatched) | None => arg_names
+            .get(cursor_index)
+            .and_then(|name| *name)
+            .and_then(|name| {
+                formal_names
+                    .iter()
+                    .position(|formal| *formal == name.as_str() && *formal != "...")
+            })
+            .or(dots),
+    };
+    Some(target.unwrap_or(formal_names.len() - 1))
+}
+
 fn formals_active_parameter(
     formals: &[Formal],
     arguments: &[Argument],
     hir: &Module,
     cursor_index: usize,
 ) -> Option<usize> {
-    if formals.is_empty() {
-        return None;
-    }
-    let dots = formals.iter().position(|formal| formal.name == "...");
-    let positional_end = dots.unwrap_or(formals.len());
-    let slot_for_name = |name: &str| {
-        formals
-            .iter()
-            .position(|formal| formal.name == name && formal.name != "...")
-    };
-    let mut consumed = vec![false; formals.len()];
-    for (index, argument) in arguments.iter().enumerate() {
-        if index != cursor_index
-            && let Some(name) = hir.argument_name(argument)
-            && let Some(slot) = slot_for_name(name.as_str())
-        {
-            consumed[slot] = true;
-        }
-    }
-    let first_open = |consumed: &mut [bool]| {
-        let slot = (0..positional_end).find(|slot| !consumed[*slot])?;
-        consumed[slot] = true;
-        Some(slot)
-    };
-    for argument in arguments.iter().take(cursor_index) {
-        if hir.argument_name(argument).is_none() {
-            first_open(&mut consumed);
-        }
-    }
-    let target = match arguments
-        .get(cursor_index)
-        .and_then(|argument| hir.argument_name(argument))
-    {
-        Some(name) => slot_for_name(name.as_str()).or(dots),
-        None => first_open(&mut consumed).or(dots),
-    };
-    Some(target.unwrap_or(formals.len() - 1))
+    let formal_names: Vec<&str> = formals.iter().map(|formal| formal.name.as_str()).collect();
+    active_parameter_for_formals(&formal_names, arguments, hir, cursor_index)
 }
 
 /// The formals of the first function definition in `node`.
@@ -4011,24 +4013,65 @@ struct SymbolCall {
     children: Vec<DocumentSymbol>,
 }
 
+const R6_CLASS_FORMALS: &[&str] = &[
+    "classname",
+    "public",
+    "private",
+    "active",
+    "inherit",
+    "lock_objects",
+    "class",
+    "portable",
+    "lock_class",
+    "cloneable",
+    "parent_env",
+    "lock",
+];
+
+const TEST_THAT_FORMALS: &[&str] = &["desc", "code"];
+
+fn matched_call_argument<'a>(
+    arguments: &'a [semantics::metadata::CallArgument],
+    formals: &[&str],
+    name: &str,
+) -> Option<&'a SyntaxNode> {
+    let matched = semantics::match_r_arguments(
+        formals,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+    );
+    matched
+        .formal_at(formals, name, arguments)
+        .map(|argument| &argument.value)
+}
+
 fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
-    let callee = s4_callee_name(call)?;
-    let arguments = child_node(call, ARGUMENT_LIST)?;
-    let (kind, name_parameter, detail, children) = match callee.as_str() {
+    let call = semantics::metadata::call_parts(call)?;
+    let (kind, formals, name_parameter, detail, children) = match call.callee.as_str() {
         "setClass" => (
             DocumentSymbolKind::S4Class,
+            semantics::s4::SET_CLASS_FORMALS,
             "Class",
             None,
-            s4_slots(&arguments),
+            s4_slots(&call.arguments),
         ),
-        "setGeneric" => (DocumentSymbolKind::S4Generic, "name", None, Vec::new()),
+        "setGeneric" => (
+            DocumentSymbolKind::S4Generic,
+            semantics::s4::SET_GENERIC_FORMALS,
+            "name",
+            None,
+            Vec::new(),
+        ),
         "setMethod" => {
-            let classes: Vec<String> = s4_argument(&arguments, "signature", 1)
-                .iter()
-                .flat_map(s4_signature_strings)
-                .filter_map(|class| string_argument_content(Some(class)))
-                .map(|(name, _)| name)
-                .collect();
+            let classes: Vec<String> = matched_call_argument(
+                &call.arguments,
+                semantics::s4::SET_METHOD_FORMALS,
+                "signature",
+            )
+            .into_iter()
+            .flat_map(s4_signature_strings)
+            .filter_map(|class| semantics::s4::string_content(&class))
+            .map(|(name, _)| name)
+            .collect();
             let signature = if classes.is_empty() {
                 "Unknown".to_owned()
             } else {
@@ -4036,6 +4079,7 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
             };
             (
                 DocumentSymbolKind::S4Method,
+                semantics::s4::SET_METHOD_FORMALS,
                 "f",
                 Some(signature),
                 Vec::new(),
@@ -4043,15 +4087,17 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
         }
         "R6Class" => (
             DocumentSymbolKind::R6Class,
+            R6_CLASS_FORMALS,
             "classname",
             None,
-            r6_members(&arguments),
+            r6_members(&call.arguments),
         ),
         _ => return None,
     };
     Some(SymbolCall {
         kind,
-        name: string_argument_content(s4_argument(&arguments, name_parameter, 0)),
+        name: matched_call_argument(&call.arguments, formals, name_parameter)
+            .and_then(semantics::s4::string_content),
         detail,
         children,
     })
@@ -4059,41 +4105,35 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
 
 /// The named slots of `setClass`'s `representation(...)` or `slots = c(...)`. An unnamed
 /// `representation` argument is a superclass, not a slot.
-fn s4_slots(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
+fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymbol> {
+    let matched = semantics::match_r_arguments(
+        semantics::s4::SET_CLASS_FORMALS,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+    );
     let is_named = |argument: &SyntaxNode| {
         argument
             .children_with_tokens()
             .any(|element| element.kind() == EQ)
     };
-    let argument_nodes = || {
-        arguments
-            .children()
-            .filter(|child| child.kind() == ARGUMENT)
-    };
-    let named_value = |name: &str| {
-        argument_nodes()
-            .filter(|argument| is_named(argument))
-            .find(|argument| child_node(argument, NAME).is_some_and(|tag| tag.text() == name))
-            .and_then(|argument| argument.children().find(|child| child.kind() != NAME))
-    };
-    // R matches named arguments first and fills the rest in order, so `representation` is the
-    // unnamed argument after `Class` whatever named arguments come between.
-    let representation = named_value("representation")
-        .or_else(|| {
-            let skipped = usize::from(named_value("Class").is_none());
-            argument_nodes()
-                .filter(|argument| !is_named(argument))
-                .nth(skipped)
-                .and_then(|argument| argument.children().next())
-        })
+    let representation = matched
+        .formal_at(
+            semantics::s4::SET_CLASS_FORMALS,
+            "representation",
+            arguments,
+        )
+        .map(|argument| &argument.value)
         .filter(|call| {
-            call.kind() == CALL_EXPR && s4_callee_name(call).as_deref() == Some("representation")
+            semantics::metadata::call_parts(call)
+                .is_some_and(|parts| parts.callee == "representation")
         });
-    let slots = named_value("slots").filter(|call| call.kind() == CALL_EXPR);
+    let slots = matched
+        .formal_at(semantics::s4::SET_CLASS_FORMALS, "slots", arguments)
+        .map(|argument| &argument.value)
+        .filter(|call| call.kind() == CALL_EXPR);
     representation
         .into_iter()
         .chain(slots)
-        .filter_map(|call| child_node(&call, ARGUMENT_LIST))
+        .filter_map(|call| child_node(call, ARGUMENT_LIST))
         .flat_map(|list| list.children().filter(|child| child.kind() == ARGUMENT))
         .filter(|slot| is_named(slot))
         .filter_map(|slot| {
@@ -4101,7 +4141,10 @@ fn s4_slots(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
             Some(DocumentSymbol {
                 name: name.text().to_string(),
                 kind: DocumentSymbolKind::S4Slot,
-                detail: string_argument_content(slot.children().find(|child| child.kind() != NAME))
+                detail: slot
+                    .children()
+                    .find(|child| child.kind() != NAME)
+                    .and_then(|value| semantics::s4::string_content(&value))
                     .map(|(class, _)| class),
                 range: slot.text_range(),
                 selection: name.text_range(),
@@ -4111,12 +4154,18 @@ fn s4_slots(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
         .collect()
 }
 
-fn r6_members(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
+fn r6_members(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymbol> {
+    let matched = semantics::match_r_arguments(
+        R6_CLASS_FORMALS,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+    );
     let mut members = Vec::new();
-    for (field, position) in [("public", 1), ("private", 2), ("active", 3)] {
-        let Some(list_arguments) = s4_argument(arguments, field, position)
+    for field in ["public", "private", "active"] {
+        let Some(list_arguments) = matched
+            .formal_at(R6_CLASS_FORMALS, field, arguments)
+            .map(|argument| &argument.value)
             .filter(|list| list.kind() == CALL_EXPR)
-            .and_then(|list| child_node(&list, ARGUMENT_LIST))
+            .and_then(|list| child_node(list, ARGUMENT_LIST))
         else {
             continue;
         };
@@ -4200,25 +4249,6 @@ fn function_detail(node: &SyntaxNode) -> Option<String> {
     Some(format!("fn({})", names.join(", ")))
 }
 
-/// The content and range inside the quotes of a string-literal node.
-fn string_argument_content(node: Option<SyntaxNode>) -> Option<(String, TextRange)> {
-    let token = child_token(&node?, STRING)?;
-    let text = token.text();
-    if !text.starts_with(['"', '\'']) {
-        return None;
-    }
-    let name = text
-        .get(1..text.len() - 1)
-        .filter(|name| !name.is_empty())?;
-    Some((
-        name.to_owned(),
-        TextRange::at(
-            token.text_range().start() + TextSize::from(1),
-            TextSize::of(name),
-        ),
-    ))
-}
-
 /// An action an editor shows above a line. A reference count is only a place here: counting
 /// searches the project, so the server resolves it when the editor shows the lens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4262,13 +4292,12 @@ pub fn code_lenses(db: &dyn Db, file: SourceFile) -> Vec<CodeLens> {
                         range: node.text_range(),
                     });
                 }
-                if node.kind() == CALL_EXPR
-                    && s4_callee_name(&node).as_deref() == Some("test_that")
-                    && let Some((name, _)) = child_node(&node, ARGUMENT_LIST)
-                        .and_then(|arguments| {
-                            string_argument_content(s4_argument(&arguments, "desc", 0))
-                        })
-                        .filter(|(name, _)| !name.contains('\\'))
+                if let Some(call) = semantics::metadata::call_parts(&node)
+                    && call.callee == "test_that"
+                    && let Some((name, _)) =
+                        matched_call_argument(&call.arguments, TEST_THAT_FORMALS, "desc")
+                            .and_then(semantics::s4::string_content)
+                            .filter(|(name, _)| !name.contains('\\'))
                 {
                     lenses.push(CodeLens {
                         kind: CodeLensKind::Test { name },
@@ -4400,98 +4429,68 @@ struct S4Occurrence {
 }
 
 fn s4_occurrences_in(db: &dyn Db, file: SourceFile) -> Vec<S4Occurrence> {
+    use semantics::s4;
     let root = semantics::parse(db, file).syntax_node();
     let mut occurrences = Vec::new();
-    for call in root.descendants().filter(|node| node.kind() == CALL_EXPR) {
-        let (Some(callee), Some(arguments)) =
-            (s4_callee_name(&call), child_node(&call, ARGUMENT_LIST))
-        else {
+    let mut push = |node: Option<&SyntaxNode>, kind: S4Kind, is_declaration: bool| {
+        if let Some((name, range)) = node.and_then(s4::string_content) {
+            occurrences.push(S4Occurrence {
+                name,
+                kind,
+                range,
+                is_declaration,
+            });
+        }
+    };
+    for node in root.descendants().filter(|node| node.kind() == CALL_EXPR) {
+        let Some(call) = semantics::metadata::call_parts(&node) else {
             continue;
         };
-        let strings: Vec<(Option<SyntaxNode>, S4Kind, bool)> = match callee.as_str() {
-            "setClass" => vec![(s4_argument(&arguments, "Class", 0), S4Kind::Class, true)],
-            "setGeneric" => vec![(s4_argument(&arguments, "name", 0), S4Kind::Generic, true)],
+        let arg = |formals, name| matched_call_argument(&call.arguments, formals, name);
+        match call.callee.as_str() {
+            "setClass" => push(arg(s4::SET_CLASS_FORMALS, "Class"), S4Kind::Class, true),
+            "setGeneric" => push(arg(s4::SET_GENERIC_FORMALS, "name"), S4Kind::Generic, true),
             // The generic's body dispatches by name, so a rename must cover it.
-            "standardGeneric" => vec![(s4_argument(&arguments, "f", 0), S4Kind::Generic, false)],
-            "setMethod" => once((s4_argument(&arguments, "f", 0), S4Kind::Generic, false))
-                .chain(
-                    s4_argument(&arguments, "signature", 1)
-                        .iter()
-                        .flat_map(s4_signature_strings)
-                        .map(|class| (Some(class), S4Kind::Class, false)),
-                )
-                .collect(),
-            "new" => vec![(s4_argument(&arguments, "Class", 0), S4Kind::Class, false)],
-            _ => continue,
-        };
-        // Raw strings never carry S4 names.
-        occurrences.extend(
-            strings
-                .into_iter()
-                .filter_map(|(node, kind, is_declaration)| {
-                    let (name, range) = string_argument_content(node)?;
-                    Some(S4Occurrence {
-                        name,
-                        kind,
-                        range,
-                        is_declaration,
-                    })
-                }),
-        );
+            "standardGeneric" => push(
+                arg(s4::STANDARD_GENERIC_FORMALS, "f"),
+                S4Kind::Generic,
+                false,
+            ),
+            "setMethod" => {
+                let matched = semantics::match_r_arguments(
+                    s4::SET_METHOD_FORMALS,
+                    call.arguments.iter().map(|a| a.name.as_deref()),
+                );
+                let get = |name| {
+                    matched
+                        .formal_at(s4::SET_METHOD_FORMALS, name, &call.arguments)
+                        .map(|a| &a.value)
+                };
+                push(get("f"), S4Kind::Generic, false);
+                for class in get("signature").into_iter().flat_map(s4_signature_strings) {
+                    push(Some(&class), S4Kind::Class, false);
+                }
+            }
+            "new" => push(arg(s4::NEW_FORMALS, "Class"), S4Kind::Class, false),
+            _ => {}
+        }
     }
     occurrences
-}
-
-fn s4_callee_name(call: &SyntaxNode) -> Option<String> {
-    let callee = call.children().next()?;
-    match callee.kind() {
-        NAME => Some(callee.text().to_string()),
-        NAMESPACE_EXPR => callee
-            .children()
-            .filter(|child| child.kind() == NAME)
-            .last()
-            .map(|name| name.text().to_string()),
-        _ => None,
-    }
-}
-
-/// By name, else the unnamed argument at `index`.
-fn s4_argument(arguments: &SyntaxNode, name: &str, index: usize) -> Option<SyntaxNode> {
-    let argument_nodes = || {
-        arguments
-            .children()
-            .filter(|child| child.kind() == ARGUMENT)
-    };
-    if let Some(named) = argument_nodes().find(|argument| {
-        child_node(argument, NAME).is_some_and(|argument_name| argument_name.text() == name)
-    }) {
-        return named.children().find(|child| child.kind() != NAME);
-    }
-    argument_nodes()
-        .nth(index)
-        .filter(|argument| {
-            // A NAME child followed by EQ is a `name =` tag; a bare NAME child is the value.
-            !argument
-                .children_with_tokens()
-                .any(|element| element.kind() == EQ)
-        })
-        .and_then(|argument| argument.children().next())
 }
 
 fn s4_signature_strings(signature: &SyntaxNode) -> Vec<SyntaxNode> {
     if is_string_literal(signature) {
         return vec![signature.clone()];
     }
-    if signature.kind() != CALL_EXPR {
-        return Vec::new();
-    }
-    child_node(signature, ARGUMENT_LIST)
-        .into_iter()
-        .flat_map(|arguments| arguments.children())
-        .filter(|child| child.kind() == ARGUMENT)
-        .filter_map(|argument| argument.children().last())
-        .filter(is_string_literal)
-        .collect()
+    semantics::metadata::call_parts(signature)
+        .map(|call| {
+            call.arguments
+                .into_iter()
+                .map(|argument| argument.value)
+                .filter(is_string_literal)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_string_literal(node: &SyntaxNode) -> bool {
@@ -7032,32 +7031,46 @@ fn argument_name_completions(
                 )
             }
         };
-    let claimed: HashSet<&str> = arguments
+    let has_dots = positional_slots < parameters.len();
+    let mut formal_names: Vec<&str> = Vec::with_capacity(parameters.len() + usize::from(has_dots));
+    formal_names.extend(
+        parameters[..positional_slots]
+            .iter()
+            .map(|(name, _)| name.as_str()),
+    );
+    if has_dots {
+        formal_names.push("...");
+        formal_names.extend(
+            parameters[positional_slots..]
+                .iter()
+                .map(|(name, _)| name.as_str()),
+        );
+    }
+    let supplied: Vec<Option<Symbol>> = arguments
         .iter()
         .enumerate()
-        .filter(|(index, _)| renaming != Some(*index))
-        .filter_map(|(_, argument)| hir.argument_name(argument).map(Symbol::as_str))
-        .collect();
-    let positional = arguments
-        .iter()
-        .enumerate()
-        .filter(|(index, argument)| {
-            argument.name.is_none() && argument.value.is_some() && typed != Some(*index)
+        .filter_map(|(index, argument)| {
+            if let Some(name) = hir.argument_name(argument) {
+                (renaming != Some(index)).then_some(Some(name))
+            } else {
+                (argument.value.is_some() && typed != Some(index)).then_some(None)
+            }
         })
-        .count();
-    let mut skipped = 0;
+        .collect();
+    let matched = semantics::match_r_arguments(
+        &formal_names,
+        supplied.iter().map(|name| name.map(Symbol::as_str)),
+    );
     parameters
         .into_iter()
         .enumerate()
         .filter(|(index, (name, _))| {
-            if claimed.contains(name.as_str()) {
-                return false;
-            }
-            if *index < positional_slots && skipped < positional {
-                skipped += 1;
-                return false;
-            }
-            search_match(name, query).is_some()
+            let slot = if has_dots && *index >= positional_slots {
+                index + 1
+            } else {
+                *index
+            };
+            matched.formals[slot].is_none() && search_match(name, query).is_some()
         })
         .map(|(_, (name, detail))| CompletionItem {
             detail,
@@ -7267,72 +7280,31 @@ fn active_parameter(
     if rendered_count == 0 {
         return None;
     }
-
-    let positional_count = function.positional.len();
-    let matchable_count = positional_count + function.named.len();
     let preceding_named = function
         .variadic
         .as_ref()
-        .map(|variadic| variadic.preceding_named.min(function.named.len()));
-    let variadic_slot = function.variadic.is_some().then_some(matchable_count);
-    let display_index = |slot: usize| match preceding_named {
-        Some(preceding) if slot == matchable_count => positional_count + preceding,
-        Some(preceding) if slot >= positional_count + preceding => slot + 1,
-        _ => slot,
-    };
-    let slot_for_name = |name: &str| {
-        function
-            .named
+        .map_or(function.named.len(), |variadic| {
+            variadic.preceding_named.min(function.named.len())
+        });
+    let mut formal_names: Vec<&str> = Vec::with_capacity(
+        function.positional.len() + function.named.len() + usize::from(function.variadic.is_some()),
+    );
+    formal_names.resize(function.positional.len(), "");
+    formal_names.extend(
+        function.named[..preceding_named]
             .iter()
-            .position(|field| field.name.text(db) == name)
-            .map(|index| positional_count + index)
-    };
-    let positionally_fillable = |slot: usize| {
-        slot < positional_count
-            || match preceding_named {
-                Some(preceding) => slot - positional_count < preceding,
-                None => true,
-            }
-    };
-    let first_open_slot = |consumed: &[bool]| {
-        consumed
-            .iter()
-            .enumerate()
-            .find(|(slot, taken)| !**taken && positionally_fillable(*slot))
-            .map(|(slot, _)| slot)
-    };
-
-    let mut consumed = vec![false; matchable_count];
-    for argument in arguments.iter().take(cursor_index) {
-        match hir.argument_name(argument) {
-            // Named arguments are never routed into `...`, so an unmatched name consumes no slot.
-            Some(name) => {
-                if let Some(slot) = slot_for_name(&name) {
-                    consumed[slot] = true;
-                }
-            }
-            None => {
-                if let Some(slot) = first_open_slot(&consumed) {
-                    consumed[slot] = true;
-                }
-            }
-        }
+            .map(|field| field.name.text(db)),
+    );
+    if function.variadic.is_some() {
+        formal_names.push("...");
     }
-
-    // The cursor's own named argument targets the parameter it names, else `...`.
-    let named_target = arguments
-        .get(cursor_index)
-        .and_then(|argument| hir.argument_name(argument))
-        .and_then(|name| slot_for_name(&name).or(variadic_slot));
-
-    Some(
-        named_target
-            .or_else(|| first_open_slot(&consumed))
-            .or(variadic_slot)
-            .map(display_index)
-            .unwrap_or(rendered_count - 1)
-            .min(rendered_count - 1),
-    )
+    formal_names.extend(
+        function.named[preceding_named..]
+            .iter()
+            .map(|field| field.name.text(db)),
+    );
+    active_parameter_for_formals(&formal_names, arguments, hir, cursor_index)
+        .map(|slot| slot.min(rendered_count - 1))
 }
 
 /// Variables are presentable only under a top-level function type, whose label generalizes them

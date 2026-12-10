@@ -261,7 +261,7 @@ pub struct InvalidAssignmentTarget {
 /// arguments, resolved normally); the rest stay quiet. An empty list masks every argument.
 /// `is_member` answers whether a Reference Class binds a name in its objects, which R reads
 /// before the defining namespace when a method body runs.
-pub fn resolve_item(
+pub(crate) fn resolve_item(
     module: &Module,
     masked_verbs: &SymbolMap<Vec<String>>,
     is_member: &dyn Fn(RefClassKey, Symbol) -> bool,

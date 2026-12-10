@@ -482,7 +482,7 @@ impl ProjectAnalysis {
     }
 
     /// Resolves a related range against the document it lives in, which is often another file.
-    pub fn related_note(&self, related: &RelatedLocation) -> Option<RelatedNote<'_>> {
+    pub(crate) fn related_note(&self, related: &RelatedLocation) -> Option<RelatedNote<'_>> {
         let analyzed = self
             .files
             .iter()

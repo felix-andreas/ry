@@ -575,7 +575,7 @@ const SOURCED_FILES_LIMIT: usize = 4096;
 /// own under the configuration that governs it, as `ry run` checks a script, and prints the
 /// same annotation warnings, but strict mode refuses nothing here: a sourced file reads names
 /// the code that sources it binds, which a check of the file alone reports as unresolved.
-pub fn elaborate_sourced(path: &Path) -> Result<Option<(u64, String)>, CommandError> {
+pub(crate) fn elaborate_sourced(path: &Path) -> Result<Option<(u64, String)>, CommandError> {
     // A sourced file that ry cannot check runs as R reads it: R reports a file it cannot read,
     // and a broken `ry.toml` beside it must not stop plain R code.
     let Ok(bytes) = fs::read(path) else {
