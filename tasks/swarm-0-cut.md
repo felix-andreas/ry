@@ -34,3 +34,4 @@ Report per landed step: the lines removed by crate, what kind of code it was, an
 - 2026-12-10T08:12Z: opened PR #827 (`antigravity/builtins`, `2fb137a`): `standard_library.rs` + `linalg.rs` 9,693 -> 8,572 (-1,121 net lines, -178 `unsafe`); rotating slot to `wt-calls`.
 - 2026-12-10T08:13Z: opened PR #828 (`antigravity/heap-part2`, `b0ece98`, stacked on PR #826): `crates/heap/src` 14,609 -> 12,884 (-1,725 net lines; -3,045 / -19.1% combined); rotating slot to `wt-analysis` (Wave B: `calls` + `analysis`).
 - 2026-12-10T08:29Z: opened PR #829 (`antigravity/calls`, `916814f`): -438 total / -183 code lines, -9 `unsafe`; rotating slot to address Claude's PR #826/#828 comment/memory review fixes.
+- 2026-12-10T12:51Z: pushed PR #826 review fixes (`951f0f8`, -1,037 total / -456 code lines, CI `48501965325` green); auditing PR #828 comments and finishing `antigravity/analysis`.
