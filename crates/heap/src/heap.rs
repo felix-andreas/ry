@@ -126,7 +126,7 @@ unsafe fn resolve_pending(env: Sexp, access: PendingAccess) {
 /// The longest vector R allows, `R_XLEN_T_MAX`.
 pub const MAX_VECTOR_LENGTH: isize = 4_503_599_627_370_496;
 /// GNU R's default `PROTECT` stack size, `R_PPSSIZE`.
-pub const DEFAULT_PROTECT_LIMIT: usize = 50_000;
+const DEFAULT_PROTECT_LIMIT: usize = 50_000;
 /// The bytes one pairlist cell, promise, closure or binding cell takes, for sizing a
 /// [`Heap::reserve`].
 pub const TRIPLE_BYTES: usize = size_of::<TripleObject>();
@@ -203,8 +203,7 @@ pub struct Heap {
     /// The tag and layout interners of ry's records, tuples and tags.
     pub layouts: Layouts,
     pub roots: Roots,
-    sources: Vec<(u64, Rc<dyn RootSource>)>,
-    next_source_id: u64,
+    sources: Vec<Rc<dyn RootSource>>,
     policy: GcPolicy,
     /// Freed large objects held back from the allocator while the space quarantines freed
     /// slots, with their sizes, oldest first.
@@ -323,8 +322,8 @@ enum Counted {
     Digest(u64),
 }
 
-/// A formal bound by [`Heap::define_formals`]. `missing` marks a formal the call did not supply,
-/// for `missing()`.
+/// A formal bound by [`Heap::define_formals_uncollected`]. `missing` marks a formal the call did
+/// not supply, for `missing()`.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Formal {
@@ -464,18 +463,12 @@ pub trait RootSource {
 /// What a finished mark found live, for [`RootSource::clear_dead`].
 pub struct Liveness<'a> {
     space: &'a Space,
-    major: bool,
 }
 
 impl Liveness<'_> {
     /// Whether `object` survives this collection.
     pub unsafe fn is_live(&self, object: Sexp) -> bool {
         self.space.is_marked(object)
-    }
-
-    /// Whether this collection traced the whole heap.
-    pub fn is_major(&self) -> bool {
-        self.major
     }
 }
 
@@ -804,7 +797,7 @@ pub struct Usage {
 }
 
 /// GNU R's `MAXIDSIZE`: the longest symbol name, in bytes.
-pub const MAX_SYMBOL_BYTES: usize = 10_000;
+const MAX_SYMBOL_BYTES: usize = 10_000;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum HeapError {
@@ -919,10 +912,7 @@ pub type HeapResult<T> = Result<T, HeapError>;
 
 impl Heap {
     pub fn new() -> Heap {
-        Heap::with_policy(GcPolicy::default())
-    }
-
-    pub fn with_policy(policy: GcPolicy) -> Heap {
+        let policy = GcPolicy::default();
         let stress_rng = match policy.stress {
             GcStress::Seeded { seed } => seed,
             _ => 0,
@@ -975,7 +965,6 @@ impl Heap {
                 globals: RootStack::default(),
             },
             sources: Vec::new(),
-            next_source_id: 0,
             policy,
             quarantined_large: VecDeque::new(),
             quarantined_large_bytes: 0,
@@ -1446,10 +1435,8 @@ impl Heap {
         self.alloc_vector_inline(kind, length)
     }
 
-    /// [`Heap::alloc_vector`] with its result rooted in the current handle scope, as one body
-    /// that holds the inline path, so a caller pays one call for a rooted vector.
     #[inline(never)]
-    pub unsafe fn alloc_vector_rooted(
+    pub(crate) unsafe fn alloc_vector_rooted(
         &mut self,
         kind: SexpType,
         length: isize,
@@ -1459,8 +1446,16 @@ impl Heap {
         Ok(object)
     }
 
-    /// [`Heap::alloc_vector`] inlined into the caller whatever its size, for a caller that is
-    /// itself the one out-of-line body of an allocation.
+    #[inline(always)]
+    fn empty_handle(&self, kind: SexpType) -> Sexp {
+        if kind == SexpType::String {
+            self.known.blank_string
+        } else {
+            self.known.nil
+        }
+    }
+
+    /// [`Heap::alloc_vector`] inlined into the caller whatever its size.
     #[inline(always)]
     pub unsafe fn alloc_vector_inline(
         &mut self,
@@ -1468,7 +1463,6 @@ impl Heap {
         length: isize,
     ) -> HeapResult<Sexp> {
         let shift = small_vector_shift(kind);
-        // A negative length casts to a huge one and takes the general path, which refuses it.
         if shift == NOT_SMALL_VECTOR || length as usize > SMALL_VECTOR_DATA_BYTES >> shift {
             return self.alloc_vector_general(kind, length);
         }
@@ -1488,11 +1482,7 @@ impl Heap {
         object.set_length_and_capacity(length, length);
         let data = object.data().cast::<u64>();
         if holds_handles(kind) {
-            let fill = if kind == SexpType::String {
-                self.known.blank_string
-            } else {
-                self.known.nil
-            };
+            let fill = self.empty_handle(kind);
             for index in 0..length as usize {
                 data.cast::<Sexp>().add(index).write(fill);
             }
@@ -1500,8 +1490,6 @@ impl Heap {
                 object.set_flag(flag_bits::INERT_ELEMENTS, true);
             }
         } else if length > 0 {
-            // Every nonempty vector's slot has at least 16 data bytes, so a scalar is zeroed by
-            // two stores instead of a `memset` call.
             data.write(0);
             data.add(1).write(0);
             if size > VECTOR_DATA_OFFSET + 16 {
@@ -1512,8 +1500,6 @@ impl Heap {
         Ok(object)
     }
 
-    /// A vector of `length` elements: atomic elements start zeroed, character elements as `""` and
-    /// list elements as `NULL`, as in GNU R.
     #[inline(never)]
     unsafe fn alloc_vector_general(&mut self, kind: SexpType, length: isize) -> HeapResult<Sexp> {
         if !kind.is_vector() {
@@ -1525,10 +1511,7 @@ impl Heap {
         if length > MAX_VECTOR_LENGTH {
             return Err(HeapError::TooLong);
         }
-        let Some(size) = object_size(kind, length as usize) else {
-            return Err(HeapError::TooLong);
-        };
-        // Vectors of handles are filled below, so only the header needs zeroing first.
+        let size = object_size(kind, length as usize).ok_or(HeapError::TooLong)?;
         let zeroed = if holds_handles(kind) {
             VECTOR_DATA_OFFSET
         } else {
@@ -1537,8 +1520,6 @@ impl Heap {
         let object = self
             .allocate_with(kind, size, &[], zeroed)
             .map_err(|error| match error {
-                // GNU R reports the size of the vector's data in whole words, which leaves out
-                // the header and a handle vector's card bytes.
                 HeapError::CannotAllocate { .. } => HeapError::CannotAllocate {
                     bytes: (length as usize * kind.element_size().unwrap_or(1)).next_multiple_of(8),
                 },
@@ -1548,26 +1529,17 @@ impl Heap {
         if object.is_carded() {
             object.clear_cards();
         }
-        match kind {
-            SexpType::String => {
-                let blank = self.known.blank_string;
-                object.slice_mut::<Sexp>().fill(blank);
+        if holds_handles(kind) {
+            object.slice_mut::<Sexp>().fill(self.empty_handle(kind));
+            if kind == SexpType::List {
+                object.set_flag(flag_bits::INERT_ELEMENTS, true);
             }
-            SexpType::List | SexpType::Expression => {
-                let nil = self.known.nil;
-                object.slice_mut::<Sexp>().fill(nil);
-                if kind == SexpType::List {
-                    object.set_flag(flag_bits::INERT_ELEMENTS, true);
-                }
-            }
-            _ => {}
         }
         self.report_allocation(kind, length as usize);
         Ok(object)
     }
 
-    /// `R_allocResizableVector`: a vector that `resize_vector` can shrink and regrow up to
-    /// `capacity` without copying.
+    /// `R_allocResizableVector`.
     pub unsafe fn alloc_resizable_vector(
         &mut self,
         kind: SexpType,
@@ -1594,54 +1566,30 @@ impl Heap {
         Ok(())
     }
 
-    /// [`Heap::resize_vector`] once its checks have passed: `vector` is resizable and
-    /// `0 <= length <= capacity`.
     #[inline]
     pub unsafe fn resize_within_capacity(&mut self, vector: Sexp, length: isize) {
         let old = vector.length();
-        // The retirement settles the counts of an escaped list from its snapshot, which keeps
-        // what the dropped slots held.
+        let kind = vector.kind();
         let settled_later =
             vector.gc_bits() & gc_bits::ESCAPED != 0 && self.escaped_snapshot(vector).is_some();
         if length > old {
-            let element = vector.kind().element_size().unwrap_or(0);
-            match vector.kind() {
-                SexpType::String | SexpType::List | SexpType::Expression => {
-                    let fill = if vector.kind() == SexpType::String {
-                        self.known.blank_string
-                    } else {
-                        self.known.nil
-                    };
-                    std::slice::from_raw_parts_mut(
-                        (vector.data() as *mut Sexp).add(old as usize),
-                        (length - old) as usize,
-                    )
-                    .fill(fill);
-                }
-                _ => std::ptr::write_bytes(
+            if holds_handles(kind) {
+                std::slice::from_raw_parts_mut(
+                    (vector.data() as *mut Sexp).add(old as usize),
+                    (length - old) as usize,
+                )
+                .fill(self.empty_handle(kind));
+            } else {
+                let element = kind.element_size().unwrap_or(0);
+                std::ptr::write_bytes(
                     vector.data().add(old as usize * element),
                     0,
                     (length - old) as usize * element,
-                ),
+                );
             }
-        } else if matches!(
-            vector.kind(),
-            SexpType::String | SexpType::List | SexpType::Expression
-        ) && !settled_later
-        {
-            // A table over-allocates its column list and names by a thousand or so slots and
-            // shrinks them to the columns it has, so most dropped slots still hold the value
-            // they were allocated with. Chunks holding only that value are skipped: comparing
-            // against one value is an xor and an or per slot, which vectorizes on any x86-64,
-            // where the 64-bit equality a second value would need does not. A skipped slot keeps
-            // its value (the blank string in a character vector, where a released one holds
-            // nil), which is sound only because nothing reads past the length: a grow refills
-            // every slot it exposes, and the collector and card scans stop at the length.
-            let empty = if vector.kind() == SexpType::String {
-                self.known.blank_string
-            } else {
-                self.known.nil
-            };
+        } else if holds_handles(kind) && !settled_later {
+            // Skips chunks still holding only the allocation filler (vectorizes via xor/or).
+            let empty = self.empty_handle(kind);
             let dropped = std::slice::from_raw_parts_mut(
                 (vector.data() as *mut Sexp).add(length as usize),
                 (old - length) as usize,
@@ -1800,29 +1748,12 @@ impl Heap {
         self.alloc_triple_uncollected(SexpType::Pairlist, car, cdr, self.known.nil)
     }
 
-    /// [`Heap::alloc_compiled_promise`] without the collection check, after a
-    /// [`Heap::reserve`].
-    pub unsafe fn alloc_compiled_promise_uncollected(
-        &mut self,
-        unforced: Sexp,
-        expression: Sexp,
-        env: Sexp,
-        code: Sexp,
-    ) -> HeapResult<Sexp> {
-        let promise =
-            self.alloc_triple_uncollected(SexpType::Promise, unforced, expression, env)?;
-        promise.set_attrib_unbarriered(code);
-        code.increment_refcount();
-        Ok(promise)
-    }
-
     #[inline]
     pub unsafe fn cons(&mut self, car: Sexp, cdr: Sexp) -> HeapResult<Sexp> {
         self.alloc_triple(SexpType::Pairlist, car, cdr, self.known.nil)
     }
 
-    /// An ALTREP instance of `class` with the given vector type. It has the triple shape, with
-    /// the data slots first and the class last, as GNU R stores them.
+    /// An ALTREP instance of `class` with the given vector type (triple layout: data1, data2, class).
     pub unsafe fn alloc_altrep(
         &mut self,
         kind: SexpType,
@@ -1830,9 +1761,7 @@ impl Heap {
         data1: Sexp,
         data2: Sexp,
     ) -> HeapResult<Sexp> {
-        let Some(size) = object_size(SexpType::Pairlist, 0) else {
-            return Err(HeapError::TooLong);
-        };
+        let size = object_size(SexpType::Pairlist, 0).ok_or(HeapError::TooLong)?;
         let object = self.allocate(kind, size, &[class, data1, data2])?;
         object.set_altrep_flag();
         object.set_car_unbarriered(data1);
@@ -1844,21 +1773,11 @@ impl Heap {
     }
 
     pub unsafe fn alloc_environment(&mut self, enclosure: Sexp) -> HeapResult<Sexp> {
-        self.alloc_environment_with_capacity(enclosure, 0)
-    }
-
-    /// An environment whose frame has room for `bindings` bindings before it grows.
-    pub unsafe fn alloc_environment_with_capacity(
-        &mut self,
-        enclosure: Sexp,
-        bindings: usize,
-    ) -> HeapResult<Sexp> {
         self.reserve(ENVIRONMENT_BYTES, &[enclosure]);
-        self.alloc_environment_uncollected(enclosure, bindings)
+        self.alloc_environment_uncollected(enclosure, 0)
     }
 
-    /// [`Heap::alloc_environment_with_capacity`] without the collection check, after a
-    /// [`Heap::reserve`].
+    /// Allocates an environment with room for `bindings` bindings after a [`Heap::reserve`].
     pub unsafe fn alloc_environment_uncollected(
         &mut self,
         enclosure: Sexp,
@@ -1937,70 +1856,58 @@ impl Heap {
         Ok(object)
     }
 
-    /// A record, tuple or tag of the interned `layout`, whose slots hold `values` in layout order.
-    /// Each value is stored raw or as a handle as [`slot_for`] decides, and stays rooted across
-    /// the allocation.
+    /// Immutable record, tuple, or tag of `layout` initialized from `values`.
     pub unsafe fn alloc_record(&mut self, layout: u32, values: &[Sexp]) -> HeapResult<Sexp> {
         let object = self.alloc_counted_record(layout, values)?;
-        // Immutable: a modification always builds a new value.
         object.mark_not_mutable();
         Ok(object)
     }
 
-    /// A record whose reference count tracks its holders, so a holder that owns its only
-    /// reference may update it in place through [`Heap::set_record_slot`]. Dictionaries and sets
-    /// use it.
+    /// Reference-counted record (for dicts and sets) initialized from `values`.
     pub unsafe fn alloc_counted_record(
         &mut self,
         layout: u32,
         values: &[Sexp],
     ) -> HeapResult<Sexp> {
-        let Some(size) = object_size(SexpType::Record, values.len()) else {
-            return Err(HeapError::TooLong);
-        };
-        if values.len() > u32::MAX as usize {
-            return Err(HeapError::TooLong);
-        }
-        let object = self.allocate(SexpType::Record, size, values)?;
-        let slots: smallvec::SmallVec<[Slot; 4]> = values
+        let slots: SmallVec<[Slot; 4]> = values
             .iter()
             .enumerate()
             .map(|(index, &value)| slot_for(value, index))
             .collect();
-        for slot in &slots {
+        self.alloc_record_raw(layout, &slots, values)
+    }
+
+    /// Immutable record initialized from pre-split raw/handle `slots`.
+    pub unsafe fn alloc_record_slots(&mut self, layout: u32, slots: &[Slot]) -> HeapResult<Sexp> {
+        let handles: SmallVec<[Sexp; 4]> = slots
+            .iter()
+            .filter_map(|slot| match *slot {
+                Slot::Handle(handle) => Some(handle),
+                _ => None,
+            })
+            .collect();
+        let object = self.alloc_record_raw(layout, slots, &handles)?;
+        object.mark_not_mutable();
+        Ok(object)
+    }
+
+    unsafe fn alloc_record_raw(
+        &mut self,
+        layout: u32,
+        slots: &[Slot],
+        keep: &[Sexp],
+    ) -> HeapResult<Sexp> {
+        let size = object_size(SexpType::Record, slots.len()).ok_or(HeapError::TooLong)?;
+        if slots.len() > u32::MAX as usize {
+            return Err(HeapError::TooLong);
+        }
+        let object = self.allocate(SexpType::Record, size, keep)?;
+        for slot in slots {
             if let Slot::Handle(handle) = slot {
                 handle.increment_refcount();
             }
         }
-        object.init_record(layout, &slots);
-        self.observe_slots(layout, &slots);
-        Ok(object)
-    }
-
-    /// An immutable record from slots compiled code already split into raw numbers and handles, so
-    /// a number never has to be boxed on its way in. A [`Slot::Real`] must not carry a bit pattern
-    /// [`slot_for`] keeps as a handle, and only the first [`crate::object::UNBOXED_SLOTS`] may be
-    /// raw.
-    pub unsafe fn alloc_record_slots(&mut self, layout: u32, slots: &[Slot]) -> HeapResult<Sexp> {
-        let Some(size) = object_size(SexpType::Record, slots.len()) else {
-            return Err(HeapError::TooLong);
-        };
-        if slots.len() > u32::MAX as usize {
-            return Err(HeapError::TooLong);
-        }
-        let handles: smallvec::SmallVec<[Sexp; 4]> = slots
-            .iter()
-            .filter_map(|slot| match slot {
-                Slot::Handle(handle) => Some(*handle),
-                _ => None,
-            })
-            .collect();
-        let object = self.allocate(SexpType::Record, size, &handles)?;
-        for handle in &handles {
-            handle.increment_refcount();
-        }
         object.init_record(layout, slots);
-        object.mark_not_mutable();
         self.observe_slots(layout, slots);
         Ok(object)
     }
@@ -2221,11 +2128,8 @@ impl Heap {
 
     // Stores, each through the write barrier and the reference counts.
 
-    /// Records a store of `child` into `parent`. Only an old parent that is not yet remembered
-    /// can come to point at a younger child, and the parent's header, which the store is about to
-    /// write near, says whether it is one.
     #[inline(always)]
-    pub unsafe fn write_barrier(&mut self, parent: Sexp, child: Sexp) {
+    pub(crate) unsafe fn write_barrier(&mut self, parent: Sexp, child: Sexp) {
         if parent.gc_bits() & (gc_bits::OLD | gc_bits::REMEMBERED) != gc_bits::OLD {
             return;
         }
@@ -2724,10 +2628,8 @@ impl Heap {
         (*bindings_for(env, symbol)).find(symbol)
     }
 
-    /// The cell `env`'s own frame holds for `symbol` as it stands. A slot frame's environment
-    /// answers for its cells alone, so the interpreter, which reads the slots itself, can ask
-    /// without moving a variable.
-    pub unsafe fn own_cell(&self, env: Sexp, symbol: Sexp) -> Option<Sexp> {
+    /// Cell `env`'s own frame holds for `symbol` without resolving a pending slot frame.
+    pub(crate) unsafe fn own_cell(&self, env: Sexp, symbol: Sexp) -> Option<Sexp> {
         (*env.frame_ptr()).find(symbol)
     }
 
@@ -2915,24 +2817,8 @@ impl Heap {
         Ok(())
     }
 
-    /// Binds each of `bindings` in `env`, a new function frame, as a closure call binds its
-    /// matched formals. The cells are allocated as one batch, with a single collection check
-    /// that keeps every value alive, so the values need no other root.
-    pub unsafe fn define_formals(&mut self, env: Sexp, bindings: &[Formal]) -> HeapResult<()> {
-        let request = TRIPLE_BYTES * bindings.len();
-        if self.young_bytes + request > self.small_trigger {
-            let keep: SmallVec<[Sexp; 16]> = bindings
-                .iter()
-                .map(|binding| binding.value)
-                .chain([env])
-                .collect();
-            self.reserve_slow(request, &keep);
-        }
-        self.define_formals_uncollected(env, bindings)
-    }
-
-    /// [`Heap::define_formals`] without the collection check, after a [`Heap::reserve`] that
-    /// counted one [`TRIPLE_BYTES`] per binding.
+    /// Binds `bindings` in new function frame `env` after a [`Heap::reserve`] of one
+    /// [`TRIPLE_BYTES`] per binding.
     pub unsafe fn define_formals_uncollected(
         &mut self,
         env: Sexp,
@@ -3518,8 +3404,7 @@ impl Heap {
         unsafe { (*env.frame_ptr()).count_transient(symbol) }
     }
 
-    /// Marks the bindings of a closure frame made so far as its formals.
-    pub unsafe fn mark_frame_formals(&mut self, env: Sexp) {
+    pub(crate) unsafe fn mark_frame_formals(&mut self, env: Sexp) {
         (*env.frame_ptr()).mark_formals();
     }
 
@@ -3528,9 +3413,8 @@ impl Heap {
     pub fn root(&mut self, object: Sexp) {
         #[cfg(debug_assertions)]
         if self.policy.verify {
-            // SAFETY: the check reads only the heap's own tables and, for an address inside the
-            // heap, the header of its slot.
-            unsafe { self.verify_live(object, || "a value being rooted".into()) };
+            // SAFETY: reads only heap metadata and slot headers.
+            unsafe { self.verify_allocated(object, false, || "a value being rooted".into()) };
         }
         self.roots.handles.push(object);
     }
@@ -3545,9 +3429,8 @@ impl Heap {
         self.roots.handles.truncate(mark);
     }
 
-    /// Roots `object` for the native call whose handouts start at `base`. Once the call holds
-    /// twice the window, the older half is dropped in one move, which keeps the cost per handout
-    /// constant and the live set bounded however long the call's loop runs.
+    /// Roots `object` for the native call whose handouts start at `base`, dropping the older half
+    /// once the call holds twice [`HANDOUT_WINDOW`].
     pub fn hand_out(&mut self, object: Sexp, base: usize) {
         let handouts = &mut self.roots.handouts;
         if handouts.len() - base >= 2 * HANDOUT_WINDOW {
@@ -3564,12 +3447,10 @@ impl Heap {
         self.roots.handouts.truncate(mark);
     }
 
-    /// Keeps `object` alive for the rest of the heap's life.
     pub fn add_global_root(&mut self, object: Sexp) {
         self.roots.globals.push(object);
     }
 
-    /// Whether `R_PreserveObject` holds `object`.
     pub fn is_preserved(&self, object: Sexp) -> bool {
         self.roots.precious.contains(object)
     }
@@ -3577,27 +3458,19 @@ impl Heap {
     /// `R_PreserveObject`. Preserving twice needs two releases.
     pub fn preserve(&mut self, object: Sexp) {
         self.roots.precious.add(object, 1);
-        // An old object keeps its mark, so a minor collection would skip it anyway. The caller
-        // is preserving the object, so it is live.
         if unsafe { object.gc_bits() } & gc_bits::OLD == 0 {
             self.new_roots.push(object);
         }
     }
 
-    /// `R_ReleaseObject`. Releasing an object that is not preserved does nothing, as in GNU R.
+    /// `R_ReleaseObject`.
     pub fn release(&mut self, object: Sexp) {
         self.roots.precious.remove(object);
     }
 
     pub fn add_root_source(&mut self, source: Rc<dyn RootSource>) -> u64 {
-        let id = self.next_source_id;
-        self.next_source_id += 1;
-        self.sources.push((id, source));
-        id
-    }
-
-    pub fn remove_root_source(&mut self, id: u64) {
-        self.sources.retain(|(source_id, _)| *source_id != id);
+        self.sources.push(source);
+        (self.sources.len() - 1) as u64
     }
 
     /// Whether a finalizer waits to run. A native call asks on its return, so the answer is one
@@ -4237,7 +4110,7 @@ impl Heap {
         }
         roots.extend_from_slice(&stacks.precious.objects);
         let sources = std::mem::take(&mut self.sources);
-        for (_, source) in &sources {
+        for source in &sources {
             source.trace(&mut Marker {
                 stack: &mut roots,
                 space: None,
@@ -4473,11 +4346,8 @@ impl Heap {
         self.drain();
         self.process_weak_refs();
         self.clear_dead_weak_pairs();
-        let liveness = Liveness {
-            space: &self.space,
-            major: kind == Collection::Major,
-        };
-        for (_, source) in &self.sources {
+        let liveness = Liveness { space: &self.space };
+        for source in &self.sources {
             source.clear_dead(&liveness);
         }
         // Before the sweep, while a mark still means "survives". A returned frame the sweep frees
@@ -4707,9 +4577,8 @@ impl Heap {
             Collection::Minor => self.new_roots.iter().for_each(|&object| mark(object)),
         }
         self.new_roots.clear();
-        // Tracing only marks, so it cannot register or remove a source while the list is out.
         let sources = std::mem::take(&mut self.sources);
-        for (_, source) in &sources {
+        for source in &sources {
             let mut marker = Marker {
                 stack: &mut self.mark_stack,
                 space: Some(&mut self.space),
@@ -4740,41 +4609,34 @@ impl Heap {
         }
     }
 
-    /// Under `RY_GC_VERIFY`, panics when a reachable object holds a reference that is not an
-    /// allocated object. Tracing would read the header behind such a reference and crash
-    /// somewhere unrelated, as it does after code writes past a small object's slot (an
-    /// element store into an ALTREP wrapper, which has no element storage).
     #[cold]
     unsafe fn verify_children(&self, parent: Sexp) {
-        for (position, child) in self.children_of(parent).into_iter().enumerate() {
-            if child == self.known.nil || self.is_allocated_object(child) {
-                continue;
+        let mut position = 0usize;
+        parent.for_each_child(|child| {
+            if child != self.known.nil && !self.is_allocated_object(child) {
+                let length = (parent.kind().shape() == Shape::Vector && !parent.is_altrep())
+                    .then(|| format!(" of length {}", parent.length()))
+                    .unwrap_or_default();
+                let field = self
+                    .field_holding(parent, child)
+                    .map(|addr| format!(" The reference is the word at {addr:#x}."))
+                    .unwrap_or_default();
+                panic!(
+                    "heap corrupted: a reachable {}{:?}{length} at {:p} holds {:p} as {}, which is \
+                     {}.{field} Found by collection {}.",
+                    if parent.is_altrep() { "ALTREP " } else { "" },
+                    parent.kind(),
+                    parent.as_ptr(),
+                    child.as_ptr(),
+                    child_name(parent, position),
+                    self.describe_stray(child),
+                    self.space.sweeping,
+                );
             }
-            let length = match parent.kind().shape() {
-                Shape::Vector if !parent.is_altrep() => format!(" of length {}", parent.length()),
-                _ => String::new(),
-            };
-            let field = match self.field_holding(parent, child) {
-                Some(field) => format!(" The reference is the word at {field:#x}."),
-                None => String::new(),
-            };
-            panic!(
-                "heap corrupted: a reachable {}{:?}{length} at {:p} holds {:p} as {}, which is \
-                 {}.{field} Found by collection {}.",
-                if parent.is_altrep() { "ALTREP " } else { "" },
-                parent.kind(),
-                parent.as_ptr(),
-                child.as_ptr(),
-                child_name(parent, position),
-                self.describe_stray(child),
-                self.space.sweeping,
-            );
-        }
+            position += 1;
+        });
     }
 
-    /// Under `RY_GC_VERIFY`, panics when a root is not an allocated object, before marking
-    /// reads the header behind it. Such a root is a value that a handle, a frame or a table
-    /// kept past the collection that freed it, or memory that a stray store wrote over.
     #[cold]
     unsafe fn verify_roots(&self, kind: Collection) {
         let minor = kind == Collection::Minor;
@@ -4787,23 +4649,25 @@ impl Heap {
         ] {
             let start = if minor { stack.scanned } else { 0 };
             for (index, &root) in stack.entries.iter().enumerate().skip(start) {
-                self.verify_root(root, || {
+                self.verify_allocated(root, true, || {
                     format!("{name} {index} of {}", stack.entries.len())
                 });
             }
         }
-        if minor {
-            for &root in &self.new_roots {
-                self.verify_root(root, || {
-                    "a root registered since the last collection".into()
-                });
-            }
+        let table = if minor {
+            &self.new_roots
         } else {
-            for &root in &roots.precious.objects {
-                self.verify_root(root, || "a preserved object".into());
-            }
+            &roots.precious.objects
+        };
+        let label = if minor {
+            "a root registered since the last collection"
+        } else {
+            "a preserved object"
+        };
+        for &root in table {
+            self.verify_allocated(root, true, || label.into());
         }
-        for (id, source) in &self.sources {
+        for (id, source) in self.sources.iter().enumerate() {
             let mut named = Vec::new();
             source.trace(&mut Marker {
                 stack: &mut named,
@@ -4811,38 +4675,42 @@ impl Heap {
                 minor,
             });
             for (index, &root) in named.iter().enumerate() {
-                self.verify_root(root, || {
-                    format!(
-                        "value {index} of the {} that root source {id} names",
-                        named.len()
-                    )
+                self.verify_allocated(root, true, || {
+                    format!("value {index} of {} from root source {id}", named.len())
                 });
             }
         }
     }
 
-    unsafe fn verify_root(&self, root: Sexp, name: impl FnOnce() -> String) {
-        if root != self.known.nil && !self.is_allocated_object(root) {
+    unsafe fn verify_allocated(
+        &self,
+        object: Sexp,
+        in_collection: bool,
+        name: impl FnOnce() -> String,
+    ) {
+        if object != self.known.nil && !self.is_allocated_object(object) {
+            let suffix = if in_collection {
+                format!(" Found by collection {}.", self.space.sweeping)
+            } else {
+                String::new()
+            };
             panic!(
-                "heap corrupted: {} is {:p}, which is {}. Found by collection {}.",
+                "heap corrupted: {} is {:p}, which is {}.{suffix}",
                 name(),
-                root.as_ptr(),
-                self.describe_stray(root),
-                self.space.sweeping,
+                object.as_ptr(),
+                self.describe_stray(object),
             );
         }
     }
 
-    /// Under `RY_GC_VERIFY` in a build with debug assertions, panics when a store writes into
-    /// a freed object or stores one. A release build leaves the store to the next collection's
-    /// check, because the test would cost every store a branch.
+    /// Under `RY_GC_VERIFY` in debug builds, checks that a store's parent and child are live.
     #[inline(always)]
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     unsafe fn verify_store(&self, parent: Sexp, child: Sexp) {
         #[cfg(debug_assertions)]
         if self.policy.verify {
-            self.verify_live(parent, || "the object a store writes into".into());
-            self.verify_live(child, || {
+            self.verify_allocated(parent, false, || "the object a store writes into".into());
+            self.verify_allocated(child, false, || {
                 format!(
                     "the value stored into the {:?} at {:p}",
                     parent.kind(),
@@ -4852,26 +4720,12 @@ impl Heap {
         }
     }
 
-    /// Panics when `object`, which the mutator is using, is not an allocated object.
-    #[cfg(debug_assertions)]
-    unsafe fn verify_live(&self, object: Sexp, name: impl FnOnce() -> String) {
-        if object != self.known.nil && !self.is_allocated_object(object) {
-            panic!(
-                "heap corrupted: {} is {:p}, which is {}.",
-                name(),
-                object.as_ptr(),
-                self.describe_stray(object),
-            );
-        }
-    }
-
     fn is_allocated_object(&self, object: Sexp) -> bool {
         self.space
             .is_allocated_object(object)
             .unwrap_or_else(|| self.large.contains(&object))
     }
 
-    /// What the address of `stray`, which is not an allocated object, is instead.
     unsafe fn describe_stray(&self, stray: Sexp) -> String {
         let address = stray.as_ptr() as usize;
         match self.space.slot_at(stray) {
@@ -4882,9 +4736,7 @@ impl Heap {
             Some((start, _, false)) if start == address && stray.is_poisoned() => {
                 format!("an object that collection {} freed", stray.freed_by())
             }
-            Some((start, size, false)) if start == address => {
-                format!("a free {size}-byte slot")
-            }
+            Some((start, size, false)) if start == address => format!("a free {size}-byte slot"),
             Some((start, size, false)) => format!(
                 "an address {} bytes into a free {size}-byte slot",
                 address - start
@@ -4909,49 +4761,11 @@ impl Heap {
         }
     }
 
-    /// The address of the word of small object `parent` that holds `child`, which is where a
-    /// debugger's watchpoint catches the store that put it there.
     unsafe fn field_holding(&self, parent: Sexp, child: Sexp) -> Option<usize> {
         let (start, size, _) = self.space.slot_at(parent)?;
         (start..start + size)
             .step_by(size_of::<usize>())
             .find(|&word| (word as *const usize).read() == child.as_ptr() as usize)
-    }
-
-    /// The references `parent` holds that tracing follows: its attributes first, then its
-    /// fields or elements.
-    unsafe fn children_of(&self, parent: Sexp) -> Vec<Sexp> {
-        let mut children = vec![parent.attrib()];
-        if parent.is_altrep() {
-            children.extend([parent.car(), parent.cdr(), parent.tag()]);
-            return children;
-        }
-        match parent.kind().shape() {
-            Shape::Vector
-                if matches!(
-                    parent.kind(),
-                    SexpType::String | SexpType::List | SexpType::Expression
-                ) =>
-            {
-                children.extend((0..parent.length() as usize).map(|index| parent.element(index)));
-            }
-            Shape::Triple => children.extend([parent.car(), parent.cdr(), parent.tag()]),
-            Shape::Environment => {
-                children.push(parent.enclosure());
-                let frame = parent.frame_ptr();
-                if !frame.is_null() {
-                    children.extend((*frame).cells());
-                }
-            }
-            Shape::ExternalPtr => {
-                children.extend([parent.external_tag(), parent.external_protected()])
-            }
-            Shape::Record => children.extend(
-                (0..parent.record_slot_count()).filter_map(|slot| parent.record_child(slot)),
-            ),
-            Shape::Vector | Shape::WeakRef | Shape::Primitive => {}
-        }
-        children
     }
 
     #[inline(always)]
@@ -5229,49 +5043,36 @@ impl Heap {
         }
     }
 
-    /// The write barrier's invariant: an old object that is neither remembered nor escaped
-    /// points only to old objects, and a tenured one only to tenured objects. A violation means
-    /// some store skipped the barrier, and the next minor or intermediate collection would free
-    /// a live child.
+    /// Checks write-barrier, card-table, and generation-bit invariants under `RY_GC_VERIFY`.
     unsafe fn verify_barrier(&self) {
         let check = |parent: Sexp| {
             let tenured = parent.gc_bits() & gc_bits::TENURED != 0;
-            let slot_tenured = self.space.is_tenured_slot(parent);
-            if slot_tenured.is_some_and(|slot| slot != tenured)
-                || (tenured && !self.space.is_marked(parent))
-            {
-                panic!(
-                    "the header of a {:?} says it is {}tenured, but the collector disagrees",
-                    parent.kind(),
-                    if tenured { "" } else { "not " },
-                );
-            }
-            if self.space.is_marked(parent) != (parent.gc_bits() & gc_bits::OLD != 0) {
-                panic!(
-                    "the header of a {:?} says it is {}, but its mark disagrees",
-                    parent.kind(),
-                    if parent.gc_bits() & gc_bits::OLD != 0 {
-                        "old"
-                    } else {
-                        "young"
-                    },
-                );
-            }
-            if !self.space.is_marked(parent) || parent.gc_bits() & gc_bits::ESCAPED != 0 {
+            let marked = self.space.is_marked(parent);
+            assert!(
+                self.space
+                    .is_tenured_slot(parent)
+                    .is_none_or(|s| s == tenured)
+                    && (!tenured || marked),
+                "the header of a {:?} says it is {}tenured, but the collector disagrees",
+                parent.kind(),
+                if tenured { "" } else { "not " },
+            );
+            assert!(
+                marked == (parent.gc_bits() & gc_bits::OLD != 0),
+                "the header of a {:?} disagrees with its mark bit",
+                parent.kind(),
+            );
+            if !marked || parent.gc_bits() & gc_bits::ESCAPED != 0 {
                 return;
             }
-            // A remembered carded vector may hold younger children only in its dirty cards, and
-            // one that is not remembered has none dirty.
             let remembered = parent.gc_bits() & gc_bits::REMEMBERED != 0;
             if parent.is_carded() {
-                let dirty = |card: usize| *parent.cards().add(card) != 0;
-                if !remembered && (0..parent.card_count()).any(dirty) {
-                    panic!(
-                        "a {:?} of length {} has dirty cards but is not remembered",
-                        parent.kind(),
-                        parent.length()
-                    );
-                }
+                assert!(
+                    remembered || !(0..parent.card_count()).any(|c| *parent.cards().add(c) != 0),
+                    "a {:?} of length {} has dirty cards but is not remembered",
+                    parent.kind(),
+                    parent.length(),
+                );
                 for index in 0..parent.length() as usize {
                     let card = *parent.cards().add(index / CARD_ELEMENTS);
                     let child = parent.stored_element(index);
@@ -5280,55 +5081,45 @@ impl Heap {
                         CARD_UNTENURED => self.space.is_marked(child),
                         _ => true,
                     };
-                    if !allowed {
-                        panic!(
-                            "card barrier violated: {:?} of length {} holds a younger {:?} at \
-                             element {index} in a card marked {card}",
-                            parent.kind(),
-                            parent.length(),
-                            child.kind(),
-                        );
-                    }
+                    assert!(
+                        allowed,
+                        "card barrier violated: {:?} of length {} holds a younger {:?} at element {index} in card {card}",
+                        parent.kind(),
+                        parent.length(),
+                        child.kind(),
+                    );
                 }
             }
-            // A minor collection skips a remembered frame's scanned slots, so their cells must be
-            // old already.
             if parent.kind() == SexpType::Environment
                 && let Some(cell) = (*parent.frame_ptr())
                     .scanned_cells()
                     .find(|&cell| !self.space.is_marked(cell))
             {
                 panic!(
-                    "frame barrier violated: a {:?} cell in the scanned slots of an environment is young",
+                    "frame barrier violated: a {:?} cell in scanned slots of an environment is young",
                     cell.kind()
                 );
             }
             if remembered {
                 return;
             }
-            for (position, child) in self.children_of(parent).into_iter().enumerate() {
-                if !self.space.is_marked(child) || younger(parent, child) {
-                    panic!(
-                        "write barrier violated: {} {:?} (length {}) holds {} {:?} at child {position}",
-                        if tenured { "tenured" } else { "old" },
-                        parent.kind(),
-                        if parent.kind().shape() == Shape::Vector {
-                            parent.length()
-                        } else {
-                            0
-                        },
-                        if self.space.is_marked(child) {
-                            "untenured"
-                        } else {
-                            "young"
-                        },
-                        child.kind(),
-                    );
-                }
-            }
+            let mut position = 0usize;
+            parent.for_each_child(|child| {
+                assert!(
+                    self.space.is_marked(child) && !younger(parent, child),
+                    "write barrier violated: {} {:?} holds {} {:?} at child {position}",
+                    if tenured { "tenured" } else { "old" },
+                    parent.kind(),
+                    if self.space.is_marked(child) {
+                        "untenured"
+                    } else {
+                        "young"
+                    },
+                    child.kind(),
+                );
+                position += 1;
+            });
         };
-        // Only marked objects are old, and the marked slots are exactly the live old objects:
-        // an allocated but unmarked slot may never have held one.
         for object in self.space.marked_objects() {
             check(object);
         }
@@ -5360,12 +5151,8 @@ impl Heap {
         }
     }
 
-    /// Moves every object into the oldest generation without tracing. Loading a start-up image
-    /// allocates megabytes that live as long as the session, and every collection after it that
-    /// is not major would otherwise trace all of them again only to keep them. The heap then
-    /// holds little else than the image, so the few dead objects tenured with it wait for the
-    /// next major collection.
-    pub unsafe fn promote_young(&mut self) {
+    /// Moves every object into the oldest generation without tracing (used when writing images).
+    pub(crate) unsafe fn promote_young(&mut self) {
         if self.inhibit > 0 {
             return;
         }
@@ -5549,7 +5336,7 @@ impl Heap {
             let namespace_registry = self.alloc_environment(nil)?;
             self.known.namespace_registry = namespace_registry;
             let mut logical = |value: i32| -> HeapResult<Sexp> {
-                let object = self.alloc_vector_inhibited(SexpType::Logical, 1)?;
+                let object = self.alloc_vector(SexpType::Logical, 1)?;
                 *(object.data() as *mut i32) = value;
                 Ok(object)
             };
@@ -5566,15 +5353,6 @@ impl Heap {
         if let Err(error) = result {
             panic!("cannot create the well-known R objects: {error}");
         }
-    }
-
-    unsafe fn alloc_vector_inhibited(&mut self, kind: SexpType, length: isize) -> HeapResult<Sexp> {
-        let Some(size) = object_size(kind, length as usize) else {
-            return Err(HeapError::TooLong);
-        };
-        let object = self.allocate(kind, size, &[])?;
-        object.set_length_and_capacity(length, length);
-        Ok(object)
     }
 }
 
@@ -5663,67 +5441,34 @@ unsafe fn dirty_card(vector: Sexp, index: usize, child: Sexp) {
     }
 }
 
-/// Whether `parent`, an old object that is not carded, points at a younger child.
+/// Whether non-carded old `parent` points at a younger child.
 unsafe fn has_younger_child(parent: Sexp) -> bool {
-    if younger(parent, parent.attrib()) {
-        return true;
-    }
-    if parent.is_altrep() {
-        return younger(parent, parent.car())
-            || younger(parent, parent.cdr())
-            || younger(parent, parent.tag());
-    }
-    match parent.kind().shape() {
-        Shape::Vector => {
-            matches!(
-                parent.kind(),
-                SexpType::String | SexpType::List | SexpType::Expression
-            ) && (0..parent.length() as usize)
-                .any(|index| younger(parent, parent.stored_element(index)))
-        }
-        Shape::Triple => {
-            younger(parent, parent.car())
-                || younger(parent, parent.cdr())
-                || younger(parent, parent.tag())
-        }
-        Shape::Environment => {
-            let frame = parent.frame_ptr();
-            younger(parent, parent.enclosure())
-                || (!frame.is_null() && (*frame).cells().any(|cell| younger(parent, cell)))
-        }
-        Shape::ExternalPtr => {
-            younger(parent, parent.external_tag()) || younger(parent, parent.external_protected())
-        }
-        Shape::Record => (0..parent.record_slot_count())
-            .filter_map(|slot| parent.record_child(slot))
-            .any(|handle| younger(parent, handle)),
-        Shape::WeakRef | Shape::Primitive => false,
-    }
+    let mut found = false;
+    parent.for_each_child(|child| found |= younger(parent, child));
+    found
 }
 
-/// Whether storing `child` into `parent`, an old object, makes the parent point below its own
-/// generation: at a young object, or from a tenured parent at an untenured one. The parent's
-/// generation bits must all be set in the child's.
+/// Whether storing `child` into old `parent` points below `parent`'s generation.
 #[inline(always)]
 unsafe fn younger(parent: Sexp, child: Sexp) -> bool {
     parent.gc_bits() & (gc_bits::OLD | gc_bits::TENURED) & !child.gc_bits() != 0
 }
 
-/// What the reference at `position` of [`Heap::children_of`] is to `parent`.
 unsafe fn child_name(parent: Sexp, position: usize) -> String {
-    let field = |names: &[&str]| match names.get(position - 1) {
-        Some(name) => (*name).to_string(),
-        None => format!("child {position}"),
-    };
     if position == 0 {
         return "its attributes".into();
     }
+    let pick = |names: &[&str]| {
+        names
+            .get(position - 1)
+            .map_or_else(|| format!("child {position}"), |name| (*name).into())
+    };
     if parent.is_altrep() {
-        return field(&["its first data field", "its second data field", "its class"]);
+        return pick(&["its first data field", "its second data field", "its class"]);
     }
     match parent.kind().shape() {
         Shape::Vector => format!("element {}", position - 1),
-        Shape::Triple => field(&["its car", "its cdr", "its tag"]),
+        Shape::Triple => pick(&["its car", "its cdr", "its tag"]),
         Shape::Environment if position == 1 => "its enclosure".into(),
         Shape::Environment => format!("binding cell {}", position - 2),
         _ => format!("child {position}"),
@@ -5938,19 +5683,6 @@ unsafe fn reclaimable(object: Sexp) -> bool {
             _ => false,
         }
 }
-
-/// Every type code a vector can have, for generators and tests.
-pub const VECTOR_TYPES: [SexpType; 9] = [
-    SexpType::Logical,
-    SexpType::Integer,
-    SexpType::Real,
-    SexpType::I64,
-    SexpType::Complex,
-    SexpType::String,
-    SexpType::List,
-    SexpType::Expression,
-    SexpType::Raw,
-];
 
 const _: () = assert!(VECTOR_DATA_OFFSET.is_multiple_of(16));
 const _: () = assert!(REFCOUNT_MAX == u16::MAX);
