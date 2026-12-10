@@ -215,6 +215,8 @@ impl<'s> Cx<'s> {
     #[inline]
     pub fn release_slot_frame(&self, environment: impl Pointer<Environment>) {
         let environment = environment.raw();
+        // An environment that stands for no slot frame keeps its count of removed bindings in the
+        // same field, so leave it intact when no slot owner is recorded.
         // SAFETY: heap and environment are live and neither call allocates.
         unsafe {
             let heap = &mut *self.heap.as_ptr();
@@ -262,10 +264,12 @@ impl<'s> Cx<'s> {
         make: impl FnOnce(&'a mut Cx<'s>) -> Result<Gc<'a, T>, E>,
     ) -> Result<Gc<'a, T>, E> {
         let this: *mut Cx<'s> = self;
-        // SAFETY: `read` and `make` are mutually exclusive (NLL problem case 3).
+        // SAFETY: `read` accepts any lifetime `'r`, so when it returns `None` it keeps neither the
+        // context nor any pointer. The two uses never overlap (NLL problem case 3).
         if let Some(answer) = read(unsafe { &*this }) {
             return Ok(answer);
         }
+        // SAFETY: `read` returned `None`, so its shared borrow has ended.
         make(unsafe { &mut *this })
     }
 
@@ -276,10 +280,12 @@ impl<'s> Cx<'s> {
         rest: impl FnOnce(&'a mut Cx<'s>) -> Result<Option<Gc<'a, T>>, E>,
     ) -> Result<Option<Gc<'a, T>>, E> {
         let this: *mut Cx<'s> = self;
-        // SAFETY: `read` and `rest` are mutually exclusive (NLL problem case 3).
+        // SAFETY: `read` accepts any lifetime `'r`, so when it returns `None` it keeps neither the
+        // context nor any pointer. The two uses never overlap (NLL problem case 3).
         if let Some(answer) = read(unsafe { &*this }) {
             return Ok(Some(answer));
         }
+        // SAFETY: `read` returned `None`, so its shared borrow has ended.
         rest(unsafe { &mut *this })
     }
 
@@ -296,14 +302,15 @@ impl<'s> Cx<'s> {
 
     #[inline]
     pub fn alloc<T: Vector>(&mut self, length: usize) -> HeapResult<Fresh<'s, T>> {
-        // SAFETY: `&mut self` prevents live borrows; `T::TYPE` is a vector type.
+        // SAFETY: `&mut self` prevents live borrows; `T::TYPE` is a vector type, and a length
+        // over `isize::MAX` wraps to a negative one, which the heap refuses.
         let raw = unsafe { (*self.heap.as_ptr()).alloc_vector_rooted(T::TYPE, length as isize)? };
         Ok(Fresh::new(raw))
     }
 
     #[inline]
     pub fn alloc_unfilled<T: Vector>(&mut self, length: usize) -> HeapResult<Unfilled<'s, T>> {
-        // SAFETY: `&mut self` prevents live borrows; handle vectors are still pre-filled for GC.
+        // SAFETY: the heap is live, and `&mut self` means no slice or unrooted value is alive.
         let heap = unsafe { &mut *self.heap.as_ptr() };
         let raw = match T::TYPE {
             SexpType::Logical
@@ -311,8 +318,18 @@ impl<'s> Cx<'s> {
             | SexpType::Real
             | SexpType::I64
             | SexpType::Complex
-            | SexpType::Raw => unsafe { heap.alloc_vector_uninit(T::TYPE, length)? },
-            _ => unsafe { heap.alloc_vector_inline(T::TYPE, length as isize)? },
+            | SexpType::Raw => {
+                // SAFETY: elements are initialized by `Unfilled::fill` or `fill_slots` before any
+                // read, which are the only ways out of `Unfilled`.
+                unsafe { heap.alloc_vector_uninit(T::TYPE, length)? }
+            }
+            _ => {
+                // Handle vectors are pre-filled with `NULL` or `""` because a collection may trace
+                // them before the caller fills them.
+                // SAFETY: `T::TYPE` is a vector type, and a length past `isize::MAX` wraps to a
+                // negative one, which the heap refuses.
+                unsafe { heap.alloc_vector_inline(T::TYPE, length as isize)? }
+            }
         };
         heap.root(raw);
         Ok(Unfilled {
@@ -324,6 +341,7 @@ impl<'s> Cx<'s> {
 
     #[inline]
     pub fn scalar<T: Atomic>(&mut self, value: T::Element) -> HeapResult<Fresh<'s, T>> {
+        // The heap's scalar slot covers the five R number types; an `I64` takes the general path.
         if T::TYPE == SexpType::I64 {
             return Ok(self.alloc_unfilled::<T>(1)?.fill(std::iter::once(value)));
         }
@@ -337,8 +355,9 @@ impl<'s> Cx<'s> {
                 size_of::<T::Element>(),
             );
         }
-        // SAFETY: `&mut self` prevents live borrows; `T::TYPE` fits the scalar slot.
+        // SAFETY: the heap is live, and `&mut self` means no slice or unrooted value is alive.
         let heap = unsafe { &mut *self.heap.as_ptr() };
+        // SAFETY: `T::TYPE` is one of the five R number types the scalar slot holds.
         let raw = unsafe { heap.alloc_scalar(T::TYPE, payload)? };
         heap.root(raw);
         Ok(Fresh::new(raw))
@@ -362,7 +381,8 @@ impl<'s> Cx<'s> {
     ) -> Result<Local<'s, T>, E> {
         let raw =
             self.scope_reading(|inner, enclosing| body(inner, enclosing).map(|value| value.raw));
-        // SAFETY: no allocation has run since `scope_reading` released the inner handles.
+        // SAFETY: the heap is live, and no allocation has run since `scope_reading` released the
+        // inner handles, so `raw` is still live.
         let heap = unsafe { &mut *self.heap.as_ptr() };
         raw.map(|raw| {
             heap.root(raw);
@@ -384,10 +404,12 @@ impl<'s> Cx<'s> {
         &mut self,
         body: impl for<'inner> FnOnce(&mut Cx<'inner>, Enclosing<'s, 'inner>) -> Result<V, E>,
     ) -> Result<V, E> {
-        // SAFETY: the heap is live; inner handles cannot escape the higher-ranked `'inner`.
+        // SAFETY: the heap is live.
         let mark = unsafe { (*self.heap.as_ptr()).handle_mark() };
         let mut inner = self.child();
         let result = body(&mut inner, Enclosing::new());
+        // SAFETY: the heap is live, `inner` has ended, and every handle of `'inner` is gone
+        // because `'inner` is higher-ranked; an error is re-rooted before anything can collect.
         let heap = unsafe { &mut *self.heap.as_ptr() };
         heap.release_handles(mark);
         if let Err(error) = &result {
@@ -406,14 +428,18 @@ impl<'s> Cx<'s> {
             Local<'inner, T>,
         ) -> Result<Step<'inner, T, U>, E>,
     ) -> Result<Local<'s, U>, E> {
-        // SAFETY: the heap is live; `carried` is re-rooted before any allocation can run.
+        // SAFETY: the heap is live.
         let mark = unsafe { (*self.heap.as_ptr()).handle_mark() };
         let mut carried = first.raw;
         loop {
+            // SAFETY: the heap is live, and `carried` is live: either `first`, rooted in `'s`, or
+            // the previous iteration's `next`, released with no allocation since.
             let heap = unsafe { &mut *self.heap.as_ptr() };
             heap.root(carried);
             let mut inner = self.child();
             let result = step(&mut inner, Enclosing::new(), Local::new(carried));
+            // SAFETY: the heap is live, `inner` has ended, and no handle of `'inner` outlives
+            // `step` except its result, which is re-rooted before anything can collect.
             let heap = unsafe { &mut *self.heap.as_ptr() };
             heap.release_handles(mark);
             match result {
@@ -566,7 +592,8 @@ macro_rules! impl_gc_fields {
         impl<'a> Gc<'a, $kind> {$(
             #[inline]
             pub fn $name(self) -> Gc<'a $(, $ret_kind)?> {
-                // SAFETY: the object is live for `'a` and keeps its field alive.
+                // SAFETY: the object is live for `'a` and keeps its field alive; every narrowed
+                // return kind upholds the field invariant documented at the invocation site below.
                 Gc::new(unsafe { self.raw.$raw_fn() })
             }
         )*}
@@ -617,7 +644,10 @@ impl<'a, T: Elements> Gc<'a, T> {
 
 impl_gc_fields! {
     Symbol {
+        // SAFETY: a symbol's `car` is its print name, a `CHARSXP` that the symbol keeps alive.
         name => car as Chars;
+        // SAFETY: a symbol's `tag` holds its internal function or `NULL`, and the builtin table
+        // keeps every internal alive for as long as the heap lives.
         internal => tag;
     }
     Pairlist {
@@ -633,11 +663,14 @@ impl_gc_fields! {
         code => cdr;
         result => car;
         environment => tag;
+        // The interpreter stores compiled promise code or a slot-frame argument reference in
+        // `attrib`, which a promise otherwise never uses.
         compiled => attrib;
     }
     Closure {
         formals => car;
         body => cdr;
+        // SAFETY: a closure's environment is always an environment.
         environment => tag as Environment;
     }
     Bytecode {
@@ -807,7 +840,10 @@ impl<'s, T: Elements> Local<'s, T> {
     where
         's: 'a,
     {
-        // SAFETY: reading the slice once lets loops hoist the length past stores into results.
+        // Reading the length once lets a loop that also fills a result compile to one counter: a
+        // length reloaded per element cannot be hoisted past stores into the result.
+        // SAFETY: a standard handle vector stores `length` pointers to live objects of
+        // `T::Element`, and neither length nor elements change without `&mut Cx`.
         let elements: &'a [Sexp] = unsafe { self.raw.slice() };
         elements.iter().map(|&element| Gc::new(element))
     }
@@ -945,10 +981,13 @@ impl<T: Elements> Fresh<'_, T> {
         unsafe { element_at(self.raw, self.len(), index) }
     }
 
+    /// Stores one element. A collection between two stores can promote the object, so each store
+    /// runs the write barrier.
     #[inline(always)]
     pub fn set(&mut self, cx: &Cx<'_>, index: usize, value: impl Pointer<T::Element>) {
         assert!(index < self.len(), "element index out of bounds");
-        // SAFETY: index is in bounds, vector is standard, and store runs the write barrier.
+        // SAFETY: the heap is live, index is in bounds, vector is standard, and value is live of
+        // the element kind; a store frees nothing.
         unsafe { (*cx.heap.as_ptr()).set_element(self.raw, index, value.raw()) }
     }
 }
@@ -966,6 +1005,8 @@ impl<'s, T: Atomic> Unfilled<'s, T> {
         // SAFETY: `self` exclusively owns the standard vector; tail is zeroed.
         let slots = unsafe { uninit_slots::<T::Element>(self.raw) };
         let mut written = 0;
+        // The slots lead the zip, so a slice-backed `elements` takes the zip's indexed path, which
+        // vectorizes, rather than a loop that tests both iterators' ends per element.
         for (slot, element) in slots.iter_mut().zip(elements) {
             slot.write(element);
             written += 1;
@@ -990,13 +1031,16 @@ impl<'s, T: Atomic> Unfilled<'s, T> {
 }
 
 impl<'s, T: Elements> Unfilled<'s, T> {
+    /// Writes slots directly and counts references once afterwards, paying one pass instead of a
+    /// write barrier per element.
     #[inline(always)]
     pub fn fill_elements<'a>(
         self,
         cx: &'a Cx<'_>,
         elements: impl Iterator<Item = Gc<'a, T::Element>>,
     ) -> Fresh<'s, T> {
-        // SAFETY: exclusive standard vector pre-filled with uncounted filler; counted once below.
+        // SAFETY: exclusive standard vector pre-filled with the uncounted fill `alloc_vector`
+        // wrote, which `count_written_elements` requires; every written element is live.
         unsafe {
             for (slot, element) in self.raw.slice_mut::<Sexp>().iter_mut().zip(elements) {
                 *slot = element.raw();
@@ -1013,8 +1057,10 @@ impl<'s, T: Elements> Unfilled<'s, T> {
         source: Local<'_, T>,
         write: impl for<'call> FnOnce(&mut [Item<'call>], &[Item<'call>]),
     ) -> Fresh<'s, T> {
-        // SAFETY: `self` is distinct from `source`, `Item` is transparent `Sexp`, and context is
-        // borrowed so no collection runs while `write` copies elements.
+        // SAFETY: `self` is distinct from `source`, `Item` is transparent `Sexp`, and the context
+        // is borrowed so no collection runs while `write` copies elements; every slot afterwards
+        // holds a live element or the uncounted fill `alloc_vector` wrote, which
+        // `count_written_elements` requires.
         unsafe {
             let target = self.raw.slice_mut::<Sexp>();
             let source = source.raw.slice::<Sexp>();
@@ -1085,11 +1131,13 @@ pub struct Stores<'r, T: Elements> {
 impl<T: Elements> Stores<'_, T> {
     #[inline(always)]
     pub fn set(&mut self, index: usize, value: impl Pointer<T::Element>) {
-        // SAFETY: standard vector; bounds-checked before barriered store.
+        // SAFETY: a standard vector keeps its length in its header.
         assert!(
             index < unsafe { self.raw.length() as usize },
             "element index out of bounds"
         );
+        // SAFETY: the heap is live, index is in bounds, the vector is a standard one, and value is
+        // a live object of the element kind; a store frees nothing.
         unsafe { (*self.heap.as_ptr()).set_element(self.raw, index, value.raw()) }
     }
 }
@@ -1252,6 +1300,8 @@ define_kinds! {
     Str => |k, a| k == SexpType::String && !a, Identity;
     List => |k, a| k == SexpType::List && !a, Identity;
     Expression => |k, a| k == SexpType::Expression && !a, Identity;
+    // Only a vector can be an ALTREP object (`Heap::alloc_altrep`), so the other kinds are told by
+    // their type alone.
     Symbol => |k, _a| k == SexpType::Symbol, Identity, Exact;
     Pairlist => |k, _a| k == SexpType::Pairlist, Identity, Exact;
     Language => |k, _a| k == SexpType::Language, Identity, Exact;

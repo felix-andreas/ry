@@ -263,6 +263,7 @@ impl Counter {
 pub const BUILTIN_SLOTS: usize = 4096;
 
 const LABEL_SLOTS: usize = 1024;
+/// Interpreter sites come first (up to 64), then one slot per builtin.
 const REASON_SLOTS: usize = 64 + BUILTIN_SLOTS;
 
 /// What a call's fast path asks about before it runs, one bit each. [`SUMMARY`] is set while
