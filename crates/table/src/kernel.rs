@@ -954,50 +954,58 @@ fn double_arithmetic(
     }))
 }
 
-/// `a %/% b` on doubles: `floor(a / b)`, computed exactly and rounded once, so that
+/// `a %/% b` on doubles, bit for bit as R computes it: `floor(a / b)` in doubles, corrected by
+/// `floor((a - floor(a / b) * b) / b)` computed in x87 extended precision, so that
 /// `a == modulo(a, b) + b * integer_divide(a, b)` up to rounding, as `?Arithmetic` guarantees.
-/// A zero divisor, a `NaN` operand and a quotient beyond 2^63, whose fractional part R no
-/// longer corrects for, give the plain quotient.
+/// A zero divisor, a `NaN` operand and a quotient beyond 2^63, whose fractional part extended
+/// precision cannot hold, give the plain quotient.
 pub(crate) fn integer_divide(a: f64, b: f64) -> f64 {
+    if let Some((_, quotient)) = whole_division(a, b) {
+        return quotient as f64;
+    }
     let quotient = a / b;
     if b == 0.0 || !quotient.is_finite() || quotient.abs() > EXACT_QUOTIENT_LIMIT {
         return quotient;
     }
-    let negative = (a < 0.0) != (b < 0.0) && a != 0.0;
-    if b.is_infinite() {
+    // A quotient below one floors to 0 or -1 by its sign alone. One that underflowed to zero
+    // has lost its sign, so the operands' signs decide.
+    if quotient.abs() < 1.0 {
+        let negative = quotient < 0.0 || ((a < 0.0) != (b < 0.0) && a != 0.0);
         return if negative { -1.0 } else { 0.0 };
     }
-    let (whole, inexact) = truncated_division(a.abs(), b.abs());
-    let floor = whole + u128::from(negative && inexact);
-    if negative {
-        -(floor as f64)
-    } else {
-        floor as f64
-    }
+    let whole = Extended::from(quotient.floor());
+    let divisor = Extended::from(b);
+    let rough = subtract(Extended::from(a), multiply(whole, divisor));
+    add(whole, floor(divide(rough, divisor))).to_f64()
 }
 
 /// 2^63: a quotient above it has no fractional part in the extended precision R corrects
 /// `%/%` in, so R returns the quotient itself.
 const EXACT_QUOTIENT_LIMIT: f64 = 9_223_372_036_854_775_808.0;
 
-/// `trunc(a / b)` for finite `a >= 0` and `b > 0` whose quotient is at most 2^63, exactly, and
-/// whether the division left a remainder. Both are integer significands scaled by powers of two,
-/// so the division is one of 128-bit integers.
-fn truncated_division(a: f64, b: f64) -> (u128, bool) {
-    if a == 0.0 {
-        return (0, false);
+/// The floored remainder and quotient for whole numbers below 2^53, where 64-bit integer
+/// division is exact and agrees with R's extended-precision steps, so the common case skips
+/// them. A zero result is `+0`, as R's difference of two equal products and its constant zero
+/// for a quotient below one are.
+fn whole_division(a: f64, b: f64) -> Option<(i64, i64)> {
+    const LIMIT: f64 = 9_007_199_254_740_992.0;
+    // The cast saturates and maps NaN to zero, so comparing back rejects every operand that is
+    // not a whole number an `i64` holds.
+    let (dividend, divisor) = (a as i64, b as i64);
+    if dividend as f64 != a
+        || divisor as f64 != b
+        || divisor == 0
+        || a.abs() >= LIMIT
+        || b.abs() >= LIMIT
+    {
+        return None;
     }
-    let (dividend, dividend_power) = significand(a);
-    let (divisor, divisor_power) = significand(b);
-    // Both significands have their bit 52 set, so the quotient is near 2^shift, and a shift
-    // above 64 cannot occur below the limit.
-    let shift = dividend_power - divisor_power;
-    let (numerator, denominator) = match shift {
-        0.. => (u128::from(dividend) << shift, u128::from(divisor)),
-        -63..0 => (u128::from(dividend), u128::from(divisor) << -shift),
-        _ => return (0, true),
-    };
-    (numerator / denominator, numerator % denominator != 0)
+    let (remainder, quotient) = (dividend % divisor, dividend / divisor);
+    Some(if remainder != 0 && (remainder < 0) != (divisor < 0) {
+        (remainder + divisor, quotient - 1)
+    } else {
+        (remainder, quotient)
+    })
 }
 
 /// A finite positive double as `significand * 2^power`, with bit 52 of the significand set.
@@ -1014,13 +1022,18 @@ fn significand(value: f64) -> (u64, i32) {
     }
 }
 
-/// `a %% b` on doubles: the exact remainder of floored division, which takes the divisor's sign.
-/// A zero divisor, an infinite dividend or an infinite quotient gives `NaN`, and an infinite
-/// divisor leaves a finite dividend of its sign unchanged and gives the divisor itself for one of
-/// the other sign.
+/// `a %% b` on doubles, bit for bit as R computes it. R subtracts `floor(a / b) * b` from `a`
+/// in x87 extended precision (a 64-bit significand), then corrects the difference once by
+/// `floor(difference / b) * b`, rounding each step to 64 bits and the result to a double. That
+/// is exact for whole numbers below 2^53 and drifts from the exact remainder for large quotients
+/// (`1e308 %% 5` is 0, where the exact remainder is 1), and the table gives R's value.
+/// A zero divisor, an infinite dividend or an infinite quotient gives `NaN`.
 pub(crate) fn modulo(a: f64, b: f64) -> f64 {
     if b == 0.0 {
         return f64::NAN;
+    }
+    if let Some((remainder, _)) = whole_division(a, b) {
+        return remainder as f64;
     }
     if a.is_nan() || b.is_nan() {
         // R gives `NA` when either side is `NA`, on either side of a `NaN`, because the x87 unit
@@ -1028,23 +1041,249 @@ pub(crate) fn modulo(a: f64, b: f64) -> f64 {
         let chosen = if is_na_real(b) || !a.is_nan() { b } else { a };
         return f64::from_bits(chosen.to_bits() | QUIET_NAN_BIT);
     }
-    // A quotient that overflows makes `%/%` infinite, and the remainder then means nothing.
-    if a.is_finite() && (a / b).is_infinite() {
+    if a.is_infinite() {
         return f64::NAN;
     }
-    let remainder = a % b;
-    if remainder == 0.0 {
-        // R keeps the sign of a zero dividend when the divisor exceeds 2^63.
-        if a == 0.0 && b.abs() > EXACT_QUOTIENT_LIMIT {
-            a
-        } else {
+    // A divisor beyond 2^63 that is at least the dividend leaves no fraction for extended
+    // precision to resolve, so R decides by the signs alone, and an infinite divisor lands here.
+    if b.abs() > EXACT_QUOTIENT_LIMIT && a.abs() <= b.abs() {
+        return if a.abs() == b.abs() {
             0.0
-        }
-    } else if (remainder < 0.0) != (b < 0.0) {
-        remainder + b
-    } else {
-        remainder
+        } else if (a < 0.0) != (b < 0.0) && a != 0.0 {
+            a + b
+        } else {
+            a
+        };
     }
+    // A quotient that overflows makes `%/%` infinite, and the remainder then means nothing.
+    let quotient = a / b;
+    if quotient.is_infinite() {
+        return f64::NAN;
+    }
+    let divisor = Extended::from(b);
+    let rough = subtract(
+        Extended::from(a),
+        multiply(Extended::from(quotient.floor()), divisor),
+    );
+    let correction = multiply(floor(divide(rough, divisor)), divisor);
+    subtract(rough, correction).to_f64()
+}
+
+/// A finite value of x87 extended precision, `significand * 2^exponent`, with bit 63 of a nonzero
+/// significand set. The exponent is unbounded, which x87's 15-bit exponent is for every value
+/// `%%` computes from doubles.
+#[derive(Clone, Copy, Debug)]
+struct Extended {
+    negative: bool,
+    significand: u64,
+    exponent: i32,
+}
+
+impl From<f64> for Extended {
+    fn from(value: f64) -> Extended {
+        if value == 0.0 {
+            return Extended {
+                negative: value.is_sign_negative(),
+                significand: 0,
+                exponent: 0,
+            };
+        }
+        let (significand, power) = significand(value.abs());
+        Extended {
+            negative: value < 0.0,
+            significand: significand << 11,
+            exponent: power - 11,
+        }
+    }
+}
+
+impl Extended {
+    /// The nearest double, ties to even, with gradual underflow below 2^-1022.
+    fn to_f64(self) -> f64 {
+        let sign = if self.negative { 1u64 << 63 } else { 0 };
+        if self.significand == 0 {
+            return f64::from_bits(sign);
+        }
+        // The power of two of the leading bit, and the bits below a double's 53 that rounding
+        // drops: 11, and more for a subnormal, whose last bit is 2^-1074.
+        let leading = self.exponent + 63;
+        let dropped = if leading >= -1022 {
+            11
+        } else {
+            11 + (-1022 - leading)
+        };
+        if dropped > 64 {
+            return f64::from_bits(sign);
+        }
+        let wide = u128::from(self.significand);
+        let mut kept = (wide >> dropped) as u64;
+        let rest = wide & ((1u128 << dropped) - 1);
+        let half = 1u128 << (dropped - 1);
+        if rest > half || (rest == half && kept & 1 == 1) {
+            kept += 1;
+        }
+        if leading < -1022 {
+            // A subnormal that rounds up to 2^52 is the smallest normal, which these bits encode.
+            return f64::from_bits(sign | kept);
+        }
+        let (kept, leading) = if kept == 1 << 53 {
+            (1 << 52, leading + 1)
+        } else {
+            (kept, leading)
+        };
+        if leading > 1023 {
+            return f64::from_bits(sign | f64::INFINITY.to_bits());
+        }
+        let biased = (leading + 1023) as u64;
+        f64::from_bits(sign | biased << 52 | (kept & ((1 << 52) - 1)))
+    }
+
+    fn is_zero(self) -> bool {
+        self.significand == 0
+    }
+}
+
+/// `wide * 2^exponent`, plus a nonzero amount below its last bit when `sticky` is set, rounded
+/// to 64 bits, ties to even.
+fn round(negative: bool, wide: u128, exponent: i32, sticky: bool) -> Extended {
+    if wide == 0 {
+        return Extended {
+            negative,
+            significand: 0,
+            exponent: 0,
+        };
+    }
+    let shift = wide.leading_zeros();
+    let wide = wide << shift;
+    let mut significand = (wide >> 64) as u64;
+    let rest = wide as u64;
+    let mut exponent = exponent - shift as i32 + 64;
+    const HALF: u64 = 1 << 63;
+    if rest > HALF || (rest == HALF && (sticky || significand & 1 == 1)) {
+        significand = significand.wrapping_add(1);
+        if significand == 0 {
+            significand = HALF;
+            exponent += 1;
+        }
+    }
+    Extended {
+        negative,
+        significand,
+        exponent,
+    }
+}
+
+fn multiply(left: Extended, right: Extended) -> Extended {
+    let wide = u128::from(left.significand) * u128::from(right.significand);
+    round(
+        left.negative != right.negative,
+        wide,
+        left.exponent + right.exponent,
+        false,
+    )
+}
+
+fn divide(dividend: Extended, divisor: Extended) -> Extended {
+    let negative = dividend.negative != divisor.negative;
+    if dividend.is_zero() {
+        return Extended {
+            negative,
+            ..dividend
+        };
+    }
+    // Both significands have bit 63 set, so the quotient of the first shifted by 64 has 64 or 65
+    // bits. With 64, one more bit from the remainder gives rounding its guard bit.
+    let denominator = u128::from(divisor.significand);
+    let numerator = u128::from(dividend.significand) << 64;
+    let mut quotient = numerator / denominator;
+    let mut remainder = numerator % denominator;
+    let mut exponent = dividend.exponent - divisor.exponent - 64;
+    if quotient >> 64 == 0 {
+        remainder <<= 1;
+        quotient <<= 1;
+        if remainder >= denominator {
+            remainder -= denominator;
+            quotient |= 1;
+        }
+        exponent -= 1;
+    }
+    round(negative, quotient, exponent, remainder != 0)
+}
+
+fn subtract(left: Extended, right: Extended) -> Extended {
+    add(
+        left,
+        Extended {
+            negative: !right.negative,
+            ..right
+        },
+    )
+}
+
+fn add(left: Extended, right: Extended) -> Extended {
+    if left.is_zero() || right.is_zero() {
+        return match (left.is_zero(), right.is_zero()) {
+            (true, true) => Extended {
+                negative: left.negative && right.negative,
+                ..left
+            },
+            (true, false) => right,
+            _ => left,
+        };
+    }
+    let (larger, smaller) =
+        if (left.exponent, left.significand) >= (right.exponent, right.significand) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+    // Bit 63 of each significand lands on bit 126, which leaves a bit for a carry and 63 guard
+    // bits below; what the alignment shifts out of the smaller one only sets `sticky`.
+    let big = u128::from(larger.significand) << 63;
+    let distance = (larger.exponent - smaller.exponent) as u32;
+    let small = u128::from(smaller.significand) << 63;
+    let (aligned, sticky) = if distance >= 127 {
+        (0, true)
+    } else {
+        (small >> distance, small & ((1u128 << distance) - 1) != 0)
+    };
+    let exponent = larger.exponent - 63;
+    if larger.negative == smaller.negative {
+        return round(larger.negative, big + aligned, exponent, sticky);
+    }
+    let difference = big - aligned;
+    if difference == 0 && !sticky {
+        return Extended {
+            negative: false,
+            significand: 0,
+            exponent: 0,
+        };
+    }
+    // The bits shifted out make the exact difference a little less than `difference`: one less
+    // with a nonzero remainder, which `sticky` keeps.
+    if sticky {
+        round(larger.negative, difference - 1, exponent, true)
+    } else {
+        round(larger.negative, difference, exponent, false)
+    }
+}
+
+/// The largest whole value at most `value`.
+fn floor(value: Extended) -> Extended {
+    if value.is_zero() || value.exponent >= 0 {
+        return value;
+    }
+    let fraction_bits = (-value.exponent) as u32;
+    if fraction_bits >= 64 {
+        // Below one in magnitude.
+        return Extended::from(if value.negative { -1.0 } else { 0.0 });
+    }
+    let mut whole = value.significand >> fraction_bits;
+    let fraction = value.significand & ((1u64 << fraction_bits) - 1);
+    if value.negative && fraction != 0 {
+        whole += 1;
+    }
+    round(value.negative, u128::from(whole), 0, false)
 }
 
 /// The bit that makes a NaN quiet, which every arithmetic result carries.
@@ -1809,6 +2048,11 @@ mod tests {
             (5.5, 0.0, f64::INFINITY, f64::NAN),
             (f64::INFINITY, 2.0, f64::INFINITY, f64::NAN),
             (1e300, 1e-300, f64::INFINITY, f64::NAN),
+            // Large quotients, where R's extended-precision steps drift from the exact remainder.
+            (1e308, 5.0, 2e307, 0.0),
+            (1e308, -5.0, -2e307, 0.0),
+            (1e17, 0.1, 1e18, 0.045_312_500_000_000_31),
+            (4.94e-324, -1.0, -1.0, 0.0),
         ];
         for (a, b, quotient, remainder) in cases {
             assert!(same(integer_divide(a, b), quotient), "{a} %/% {b}");
@@ -1817,19 +2061,9 @@ mod tests {
         assert!(is_na_real(modulo(f64::NAN, NA_REAL)));
         assert!(is_na_real(modulo(NA_REAL, f64::NAN)));
         assert!(!is_na_real(modulo(NA_REAL, 0.0)));
-        eprintln!(
-            "PROBE {:e} {:e} {:e}",
-            modulo(1e308, 5.0),
-            modulo(4.9e-324, -5.0),
-            modulo(1e17, 0.1)
-        );
     }
 
-    /// `%/%` is exact below 2^63 in both, so they agree everywhere. R computes `%%` in x87
-    /// extended precision, whose 64 bits hold the product `floor(a / b) * b` exactly only for a
-    /// quotient below 2^11; beyond it R's remainder drifts from the exact one the table gives,
-    /// and `?Arithmetic` calls such results platform-dependent. Below 2^-64 R's result depends
-    /// on whether the double quotient underflowed. Everywhere else they agree to the bit.
+    /// The table's `%/%` and `%%` agree with the interpreter's to the bit on every pair.
     #[test]
     fn division_agrees_with_the_interpreter() {
         let values = operands();
@@ -1841,24 +2075,10 @@ mod tests {
                     integer_divide(a, b),
                     real_integer_divide(a, b)
                 );
-                let quotient = (a / b).abs();
-                let remainder = modulo(a, b);
-                let whole = |value: f64| value.fract() == 0.0 && value.abs() < 2f64.powi(53);
-                if !(whole(a) && whole(b))
-                    && quotient.is_finite()
-                    && (quotient >= 2048.0 || (quotient > 0.0 && quotient < 2f64.powi(-64)))
-                {
-                    // The remainder lies between zero and the divisor, on the divisor's side.
-                    assert!(
-                        remainder == 0.0
-                            || ((remainder < 0.0) == (b < 0.0) && remainder.abs() <= b.abs()),
-                        "{a:e} %% {b:e}: {remainder:e}"
-                    );
-                    continue;
-                }
                 assert!(
-                    same(remainder, real_modulo(a, b)),
-                    "{a:e} %% {b:e}: {remainder:e}, R {:e}",
+                    same(modulo(a, b), real_modulo(a, b)),
+                    "{a:e} %% {b:e}: {:e}, R {:e}",
+                    modulo(a, b),
                     real_modulo(a, b)
                 );
             }

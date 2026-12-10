@@ -126,12 +126,10 @@ gives both lengths. `Expr.is_in(expr, values)` tests each value for membership i
 vector or an expression, and is `FALSE` for every value, `NA` included, when `values` is `NULL`.
 R's `%in%` cannot build an expression, so `Expr.col("x") %in% values` stops with an error that
 points to `Expr.is_in`.
-`%/%` gives R's value in every case, and `%%` does too, such as `-7 %% 2` being `1` and
-`NA %% 0` being `NaN`, wherever R's remainder is exact: whole numbers below 2^53, and a quotient
-below 2^11. Beyond that R's remainder carries the rounding error of its extended precision, which
-R's `?Arithmetic` calls platform-dependent, and a column gives the exact remainder instead, so
-`1e308 %% 5` is `1` where R gives `0`. A column never raises R's "probable complete loss of
-accuracy in modulus" warning.
+`%/%` and `%%` give R's value to the bit in every case, such as `-7 %% 2` being `1`,
+`NA %% 0` being `NaN`, and `1e308 %% 5` being `0`, where the exact remainder is `1`: a column
+computes them in the x87 extended precision R uses on x86-64. A column never raises R's "probable
+complete loss of accuracy in modulus" warning.
 
 Aggregations reduce a column to one value: `Expr.sum`, `Expr.mean`, `Expr.median`, `Expr.min`,
 `Expr.max`, `Expr.first`, `Expr.last`, `Expr.std`, `Expr.var`, `Expr.count` and `Expr.n_unique`,
