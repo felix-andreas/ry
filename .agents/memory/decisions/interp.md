@@ -169,12 +169,12 @@ The code is `crates/interp` (`development/design/r-runtime.md`, step 3).
   force); `missing()` reads the bit. A typed closure turns such a binding back into a promise,
   because an inline annotation checks a default only when the body uses it.
 - **Duplicate formals keep the first binding**, as GNU R's frame list does (`formals<-` can make
-  them and `define_formals` skips the probe).
+  them and `define_formals_uncollected` skips the probe).
 - **Frames scan up to 16 cells before indexing** and hold nine bindings inline as symbol/cell pairs
   (`identical` has nine formals). Separate symbol and cell arrays cost 3% more, because inserts
   check two spills.
-- **A call binds its formals in one batch** (`Heap::define_formals`): one collection check, the
-  cells, one write barrier.
+- **A call binds its formals in one batch** (`Heap::define_formals_uncollected`): one `reserve`
+  check, the cells, one write barrier.
 - **Compiled code inlines more of base**: `.Internal(f(...))` of a non-dispatching builtin becomes
   `CallBuiltin`; `local(expr)` a closure creation plus call behind a guard compared against the
   forced lazy-load value; a function expression compiles its body once per site.

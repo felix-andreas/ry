@@ -28,6 +28,7 @@ use {
         cell::{Cell, UnsafeCell},
         ffi::c_void,
         fmt,
+        ops::ControlFlow,
         ptr::NonNull,
         sync::OnceLock,
     },
@@ -687,24 +688,13 @@ pub const RECORD_UNBOXED_OFFSET: usize = std::mem::offset_of!(RecordObject, unbo
 /// Where a vector's elements start. Sixteen-byte aligned, so every element type is aligned.
 pub const VECTOR_DATA_OFFSET: usize = size_of::<VectorObject>();
 
-/// What machine code reads and writes in an object header directly: tier 1's inline variable
-/// loads and stores (`crates/jit/src/codegen.rs`) depend on these.
+/// Header offsets tier 1's inline variable loads read directly (`crates/jit/src/codegen.rs`).
 pub mod header_layout {
     use super::Header;
     pub const KIND: usize = std::mem::offset_of!(Header, kind);
-    pub const GC: usize = std::mem::offset_of!(Header, gc);
-    pub const FLAGS: usize = std::mem::offset_of!(Header, flags);
-    /// A `u16`.
     pub const GP: usize = std::mem::offset_of!(Header, gp);
-    /// A `u16`, saturated at [`super::REFCOUNT_MAX`].
-    pub const REFCOUNT: usize = std::mem::offset_of!(Header, refcount);
-    pub const ATTRIB: usize = std::mem::offset_of!(Header, attrib);
-    /// A triple's first field (`CAR`, a promise's value) and second (`CDR`, a binding's value).
     pub const FIRST: usize = 16;
     pub const SECOND: usize = 24;
-    pub const GC_OLD: u8 = super::gc_bits::OLD;
-    pub const GC_REMEMBERED: u8 = super::gc_bits::REMEMBERED;
-    pub const FLAG_UNTRACKED: u8 = super::flag_bits::UNTRACKED;
 }
 
 /// Where an environment's frame starts in the object (`env::layout` has the frame's own fields).
@@ -1428,56 +1418,101 @@ impl Sexp {
         }
     }
 
-    /// Calls `visit` with the address of every field of the object that holds a handle: the
-    /// attributes, then the fields of its shape. A frame's bindings live outside these fields and
-    /// are not visited; a weak reference's key and value, and a weak-pair list's elements, are.
+    /// Visits the address of every handle field inside `self` (excluding `Frame` cells),
+    /// including weak-ref fields.
     pub(crate) unsafe fn for_each_handle_field(self, visit: &mut dyn FnMut(*mut Sexp)) {
         unsafe {
-            visit(self.header().attrib.as_ptr());
+            let flow = self.visit_fields(true, &mut |field| {
+                visit(field);
+                ControlFlow::Continue(())
+            });
+            debug_assert!(flow.is_continue());
+        }
+    }
+
+    /// Visits every traced child of `self` (attributes, shape fields, and `Frame` cells; skips
+    /// weak-ref fields, which the collector traces separately).
+    pub(crate) unsafe fn for_each_child(self, mut visit: impl FnMut(Sexp)) {
+        unsafe {
+            let flow = self.try_for_each_child(|child| {
+                visit(child);
+                ControlFlow::Continue(())
+            });
+            debug_assert!(flow.is_continue());
+        }
+    }
+
+    /// Visits every traced child of `self` until `visit` returns [`ControlFlow::Break`].
+    pub(crate) unsafe fn try_for_each_child(
+        self,
+        mut visit: impl FnMut(Sexp) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        unsafe {
+            self.visit_fields(false, &mut |field| visit(*field))?;
+            if !self.is_altrep() && self.kind().shape() == Shape::Environment {
+                let frame = self.frame_ptr();
+                if !frame.is_null() {
+                    for cell in (*frame).cells() {
+                        visit(cell)?;
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    unsafe fn visit_fields(
+        self,
+        include_weak: bool,
+        visit: &mut dyn FnMut(*mut Sexp) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        unsafe {
+            visit(self.header().attrib.as_ptr())?;
             if self.is_altrep() {
                 let triple = self.payload::<TripleObject>();
                 for field in [&triple.first, &triple.second, &triple.third] {
-                    visit(field.as_ptr());
+                    visit(field.as_ptr())?;
                 }
-                return;
+                return ControlFlow::Continue(());
             }
             match self.kind().shape() {
-                Shape::Vector => {
-                    if holds_handles(self.kind()) {
-                        let data = self.data() as *mut Sexp;
-                        for index in 0..self.length() as usize {
-                            visit(data.add(index));
-                        }
+                Shape::Vector if holds_handles(self.kind()) => {
+                    let data = self.data() as *mut Sexp;
+                    for index in 0..self.length() as usize {
+                        visit(data.add(index))?;
                     }
                 }
                 Shape::Triple => {
                     let triple = self.payload::<TripleObject>();
                     for field in [&triple.first, &triple.second, &triple.third] {
-                        visit(field.as_ptr());
+                        visit(field.as_ptr())?;
                     }
                 }
-                Shape::Environment => visit(self.payload::<EnvironmentObject>().enclosure.as_ptr()),
+                Shape::Environment => {
+                    visit(self.payload::<EnvironmentObject>().enclosure.as_ptr())?;
+                }
                 Shape::ExternalPtr => {
                     let pointer = self.payload::<ExternalPtrObject>();
-                    visit(pointer.tag.as_ptr());
-                    visit(pointer.protected.as_ptr());
+                    visit(pointer.tag.as_ptr())?;
+                    visit(pointer.protected.as_ptr())?;
                 }
-                Shape::WeakRef => {
+                Shape::WeakRef if include_weak => {
                     let weak = self.payload::<WeakRefObject>();
                     for field in [&weak.key, &weak.value, &weak.finalizer] {
-                        visit(field.as_ptr());
+                        visit(field.as_ptr())?;
                     }
                 }
                 Shape::Record => {
                     let slots = self.record_slots() as *mut Sexp;
                     for index in 0..self.record_slot_count() {
                         if !self.record_slot_bits(index).1 {
-                            visit(slots.add(index));
+                            visit(slots.add(index))?;
                         }
                     }
                 }
-                Shape::Primitive => {}
+                Shape::Vector | Shape::WeakRef | Shape::Primitive => {}
             }
+            ControlFlow::Continue(())
         }
     }
 

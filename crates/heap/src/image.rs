@@ -165,28 +165,21 @@ fn words_as_bytes(words: &[u64]) -> &[u8] {
 /// in their section: by reading them, or by mapping the file over the memory.
 pub type Fill<'a> = &'a mut dyn FnMut(&mut [u8], usize) -> Result<(), ImageError>;
 
-/// A 64-bit digest of a sequence of words.
-pub struct Digest(u64);
+pub(crate) struct Digest(u64);
 
 impl Digest {
     const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
-    pub fn new() -> Digest {
+    pub(crate) fn new() -> Digest {
         Digest(Digest::SEED)
     }
 
-    pub fn word(&mut self, word: u64) {
+    pub(crate) fn word(&mut self, word: u64) {
         self.0 = (self.0.rotate_left(26) ^ word).wrapping_mul(Digest::SEED);
     }
 
-    pub fn finish(&self) -> u64 {
+    pub(crate) fn finish(&self) -> u64 {
         self.0
-    }
-}
-
-impl Default for Digest {
-    fn default() -> Digest {
-        Digest::new()
     }
 }
 
@@ -1179,14 +1172,14 @@ impl Writer {
         self.bytes.extend_from_slice(bytes);
     }
 
-    pub fn u64s(&mut self, values: &[u64]) {
+    pub(crate) fn u64s(&mut self, values: &[u64]) {
         self.u64(values.len() as u64);
         for &value in values {
             self.u64(value);
         }
     }
 
-    pub fn u32s(&mut self, values: &[u32]) {
+    pub(crate) fn u32s(&mut self, values: &[u32]) {
         self.u32(values.len() as u32);
         for &value in values {
             self.u32(value);
@@ -1244,14 +1237,14 @@ impl<'a> Reader<'a> {
         self.take(length)
     }
 
-    pub fn u32s(&mut self) -> Result<Vec<u32>, ImageError> {
+    pub(crate) fn u32s(&mut self) -> Result<Vec<u32>, ImageError> {
         let count = self.u32()? as usize;
-        if self.bytes.len() < count * 4 {
-            return Err(invalid("it ends early"));
-        }
-        let (words, rest) = self.bytes.split_at(count * 4);
-        self.bytes = rest;
-        Ok(words
+        let bytes = self.take(
+            count
+                .checked_mul(4)
+                .ok_or_else(|| invalid("a length is too large"))?,
+        )?;
+        Ok(bytes
             .as_chunks::<4>()
             .0
             .iter()
@@ -1259,7 +1252,7 @@ impl<'a> Reader<'a> {
             .collect())
     }
 
-    pub fn u64s(&mut self) -> Result<Vec<u64>, ImageError> {
+    pub(crate) fn u64s(&mut self) -> Result<Vec<u64>, ImageError> {
         let count = usize::try_from(self.u64()?).map_err(|_| invalid("a length is too large"))?;
         let bytes = self.take(
             count
