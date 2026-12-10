@@ -2895,23 +2895,8 @@ impl Heap {
         Ok(())
     }
 
-    /// GNU R's `R_CleanupEnvir`: when a closure call returns `result`, the call's frame `env`
-    /// gives up its bindings if nothing counts a reference to it but its own closures and
-    /// promises (the cycles that a helper defined in the body or a default argument make).
-    /// Counted stores release what the bindings held, so a large vector bound only there is
-    /// freed at the next reconcile instead of waiting for a collection, which by then may have
-    /// tenured it. The bindings give up `result` too, when it is a binding's value: the call's
-    /// handle scope roots it for the caller, and a reconcile frees nothing a handle holds.
-    ///
-    /// Every reference to an environment from another object counts: bindings, list elements,
-    /// attributes, a closure's or promise's environment, an enclosure and a weak reference's
-    /// fields. Interpreter frames and handles do not, but none outlives the returned call.
-    ///
-    /// `closures` are the closures the call created in `env`. One that nothing counts may still
-    /// be held by a root the counts do not see, such as a handle or a native call's protect
-    /// stack, so a frame whose release needs it dead waits for the next reconcile, which checks
-    /// the roots (`Heap::release_returned`). So does a frame the frames of calls it made still
-    /// held through their promises when it returned, because those wait too.
+    /// Releases `env`'s bindings if nothing outside its own promise/closure cycles references it;
+    /// otherwise queues `env` for `release_returned` at the next reconcile.
     pub unsafe fn release_frame(&mut self, env: Sexp, result: Sexp, closures: &[Sexp]) {
         let count = env.refcount();
         if env == result
@@ -2921,8 +2906,7 @@ impl Heap {
         {
             return;
         }
-        // Only a reconcile flags the roots, and a closure the frame made may be held by one that
-        // counts nothing, such as native state that keeps an R callback, so at return only
+        // Only a reconcile flags uncounted roots (e.g. native callbacks), so at return only
         // promises count as the frame's own cycles.
         if count as usize == self.frame_cycles(env, result, false) {
             if !self.roots.precious.contains(env) {
@@ -2948,9 +2932,6 @@ impl Heap {
         });
     }
 
-    /// The counted references to `env` that its own bindings make: a promise, or with
-    /// `closures` a closure, bound only there whose environment is `env` and that no root
-    /// flagged by a reconcile holds.
     unsafe fn frame_cycles(&self, env: Sexp, result: Sexp, closures: bool) -> usize {
         (*env.frame_ptr())
             .cells()
@@ -2968,50 +2949,26 @@ impl Heap {
             .count()
     }
 
-    /// Releases the bindings of a frame nothing else references, and its enclosure. A `...` list
-    /// that `kept` answers for keeps its arguments: the list can outlive its frame uncounted, as
-    /// the result of the call (`get("...")` returns the list itself) or in a root, and whoever
-    /// holds it can still read the arguments.
+    /// Releases the bindings and enclosure of an unreferenced frame, preserving any `...` list for
+    /// which `kept` returns true (e.g. returned via `get("...")` or held by a root).
     unsafe fn clear_frame(&mut self, env: Sexp, kept: impl Fn(&Heap, Sexp) -> bool) {
         let nil = self.known.nil;
-        // Clearing a binding changes no frame, so the cells are read in place rather than
-        // copied out first, and `nil` is immortal, so storing it needs no count or barrier.
         let frame: *const Frame = env.frame_ptr();
         for cell in (*frame).cells() {
             if cell.has_gp(gp::BINDING_LOCKED | gp::ACTIVE_BINDING) || !cell.tracks_references() {
                 continue;
             }
             let value = cell.cdr();
-            match value.kind() {
-                SexpType::Promise if self.frame_alone_holds(value) => self.release_promise(value),
-                SexpType::Dots if value.refcount() == 1 && !kept(self, value) => {
-                    self.release_dots(value)
-                }
-                _ => {}
-            }
-            if value.release_reference() {
-                self.note_zero(value);
-            }
+            self.release_binding_value(value, kept(self, value));
             cell.set_cdr_unbarriered(nil);
         }
-        // The enclosure counts a reference to the frame of the function that defined the callee,
-        // which can be released in turn when that function returns.
         self.drop_enclosure(env);
     }
 
-    /// Gives up what the environment `env` of a returning slot frame holds, once the frame has
-    /// found that nothing outlives it through the environment: the values of the cells it
-    /// gained and its enclosure, as [`Heap::release_frame`] releases a frame nothing
-    /// references. The enclosure matters most: an environment that kept it would count a
-    /// reference to the frame of the function that defined the callee for as long as it waits
-    /// to be collected, and that frame could not be dropped in turn.
     pub unsafe fn discard_frame(&mut self, env: Sexp, result: Sexp) {
         self.clear_frame(env, |_, dots| dots == result);
     }
 
-    /// Stores `value` into a slot of a closure call's slot frame, which counts one reference to
-    /// what it holds, as a binding cell does. Slots live in the interpreter's register file, a
-    /// root, so the store needs no write barrier.
     #[inline(always)]
     pub unsafe fn store_slot(&mut self, slot: &mut Sexp, value: Sexp) {
         value.increment_refcount();
@@ -3021,9 +2978,6 @@ impl Heap {
         *slot = value;
     }
 
-    /// [`Heap::store_slot`] when giving up the old value needs no bookkeeping, answering
-    /// whether it stored. An interpreter fast path stores this way and leaves the old value
-    /// that a reconcile could reclaim to the full form.
     #[inline(always)]
     pub unsafe fn try_store_slot(&mut self, slot: &mut Sexp, value: Sexp) -> bool {
         let old = *slot;
@@ -3037,8 +2991,6 @@ impl Heap {
         true
     }
 
-    /// [`Heap::store_slot`] for a value whose reference the caller hands over to the slot, so
-    /// the store counts no new one.
     #[inline(always)]
     pub unsafe fn hand_over_slot(&mut self, slot: &mut Sexp, value: Sexp) {
         let old = *slot;
@@ -3050,30 +3002,26 @@ impl Heap {
         }
     }
 
-    /// Gives up the references a returning call's slot frame holds, as [`Heap::clear_frame`]
-    /// does for a frame's bindings: an argument's promise that only its slot holds gives up its
-    /// value and environment too.
     pub unsafe fn release_slots(&mut self, slots: &mut [Sexp]) {
         let nil = self.known.nil;
         for slot in slots {
-            let value = *slot;
-            match value.kind() {
-                SexpType::Promise if self.frame_alone_holds(value) => self.release_promise(value),
-                SexpType::Dots if value.refcount() == 1 => self.release_dots(value),
-                _ => {}
-            }
-            if value.release_reference() {
-                self.note_zero(value);
-            }
+            self.release_binding_value(*slot, false);
             *slot = nil;
         }
     }
 
-    /// Empties a `...` list that only a released frame held: every argument loses the list's
-    /// reference, and a promise nothing else holds gives up its value and environment too. The
-    /// list is garbage from here on, and the collection that frees it lowers no count, so an
-    /// argument left in it would look held for the rest of its life. A cell something else
-    /// counts ends the walk, because the rest of the list is not this frame's alone.
+    #[inline(always)]
+    unsafe fn release_binding_value(&mut self, value: Sexp, keep_dots: bool) {
+        match value.kind() {
+            SexpType::Promise if self.frame_alone_holds(value) => self.release_promise(value),
+            SexpType::Dots if value.refcount() == 1 && !keep_dots => self.release_dots(value),
+            _ => {}
+        }
+        if value.release_reference() {
+            self.note_zero(value);
+        }
+    }
+
     unsafe fn release_dots(&mut self, dots: Sexp) {
         let nil = self.known.nil;
         let mut cell = dots;
@@ -3088,11 +3036,6 @@ impl Heap {
         }
     }
 
-    /// Clears a promise made for one argument of a call that has returned, when nothing counts
-    /// a reference to it, as [`Heap::release_slots`] does for a promise only a slot held. A call
-    /// that ran without a frame has nothing else to release its promises, and the collection
-    /// that later frees such a promise does not lower the count of the value it was forced to,
-    /// so that value would look shared for the rest of its life.
     pub unsafe fn release_argument(&mut self, promise: Sexp) {
         if promise.kind() == SexpType::Promise
             && promise.refcount() == 0
@@ -3102,10 +3045,7 @@ impl Heap {
         }
     }
 
-    /// Releases the frames that waited for a reconcile ([`Heap::release_frame`]), in the order
-    /// their calls returned, so a callee's frame gives up its promises before its caller's frame
-    /// is counted. The roots are flagged [`gc_bits::HELD`]; `frames_held` are the frames a root
-    /// other than a handle holds, because the caller's handle scope roots every frame it made.
+    /// Releases deferred returned frames in return order so callees drop references before callers.
     unsafe fn release_returned(&mut self, frames_held: &[bool]) {
         let returned = std::mem::take(&mut self.returned);
         let unbound = self.known.unbound;
@@ -3131,16 +3071,12 @@ impl Heap {
         }
     }
 
-    /// Drops `env`'s reference to its enclosure once nothing counts a reference to `env` and it
-    /// is not `result`: an environment a call made for itself, such as a dispatch context, is
-    /// garbage then, and its enclosure may be a frame that can be released.
     pub unsafe fn release_enclosure(&mut self, env: Sexp, result: Sexp) {
         if env != result && env.refcount() == 0 && !self.roots.precious.contains(env) {
             self.drop_enclosure(env);
         }
     }
 
-    /// Lookups cache nothing about a garbage environment, so the enclosure epochs stay.
     unsafe fn drop_enclosure(&mut self, env: Sexp) {
         let empty = self.known.empty_env;
         self.release_field(env, env.enclosure());
@@ -3148,15 +3084,10 @@ impl Heap {
         env.set_gp_bits(gp::DETACHED, true);
     }
 
-    /// Whether the one counted reference to `promise` is all that holds it, so it dies with the
-    /// frame whose binding, slot or `...` list makes that reference. `R_PreserveObject` holds
-    /// without counting, and it is the one root that can keep a frame's promise past the call:
-    /// native code that read the promise from the frame returned before the frame did.
     unsafe fn frame_alone_holds(&self, promise: Sexp) -> bool {
         promise.refcount() == 1 && !self.roots.precious.contains(promise)
     }
 
-    /// Clears a promise that only a released frame held.
     unsafe fn release_promise(&mut self, promise: Sexp) {
         let value = promise.car();
         if value != self.known.unbound {
@@ -3170,10 +3101,8 @@ impl Heap {
         }
     }
 
-    /// Gives up `parent`'s counted reference to `old`, which the caller replaces with an immortal
-    /// object. Storing an immortal object needs no write barrier, and must not take one: a
-    /// collection releases the frames it is about to sweep this way, and a dead old parent is
-    /// unmarked, which the barrier would take for a lost mark.
+    /// Drops `parent`'s counted reference to `old` without invoking the write barrier, since
+    /// callers replace `old` with an immortal value and `parent` may already be unmarked during GC.
     unsafe fn release_field(&mut self, parent: Sexp, old: Sexp) {
         if parent.flags() & flag_bits::UNTRACKED == 0 && old.release_reference() {
             self.note_zero(old);
@@ -3677,13 +3606,15 @@ impl Heap {
         Ok(object)
     }
 
+    unsafe fn collect_and_escalate(&mut self, kind: Collection, keep: &[Sexp], request: usize) {
+        self.collect_keeping(kind, keep, request);
+        self.escalate_if_full(keep, request);
+    }
+
     unsafe fn maybe_collect(&mut self, request: usize, large: bool, keep: &[Sexp]) {
         if self.inhibit > 0 {
             return;
         }
-        // A reconcile scans every root, so it runs once the table could free enough to pay for
-        // that, or has grown enough to need bounding. Running one at every large allocation
-        // made package test suites a sixth slower, because entries a root holds stay listed.
         if self.zero_bytes >= RECONCILE_BYTES
             || self.zero_count.len() + self.returned.len() >= self.reconcile_at
         {
@@ -3692,118 +3623,73 @@ impl Heap {
         if self.policy.stress != GcStress::Off {
             self.stress_wait = self.stress_wait.saturating_sub(1);
             if self.stress_wait > 0 {
-                // GNU R collects on its ordinary threshold between stressed collections too, so
-                // a long `gctorture2` step must not let the heap outgrow its budget.
                 if self.over_budget(request, large) {
-                    self.collect_keeping(Collection::Minor, keep, request);
-                    self.escalate_if_full(keep, request);
+                    self.collect_and_escalate(Collection::Minor, keep, request);
                 }
                 return;
             }
             self.stress_wait = self.policy.stress_gap.get();
         }
+        let spacing = (self.stats.live_objects / 16).max(8);
         match self.policy.stress {
-            GcStress::EveryAllocation => {
-                // A major collection marks the whole heap, so running one every few allocations
-                // makes stress quadratic in the heap's size: base R's loading never finished in a
-                // debug build. Spacing majors by a sixteenth of the live objects bounds their
-                // marking at about sixteen objects per allocation while still running them often
-                // enough to free an old object whose last reference was dropped.
-                // The spacing counts objects, so a loop of a few huge vectors would promote
-                // them for thousands of allocations; the byte escalation below bounds that the
-                // same way it bounds the ordinary schedule.
+            GcStress::EveryAllocation | GcStress::Young => {
                 self.stress_counter += 1;
-                let spacing = (self.stats.live_objects / 16).max(8);
                 if self.stress_counter >= spacing {
                     self.stress_counter = 0;
                     self.collect_keeping(Collection::Major, keep, request);
-                } else if self.stress_counter == spacing / 2 {
-                    self.collect_keeping(Collection::Intermediate, keep, request);
-                } else {
-                    self.collect_keeping(Collection::Minor, keep, request);
-                    self.escalate_if_full(keep, request);
-                }
-            }
-            GcStress::Young => {
-                self.stress_counter += 1;
-                let spacing = (self.stats.live_objects / 16).max(8);
-                if self.stress_counter >= spacing {
-                    self.stress_counter = 0;
-                    self.collect_keeping(Collection::Major, keep, request);
-                } else {
+                } else if self.policy.stress == GcStress::Young {
                     self.keep_untenured = self.stress_counter % 64 != 0;
                     self.collect_keeping(Collection::Intermediate, keep, request);
                     self.keep_untenured = false;
                     self.escalate_if_full(keep, request);
+                } else if self.stress_counter == spacing / 2 {
+                    self.collect_keeping(Collection::Intermediate, keep, request);
+                } else {
+                    self.collect_and_escalate(Collection::Minor, keep, request);
                 }
             }
             GcStress::Seeded { .. } => {
                 if self.stress_countdown > 0 {
                     self.stress_countdown -= 1;
-                    // A gap of thousands of allocations must not outgrow the budget an
-                    // unstressed heap collects at.
                     if self.inhibit == 0 && self.over_budget(request, large) {
-                        self.collect_keeping(Collection::Minor, keep, request);
-                        self.escalate_if_full(keep, request);
+                        self.collect_and_escalate(Collection::Minor, keep, request);
                     }
                     return;
                 }
-                // A gap of 2^k allocations plus up to as many again, k uniform in 0..12: half the
-                // gaps are under a hundred allocations, and one in six passes a thousand.
                 let draw = split_mix(&mut self.stress_rng);
                 let scale = 1u64 << (draw % 12);
                 self.stress_countdown = scale + (draw >> 8) % scale;
                 self.stress_counter += self.stress_countdown + 1;
-                let spacing = (self.stats.live_objects / 16).max(8);
                 if self.stress_counter >= spacing.saturating_mul(16) {
                     self.stress_counter = 0;
                     self.collect_keeping(Collection::Major, keep, request);
-                } else if (draw >> 4) % 8 == 0 {
-                    self.collect_keeping(Collection::Intermediate, keep, request);
-                    self.escalate_if_full(keep, request);
                 } else {
-                    self.collect_keeping(Collection::Minor, keep, request);
-                    self.escalate_if_full(keep, request);
+                    let kind = if (draw >> 4) % 8 == 0 {
+                        Collection::Intermediate
+                    } else {
+                        Collection::Minor
+                    };
+                    self.collect_and_escalate(kind, keep, request);
                 }
             }
             GcStress::Off => {
                 if self.collection_due(request, large) {
-                    self.collect_keeping(Collection::Minor, keep, request);
-                    self.escalate_if_full(keep, request);
+                    self.collect_and_escalate(Collection::Minor, keep, request);
                 }
             }
         }
     }
 
-    /// A minor collection keeps every old object, so the temporaries it found live and promoted
-    /// stay until a deeper one. Escalate, as GNU R does, when what is left would not hold the
-    /// request and a fifth of the smallest limit: to an intermediate collection, which frees the
-    /// objects promoted since the last deeper one without tracing the tenured heap, and if that
-    /// leaves the heap still full, to a major one. Without the margin, every large vector
-    /// allocated just below the limit would run a collection that frees nothing, and only a
-    /// major one moves the limit.
-    ///
-    /// An intermediate collection that cannot free enough only adds its tracing to the major
-    /// collection after it, which happens whenever the objects promoted since the last deeper
-    /// collection are a structure the program is still building. The share of them the last
-    /// intermediate collection found dead predicts what one would free now, and when that is
-    /// short of what the small objects need, the escalation goes straight to a major
-    /// collection. Only an intermediate collection measures that share: tenured objects that
-    /// died keep their younger children alive through the remembered set until a major
-    /// collection, so a major one finds most of the younger generation dead where an
-    /// intermediate one frees almost nothing. Every few predicted major collections an
-    /// intermediate one runs anyway, so a program that starts making short-lived objects
-    /// again gets cheap collections back.
+    /// Escalates a minor collection to intermediate (or directly to major if predicted dead share
+    /// is too small) when surviving old bytes leave less than one fifth of the minimum limit.
     unsafe fn escalate_if_full(&mut self, keep: &[Sexp], request: usize) {
         let mut kind = Collection::Intermediate;
         loop {
             let policy = &self.policy;
             let vectors_full =
                 self.old_large_bytes + request + policy.min_heap_limit / 5 > policy.heap_limit;
-            // A namespace load tenures objects the session keeps (its functions, their code and
-            // the lazy-load promises of everything else), so a deeper collection during one
-            // retraces them and frees almost nothing. The node limit counts double until the
-            // load ends, when it is re-based on what the load kept.
+            // Namespace loads mostly tenure long-lived definitions; double the node budget until
+            // `leave_namespace_load` rebases it.
             let node_limit = if self.namespace_loads > 0 {
                 policy.node_limit.saturating_mul(2)
             } else {
@@ -3818,12 +3704,14 @@ impl Heap {
             if kind == Collection::Intermediate
                 && !vectors_full
                 && self.predicted_majors < RETRY_INTERMEDIATE_AFTER
+                && self
+                    .old_small_bytes
+                    .saturating_sub((younger as f64 * self.younger_dead_share) as usize)
+                    + margin
+                    > node_limit
             {
-                let expected = (younger as f64 * self.younger_dead_share) as usize;
-                if self.old_small_bytes.saturating_sub(expected) + margin > node_limit {
-                    kind = Collection::Major;
-                    self.predicted_majors += 1;
-                }
+                kind = Collection::Major;
+                self.predicted_majors += 1;
             }
             if kind == Collection::Major {
                 self.stress_counter = 0;
@@ -3835,8 +3723,6 @@ impl Heap {
                 return;
             }
             self.predicted_majors = 0;
-            // Right after a deeper collection the younger old generation is nearly empty, and a
-            // share of a few objects predicts nothing.
             if younger > self.policy.min_node_limit / 20 {
                 self.younger_dead_share = (self.untenured_freed as f64 / younger as f64).min(1.0);
             }
@@ -3844,16 +3730,11 @@ impl Heap {
         }
     }
 
-    /// Remembers that the last counted reference to `object` went away, when a reconcile could
-    /// reclaim it: a list, whose release gives up its elements, or a large atomic vector, whose
-    /// memory a reconcile frees.
     #[inline]
     unsafe fn note_zero(&mut self, object: Sexp) {
         if !reclaimable(object) {
             return;
         }
-        // An entry a root held at the last reconcile is still listed, but losing a counted
-        // reference again is news about it all the same.
         if object.gc_bits() & gc_bits::ZERO_LISTED == 0 {
             object.set_gc_bit(gc_bits::ZERO_LISTED, true);
             self.zero_count.push(object);
@@ -3861,9 +3742,6 @@ impl Heap {
         self.zero_bytes += self.reclaimable_bytes(object);
     }
 
-    /// The bytes freeing `object` would return: its own if it is a large atomic vector, and for
-    /// a list, those of the large atomic vectors among its first elements that it alone holds,
-    /// which is where a data frame's or a `list(...)` of results' columns are.
     unsafe fn reclaimable_bytes(&self, object: Sexp) -> usize {
         if object.kind() != SexpType::List {
             return self.size_of(object);
@@ -3877,27 +3755,12 @@ impl Heap {
             .sum()
     }
 
-    /// Frees what the zero-count table proves dead without waiting for a collection, the way
-    /// GNU R's reference counts would if it freed on them, which it does not.
-    ///
-    /// An entry with no counted reference can still be held through a reference the counts do
-    /// not see: a root (the protect stack, the precious set, a native call's handouts, an
-    /// interpreter frame), the fields of an untracked object, an escaped list's elements, a weak
-    /// reference, or the allocation's own `keep`. Those references are gathered shallowly and
-    /// flagged, which costs one pass over the roots rather than a trace of the heap. Every other
-    /// reference to a heap object is a counted field, so an entry at count zero that no root
-    /// names is unreachable.
-    ///
-    /// A dead list gives up its elements, which may cascade to their own last references, and
-    /// stays for the sweep with its fields cleared; a dead large atomic vector is freed at once,
-    /// which is what returns a temporary's pages before the next collection would.
+    /// Reclaims zero-refcount lists and large atomic vectors not held by any uncounted root.
     unsafe fn reconcile(&mut self, keep: &[Sexp]) {
         if self.inhibit > 0 || (self.zero_count.is_empty() && self.returned.is_empty()) {
             return;
         }
         self.zero_bytes = 0;
-        // Releasing a returned frame lists what its bindings held, so the frames go first, with
-        // the roots flagged.
         let mut roots = Vec::new();
         if !self.returned.is_empty() {
             let handles_from;
@@ -3915,93 +3778,85 @@ impl Heap {
             }
             self.release_returned(&frames_held);
         }
-        let entries = std::mem::take(&mut self.zero_count);
         let mut work: Vec<Sexp> = Vec::new();
-        for &object in &entries {
+        for object in std::mem::take(&mut self.zero_count) {
             if object.refcount() == 0 {
                 work.push(object);
             } else {
                 object.set_gc_bit(gc_bits::ZERO_LISTED, false);
             }
         }
-        if work.is_empty() {
-            for root in roots.drain(..) {
-                root.set_gc_bit(gc_bits::HELD, false);
-            }
-            self.reconcile_at = RECONCILE_ENTRIES;
-            return;
-        }
-        if roots.is_empty() {
-            roots = self.shallow_roots(keep).0;
-            for &root in &roots {
-                root.set_gc_bit(gc_bits::HELD, true);
-            }
-        }
-        // Held entries stay in the table: the root that holds one can drop it without a store,
-        // and the next reconcile looks again.
         let mut held = Vec::new();
-        work.retain(|&object| {
-            if object.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) != 0 {
-                held.push(object);
-                false
-            } else {
-                object.set_gc_bit(gc_bits::ZERO_LISTED, false);
-                true
-            }
-        });
-        let verify = self.policy.verify;
-        let nil = self.known.nil;
         let mut freed = false;
-        while let Some(object) = work.pop() {
-            if object.gc_bits() & gc_bits::RELEASED != 0 {
-                continue;
+        let verify = self.policy.verify;
+        if !work.is_empty() {
+            if roots.is_empty() {
+                roots = self.shallow_roots(keep).0;
+                for &root in &roots {
+                    root.set_gc_bit(gc_bits::HELD, true);
+                }
             }
-            object.set_gc_bit(gc_bits::RELEASED, true);
-            let give_up = |child: Sexp, work: &mut Vec<Sexp>, held: &mut Vec<Sexp>| {
-                if !child.release_reference()
-                    || child.gc_bits() & gc_bits::RELEASED != 0
-                    || !(reclaimable(child) || child.kind() == SexpType::Pairlist)
-                {
-                    return;
+            work.retain(|&object| {
+                if object.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) != 0 {
+                    held.push(object);
+                    false
+                } else {
+                    object.set_gc_bit(gc_bits::ZERO_LISTED, false);
+                    true
                 }
-                if child.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) == 0 {
-                    child.set_gc_bit(gc_bits::ZERO_LISTED, false);
-                    work.push(child);
-                } else if reclaimable(child) && child.gc_bits() & gc_bits::ZERO_LISTED == 0 {
-                    child.set_gc_bit(gc_bits::ZERO_LISTED, true);
-                    held.push(child);
-                }
-            };
-            give_up(object.attrib(), &mut work, &mut held);
-            object.set_attrib_unbarriered(nil);
-            match object.kind() {
-                SexpType::List if object.has_inert_elements() => {}
-                SexpType::List => {
-                    for index in 0..object.length() as usize {
-                        give_up(object.stored_element(index), &mut work, &mut held);
-                        object.set_element_unbarriered(index, nil);
-                    }
-                }
-                SexpType::Pairlist => {
-                    give_up(object.car(), &mut work, &mut held);
-                    give_up(object.cdr(), &mut work, &mut held);
-                    give_up(object.tag(), &mut work, &mut held);
-                    object.set_car_unbarriered(nil);
-                    object.set_cdr_unbarriered(nil);
-                    object.set_tag_unbarriered(nil);
-                }
-                _ => {
-                    if verify {
-                        self.expect_dead.push(object);
-                    } else if object.gc_bits() & gc_bits::REMEMBERED == 0 {
-                        self.free_released(object);
-                        freed = true;
-                    }
+            });
+            let nil = self.known.nil;
+            while let Some(object) = work.pop() {
+                if object.gc_bits() & gc_bits::RELEASED != 0 {
                     continue;
                 }
-            }
-            if verify {
-                self.expect_dead.push(object);
+                object.set_gc_bit(gc_bits::RELEASED, true);
+                let give_up = |child: Sexp, work: &mut Vec<Sexp>, held: &mut Vec<Sexp>| {
+                    if !child.release_reference()
+                        || child.gc_bits() & gc_bits::RELEASED != 0
+                        || !(reclaimable(child) || child.kind() == SexpType::Pairlist)
+                    {
+                        return;
+                    }
+                    if child.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) == 0 {
+                        child.set_gc_bit(gc_bits::ZERO_LISTED, false);
+                        work.push(child);
+                    } else if reclaimable(child) && child.gc_bits() & gc_bits::ZERO_LISTED == 0 {
+                        child.set_gc_bit(gc_bits::ZERO_LISTED, true);
+                        held.push(child);
+                    }
+                };
+                give_up(object.attrib(), &mut work, &mut held);
+                object.set_attrib_unbarriered(nil);
+                match object.kind() {
+                    SexpType::List if object.has_inert_elements() => {}
+                    SexpType::List => {
+                        for index in 0..object.length() as usize {
+                            give_up(object.stored_element(index), &mut work, &mut held);
+                            object.set_element_unbarriered(index, nil);
+                        }
+                    }
+                    SexpType::Pairlist => {
+                        for child in [object.car(), object.cdr(), object.tag()] {
+                            give_up(child, &mut work, &mut held);
+                        }
+                        object.set_car_unbarriered(nil);
+                        object.set_cdr_unbarriered(nil);
+                        object.set_tag_unbarriered(nil);
+                    }
+                    _ => {
+                        if verify {
+                            self.expect_dead.push(object);
+                        } else if object.gc_bits() & gc_bits::REMEMBERED == 0 {
+                            self.free_released(object);
+                            freed = true;
+                        }
+                        continue;
+                    }
+                }
+                if verify {
+                    self.expect_dead.push(object);
+                }
             }
         }
         for root in roots.drain(..) {
@@ -4013,21 +3868,14 @@ impl Heap {
             self.refresh_live_stats();
         }
         if verify && !self.expect_dead.is_empty() {
-            // Nothing was freed, so the full collection that checks the released objects are
-            // unreachable is also the one that reclaims them.
             self.collect_keeping(Collection::Major, keep, 0);
         }
     }
 
-    /// Drops the zero-count entries a collection is about to sweep, and gives up what the dead
-    /// lists among them held, with the lists those hold in turn. Sweeping decrements nothing,
-    /// so without this a list a frame released, which a collection found before a reconcile
-    /// did, would leave its columns counted forever, and no reconcile could free them once a
-    /// later copy of the data frame died.
+    /// Drops zero-count entries about to be swept and cascades reference releases from dead lists.
     unsafe fn release_swept_lists(&mut self) {
-        let entries = std::mem::take(&mut self.zero_count);
         let mut dying: Vec<Sexp> = Vec::new();
-        for object in entries {
+        for object in std::mem::take(&mut self.zero_count) {
             if self.space.is_marked(object) {
                 self.zero_count.push(object);
             } else if object.kind() == SexpType::List && !object.is_altrep() {
@@ -4038,8 +3886,6 @@ impl Heap {
         while let Some(object) = dying.pop() {
             let attributes = object.attrib();
             object.set_attrib_unbarriered(nil);
-            // A list that dies with an escape pending may hold what native code stored
-            // uncounted, so what it counted is what the escape's entry says.
             let mut counted = None;
             if object.gc_bits() & gc_bits::ESCAPED != 0
                 && let Some(position) = self
@@ -4050,9 +3896,7 @@ impl Heap {
                 counted = Some(match self.escaped_lists.swap_remove(position).counted {
                     Counted::Snapshot(before) => before,
                     Counted::Digest(digest) if digest == element_digest(object) => {
-                        (0..object.length() as usize)
-                            .map(|index| object.stored_element(index))
-                            .collect()
+                        element_snapshot(object)
                     }
                     Counted::Digest(_) => Vec::new(),
                 });
@@ -4061,8 +3905,6 @@ impl Heap {
             if counted.is_none() && object.has_inert_elements() {
                 continue;
             }
-            // The slots are cleared as they are read, so a list met again (a child that reached
-            // zero while its own entry was still pending) releases nothing twice.
             let slots = object.slice_mut::<Sexp>();
             match counted {
                 Some(counted) => {
@@ -4081,8 +3923,6 @@ impl Heap {
         }
     }
 
-    /// Gives up one reference a dying list held: a child that reaches zero dies with it when
-    /// unmarked, and is noted for the next reconcile otherwise.
     #[inline]
     unsafe fn release_swept_child(&mut self, child: Sexp, dying: &mut Vec<Sexp>) {
         if !child.release_reference() {
@@ -4097,9 +3937,8 @@ impl Heap {
         }
     }
 
-    /// Every object a reference the counts do not see points at, for [`Heap::reconcile`], with
-    /// the handles last and where they start. A root's own fields are counted, so its children
-    /// need no visit.
+    /// Shallowly collects all uncounted roots for `reconcile`, placing handles last and returning
+    /// the index where handles begin.
     unsafe fn shallow_roots(&mut self, keep: &[Sexp]) -> (Vec<Sexp>, usize) {
         let mut roots = Vec::with_capacity(4096);
         roots.extend(self.known.all());
@@ -4142,13 +3981,8 @@ impl Heap {
         (roots, handles_from)
     }
 
-    /// Frees a large atomic vector a reconcile found dead. A young vector's bytes stay counted
-    /// until the next minor collection, so a reconcile returns pages early without putting that
-    /// collection off: the dead temporaries only a collection finds, such as a forced promise's
-    /// value, would pile up meanwhile, and a loop of `y <- rep(runif(1e6), 10)` then peaked a
-    /// quarter higher. An old vector's bytes are uncounted at once, because only the deeper
-    /// collections recount the old generation, and the stale bytes made every minor collection
-    /// of a vector loop escalate to a full one that found nothing more to free.
+    /// Frees a large atomic vector found dead by `reconcile`. Young bytes stay counted until the
+    /// next minor collection so other temporaries do not pile up; old bytes are uncounted at once.
     unsafe fn free_released(&mut self, object: Sexp) {
         if object.gc_bits() & gc_bits::MARK == 0 {
             if let Some(position) = self.young_large.iter().rposition(|&young| young == object) {
@@ -4156,9 +3990,6 @@ impl Heap {
             }
         } else {
             self.old_large_bytes = self.old_large_bytes.saturating_sub(self.size_of(object));
-            // A marked vector's cells are in the live count, and a minor collection adds to that
-            // count rather than recounting it, so cells left there would pile up across a loop
-            // and inflate `gc()`'s "max used" far past the real peak.
             let cells = crate::space::vector_cells(object);
             self.stats.live_vector_cells = self.stats.live_vector_cells.saturating_sub(cells);
             if object.gc_bits() & gc_bits::TENURED != 0 {
@@ -4170,29 +4001,17 @@ impl Heap {
         self.stats.objects_freed += 1;
     }
 
-    /// Whether allocating `request` more bytes, as one large vector or as small objects, runs a
-    /// collection.
     fn collection_due(&self, request: usize, large: bool) -> bool {
-        if self.inhibit > 0 {
-            return false;
-        }
-        self.policy.stress != GcStress::Off || self.over_budget(request, large)
+        self.inhibit == 0
+            && (self.policy.stress != GcStress::Off || self.over_budget(request, large))
     }
 
-    /// Whether allocating `request` more bytes passes the young generation's budget, which
-    /// decides when a collection runs without collection stress.
     fn over_budget(&self, request: usize, large: bool) -> bool {
-        // Large vectors get a budget of their own. They do not crowd the nursery's cache, and
-        // a reader such as `fread` allocates every column before filling any, so charging
-        // them to the nursery would buy a collection per column that rescans the columns
-        // already allocated.
         if large {
             let old_bytes = self.old_bytes();
             self.young_large_bytes + request > self.policy.young_large_limit.max(old_bytes / 2)
                 || self.old_large_bytes + self.young_large_bytes + request > self.policy.heap_limit
         } else {
-            // Under stress the trigger is zero so that every allocation reaches the stress
-            // schedule, and the budget is computed instead.
             let budget = match self.policy.stress {
                 GcStress::Off => self.small_trigger,
                 _ => self.small_budget(),
@@ -4201,9 +4020,6 @@ impl Heap {
         }
     }
 
-    /// Runs a collection now. Every live object must be reachable from a root.
-    /// A major collection asked for this way also returns the freed large vectors' kept memory
-    /// to the kernel, as GNU R's `gc()` returns free memory.
     pub unsafe fn collect(&mut self, kind: Collection) {
         self.collect_keeping(kind, &[], 0);
         if kind == Collection::Major && self.inhibit == 0 {
@@ -4211,8 +4027,6 @@ impl Heap {
         }
     }
 
-    /// Runs a collection for an allocation of `request` bytes, which a major collection counts
-    /// as needed when it adjusts the heap limit.
     unsafe fn collect_keeping(&mut self, kind: Collection, keep: &[Sexp], request: usize) {
         if self.inhibit > 0 {
             return;
@@ -4254,8 +4068,7 @@ impl Heap {
             self.mark(object);
         }
         self.mark_roots(kind);
-        // The retirement of a writable escape releases each value its snapshot names, so one
-        // that left the list must stay allocated until then.
+        // Writable-escape snapshots are released at retirement, so keep their values alive.
         let escaped_lists = std::mem::take(&mut self.escaped_lists);
         for entry in &escaped_lists {
             if let Counted::Snapshot(before) = &entry.counted {
@@ -4265,83 +4078,72 @@ impl Heap {
             }
         }
         self.escaped_lists = escaped_lists;
-        if kind == Collection::Intermediate {
-            // A tenured object stays marked, so tracing stops at it; the ones that may point at
-            // younger objects are exactly the remembered and escaped ones, so tracing starts
-            // from them too. The others are unmarked now, and traced if anything reaches them.
-            // Tracing remembers again each tenured parent still left pointing at a younger child.
-            // A carded parent is rescanned only where its cards are dirty, and those cards are
-            // derived again from what the rescan finds still younger.
-            for parent in std::mem::take(&mut self.remembered) {
-                parent.set_gc_bit(gc_bits::REMEMBERED, false);
-                if parent.gc_bits() & gc_bits::TENURED == 0 {
+        match kind {
+            Collection::Intermediate => {
+                for parent in std::mem::take(&mut self.remembered) {
+                    parent.set_gc_bit(gc_bits::REMEMBERED, false);
+                    if parent.gc_bits() & gc_bits::TENURED == 0 {
+                        if parent.is_carded() {
+                            parent.clear_cards();
+                        }
+                    } else if parent.is_carded() {
+                        let attrib_younger = self.mark_child::<true>(parent.attrib());
+                        let cards_younger = self.scan_cards(parent, Collection::Intermediate);
+                        if attrib_younger || cards_younger {
+                            self.remember(parent);
+                        }
+                    } else {
+                        self.mark_stack.push(parent);
+                    }
+                }
+                for index in 0..self.escaped.len() {
+                    let parent = self.escaped[index];
+                    if parent.gc_bits() & gc_bits::TENURED != 0 {
+                        self.mark_stack.push(parent);
+                    }
+                }
+            }
+            Collection::Minor => {
+                for index in 0..self.remembered.len() {
+                    let parent = self.remembered[index];
                     if parent.is_carded() {
-                        parent.clear_cards();
+                        self.mark(parent.attrib());
+                        self.scan_cards(parent, Collection::Minor);
+                    } else if parent.kind() == SexpType::Environment {
+                        self.mark(parent.attrib());
+                        self.mark(parent.enclosure());
+                        let frame = &mut *parent.frame_ptr();
+                        for cell in frame.unscanned_cells() {
+                            self.mark(cell);
+                        }
+                        frame.mark_scanned();
+                    } else {
+                        self.mark_stack.push(parent);
                     }
-                } else if parent.is_carded() {
-                    let attrib_younger = self.mark_child::<true>(parent.attrib());
-                    let cards_younger = self.scan_cards(parent, Collection::Intermediate);
-                    if attrib_younger || cards_younger {
-                        self.remember(parent);
+                }
+                // Escaped old character vectors hold only CHARSXPs: mark all young interned
+                // strings instead of chasing every element pointer.
+                let mut escaped_strings = false;
+                for index in 0..self.escaped.len() {
+                    let parent = self.escaped[index];
+                    if parent.kind() == SexpType::String
+                        && !parent.is_altrep()
+                        && self.space.is_marked(parent)
+                    {
+                        escaped_strings = true;
+                        self.mark(parent.attrib());
+                    } else {
+                        self.mark_stack.push(parent);
                     }
-                } else {
-                    self.mark_stack.push(parent);
                 }
-            }
-            for index in 0..self.escaped.len() {
-                let parent = self.escaped[index];
-                if parent.gc_bits() & gc_bits::TENURED != 0 {
-                    self.mark_stack.push(parent);
-                }
-            }
-        }
-        if kind == Collection::Minor {
-            // Old objects are already marked, so their young children are pushed directly.
-            for index in 0..self.remembered.len() {
-                let parent = self.remembered[index];
-                if parent.is_carded() {
-                    self.mark(parent.attrib());
-                    self.scan_cards(parent, Collection::Minor);
-                } else if parent.kind() == SexpType::Environment {
-                    // A frame being filled (a namespace during a load) is remembered on every
-                    // definition, and only the cells appended since its last scan can be young.
-                    self.mark(parent.attrib());
-                    self.mark(parent.enclosure());
-                    let frame = &mut *parent.frame_ptr();
-                    for cell in frame.unscanned_cells() {
-                        self.mark(cell);
+                if escaped_strings {
+                    self.space.mark_young_interned();
+                    for index in 0..self.strings.young_large().len() {
+                        self.mark(self.strings.young_large()[index]);
                     }
-                    frame.mark_scanned();
-                } else {
-                    self.mark_stack.push(parent);
                 }
             }
-            // An escaped character vector can only have come to hold CHARSXPs, which point at
-            // nothing, so marking every young CHARSXP covers whatever native code stored into it
-            // without rereading its elements, each a cache miss on another object's header. A
-            // young CHARSXP that is in fact garbage survives until the next deeper collection.
-            let mut escaped_strings = false;
-            for index in 0..self.escaped.len() {
-                let parent = self.escaped[index];
-                if parent.kind() == SexpType::String
-                    && !parent.is_altrep()
-                    && self.space.is_marked(parent)
-                {
-                    escaped_strings = true;
-                    self.mark(parent.attrib());
-                } else {
-                    self.mark_stack.push(parent);
-                }
-            }
-            if escaped_strings {
-                // Every CHARSXP but the rooted `NA_STRING` is interned, so the young ones are
-                // the strings interned since the last collection.
-                self.space.mark_young_interned();
-                for index in 0..self.strings.young_large().len() {
-                    let string = self.strings.young_large()[index];
-                    self.mark(string);
-                }
-            }
+            Collection::Major => {}
         }
         self.drain();
         self.process_weak_refs();
@@ -4350,11 +4152,9 @@ impl Heap {
         for source in &self.sources {
             source.clear_dead(&liveness);
         }
-        // Before the sweep, while a mark still means "survives". A returned frame the sweep frees
-        // gives up its bindings first: sweeping decrements nothing, and those bindings may be the
-        // only counted references left to its caller's frame, which also waits to be released.
-        let returned = std::mem::take(&mut self.returned);
-        for entry in returned {
+        // Release dead returned frames before sweeping so their bindings drop refcounts on caller
+        // frames that also wait to be released.
+        for entry in std::mem::take(&mut self.returned) {
             if self.space.is_marked(entry.env) {
                 self.returned.push(entry);
             } else {
@@ -4378,96 +4178,70 @@ impl Heap {
             });
         }
         self.untracked.retain(|&object| space.is_marked(object));
-        if !self.expect_dead.is_empty() {
-            let expect_dead = std::mem::take(&mut self.expect_dead);
-            for &object in &expect_dead {
-                if self.space.is_marked(object) {
-                    panic!(
-                        "a reconcile would have freed a live {:?} of length {} (refcount {})",
-                        object.kind(),
-                        object.length(),
-                        object.refcount()
-                    );
-                }
-            }
+        for object in std::mem::take(&mut self.expect_dead) {
+            assert!(
+                !self.space.is_marked(object),
+                "a reconcile would have freed a live {:?} of length {} (refcount {})",
+                object.kind(),
+                object.length(),
+                object.refcount()
+            );
         }
         match kind {
             Collection::Minor => {
                 self.strings.remove_dead_young(&self.space);
-                self.sweep_young();
+                self.sweep(false);
                 self.stats.minor_collections += 1;
+                // Keep tenured parents remembered because minor GC promotes their young children
+                // only into the younger old generation.
+                self.remembered.retain(|&parent| {
+                    let tenured = parent.gc_bits() & gc_bits::TENURED != 0;
+                    if !tenured {
+                        parent.set_gc_bit(gc_bits::REMEMBERED, false);
+                    }
+                    tenured
+                });
+                self.stats.live_vector_cells += self.space.marked_vector_cells;
             }
-            Collection::Intermediate => {
+            Collection::Intermediate | Collection::Major => {
                 self.strings.remove_dead(&self.space);
-                self.sweep_all();
+                self.sweep(true);
                 self.space.forget_dead_tenured();
-                self.stats.intermediate_collections += 1;
-            }
-            Collection::Major => {
-                self.strings.remove_dead(&self.space);
-                self.sweep_all();
-                self.space.forget_dead_tenured();
-                self.stats.major_collections += 1;
-                // The limit shrinks by a fifth at most per major collection rather than to what
-                // survived, so an explicit `gc()` between two large operations does not drop it
-                // below the next one's peak and buy a full collection in the middle of it.
-                let policy = &mut self.policy;
-                // A full heap that forces a major collection before a limit's worth of vectors was
-                // allocated since the last one means the limit is too close to the working set the
-                // program keeps between collections, which each such collection tenures for the
-                // next major one to free. The survivors cannot show that, so the limit grows as if
-                // they filled it.
-                let thrashing =
-                    self.escalating && self.large_allocated_since_major < policy.heap_limit;
-                self.large_allocated_since_major = 0;
-                policy.heap_limit = policy.growth.next_limit(
-                    policy.heap_limit,
-                    self.old_large_bytes + request,
-                    policy.min_heap_limit,
-                    thrashing,
-                );
-                policy.node_limit = policy.growth.next_limit(
-                    policy.node_limit,
-                    self.old_small_bytes,
-                    policy.min_node_limit,
-                    false,
-                );
-                self.mapped.limit = policy.heap_limit;
-                self.mapped.trim();
-            }
-        }
-        match kind {
-            // A minor collection promotes a tenured parent's young children only to the younger
-            // old generation, so the parent may still point below its own and stays remembered
-            // until a deeper collection tenures its children.
-            Collection::Minor => self.remembered.retain(|&parent| {
-                let tenured = parent.gc_bits() & gc_bits::TENURED != 0;
-                if !tenured {
-                    parent.set_gc_bit(gc_bits::REMEMBERED, false);
+                if kind == Collection::Intermediate {
+                    self.stats.intermediate_collections += 1;
+                    self.stats.live_vector_cells =
+                        self.tenured_vector_cells + self.space.marked_vector_cells;
+                    self.tenured_vector_cells += self.space.tenured_vector_cells;
+                } else {
+                    self.stats.major_collections += 1;
+                    self.stats.live_vector_cells = self.space.marked_vector_cells;
+                    self.tenured_vector_cells = self.space.tenured_vector_cells;
+                    let policy = &mut self.policy;
+                    let thrashing =
+                        self.escalating && self.large_allocated_since_major < policy.heap_limit;
+                    self.large_allocated_since_major = 0;
+                    policy.heap_limit = policy.growth.next_limit(
+                        policy.heap_limit,
+                        self.old_large_bytes + request,
+                        policy.min_heap_limit,
+                        thrashing,
+                    );
+                    policy.node_limit = policy.growth.next_limit(
+                        policy.node_limit,
+                        self.old_small_bytes,
+                        policy.min_node_limit,
+                        false,
+                    );
+                    self.mapped.limit = policy.heap_limit;
+                    self.mapped.trim();
                 }
-                tenured
-            }),
-            // A deeper collection emptied the set before it marked, and tracing put back the
-            // tenured parents of the survivors it aged only to the younger old generation.
-            Collection::Intermediate | Collection::Major => {}
+            }
         }
         self.retired_bytes += (self.young_bytes + self.young_large_bytes) as u64;
         self.young_bytes = 0;
         self.young_large_bytes = 0;
         self.refresh_small_trigger();
         let stats = &mut self.stats;
-        stats.live_vector_cells = match kind {
-            Collection::Minor => stats.live_vector_cells + self.space.marked_vector_cells,
-            Collection::Intermediate => self.tenured_vector_cells + self.space.marked_vector_cells,
-            Collection::Major => self.space.marked_vector_cells,
-        };
-        match kind {
-            Collection::Minor => {}
-            Collection::Intermediate => {
-                self.tenured_vector_cells += self.space.tenured_vector_cells
-            }
-            Collection::Major => self.tenured_vector_cells = self.space.tenured_vector_cells,
-        }
         stats.max_live_objects = stats.max_live_objects.max(stats.live_objects);
         stats.max_vector_cells = stats.max_vector_cells.max(stats.live_vector_cells);
         if let Some((elapsed, (user, system))) = started {
@@ -4505,15 +4279,8 @@ impl Heap {
         }
     }
 
-    /// Marks a child of an object being traced. `TENURED` says whether that object is tenured
-    /// in a deeper collection, which must notice a younger child, and then the result says
-    /// whether this child is younger; a minor collection never traces a tenured object, so its
-    /// loops carry no test for it.
     #[inline(always)]
     unsafe fn mark_child<const TENURED: bool>(&mut self, object: Sexp) -> bool {
-        // Most attribute, CDR and tag fields hold `NULL`, which `mark_roots` marks before any
-        // tracing and which is tenured from the first collection, so comparing with it skips
-        // locating its slot.
         if object == self.known.nil {
             return false;
         }
@@ -4537,6 +4304,7 @@ impl Heap {
         for object in known.all() {
             self.mark(object);
         }
+        let minor = kind == Collection::Minor;
         let roots = &mut self.roots;
         for stack in [
             &mut roots.globals,
@@ -4544,10 +4312,7 @@ impl Heap {
             &mut roots.handles,
             &mut roots.handouts,
         ] {
-            let start = match kind {
-                Collection::Intermediate | Collection::Major => 0,
-                Collection::Minor => stack.scanned,
-            };
+            let start = if minor { stack.scanned } else { 0 };
             for &object in &stack.entries[start..] {
                 if self.space.mark(object) {
                     self.mark_stack.push(object);
@@ -4555,9 +4320,6 @@ impl Heap {
             }
             stack.scanned = stack.entries.len();
         }
-        // Marking only touches the mark stack, so the tables can be borrowed beside it instead of
-        // copied out on every collection; a package with tens of thousands of symbols made that
-        // copy a large part of each minor collection.
         let mark_stack = &mut self.mark_stack;
         let space = &mut self.space;
         let mut mark = |object: Sexp| {
@@ -4565,16 +4327,15 @@ impl Heap {
                 mark_stack.push(object);
             }
         };
-        match kind {
-            Collection::Intermediate | Collection::Major => {
-                self.roots
-                    .precious
-                    .objects
-                    .iter()
-                    .for_each(|&object| mark(object));
-                self.symbols.values().for_each(|&symbol| mark(symbol));
-            }
-            Collection::Minor => self.new_roots.iter().for_each(|&object| mark(object)),
+        if minor {
+            self.new_roots.iter().for_each(|&object| mark(object));
+        } else {
+            self.roots
+                .precious
+                .objects
+                .iter()
+                .for_each(|&object| mark(object));
+            self.symbols.values().for_each(|&symbol| mark(symbol));
         }
         self.new_roots.clear();
         let sources = std::mem::take(&mut self.sources);
@@ -4582,30 +4343,37 @@ impl Heap {
             let mut marker = Marker {
                 stack: &mut self.mark_stack,
                 space: Some(&mut self.space),
-                minor: kind == Collection::Minor,
+                minor,
             };
             source.trace(&mut marker);
         }
         self.sources = sources;
-        // A weak reference lives until its key dies; only its key and value are weak.
         for index in 0..self.weak_refs.len() {
             self.mark(self.weak_refs[index]);
         }
         for index in 0..self.ready_to_finalize.len() {
             let weak = self.ready_to_finalize[index];
-            self.mark(weak);
-            self.mark(weak.weak_key());
-            self.mark(weak.weak_value());
-            self.mark(weak.weak_finalizer());
+            for object in [
+                weak,
+                weak.weak_key(),
+                weak.weak_value(),
+                weak.weak_finalizer(),
+            ] {
+                self.mark(object);
+            }
         }
     }
 
     unsafe fn drain(&mut self) {
-        while let Some(object) = self.mark_stack.pop() {
-            if self.policy.verify {
+        if self.policy.verify {
+            while let Some(object) = self.mark_stack.pop() {
                 self.verify_children(object);
+                self.trace(object);
             }
-            self.trace(object);
+        } else {
+            while let Some(object) = self.mark_stack.pop() {
+                self.trace(object);
+            }
         }
     }
 
@@ -4614,12 +4382,14 @@ impl Heap {
         let mut position = 0usize;
         parent.for_each_child(|child| {
             if child != self.known.nil && !self.is_allocated_object(child) {
-                let length = (parent.kind().shape() == Shape::Vector && !parent.is_altrep())
-                    .then(|| format!(" of length {}", parent.length()))
-                    .unwrap_or_default();
+                let length = if parent.kind().shape() == Shape::Vector && !parent.is_altrep() {
+                    format!(" of length {}", parent.length())
+                } else {
+                    String::new()
+                };
                 let field = self
                     .field_holding(parent, child)
-                    .map(|addr| format!(" The reference is the word at {addr:#x}."))
+                    .map(|address| format!(" The reference is the word at {address:#x}."))
                     .unwrap_or_default();
                 panic!(
                     "heap corrupted: a reachable {}{:?}{length} at {:p} holds {:p} as {}, which is \
@@ -4770,9 +4540,6 @@ impl Heap {
 
     #[inline(always)]
     unsafe fn trace(&mut self, object: Sexp) {
-        // Collection ages each survivor by one generation, so a deeper collection can leave a
-        // tenured object pointing at a child it aged only to the younger old generation; the
-        // write barrier never saw that pointer, so tracing remembers the parent instead.
         if !self.deeper || object.gc_bits() & gc_bits::TENURED == 0 {
             self.trace_children::<false>(object);
             return;
@@ -4783,8 +4550,6 @@ impl Heap {
         }
     }
 
-    /// Marks the children of `object` and says whether one of them is younger, which only a
-    /// deeper collection tracing a tenured `object` (`TENURED`) can find.
     unsafe fn trace_children<const TENURED: bool>(&mut self, object: Sexp) -> bool {
         let mut has_younger = self.mark_child::<TENURED>(object.attrib());
         if object.is_altrep() {
@@ -4796,24 +4561,14 @@ impl Heap {
         match object.kind().shape() {
             Shape::Vector => {
                 if object.flags() & flag_bits::WEAK_PAIRS != 0 {
-                    // Tracing marks no pair, so it learns nothing about younger children, yet a
-                    // tenured list must stay remembered while it holds one: the next intermediate
-                    // collection traces it only from the remembered set, and that trace clears a
-                    // pair whose key or value died, without which the child is freed under the
-                    // pair. Staying remembered never marks a pair strongly, because a minor
-                    // collection that rescans the list comes back to this branch.
+                    // Tenured weak-pair lists must stay remembered while holding younger entries
+                    // so intermediate GC rescans and clears dead pairs.
                     if TENURED {
                         has_younger |= (0..object.length() as usize)
                             .any(|index| younger(object, object.stored_element(index)));
                     }
                     self.weak_pairs.push(object);
                 } else if TENURED && object.is_carded() {
-                    // A deeper collection derives each card of a tenured vector from scratch:
-                    // dirty exactly where an element is younger than the vector. A card past
-                    // the length (the capacity keeps cards too) holds nothing and comes out clean.
-                    // A card of strings without a single repeat says the vector holds distinct
-                    // strings, like a column of identifiers, where the table only adds its cost
-                    // to every mark, so the cards after it are marked plainly.
                     let mut strings = object.kind() == SexpType::String;
                     let mut table = RepeatTable::default();
                     let elements = object.slice::<Sexp>();
@@ -4841,19 +4596,14 @@ impl Heap {
                         };
                         has_younger |= card_younger;
                     }
-                } else if object.kind() == SexpType::String && object.length() <= 16 {
-                    // A short vector has too few repeats to pay for clearing the table.
-                    for &element in object.slice::<Sexp>() {
-                        has_younger |= self.mark_child::<TENURED>(element);
-                    }
-                } else if object.kind() == SexpType::String {
+                } else if object.kind() == SexpType::String && object.length() > 16 {
                     has_younger |= self
                         .mark_strings::<TENURED>(
                             object.slice::<Sexp>(),
                             &mut RepeatTable::default(),
                         )
                         .0;
-                } else if matches!(object.kind(), SexpType::List | SexpType::Expression) {
+                } else if holds_handles(object.kind()) {
                     for &element in object.slice::<Sexp>() {
                         has_younger |= self.mark_child::<TENURED>(element);
                     }
@@ -4881,24 +4631,13 @@ impl Heap {
                     }
                 }
             }
-            // Weak references are traced by `process_weak_refs`.
             Shape::WeakRef | Shape::Primitive => {}
         }
         has_younger
     }
 
-    /// Marks the strings of a character vector and says whether one is younger and whether one
-    /// repeated a string the table holds. A character vector usually repeats a few strings (a
-    /// column of categories), so `table` skips strings this vector already marked. A skipped repeat
-    /// loses nothing: strings hold no references, and a string cannot age between two marks because
-    /// the first aged it.
-    ///
-    /// The table is cheaper than any mark test: a repeat costs an address hash and one L1 load
-    /// (about 6 instructions), where a mark test finds the page, size class, word and bit and reads
-    /// the mark and tenured bitmaps (about 25). A flat bitmap over strings alone still needs the
-    /// range check and both reads, and a mark bit in the header costs a cache miss per element. A
-    /// table miss costs about 11 instructions over a plain mark, so a caller stops using the table
-    /// on a vector without repeats.
+    /// Marks `strings` using a 64-slot direct-mapped cache to skip repeated interned CHARSXPs;
+    /// returns `(has_younger, saw_repeat)`.
     #[inline(always)]
     unsafe fn mark_strings<const TENURED: bool>(
         &mut self,
@@ -4922,20 +4661,13 @@ impl Heap {
         (has_younger, marked < strings.len())
     }
 
-    /// Marks the elements in the dirty cards of a remembered carded vector that `kind` of
-    /// collection must read, and says whether any of them is still younger than the vector.
-    ///
-    /// A minor collection reads the young cards only. Their children survive it in the younger
-    /// old generation, so a tenured vector's card turns untenured and an untenured vector's turns
-    /// clean. An intermediate collection reads every dirty card of a tenured vector and derives
-    /// it again: untenured where a child is still younger than the vector, clean elsewhere.
     unsafe fn scan_cards(&mut self, vector: Sexp, kind: Collection) -> bool {
-        let (threshold, after_minor) = match kind {
-            Collection::Minor if vector.gc_bits() & gc_bits::TENURED != 0 => {
-                (CARD_YOUNG, CARD_UNTENURED)
-            }
-            Collection::Minor => (CARD_YOUNG, CARD_CLEAN),
-            Collection::Intermediate | Collection::Major => (CARD_UNTENURED, CARD_CLEAN),
+        let minor = kind == Collection::Minor;
+        let threshold = if minor { CARD_YOUNG } else { CARD_UNTENURED };
+        let after_minor = if vector.gc_bits() & gc_bits::TENURED != 0 {
+            CARD_UNTENURED
+        } else {
+            CARD_CLEAN
         };
         let length = vector.length() as usize;
         let cards = vector.cards();
@@ -4947,82 +4679,28 @@ impl Heap {
             let start = card * CARD_ELEMENTS;
             let mut card_younger = false;
             for index in start..(start + CARD_ELEMENTS).min(length) {
-                match kind {
-                    Collection::Minor => self.mark(vector.stored_element(index)),
-                    Collection::Intermediate | Collection::Major => {
-                        card_younger |= self.mark_child::<true>(vector.stored_element(index))
-                    }
+                let child = vector.stored_element(index);
+                if minor {
+                    self.mark(child);
+                } else {
+                    card_younger |= self.mark_child::<true>(child);
                 }
             }
-            *cards.add(card) = match kind {
-                Collection::Minor => after_minor,
-                Collection::Intermediate | Collection::Major if card_younger => CARD_UNTENURED,
-                Collection::Intermediate | Collection::Major => CARD_CLEAN,
+            *cards.add(card) = if minor {
+                after_minor
+            } else if card_younger {
+                CARD_UNTENURED
+            } else {
+                CARD_CLEAN
             };
             any |= card_younger;
         }
         any
     }
 
-    /// Ephemeron semantics: a weak reference's value and finalizer are reachable only while its key
-    /// is, so values are marked to a fixpoint before any key is declared dead. Then every reference
-    /// with a dead key leaves at once: one with a finalizer is revived with its key, value and
-    /// finalizer until the finalizer has run, one without is cleared. Because they all leave
-    /// together, what the revived finalizers reach cannot revive another, so one pass suffices.
+    /// Ephemeron weak-ref settlement: mark live values/finalizers to fixpoint, then revive or
+    /// clear all dead-key refs together in one pass.
     unsafe fn process_weak_refs(&mut self) {
-        self.mark_live_weak_values();
-        let mut dying = Vec::new();
-        let mut index = 0;
-        let nil = self.known.nil;
-        while index < self.weak_refs.len() {
-            let weak = self.weak_refs[index];
-            if weak.weak_key() == nil {
-                self.weak_refs.swap_remove(index);
-            } else if self.space.is_marked(weak.weak_key()) {
-                index += 1;
-            } else {
-                dying.push(self.weak_refs.swap_remove(index));
-            }
-        }
-        for weak in dying {
-            let has_finalizer =
-                weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != self.known.nil;
-            if has_finalizer {
-                self.mark(weak.weak_key());
-                self.mark(weak.weak_value());
-                self.mark(weak.weak_finalizer());
-                self.ready_to_finalize.push(weak);
-            } else {
-                self.clear_weak_ref(weak);
-            }
-        }
-        // Every reference still registered has a key the first fixpoint marked, so marking what
-        // the dying finalizers reach cannot revive another value: it only keeps those objects.
-        self.drain();
-    }
-
-    /// Runs after every weak reference is settled, so a key a finalizer revived counts as live.
-    /// A live key's value stays unmarked when it is reachable only through the pair, so the
-    /// pair is cleared then too rather than left pointing at a freed object.
-    unsafe fn clear_dead_weak_pairs(&mut self) {
-        let nil = self.known.nil;
-        for list in std::mem::take(&mut self.weak_pairs) {
-            for pair in 0..list.length() as usize / 2 {
-                let key = list.element(pair * 2);
-                let value = list.element(pair * 2 + 1);
-                if !self.space.is_marked(key) || !self.space.is_marked(value) {
-                    key.decrement_refcount();
-                    value.decrement_refcount();
-                    list.set_element_unbarriered(pair * 2, nil);
-                    list.set_element_unbarriered(pair * 2 + 1, nil);
-                }
-            }
-        }
-    }
-
-    /// Marks the value and finalizer of every weak reference whose key is marked, to a
-    /// fixpoint.
-    unsafe fn mark_live_weak_values(&mut self) {
         loop {
             let mut changed = false;
             for index in 0..self.weak_refs.len() {
@@ -5041,6 +4719,46 @@ impl Heap {
             }
             self.drain();
         }
+        let mut dying = Vec::new();
+        let mut index = 0;
+        let nil = self.known.nil;
+        while index < self.weak_refs.len() {
+            let weak = self.weak_refs[index];
+            if weak.weak_key() == nil {
+                self.weak_refs.swap_remove(index);
+            } else if self.space.is_marked(weak.weak_key()) {
+                index += 1;
+            } else {
+                dying.push(self.weak_refs.swap_remove(index));
+            }
+        }
+        for weak in dying {
+            if weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != nil {
+                for object in [weak.weak_key(), weak.weak_value(), weak.weak_finalizer()] {
+                    self.mark(object);
+                }
+                self.ready_to_finalize.push(weak);
+            } else {
+                self.clear_weak_ref(weak);
+            }
+        }
+        self.drain();
+    }
+
+    unsafe fn clear_dead_weak_pairs(&mut self) {
+        let nil = self.known.nil;
+        for list in std::mem::take(&mut self.weak_pairs) {
+            for pair in 0..list.length() as usize / 2 {
+                let key = list.element(pair * 2);
+                let value = list.element(pair * 2 + 1);
+                if !self.space.is_marked(key) || !self.space.is_marked(value) {
+                    key.decrement_refcount();
+                    value.decrement_refcount();
+                    list.set_element_unbarriered(pair * 2, nil);
+                    list.set_element_unbarriered(pair * 2 + 1, nil);
+                }
+            }
+        }
     }
 
     /// Checks write-barrier, card-table, and generation-bit invariants under `RY_GC_VERIFY`.
@@ -5051,7 +4769,7 @@ impl Heap {
             assert!(
                 self.space
                     .is_tenured_slot(parent)
-                    .is_none_or(|s| s == tenured)
+                    .is_none_or(|slot_tenured| slot_tenured == tenured)
                     && (!tenured || marked),
                 "the header of a {:?} says it is {}tenured, but the collector disagrees",
                 parent.kind(),
@@ -5068,7 +4786,8 @@ impl Heap {
             let remembered = parent.gc_bits() & gc_bits::REMEMBERED != 0;
             if parent.is_carded() {
                 assert!(
-                    remembered || !(0..parent.card_count()).any(|c| *parent.cards().add(c) != 0),
+                    remembered
+                        || !(0..parent.card_count()).any(|card| *parent.cards().add(card) != 0),
                     "a {:?} of length {} has dirty cards but is not remembered",
                     parent.kind(),
                     parent.length(),
@@ -5128,7 +4847,6 @@ impl Heap {
         }
     }
 
-    /// Unmarks every object outside the oldest generation, as an intermediate collection starts.
     unsafe fn unmark_untenured(&mut self) {
         self.space.unmark_untenured();
         for &object in &self.large {
@@ -5143,6 +4861,10 @@ impl Heap {
         for &object in &self.large {
             object.set_gc_bit(gc_bits::MARK, false);
         }
+        self.clear_remembered();
+    }
+
+    unsafe fn clear_remembered(&mut self) {
         for parent in self.remembered.drain(..) {
             parent.set_gc_bit(gc_bits::REMEMBERED, false);
             if parent.is_carded() {
@@ -5159,22 +4881,16 @@ impl Heap {
         self.flush_pretenured();
         self.inhibit += 1;
         let mut cells = self.space.tenure_all();
+        let bits = gc_bits::MARK | gc_bits::OLD | gc_bits::TENURED;
         for &object in &self.large {
-            let bits = gc_bits::MARK | gc_bits::OLD | gc_bits::TENURED;
             if object.gc_bits() & bits != bits {
                 object.set_gc_bit(bits, true);
             }
             cells += crate::space::vector_cells(object);
         }
-        // Every young string is marked, so this only resets the young bookkeeping.
         self.strings.remove_dead_young(&self.space);
-        self.sweep_young();
-        for parent in self.remembered.drain(..) {
-            parent.set_gc_bit(gc_bits::REMEMBERED, false);
-            if parent.is_carded() {
-                parent.clear_cards();
-            }
-        }
+        self.sweep(false);
+        self.clear_remembered();
         self.retired_bytes += (self.young_bytes + self.young_large_bytes) as u64;
         self.young_bytes = 0;
         self.young_large_bytes = 0;
@@ -5184,55 +4900,45 @@ impl Heap {
         self.inhibit -= 1;
     }
 
-    unsafe fn sweep_young(&mut self) {
-        self.count_dead_by_kind(false);
-        let mut swept = Swept::default();
-        let change = self.space.sweep_young(&mut swept);
-        self.old_small_bytes = self.old_small_bytes.saturating_add_signed(change);
-        let young_large = std::mem::take(&mut self.young_large);
-        for &object in &young_large {
-            if object.gc_bits() & gc_bits::MARK != 0 {
-                self.old_large_bytes += self.size_of(object);
-            } else {
-                self.free_large(object);
-                swept.freed += 1;
-            }
-        }
-        self.young_large = young_large;
-        self.young_large.clear();
-        self.stats.objects_freed += swept.freed;
-        self.refresh_live_stats();
-    }
-
-    unsafe fn sweep_all(&mut self) {
-        self.count_dead_by_kind(true);
-        let mut swept = Swept::default();
-        self.old_small_bytes = self.space.sweep_all(&mut swept);
-        self.untenured_freed = swept.untenured_bytes;
-        let mut old_large_bytes = 0;
-        let large: Vec<Sexp> = self.large.iter().copied().collect();
-        for object in large {
-            if object.gc_bits() & gc_bits::MARK != 0 {
-                old_large_bytes += self.size_of(object);
-            } else {
-                self.free_large(object);
-                swept.freed += 1;
-            }
-        }
-        self.young_large.clear();
-        self.old_large_bytes = old_large_bytes;
-        self.stats.objects_freed += swept.freed;
-        self.refresh_live_stats();
-    }
-
-    /// Counts the small objects the coming sweep frees by type, for the profile summary, as
-    /// its own activity so that the summary does not charge its bookkeeping to the collector.
-    fn count_dead_by_kind(&mut self, all: bool) {
+    unsafe fn sweep(&mut self, all: bool) {
         if activity::enabled() {
             let _activity = activity::enter(activity::Activity::Profiler, 0);
             self.space
                 .count_dead_by_kind(all, &mut self.stats.freed_by_kind);
         }
+        let mut swept = Swept::default();
+        if all {
+            self.old_small_bytes = self.space.sweep_all(&mut swept);
+            self.untenured_freed = swept.untenured_bytes;
+            let mut old_large_bytes = 0;
+            let large: Vec<Sexp> = self.large.iter().copied().collect();
+            for object in large {
+                if object.gc_bits() & gc_bits::MARK != 0 {
+                    old_large_bytes += self.size_of(object);
+                } else {
+                    self.free_large(object);
+                    swept.freed += 1;
+                }
+            }
+            self.old_large_bytes = old_large_bytes;
+            self.young_large.clear();
+        } else {
+            let change = self.space.sweep_young(&mut swept);
+            self.old_small_bytes = self.old_small_bytes.saturating_add_signed(change);
+            let young_large = std::mem::take(&mut self.young_large);
+            for &object in &young_large {
+                if object.gc_bits() & gc_bits::MARK != 0 {
+                    self.old_large_bytes += self.size_of(object);
+                } else {
+                    self.free_large(object);
+                    swept.freed += 1;
+                }
+            }
+            self.young_large = young_large;
+            self.young_large.clear();
+        }
+        self.stats.objects_freed += swept.freed;
+        self.refresh_live_stats();
     }
 
     fn refresh_live_stats(&mut self) {
@@ -5273,7 +4979,6 @@ impl Heap {
         }
     }
 
-    /// Gives the oldest quarantined large objects' memory back until at most `limit` bytes stay.
     unsafe fn release_quarantined_large(&mut self, limit: usize) {
         while self.quarantined_large_bytes > limit {
             let Some((memory, size)) = self.quarantined_large.pop_front() else {
@@ -5304,7 +5009,6 @@ impl Heap {
         nil.set_car_unbarriered(nil);
         nil.set_cdr_unbarriered(nil);
         nil.set_tag_unbarriered(nil);
-        // The nil object is created first, so its attributes pointed at a placeholder.
         nil.set_attrib_unbarriered(nil);
         nil.mark_not_mutable();
         self.known.nil = nil;
@@ -5312,13 +5016,10 @@ impl Heap {
             let blank_string = self.mk_char(b"", Encoding::Native)?;
             self.known.blank_string = blank_string;
             self.add_global_root(blank_string);
-            // NA_STRING is a CHARSXP of its own that is never interned, so "NA" and NA differ.
-            let na_string = self.new_char(b"NA", gp::ASCII)?;
-            self.known.na_string = na_string;
-            let unbound = self.alloc_triple(SexpType::Symbol, nil, nil, nil)?;
-            self.known.unbound = unbound;
-            let missing_arg = self.alloc_triple(SexpType::Symbol, blank_string, nil, nil)?;
-            self.known.missing_arg = missing_arg;
+            // NA_STRING is a distinct uninterned CHARSXP so "NA" and NA differ.
+            self.known.na_string = self.new_char(b"NA", gp::ASCII)?;
+            self.known.unbound = self.alloc_triple(SexpType::Symbol, nil, nil, nil)?;
+            self.known.missing_arg = self.alloc_triple(SexpType::Symbol, blank_string, nil, nil)?;
             let blank_scalar = self.alloc_vector(SexpType::String, 1)?;
             blank_scalar.set_element_unbarriered(0, blank_string);
             self.known.blank_scalar_string = blank_scalar;
@@ -5331,10 +5032,8 @@ impl Heap {
             let global_env = self.alloc_environment(base_env)?;
             self.known.global_env = global_env;
             self.set_frame_hashed(global_env, 0);
-            let base_namespace = self.alloc_environment(global_env)?;
-            self.known.base_namespace = base_namespace;
-            let namespace_registry = self.alloc_environment(nil)?;
-            self.known.namespace_registry = namespace_registry;
+            self.known.base_namespace = self.alloc_environment(global_env)?;
+            self.known.namespace_registry = self.alloc_environment(nil)?;
             let mut logical = |value: i32| -> HeapResult<Sexp> {
                 let object = self.alloc_vector(SexpType::Logical, 1)?;
                 *(object.data() as *mut i32) = value;
@@ -5364,22 +5063,23 @@ impl Default for Heap {
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        // SAFETY: the heap owns every large object, and nothing outlives it. The space drops
-        // its own objects.
+        // SAFETY: the heap owns every large object and the image's large-object section.
         unsafe {
             let large: Vec<Sexp> = self.large.iter().copied().collect();
             for object in large {
                 self.free_large(object);
             }
             self.release_quarantined_large(0);
-            if !self.image_large.is_empty() {
-                let start = self.image_large.start as *mut u8;
-                if !crate::space::virtual_memory::release(start, self.image_large.len()) {
-                    panic!(
-                        "cannot release the start-up image's large objects: {}",
-                        std::io::Error::last_os_error()
-                    );
-                }
+            if !self.image_large.is_empty()
+                && !crate::space::virtual_memory::release(
+                    self.image_large.start as *mut u8,
+                    self.image_large.len(),
+                )
+            {
+                panic!(
+                    "cannot release the start-up image's large objects: {}",
+                    std::io::Error::last_os_error()
+                );
             }
         }
     }
@@ -5426,8 +5126,6 @@ impl WellKnown {
     }
 }
 
-/// Records in its card that element `index` of a carded vector holds `child`, which is younger
-/// than the vector.
 #[inline]
 unsafe fn dirty_card(vector: Sexp, index: usize, child: Sexp) {
     let card = vector.cards().add(index / CARD_ELEMENTS);
@@ -5441,14 +5139,12 @@ unsafe fn dirty_card(vector: Sexp, index: usize, child: Sexp) {
     }
 }
 
-/// Whether non-carded old `parent` points at a younger child.
 unsafe fn has_younger_child(parent: Sexp) -> bool {
     let mut found = false;
     parent.for_each_child(|child| found |= younger(parent, child));
     found
 }
 
-/// Whether storing `child` into old `parent` points below `parent`'s generation.
 #[inline(always)]
 unsafe fn younger(parent: Sexp, child: Sexp) -> bool {
     parent.gc_bits() & (gc_bits::OLD | gc_bits::TENURED) & !child.gc_bits() != 0
@@ -5475,11 +5171,7 @@ unsafe fn child_name(parent: Sexp, position: usize) -> String {
     }
 }
 
-/// Whether tracing `object` would mark nothing: a CHARSXP or an atomic vector (logical, integer,
-/// double, complex or raw) that has no attributes and is not ALTREP.
-/// Such an object is marked without a trip through the mark stack, which a string vector with a
-/// million distinct elements would otherwise grow by a million entries, and the stack keeps its
-/// capacity for the rest of the session.
+/// True when tracing `object` would mark nothing (skips pushing to `mark_stack`).
 #[inline]
 unsafe fn is_leaf(object: Sexp, nil: Sexp) -> bool {
     object.kind().holds_no_references() && !object.is_altrep() && object.attrib() == nil
@@ -5488,19 +5180,10 @@ unsafe fn is_leaf(object: Sexp, nil: Sexp) -> bool {
 impl Default for GcPolicy {
     fn default() -> Self {
         GcPolicy {
-            // A larger nursery collects less often but touches more fresh memory before its
-            // first collection, and first touches are what a short-lived process pays for most.
             young_limit: 8 * 1024 * 1024,
-            // Counts only large vectors allocated since the last collection, unlike GNU R's
-            // 64 MB `R_VSIZE`, which also counts live data. A 64 MB budget let dead temporaries
-            // of vectorized kernels pile up to about 50 MB above GNU R's peak at a million rows.
             young_large_limit: 16 * 1024 * 1024,
-            // GNU R's default `R_VSIZE`.
             heap_limit: 64 * 1024 * 1024,
             min_heap_limit: 64 * 1024 * 1024,
-            // About twice GNU R's default `R_NSIZE` (350,000 cells of 56 bytes), because ry's
-            // base packages take more small-object bytes than GNU R's cons cells and a smaller
-            // limit only buys full collections while they load.
             node_limit: 32 * 1024 * 1024,
             min_node_limit: 32 * 1024 * 1024,
             growth: HeapGrowth::from_environment(|name| std::env::var(name).ok()),
@@ -5525,14 +5208,10 @@ impl ProtectStack {
         self.base
     }
 
-    /// Starts a native call's protection region and returns the previous base, which the call
-    /// restores with [`ProtectStack::leave`].
     pub fn enter(&mut self) -> usize {
         std::mem::replace(&mut self.base, self.stack.len())
     }
 
-    /// Ends a native call's region, dropping whatever it left protected, and reports how deep
-    /// the stack was before it was cut back, so an imbalance can be reported.
     pub fn leave(&mut self, saved_base: usize) -> usize {
         let depth = self.stack.len();
         self.stack.truncate(self.base);
@@ -5540,7 +5219,6 @@ impl ProtectStack {
         depth
     }
 
-    /// Cuts the stack back to `depth`, as a jump to an enclosing context does.
     pub fn restore(&mut self, depth: usize) {
         self.stack.truncate(depth.max(self.base));
     }
@@ -5565,14 +5243,11 @@ impl ProtectStack {
         Ok(())
     }
 
-    /// `UNPROTECT_PTR`: removes the topmost protection of `object` wherever it is.
     pub fn unprotect_object(&mut self, object: Sexp) -> HeapResult<()> {
-        let Some(position) = self.stack.entries[self.base..]
+        let position = self.stack.entries[self.base..]
             .iter()
             .rposition(|&protected| protected == object)
-        else {
-            return Err(HeapError::UnprotectPointerNotFound);
-        };
+            .ok_or(HeapError::UnprotectPointerNotFound)?;
         self.stack
             .remove_range(self.base + position, self.base + position + 1);
         Ok(())
@@ -5580,9 +5255,11 @@ impl ProtectStack {
 
     pub fn reprotect(&mut self, object: Sexp, index: usize) -> HeapResult<()> {
         let available = self.stack.len();
-        let Some(slot) = self.stack.entries.get_mut(index) else {
-            return Err(HeapError::ReprotectIndex { available, index });
-        };
+        let slot = self
+            .stack
+            .entries
+            .get_mut(index)
+            .ok_or(HeapError::ReprotectIndex { available, index })?;
         *slot = object;
         self.stack.scanned = self.stack.scanned.min(index);
         Ok(())
@@ -5601,15 +5278,12 @@ impl RootStack {
 
     #[inline]
     fn truncate(&mut self, length: usize) {
-        if length >= self.entries.len() {
-            return;
+        if length < self.entries.len() {
+            self.entries.truncate(length);
+            self.scanned = self.scanned.min(self.entries.len());
         }
-        self.entries.truncate(length);
-        self.scanned = self.scanned.min(self.entries.len());
     }
 
-    /// Removes `start..end`, which moves every later entry down, so none of those counts as
-    /// scanned any more.
     fn remove_range(&mut self, start: usize, end: usize) {
         self.entries.drain(start..end);
         self.scanned = self.scanned.min(start);
@@ -5617,15 +5291,10 @@ impl RootStack {
 }
 
 impl Marker<'_> {
-    /// Whether this marker serves a minor collection. Every object that survived an earlier
-    /// collection stays marked through a minor one, so a source that knows which objects it
-    /// stored since the last collection may mark only those.
     pub fn is_minor(&self) -> bool {
         self.minor
     }
 
-    /// Whether this marker serves a collection rather than a reconcile's scan of the roots.
-    /// A source that logs its stores clears the log only after a collection has marked it.
     pub fn is_collecting(&self) -> bool {
         self.space.is_some()
     }
@@ -5649,23 +5318,10 @@ impl Sexp {
     }
 }
 
-/// Entries the zero-count table gathers before a reconcile bounds it, however little they would
-/// free.
 const RECONCILE_ENTRIES: usize = 1 << 16;
-/// The bytes of freed large objects quarantine holds back before it releases the oldest.
 const QUARANTINE_LARGE_BYTES: usize = 64 * 1024 * 1024;
-
-/// Large-vector bytes the zero-count table must stand to free before a reconcile runs for them.
-/// A package's test session has about 20,000 roots, which take about 100 µs to scan, so a
-/// reconcile pays for itself only when it frees megabytes.
 const RECONCILE_BYTES: usize = 4 << 20;
 
-/// Whether a reconcile can reclaim `object` once nothing holds it: a list, by giving up its
-/// elements, or a large atomic vector, by freeing it. ALTREP objects keep their own data.
-/// Whether giving up a reference to `value` can do no more than lower its count: `NULL`, a
-/// symbol, a string, or an atomic vector the collector frees with its page. Lists and large
-/// vectors are freed by a reconcile, a pairlist's fields are released with it, and the counts of
-/// environments, closures and promises decide whether a frame is released at return.
 #[inline(always)]
 pub(crate) unsafe fn inert_element(value: Sexp) -> bool {
     is_inert(value.kind() as u8, value.flags(), value.size_class())
@@ -5687,16 +5343,10 @@ unsafe fn reclaimable(object: Sexp) -> bool {
 const _: () = assert!(VECTOR_DATA_OFFSET.is_multiple_of(16));
 const _: () = assert!(REFCOUNT_MAX == u16::MAX);
 
-/// Physical memory plus swap on Linux, where the allocator reserves address space without
-/// committing it, so an impossibly large vector would fail only when touched. GNU R's "cannot
-/// allocate vector" comes from the kernel's overcommit heuristic, and this bound answers the same
-/// before asking. With `vm.overcommit_memory` set to 1 the kernel and GNU R grant any request, as
-/// on macOS and Windows, so there is no bound.
+/// Physical RAM + swap on Linux unless `vm.overcommit_memory == 1` (matches GNU R's ceiling).
 #[cfg(target_os = "linux")]
 fn memory_ceiling() -> usize {
-    let always_overcommit =
-        std::fs::read("/proc/sys/vm/overcommit_memory").is_ok_and(|mode| mode.trim_ascii() == b"1");
-    if always_overcommit {
+    if std::fs::read("/proc/sys/vm/overcommit_memory").is_ok_and(|mode| mode.trim_ascii() == b"1") {
         return usize::MAX;
     }
     // SAFETY: `sysinfo` only writes the struct it is given.
@@ -5715,7 +5365,6 @@ fn memory_ceiling() -> usize {
     usize::MAX
 }
 
-/// The process's processor time so far in user and in system mode.
 #[cfg(unix)]
 fn process_times() -> (Duration, Duration) {
     // SAFETY: `getrusage` only writes the struct it is given.
@@ -5732,7 +5381,6 @@ fn process_times() -> (Duration, Duration) {
     (duration(usage.ru_utime), duration(usage.ru_stime))
 }
 
-/// The process's processor time so far in user and in system mode.
 #[cfg(windows)]
 fn process_times() -> (Duration, Duration) {
     use windows_sys::Win32::{
@@ -5757,7 +5405,6 @@ fn process_times() -> (Duration, Duration) {
     {
         return (Duration::ZERO, Duration::ZERO);
     }
-    // A FILETIME counts 100-nanosecond intervals.
     let duration = |time: FILETIME| {
         Duration::from_nanos(
             ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) * 100,
@@ -5766,9 +5413,6 @@ fn process_times() -> (Duration, Duration) {
     (duration(user), duration(kernel))
 }
 
-/// Marks `env` as an environment cached lookups may walk through ([`gp::ENCLOSING`]). A cache
-/// keyed by the environment a lookup started from must mark it too, because nothing else need
-/// name that environment: see [`Heap::observe_environment`].
 #[inline(always)]
 unsafe fn mark_enclosing(env: Sexp) {
     if env.kind() == SexpType::Environment {
@@ -5776,8 +5420,6 @@ unsafe fn mark_enclosing(env: Sexp) {
     }
 }
 
-/// Moves `symbol`'s lookup stamp. When its own share wraps, the heap's share takes the carry, so
-/// the stamp still grows and never repeats a value a cache may hold.
 pub(crate) unsafe fn bump_symbol_epoch(enclosure_epoch: &mut u64, symbol: Sexp) {
     let epoch = &symbol.symbol_payload().epoch;
     match epoch.get().checked_add(1) {
@@ -5789,8 +5431,6 @@ pub(crate) unsafe fn bump_symbol_epoch(enclosure_epoch: &mut u64, symbol: Sexp) 
     }
 }
 
-/// Writes a fresh triple-shaped object's three fields, which a fresh object needs no write
-/// barrier for, and a symbol's extra fields.
 #[inline(always)]
 unsafe fn fill_triple(object: Sexp, kind: SexpType, first: Sexp, second: Sexp, third: Sexp) {
     object.set_car_unbarriered(first);
@@ -5811,7 +5451,6 @@ unsafe fn fill_triple(object: Sexp, kind: SexpType, first: Sexp, second: Sexp, t
     }
 }
 
-/// The [`slot_kind`] bit of a record slot's value.
 unsafe fn slot_kind_of(slot: Slot) -> u8 {
     match slot {
         Slot::Real(_) => slot_kind::DOUBLE,
@@ -5827,12 +5466,9 @@ unsafe fn slot_kind_of(slot: Slot) -> u8 {
     }
 }
 
-/// The data bytes up to which [`Heap::alloc_vector`] takes its inline path.
 const SMALL_VECTOR_DATA_BYTES: usize = 512;
 const NOT_SMALL_VECTOR: u32 = u32::MAX;
 
-/// The log2 of `kind`'s element size, for the vector kinds [`Heap::alloc_vector`] allocates
-/// inline. A `CHARSXP` is not among them, because its size counts a terminating byte.
 #[inline(always)]
 const fn small_vector_shift(kind: SexpType) -> u32 {
     match kind {
