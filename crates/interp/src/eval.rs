@@ -1012,6 +1012,56 @@ pub unsafe fn force_promise(promise: Sexp) -> R<Sexp> {
 /// its caller pays only for the test of a forced promise.
 #[inline(never)]
 unsafe fn force_unforced_raw(promise: Sexp) -> R<Sexp> {
+    // Most arguments are references to a caller's slot or to its compiled argument code, which
+    // force without the general path's handle scope and dispatch on the promise's kind, about
+    // 200 instructions, while nothing watches promises being forced.
+    if promise.has_gp(gp::ARGUMENT_REFERENCE)
+        && !promise.has_gp(PROMISE_SEEN | PROMISE_INTERRUPTED | gp::CHECKED_PROMISE)
+        && activity::observers() == 0
+        && let [owner, slot, header] = *values::ints(promise.attrib())
+        && let Some(frame) = interp().frames.get(owner as usize)
+        && frame.slots == header as u32
+    {
+        let target = promise.tag();
+        if target == nil()
+            && slot as u32 != NO_REFERENCE_SLOT
+            && frame.env.raw() == nil()
+            && let Some(&held) = interp()
+                .bytecode
+                .registers
+                .get(header as usize + 1 + slot as usize)
+            && held != unbound()
+            && held != missing_arg()
+            && (held.kind() != SexpType::Promise || held.car() != unbound())
+        {
+            let value = if held.kind() == SexpType::Promise {
+                held.car()
+            } else {
+                held
+            };
+            activity::count(Counter::PromisesForced);
+            crate::heap().settle_promise(promise, value);
+            crate::heap().root(value);
+            return Ok(value);
+        }
+        if target.kind() == SexpType::Bytecode {
+            let function = frame.function.raw();
+            let heap = crate::heap();
+            // The code can remove the last binding that holds a detached reference.
+            heap.root(promise);
+            crate::moves::forcing(promise)?;
+            activity::count(Counter::PromisesForced);
+            promise.set_gp_bits(PROMISE_SEEN, true);
+            let result =
+                bytecode::run_promise_on_slots(target, function, owner as usize, header as usize);
+            promise.set_gp_bits(PROMISE_SEEN, false);
+            promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
+            let value = result?;
+            heap.settle_promise(promise, value);
+            heap.root(value);
+            return Ok(value);
+        }
+    }
     // The caller holds the promise, and `force_unforced` roots it before anything can collect.
     handles::in_caller_scope(|context| {
         force_unforced(context, Local::<Promise>::adopt(promise)).map(Local::raw)
@@ -1831,7 +1881,9 @@ fn place_reference<'c>(
     let Some((reference, target)) = handles::pooled_reference(context, index) else {
         panic!("argument reference {index} is not in the pool");
     };
-    context.set_promise_code(reference, symbol);
+    if !reference.code().is(symbol) {
+        context.set_promise_code(reference, symbol);
+    }
     // A call that failed while forcing the reference left it marked, and the mark belongs to
     // that call's argument, not to the one that takes the reference next.
     reference.set_flags(PROMISE_INTERRUPTED, false);
@@ -1882,7 +1934,9 @@ pub fn return_references(context: &Cx<'_>, mark: u32) {
         if !handles::is_unbound(reference.result()) {
             context.set_promise_value(reference, handles::unbound());
         }
-        if !reference.code().is(null) {
+        // A symbol is never freed, and the next call from the same site names it again.
+        let code = reference.code();
+        if !code.is(null) && code.r_type() != SexpType::Symbol {
             context.set_promise_code(reference, null);
         }
         // Only an environment or code reference changes the other fields, and forcing one

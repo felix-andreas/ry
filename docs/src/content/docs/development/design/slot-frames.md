@@ -482,6 +482,10 @@ code.
   environment (`run_promise`), as a promise over that code would. A constant forces to itself.
   A write the caller's frame takes before the force is therefore visible, and one after it is
   not, exactly as for a promise of the name.
+  While nothing observes promises, a reference to a caller's slot that holds a value, and a code
+  reference from a slot frame, force without the general path's handle scope and its dispatch on
+  the promise's kind (`force_unforced_raw`), which saves about 120 of a call's 1,800 instructions
+  under a calling handler.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is
   false for a code reference, `substitute`, `match.call` and `sys.call` read the name or source
   from the expression, and

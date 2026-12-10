@@ -1358,3 +1358,14 @@ without cells, promise forcing in the loop, and one observer word on the general
 - **Constant depth:** `run_continuations` applies the closure with promises of the call's arguments in the replaced frame's environment, which is also the new caller, as in GNU R. While it runs, `Interp::continuation_frame` names the frame it applied by depth and call, and a continuation that lands there goes back to the loop instead of nesting another. A function that is not a closure is evaluated as a call in that environment.
 - **Typed self tail calls keep their own jump** (`Jump::TailCall`, `self_tail_call`): they reuse a typed closure's matched arguments and caller, which a continuation of unevaluated arguments cannot express.
 
+
+## An argument reference forces on the caller's slots without the general path
+
+**Status:** settled.
+
+- **Context.** A test user's application workload runs every section under `withCallingHandlers`, so tier 0 never binds a variable argument eagerly and every closure call passes argument references (`eval::argument_reference`, `eval::code_reference`). Forcing one went through `force_unforced_raw`'s handle scope and its dispatch on the promise's kind, about 200 instructions.
+- **Rule.** `force_unforced_raw` takes an argument reference whose caller frame is still the one it names, while nothing observes promises (`activity::observers()`), on a short path: a slot reference whose caller slot holds a value or a forced promise settles with that value, and a code reference runs its code on the caller's slots (`run_promise_on_slots`) with the promise marked under evaluation, as the general path does. Every other case (an environment, an unbound or missing slot, an unforced promise in the slot, a checked or interrupted promise) takes the general path. `place_reference` and `return_references` keep a symbol in the reference's code field, so a site that passes the same variable again writes nothing there.
+- **Measured.** `kid(i + 1L)` under a calling handler: 1,794 instructions per call before, 1,671 after. The application workload at `SCALE=0.3`, JIT off: 26,565M instructions before, 26,432M after (0.5%).
+- **Rejected: forcing a code reference in place** (the dispatch loop switching to the argument code as if it were a call, with a resume record). It measured 1,736 against 1,671 for the short path, because the resume record, the reload of the activation on entry and exit and the generic variable read cost as much as the nested `execute_code` they replace.
+- **Rejected: binding variables eagerly under calling handlers** for callees that read each such formal before anything can signal. With the handler test removed outright, an unsafe upper bound, the workload ran 26,443M instructions against 26,432M: the effect-free callee test, not the handler test, is what keeps its calls lazy.
+- Tests: oracle case `promises__compiled_arguments_forced`.

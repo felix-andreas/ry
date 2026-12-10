@@ -322,6 +322,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Typed code with the JIT off runs in tier 0, which has fast paths for `I64`s and ry lists (settled)
 - A lookup that inherits past the namespace registry fails through a typed walk error (settled)
 - `Tailcall` and `Exec` replace the frame through a continuation its popper runs
+- An argument reference forces on the caller's slots without the general path (settled)
 
 ## Builtins and base R
 
