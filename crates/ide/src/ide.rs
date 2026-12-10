@@ -67,6 +67,16 @@ pub struct Hover {
     pub definition: Option<HoverDefinition>,
 }
 
+impl Hover {
+    fn line(range: TextRange, line: impl Into<String>) -> Self {
+        Self {
+            range,
+            lines: vec![line.into()],
+            definition: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverDefinition {
     /// `maybe_undefined` marks reads not dominated by a write.
@@ -165,14 +175,8 @@ pub fn hover(
         }
         _ => return typed,
     };
-    let mut hover = typed.unwrap_or_else(|| {
-        let range = name_range_at(file.text(db), offset);
-        Hover {
-            range,
-            lines: vec![package.name.clone()],
-            definition: None,
-        }
-    });
+    let mut hover = typed
+        .unwrap_or_else(|| Hover::line(name_range_at(file.text(db), offset), package.name.clone()));
     // The help page says more than an `Unknown` type does.
     let unknown = format!("{}: Unknown", package.name);
     if hover
@@ -207,11 +211,10 @@ fn typed_hover(
     offset: TextSize,
 ) -> Option<Hover> {
     if let Some(cursor) = type_parameter_at(db, file, offset) {
-        return Some(Hover {
-            range: cursor.range,
-            lines: vec![format!("type parameter {}", cursor.name)],
-            definition: None,
-        });
+        return Some(Hover::line(
+            cursor.range,
+            format!("type parameter {}", cursor.name),
+        ));
     }
     if let Some(cursor) = annotation_type_at(db, file, offset) {
         return Some(annotation_type_hover(db, file, &cursor));
@@ -229,11 +232,7 @@ fn typed_hover(
             Some(name) => format!("{name}: {}", renderer.render(db, member.ty)),
             None => renderer.render(db, member.ty),
         };
-        return Some(Hover {
-            range: member.range + position.item_offset,
-            lines: vec![line],
-            definition: None,
-        });
+        return Some(Hover::line(member.range + position.item_offset, line));
     }
     // An argument name is no expression; it shows the parameter it fills, as signature help
     // renders it, rather than widening to the whole call. A callee with no known signature,
@@ -252,69 +251,59 @@ fn typed_hover(
                 None => argument.name.to_string(),
             }
         });
-        return Some(Hover {
-            range: argument.range + position.item_offset,
-            lines: vec![line],
-            definition: None,
-        });
+        return Some(Hover::line(argument.range + position.item_offset, line));
     }
     // A callee the checker types through a special rule (`c`, `lapply`) or an overload it could
     // not settle records no type of its own; its declared signature still says what it takes,
-    // which beats widening to the call's result.
+    // which beats widening to the call's result. `pkg::name` as a call head behaves likewise.
     if let Some(innermost) = position.expression_at()
         && check.editor().expression_types.get(&innermost).is_none()
-        && let ExpressionKind::NameRef(name) = &hir.kind(innermost)
-        && item_naming(db, position.item)
-            .as_ref()
-            .is_some_and(|naming| naming.non_locals.contains_key(&innermost))
     {
-        // With neither a project nor a stub declaration, the caller attaches the installed
-        // package's documentation instead.
-        let (lines, definition) =
-            match referenced_scheme(db, files, name, (position.item, check), innermost) {
+        let fallback = match &hir.kind(innermost) {
+            ExpressionKind::NameRef(name)
+                if item_naming(db, position.item)
+                    .as_ref()
+                    .is_some_and(|naming| naming.non_locals.contains_key(&innermost)) =>
+            {
+                // With neither a project nor a stub declaration, the caller attaches the
+                // installed package's documentation instead.
+                Some((
+                    *name,
+                    referenced_scheme(db, files, name, (position.item, check), innermost),
+                ))
+            }
+            ExpressionKind::Namespace {
+                package: Some(package),
+                name: Some(name),
+                ..
+            } => Some((
+                *name,
+                declaring_namespace(db, name)
+                    .filter(|namespace| *namespace == package.as_str())
+                    .and_then(|_| stubs(db)?.schemes.get(name.as_str())?.last().cloned()),
+            )),
+            _ => None,
+        };
+        if let Some((name, scheme)) = fallback {
+            let (lines, definition) = match scheme {
                 Some(mut scheme) => {
                     scheme.body = without_impossible_vectors(db, scheme.body);
                     (
-                        hover_lines(db, name, &scheme, &[]),
+                        hover_lines(db, &name, &scheme, &[]),
                         hover_definition(db, files, position.item, innermost),
                     )
                 }
                 None => (vec![name.to_string()], None),
             };
-        return Some(Hover {
-            range: trim_trailing_trivia(file.text(db), hir.range(innermost) + position.item_offset),
-            lines,
-            definition,
-        });
-    }
-    // `pkg::name` as a call head likewise: its stub signature when that package's stub declares
-    // it, else the bare name, which the caller documents from the installed package.
-    if let Some(innermost) = position.expression_at()
-        && check.editor().expression_types.get(&innermost).is_none()
-        && let ExpressionKind::Namespace {
-            package: Some(package),
-            name: Some(name),
-            ..
-        } = &hir.kind(innermost)
-    {
-        let stubbed = declaring_namespace(db, name)
-            .filter(|namespace| *namespace == package.as_str())
-            .and_then(|_| stubs(db)?.schemes.get(name.as_str())?.last().cloned());
-        let (lines, definition) = match stubbed {
-            Some(mut scheme) => {
-                scheme.body = without_impossible_vectors(db, scheme.body);
-                (
-                    hover_lines(db, name, &scheme, &[]),
-                    hover_definition(db, files, position.item, innermost),
-                )
-            }
-            None => (vec![name.to_string()], None),
-        };
-        return Some(Hover {
-            range: trim_trailing_trivia(file.text(db), hir.range(innermost) + position.item_offset),
-            lines,
-            definition,
-        });
+            return Some(Hover {
+                range: trim_trailing_trivia(
+                    file.text(db),
+                    hir.range(innermost) + position.item_offset,
+                ),
+                lines,
+                definition,
+            });
+        }
     }
     // Write targets and operators record no type, so the hover widens to the enclosing typed
     // expression.
@@ -1832,7 +1821,7 @@ pub fn signature_help_with(
             if name == "." && is_query_list(db, position.item, hir, *id, *callee) {
                 "list".to_owned()
             } else {
-                name
+                name.to_string()
             }
         });
         let bare = matches!(hir.kind(*callee), ExpressionKind::NameRef(_));
@@ -1926,7 +1915,7 @@ pub fn signature_help_with(
     if let Some(name) = callee_name(hir, callee)
         && naming.is_some_and(|naming| naming.non_locals.contains_key(&callee))
         && let Some(files) = ProjectFiles::try_get(db)
-        && let Some(&definition) = package_definitions(db, files).get(&Symbol::new(&name))
+        && let Some(&definition) = package_definitions(db, files).get(&name)
         && let Some(node) = item_node(db, definition)
     {
         show_defaults(&mut signature, &formals_of(&node).unwrap_or_default());
@@ -2213,10 +2202,10 @@ fn show_defaults(signature: &mut SignatureData, defaults: &[Formal]) {
     signature.parameters = parameters;
 }
 
-fn callee_name(hir: &Module, callee: ExprId) -> Option<String> {
-    match &hir.kind(callee) {
-        ExpressionKind::NameRef(name) => Some(name.to_string()),
-        ExpressionKind::Namespace { name, .. } => name.map(|name| name.to_string()),
+pub(crate) fn callee_name(hir: &Module, callee: ExprId) -> Option<Symbol> {
+    match hir.kind(callee) {
+        ExpressionKind::NameRef(name) => Some(*name),
+        ExpressionKind::Namespace { name, .. } => *name,
         _ => None,
     }
 }
@@ -2357,6 +2346,16 @@ impl CompletionItem {
             documentation: None,
             takes_arguments: None,
         }
+    }
+
+    fn with_detail(mut self, detail: Option<String>) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    fn with_doc(mut self, documentation: Option<String>) -> Self {
+        self.documentation = documentation;
+        self
     }
 }
 
@@ -2522,10 +2521,10 @@ pub fn completion_with(
                                 && !outside_prelude(db, library, name)
                         })
                         .filter_map(|(name, schemes)| {
-                            Some(CompletionItem {
-                                documentation: documentation(name),
-                                ..scheme_completion(db, name.as_str().to_owned(), schemes.first()?)
-                            })
+                            Some(
+                                scheme_completion(db, name.as_str().to_owned(), schemes.first()?)
+                                    .with_doc(documentation(name)),
+                            )
                         }),
                 );
                 // Manifest-only exports complete untyped. Non-syntactic names are skipped: a bare
@@ -2540,13 +2539,13 @@ pub fn completion_with(
                                 && search_match(name, &query).is_some()
                                 && !outside_prelude(db, library, name)
                         })
-                        .map(|name| CompletionItem {
-                            documentation: documentation(name),
-                            ..CompletionItem::new(
+                        .map(|name| {
+                            CompletionItem::new(
                                 name.as_str().to_owned(),
                                 CompletionKind::Variable,
                                 CompletionSource::Stdlib,
                             )
+                            .with_doc(documentation(name))
                         }),
                 );
             }
@@ -2677,6 +2676,36 @@ pub struct CodeAction {
     pub edits: Vec<TextEdit>,
 }
 
+impl CodeAction {
+    pub(crate) fn new(
+        title: impl Into<String>,
+        kind: CodeActionKind,
+        edits: Vec<TextEdit>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            kind,
+            edits,
+        }
+    }
+
+    pub(crate) fn single(
+        title: impl Into<String>,
+        kind: CodeActionKind,
+        range: TextRange,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            title,
+            kind,
+            vec![TextEdit {
+                range,
+                replacement: replacement.into(),
+            }],
+        )
+    }
+}
+
 /// All edits are computed eagerly, with no resolve round-trip.
 pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<CodeAction> {
     let text = file.text(db);
@@ -2694,14 +2723,12 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             if directive_name(&directive).as_deref() == Some("if-unknown")
                 && let Some(at) = child_token(&directive, AT)
             {
-                actions.push(CodeAction {
-                    title: "Replace `@if-unknown` with `@trust`".to_owned(),
-                    kind: CodeActionKind::IfUnknownToTrust,
-                    edits: vec![TextEdit {
-                        range: TextRange::at(at.text_range().start(), TextSize::of("@if-unknown")),
-                        replacement: "@trust".to_owned(),
-                    }],
-                });
+                actions.push(CodeAction::single(
+                    "Replace `@if-unknown` with `@trust`",
+                    CodeActionKind::IfUnknownToTrust,
+                    TextRange::at(at.text_range().start(), TextSize::of("@if-unknown")),
+                    "@trust",
+                ));
             }
         }
     }
@@ -2732,22 +2759,18 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             }) else {
                 continue;
             };
-            actions.push(CodeAction {
-                title: format!("Remove unused assignment of `{}`", unused.name),
-                kind: CodeActionKind::RemoveUnusedAssignment,
-                edits: vec![TextEdit {
-                    range: removal_range(text, assign_range),
-                    replacement: String::new(),
-                }],
-            });
-            actions.push(CodeAction {
-                title: format!("Prefix `{}` with `.` to keep it", unused.name),
-                kind: CodeActionKind::PrefixDot,
-                edits: vec![TextEdit {
-                    range: TextRange::empty(target_range.start()),
-                    replacement: ".".to_owned(),
-                }],
-            });
+            actions.push(CodeAction::single(
+                format!("Remove unused assignment of `{}`", unused.name),
+                CodeActionKind::RemoveUnusedAssignment,
+                removal_range(text, assign_range),
+                "",
+            ));
+            actions.push(CodeAction::single(
+                format!("Prefix `{}` with `.` to keep it", unused.name),
+                CodeActionKind::PrefixDot,
+                TextRange::empty(target_range.start()),
+                ".",
+            ));
         }
     }
     let annotations = inferred_annotations(db, file);
@@ -2755,11 +2778,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .iter()
         .filter(|annotation| ranges_overlap(annotation.range, viewport))
     {
-        actions.push(CodeAction {
-            title: annotation.title(),
-            kind: CodeActionKind::InsertInferredAnnotation,
-            edits: annotation.edits.clone(),
-        });
+        actions.push(CodeAction::new(
+            annotation.title(),
+            CodeActionKind::InsertInferredAnnotation,
+            annotation.edits.clone(),
+        ));
     }
     let all_annotation_edits: Vec<TextEdit> = annotations
         .into_iter()
@@ -2767,11 +2790,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .flat_map(|annotation| annotation.edits)
         .collect();
     if !all_annotation_edits.is_empty() {
-        actions.push(CodeAction {
-            title: "Add inferred type annotations for the whole file".to_owned(),
-            kind: CodeActionKind::AddMissingAnnotations,
-            edits: all_annotation_edits,
-        });
+        actions.push(CodeAction::new(
+            "Add inferred type annotations for the whole file",
+            CodeActionKind::AddMissingAnnotations,
+            all_annotation_edits,
+        ));
     }
 
     let rewrites = data_table_rewrites(db, file);
@@ -2779,14 +2802,12 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .iter()
         .filter(|rewrite| ranges_overlap(rewrite.range, viewport))
     {
-        actions.push(CodeAction {
-            title: rewrite.title.to_owned(),
-            kind: CodeActionKind::MigrateDataTable,
-            edits: vec![TextEdit {
-                range: rewrite.range,
-                replacement: rewrite.standalone.clone(),
-            }],
-        });
+        actions.push(CodeAction::single(
+            rewrite.title,
+            CodeActionKind::MigrateDataTable,
+            rewrite.range,
+            rewrite.standalone.clone(),
+        ));
     }
     // Listed only where the cursor offers a rewrite, and only when it does more than that one.
     let file_edits: Vec<TextEdit> = rewrites
@@ -2803,11 +2824,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             .iter()
             .any(|rewrite| ranges_overlap(rewrite.range, viewport))
     {
-        actions.push(CodeAction {
-            title: "Rewrite all data.table code in the file as DataFrame code".to_owned(),
-            kind: CodeActionKind::MigrateDataTableFile,
-            edits: file_edits,
-        });
+        actions.push(CodeAction::new(
+            "Rewrite all data.table code in the file as DataFrame code",
+            CodeActionKind::MigrateDataTableFile,
+            file_edits,
+        ));
     }
 
     actions
@@ -2821,14 +2842,12 @@ pub fn diagnostic_fixes(diagnostics: &[Diagnostic], viewport: TextRange) -> Vec<
         .filter(|diagnostic| ranges_overlap(diagnostic.range, viewport))
         .filter_map(|diagnostic| {
             let fix = diagnostic.fix.as_ref()?;
-            Some(CodeAction {
-                title: fix.title.clone(),
-                kind: CodeActionKind::DiagnosticFix(fix.applicability),
-                edits: vec![TextEdit {
-                    range: fix.range,
-                    replacement: fix.replacement.clone(),
-                }],
-            })
+            Some(CodeAction::single(
+                fix.title.clone(),
+                CodeActionKind::DiagnosticFix(fix.applicability),
+                fix.range,
+                fix.replacement.clone(),
+            ))
         })
         .collect()
 }
@@ -2892,26 +2911,22 @@ pub fn import_fixes(
                 .collect(),
         };
         for package in &packages {
-            actions.push(CodeAction {
-                title: format!("Qualify as `{package}::{name}`"),
-                kind: CodeActionKind::ImportName,
-                edits: vec![TextEdit {
-                    range: TextRange::empty(diagnostic.range.start()),
-                    replacement: format!("{package}::"),
-                }],
-            });
+            actions.push(CodeAction::single(
+                format!("Qualify as `{package}::{name}`"),
+                CodeActionKind::ImportName,
+                TextRange::empty(diagnostic.range.start()),
+                format!("{package}::"),
+            ));
             // A package declares its imports in NAMESPACE, which a `library` call would bypass.
             if *file.kind(db) != DocumentKind::Package {
                 let (position, line_break) =
                     library_call_position(db, file, diagnostic.range.start());
-                actions.push(CodeAction {
-                    title: format!("Add `library({package})`"),
-                    kind: CodeActionKind::ImportName,
-                    edits: vec![TextEdit {
-                        range: TextRange::empty(position),
-                        replacement: format!("{line_break}library({package})\n"),
-                    }],
-                });
+                actions.push(CodeAction::single(
+                    format!("Add `library({package})`"),
+                    CodeActionKind::ImportName,
+                    TextRange::empty(position),
+                    format!("{line_break}library({package})\n"),
+                ));
             }
         }
     }
@@ -3422,6 +3437,25 @@ pub struct DocumentSymbol {
     pub children: Vec<DocumentSymbol>,
 }
 
+impl DocumentSymbol {
+    fn leaf(
+        name: String,
+        kind: DocumentSymbolKind,
+        detail: Option<String>,
+        range: TextRange,
+        selection: TextRange,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            detail,
+            range,
+            selection,
+            children: Vec::new(),
+        }
+    }
+}
+
 /// Includes `@type`/`@alias` declarations, which live in `#:` comments outside the item tree.
 pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
     let mut symbols = Vec::new();
@@ -3532,14 +3566,13 @@ pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
         else {
             continue;
         };
-        symbols.push(DocumentSymbol {
-            name: name_token.text().to_owned(),
+        symbols.push(DocumentSymbol::leaf(
+            name_token.text().to_owned(),
             kind,
-            detail: Some(detail.to_owned()),
-            range: directive.text_range(),
-            selection: name_token.text_range(),
-            children: Vec::new(),
-        });
+            Some(detail.to_owned()),
+            directive.text_range(),
+            name_token.text_range(),
+        ));
     }
     let text = file.text(db);
     let lines = Lines::new(text);
@@ -3549,14 +3582,13 @@ pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
         if header.title.is_empty() {
             continue;
         }
-        let section = DocumentSymbol {
-            name: header.title,
-            kind: DocumentSymbolKind::Section,
-            detail: None,
-            range: TextRange::new(header.range.start(), lines.end_of(text, header.end_line)),
-            selection: header.range,
-            children: Vec::new(),
-        };
+        let section = DocumentSymbol::leaf(
+            header.title,
+            DocumentSymbolKind::Section,
+            None,
+            TextRange::new(header.range.start(), lines.end_of(text, header.end_line)),
+            header.range,
+        );
         match header.scope {
             None => symbols.push(section),
             Some(_) => scoped.push(section),
@@ -4138,18 +4170,16 @@ fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymb
         .filter(|slot| is_named(slot))
         .filter_map(|slot| {
             let name = child_node(&slot, NAME)?;
-            Some(DocumentSymbol {
-                name: name.text().to_string(),
-                kind: DocumentSymbolKind::S4Slot,
-                detail: slot
-                    .children()
+            Some(DocumentSymbol::leaf(
+                name.text().to_string(),
+                DocumentSymbolKind::S4Slot,
+                slot.children()
                     .find(|child| child.kind() != NAME)
                     .and_then(|value| semantics::s4::string_content(&value))
                     .map(|(class, _)| class),
-                range: slot.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            })
+                slot.text_range(),
+                name.text_range(),
+            ))
         })
         .collect()
 }
@@ -4189,14 +4219,13 @@ fn r6_members(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSy
                 .as_ref()
                 .filter(|_| is_function)
                 .and_then(function_detail);
-            members.push(DocumentSymbol {
-                name: name.text().to_string(),
+            members.push(DocumentSymbol::leaf(
+                name.text().to_string(),
                 kind,
                 detail,
-                range: member.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            });
+                member.text_range(),
+                name.text_range(),
+            ));
         }
     }
     members
@@ -4218,14 +4247,13 @@ fn definition_tags(definition: &SyntaxNode) -> Vec<DocumentSymbol> {
     tags.into_iter()
         .filter_map(|tag| {
             let name = child_node(&tag, NAME)?;
-            Some(DocumentSymbol {
-                name: name.text().to_string(),
-                kind: DocumentSymbolKind::Tag,
-                detail: None,
-                range: tag.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            })
+            Some(DocumentSymbol::leaf(
+                name.text().to_string(),
+                DocumentSymbolKind::Tag,
+                None,
+                tag.text_range(),
+                name.text_range(),
+            ))
         })
         .collect()
 }
@@ -5056,13 +5084,13 @@ fn string_subscript_completion(
     let items = fields
         .iter()
         .filter(|field| search_match(field.name.text(db), query).is_some())
-        .map(|field| CompletionItem {
-            detail: Some(renderer.render(db, field.ty)),
-            ..CompletionItem::new(
+        .map(|field| {
+            CompletionItem::new(
                 field.name.text(db).to_owned(),
                 CompletionKind::Field,
                 CompletionSource::Field,
             )
+            .with_detail(Some(renderer.render(db, field.ty)))
         })
         .collect();
     finish_completions(items, query, &Usage::none(), false, &|_| false)
@@ -5212,9 +5240,9 @@ fn annotation_completion(
         definitions
             .into_iter()
             .filter(|(label, _, _)| search_match(label, query).is_some())
-            .map(|(label, body, source)| CompletionItem {
-                detail: Some(TypeRenderer::default().render(db, body)),
-                ..CompletionItem::new(label, CompletionKind::Variable, source)
+            .map(|(label, body, source)| {
+                CompletionItem::new(label, CompletionKind::Variable, source)
+                    .with_detail(Some(TypeRenderer::default().render(db, body)))
             }),
     );
     finish_completions(items, query, &Usage::none(), false, &|_| false)
@@ -5682,13 +5710,13 @@ fn dollar_completions(
         Some(
             fields
                 .into_iter()
-                .map(|(name, ty)| CompletionItem {
-                    detail: Some(renderer.render(db, ty)),
-                    ..CompletionItem::new(
+                .map(|(name, ty)| {
+                    CompletionItem::new(
                         insertable_name(name),
                         CompletionKind::Field,
                         CompletionSource::Field,
                     )
+                    .with_detail(Some(renderer.render(db, ty)))
                 })
                 .filter(|item| search_match(&item.label, query).is_some())
                 .collect::<Vec<_>>(),
@@ -5788,14 +5816,14 @@ fn tag_completions(
                 let TyKind::Tag(name, _) = member.kind(db) else {
                     return None;
                 };
-                Some(CompletionItem {
-                    detail: Some(renderer.render(db, member)),
-                    ..CompletionItem::new(
+                Some(
+                    CompletionItem::new(
                         name.text(db).to_owned(),
                         CompletionKind::Tag,
                         CompletionSource::Field,
                     )
-                })
+                    .with_detail(Some(renderer.render(db, member))),
+                )
             })
             .filter(|item| search_match(&item.label, query).is_some())
             .collect();
@@ -5907,14 +5935,14 @@ fn pattern_completions(
             if named.iter().any(|used| used == name) {
                 continue;
             }
-            items.push(CompletionItem {
-                detail: Some(renderer.render(db, field.ty)),
-                ..CompletionItem::new(
+            items.push(
+                CompletionItem::new(
                     insertable_name(name),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
-            });
+                .with_detail(Some(renderer.render(db, field.ty))),
+            );
         }
     }
     Some(
@@ -6275,14 +6303,14 @@ fn literal_expected_fields(
             if items.iter().any(|item: &CompletionItem| item.label == name) {
                 continue;
             }
-            items.push(CompletionItem {
-                detail: Some(renderer.render(db, field.ty)),
-                ..CompletionItem::new(
+            items.push(
+                CompletionItem::new(
                     insertable_name(name),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
-            });
+                .with_detail(Some(renderer.render(db, field.ty))),
+            );
         }
     }
     items
@@ -6325,13 +6353,13 @@ fn frame_query_completions(
         Some(
             columns
                 .iter()
-                .map(|column| CompletionItem {
-                    detail: Some(renderer.render(db, column.ty)),
-                    ..CompletionItem::new(
+                .map(|column| {
+                    CompletionItem::new(
                         insertable_name(column.name.text(db)),
                         CompletionKind::Field,
                         CompletionSource::Local,
                     )
+                    .with_detail(Some(renderer.render(db, column.ty)))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -6339,18 +6367,14 @@ fn frame_query_completions(
     let Some(mut items) = columns else {
         return Vec::new();
     };
-    items.extend(
-        FRAME_QUERY_SYMBOLS
-            .iter()
-            .map(|(name, detail)| CompletionItem {
-                detail: Some((*detail).to_owned()),
-                ..CompletionItem::new(
-                    (*name).to_owned(),
-                    CompletionKind::Variable,
-                    CompletionSource::Local,
-                )
-            }),
-    );
+    items.extend(FRAME_QUERY_SYMBOLS.iter().map(|(name, detail)| {
+        CompletionItem::new(
+            (*name).to_owned(),
+            CompletionKind::Variable,
+            CompletionSource::Local,
+        )
+        .with_detail(Some((*detail).to_owned()))
+    }));
     items.retain(|item| search_match(&item.label, query).is_some());
     items
 }
@@ -6392,10 +6416,8 @@ fn namespace_completions(
                         .get(name)
                         .and_then(|schemes| schemes.first())
                     {
-                        Some(scheme) => CompletionItem {
-                            documentation: library.documentation.get(name).cloned(),
-                            ..scheme_completion(db, label, scheme)
-                        },
+                        Some(scheme) => scheme_completion(db, label, scheme)
+                            .with_doc(library.documentation.get(name).cloned()),
                         None => CompletionItem::new(
                             label,
                             CompletionKind::Variable,
@@ -6437,13 +6459,13 @@ fn installed_completions(package: &str, exports: &[String], query: &str) -> Vec<
     exports
         .iter()
         .filter(|name| is_syntactic_name(name) && search_match(name, query).is_some())
-        .map(|name| CompletionItem {
-            documentation: Some(format!("From the installed `{package}` package.")),
-            ..CompletionItem::new(
+        .map(|name| {
+            CompletionItem::new(
                 name.clone(),
                 CompletionKind::Variable,
                 CompletionSource::Stdlib,
             )
+            .with_doc(Some(format!("From the installed `{package}` package.")))
         })
         .collect()
 }
@@ -6981,7 +7003,7 @@ fn argument_name_completions(
         .or_else(|| {
             // A call the checker types specially still has the one signature its stub declares.
             let name = callee_name(hir, callee)?;
-            match stubs(db)?.schemes.get(&name)?.as_slice() {
+            match stubs(db)?.schemes.get(name.as_str())?.as_slice() {
                 [scheme] => Some(scheme.body),
                 _ => None,
             }
@@ -7072,9 +7094,8 @@ fn argument_name_completions(
             };
             matched.formals[slot].is_none() && search_match(name, query).is_some()
         })
-        .map(|(_, (name, detail))| CompletionItem {
-            detail,
-            ..CompletionItem::new(
+        .map(|(_, (name, detail))| {
+            CompletionItem::new(
                 match renaming {
                     Some(_) => insertable_name(&name),
                     None => format!("{} = ", insertable_name(&name)),
@@ -7082,6 +7103,7 @@ fn argument_name_completions(
                 CompletionKind::Variable,
                 CompletionSource::Argument,
             )
+            .with_detail(detail)
         })
         .collect()
 }

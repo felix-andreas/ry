@@ -476,24 +476,15 @@ pub fn elaborate_package(
             return Err(CommandError);
         }
         let mut rewritten = Vec::new();
-        for file in analysis
-            .files
-            .iter()
-            .filter(|file| file.requested && file.document.is_none())
-        {
-            let elaborations = semantics::file_elaborations(&analysis.db, file.file);
-            if elaborations.is_empty() {
-                continue;
-            }
-            let program = elaborated_program(&file.path, analysis.source(file), &elaborations)?;
+        for (path, _, program) in elaborated_files(&analysis)? {
             let Some(program) = encoding.encode(&program) else {
                 crate::cli::error(&format!(
                     "ry's rewrite of {} is not text in the package's encoding; this is a bug in ry",
-                    file.path.display()
+                    path.display()
                 ));
                 return Err(CommandError);
             };
-            rewritten.push((file.path.clone(), program));
+            rewritten.push((path.to_path_buf(), program));
         }
         Ok(rewritten)
     })
@@ -520,18 +511,8 @@ pub fn elaborate_loaded_package(
             return Err(CommandError);
         }
         let mut files = Vec::new();
-        for file in analysis
-            .files
-            .iter()
-            .filter(|file| file.requested && file.document.is_none())
-        {
-            let elaborations = semantics::file_elaborations(&analysis.db, file.file);
-            if elaborations.is_empty() {
-                continue;
-            }
-            let source = analysis.source(file);
-            let program = elaborated_program(&file.path, source, &elaborations)?;
-            let Some(path) = package_path(root, &key, &file.path) else {
+        for (file_path, source, program) in elaborated_files(analysis)? {
+            let Some(path) = package_path(root, &key, file_path) else {
                 continue;
             };
             // The loader reads a file with its line endings made `\n`, so the hash and the
@@ -553,6 +534,27 @@ pub fn elaborate_loaded_package(
     }
 }
 
+/// Elaborates every requested plain R file in `analysis` whose checked types change how it runs.
+fn elaborated_files(
+    analysis: &ProjectAnalysis,
+) -> Result<Vec<(&Path, &str, String)>, CommandError> {
+    let mut rewritten = Vec::new();
+    for file in analysis
+        .files
+        .iter()
+        .filter(|file| file.requested && file.document.is_none())
+    {
+        let elaborations = semantics::file_elaborations(&analysis.db, file.file);
+        if elaborations.is_empty() {
+            continue;
+        }
+        let source = analysis.source(file);
+        let program = elaborated_program(&file.path, source, &elaborations)?;
+        rewritten.push((file.path.as_path(), source, program));
+    }
+    Ok(rewritten)
+}
+
 /// The analysis of the files `source()` has read in this process under one set of analysis
 /// settings. It lives for the process, so a file sourced again re-derives nothing, and no
 /// `source()` builds the shipped stubs again.
@@ -563,6 +565,16 @@ struct SourcedAnalysis {
     /// Past [`SOURCED_FILES_LIMIT`] files, counting each version of an edited file, a fresh
     /// database replaces this one, so a process that sources ever new files stays bounded.
     sourced: SourcedFiles,
+}
+
+impl SourcedAnalysis {
+    fn new(config: &Config, settings: (bool, bool)) -> Self {
+        Self {
+            db: analysis_database(config),
+            settings,
+            sourced: SourcedFiles::default(),
+        }
+    }
 }
 
 static SOURCED_ANALYSES: LazyLock<Mutex<Vec<SourcedAnalysis>>> = LazyLock::new(Mutex::default);
@@ -624,19 +636,11 @@ pub(crate) fn elaborate_sourced(path: &Path) -> Result<Option<(u64, String)>, Co
     {
         Some(index) if analyses[index].sourced.created <= SOURCED_FILES_LIMIT => index,
         Some(index) => {
-            analyses[index] = SourcedAnalysis {
-                db: analysis_database(&config),
-                settings,
-                sourced: SourcedFiles::default(),
-            };
+            analyses[index] = SourcedAnalysis::new(&config, settings);
             index
         }
         None => {
-            analyses.push(SourcedAnalysis {
-                db: analysis_database(&config),
-                settings,
-                sourced: SourcedFiles::default(),
-            });
+            analyses.push(SourcedAnalysis::new(&config, settings));
             analyses.len() - 1
         }
     };

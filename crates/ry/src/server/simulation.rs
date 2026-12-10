@@ -241,167 +241,113 @@ impl Simulation {
         let work = lsp_types::WorkDoneProgressParams::default();
         let partial = lsp_types::PartialResultParams::default();
         let whole = lsp_types::Range::new(Position::new(0, 0), Position::new(u32::MAX / 2, 0));
+        macro_rules! send {
+            ($method:ident, $params:ident { $($field:ident : $val:expr),* $(,)? }) => {
+                json(self.state.$method(lsp_types::$params { $($field: $val,)* }))
+            };
+            (work $method:ident, $params:ident { $($field:ident : $val:expr),* $(,)? }) => {
+                send!($method, $params { $($field: $val,)* work_done_progress_params: work })
+            };
+            (partial $method:ident, $params:ident { $($field:ident : $val:expr),* $(,)? }) => {
+                send!(work $method, $params { $($field: $val,)* partial_result_params: partial })
+            };
+        }
         let future: BoxFuture<'static, Response> = match kind {
-            RequestKind::Hover => json(self.state.hover(lsp_types::HoverParams {
-                text_document_position_params: at,
-                work_done_progress_params: work,
-            })),
-            RequestKind::Definition => {
-                json(self.state.definition(lsp_types::GotoDefinitionParams {
-                    text_document_position_params: at,
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                }))
+            RequestKind::Hover => {
+                send!(work hover, HoverParams { text_document_position_params: at })
             }
-            RequestKind::References => json(self.state.references(lsp_types::ReferenceParams {
+            RequestKind::Definition => {
+                send!(partial definition, GotoDefinitionParams { text_document_position_params: at })
+            }
+            RequestKind::References => send!(partial references, ReferenceParams {
                 text_document_position: at,
-                work_done_progress_params: work,
-                partial_result_params: partial,
-                context: lsp_types::ReferenceContext {
-                    include_declaration: true,
-                },
-            })),
-            RequestKind::Rename => json(self.state.rename(lsp_types::RenameParams {
-                text_document_position: at,
-                new_name: name.to_owned(),
-                work_done_progress_params: work,
-            })),
-            RequestKind::Completion => json(self.state.completion(lsp_types::CompletionParams {
-                text_document_position: at,
-                work_done_progress_params: work,
-                partial_result_params: partial,
-                context: None,
-            })),
+                context: lsp_types::ReferenceContext { include_declaration: true },
+            }),
+            RequestKind::Rename => {
+                send!(work rename, RenameParams { text_document_position: at, new_name: name.to_owned() })
+            }
+            RequestKind::Completion => {
+                send!(partial completion, CompletionParams { text_document_position: at, context: None })
+            }
             RequestKind::SignatureHelp => {
-                json(self.state.signature_help(lsp_types::SignatureHelpParams {
-                    context: None,
-                    text_document_position_params: at,
-                    work_done_progress_params: work,
-                }))
+                send!(work signature_help, SignatureHelpParams { context: None, text_document_position_params: at })
             }
             RequestKind::DocumentSymbol => {
-                json(self.state.document_symbol(lsp_types::DocumentSymbolParams {
-                    text_document: document,
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                }))
+                send!(partial document_symbol, DocumentSymbolParams { text_document: document })
             }
             RequestKind::FoldingRange => {
-                json(self.state.folding_range(lsp_types::FoldingRangeParams {
-                    text_document: document,
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                }))
+                send!(partial folding_range, FoldingRangeParams { text_document: document })
             }
-            RequestKind::SemanticTokens => json(self.state.semantic_tokens_full(
-                lsp_types::SemanticTokensParams {
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                    text_document: document,
-                },
-            )),
-            RequestKind::Formatting => {
-                json(self.state.formatting(lsp_types::DocumentFormattingParams {
-                    text_document: document,
-                    options: lsp_types::FormattingOptions {
-                        tab_size: 2,
-                        insert_spaces: true,
-                        ..Default::default()
-                    },
-                    work_done_progress_params: work,
-                }))
+            RequestKind::SemanticTokens => {
+                send!(partial semantic_tokens_full, SemanticTokensParams { text_document: document })
             }
-            RequestKind::RangeFormatting => json(self.state.range_formatting(
-                lsp_types::DocumentRangeFormattingParams {
+            RequestKind::Formatting => send!(work formatting, DocumentFormattingParams {
+                text_document: document,
+                options: lsp_types::FormattingOptions { tab_size: 2, insert_spaces: true, ..Default::default() },
+            }),
+            RequestKind::RangeFormatting => {
+                send!(work range_formatting, DocumentRangeFormattingParams {
                     text_document: document,
                     range: lsp_types::Range::new(Position::new(position.line, 0), position),
                     options: lsp_types::FormattingOptions::default(),
-                    work_done_progress_params: work,
-                },
-            )),
-            RequestKind::OnTypeFormatting => json(self.state.on_type_formatting(
-                lsp_types::DocumentOnTypeFormattingParams {
+                })
+            }
+            RequestKind::OnTypeFormatting => send!(
+                on_type_formatting,
+                DocumentOnTypeFormattingParams {
                     text_document_position: at,
                     ch: "\n".to_owned(),
                     options: lsp_types::FormattingOptions::default(),
-                },
-            )),
-            RequestKind::InlayHint => json(self.state.inlay_hint(lsp_types::InlayHintParams {
-                work_done_progress_params: work,
-                text_document: document,
-                range: whole,
-            })),
-            RequestKind::CodeAction => json(self.state.code_action(lsp_types::CodeActionParams {
+                }
+            ),
+            RequestKind::InlayHint => {
+                send!(work inlay_hint, InlayHintParams { text_document: document, range: whole })
+            }
+            RequestKind::CodeAction => send!(partial code_action, CodeActionParams {
                 text_document: document,
                 range: lsp_types::Range::new(position, position),
                 context: lsp_types::CodeActionContext::default(),
-                work_done_progress_params: work,
-                partial_result_params: partial,
-            })),
-            RequestKind::SelectionRange => {
-                json(self.state.selection_range(lsp_types::SelectionRangeParams {
-                    text_document: document,
-                    positions: vec![position],
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                }))
-            }
+            }),
+            RequestKind::SelectionRange => send!(partial selection_range, SelectionRangeParams {
+                text_document: document,
+                positions: vec![position],
+            }),
             RequestKind::WorkspaceSymbol => {
-                json(self.state.symbol(lsp_types::WorkspaceSymbolParams {
-                    query: name.to_owned(),
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                }))
+                send!(partial symbol, WorkspaceSymbolParams { query: name.to_owned() })
             }
-            RequestKind::SemanticTokensRange => json(self.state.semantic_tokens_range(
-                lsp_types::SemanticTokensRangeParams {
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
+            RequestKind::SemanticTokensRange => {
+                send!(partial semantic_tokens_range, SemanticTokensRangeParams {
                     text_document: document,
                     range: lsp_types::Range::new(Position::new(position.line, 0), whole.end),
-                },
-            )),
-            RequestKind::CallHierarchy => json(self.state.prepare_call_hierarchy(
-                lsp_types::CallHierarchyPrepareParams {
-                    text_document_position_params: at,
-                    work_done_progress_params: work,
-                },
-            )),
-            RequestKind::IncomingCalls => json(self.state.incoming_calls(
-                lsp_types::CallHierarchyIncomingCallsParams {
-                    item: hierarchy_item(document.uri, position),
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                },
-            )),
-            RequestKind::OutgoingCalls => json(self.state.outgoing_calls(
-                lsp_types::CallHierarchyOutgoingCallsParams {
-                    item: hierarchy_item(document.uri, position),
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                },
-            )),
-            RequestKind::CodeLens => json(self.state.code_lens(lsp_types::CodeLensParams {
-                text_document: document,
-                work_done_progress_params: work,
-                partial_result_params: partial,
-            })),
-            RequestKind::CodeLensResolve => {
-                json(self.state.code_lens_resolve(lsp_types::CodeLens {
+                })
+            }
+            RequestKind::CallHierarchy => {
+                send!(work prepare_call_hierarchy, CallHierarchyPrepareParams { text_document_position_params: at })
+            }
+            RequestKind::IncomingCalls => {
+                send!(partial incoming_calls, CallHierarchyIncomingCallsParams { item: hierarchy_item(document.uri, position) })
+            }
+            RequestKind::OutgoingCalls => {
+                send!(partial outgoing_calls, CallHierarchyOutgoingCallsParams { item: hierarchy_item(document.uri, position) })
+            }
+            RequestKind::CodeLens => {
+                send!(partial code_lens, CodeLensParams { text_document: document })
+            }
+            RequestKind::CodeLensResolve => send!(
+                code_lens_resolve,
+                CodeLens {
                     range: lsp_types::Range::new(position, position),
                     command: None,
                     data: Some(serde_json::Value::String(document.uri.to_string())),
-                }))
-            }
-            RequestKind::Diagnostic => json(self.state.document_diagnostic(
-                lsp_types::DocumentDiagnosticParams {
+                }
+            ),
+            RequestKind::Diagnostic => {
+                send!(partial document_diagnostic, DocumentDiagnosticParams {
                     text_document: document,
                     identifier: None,
                     previous_result_id: None,
-                    work_done_progress_params: work,
-                    partial_result_params: partial,
-                },
-            )),
+                })
+            }
         };
         self.track(future)
     }

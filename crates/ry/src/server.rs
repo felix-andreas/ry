@@ -428,6 +428,44 @@ impl ServerState {
         response
     }
 
+    fn read_document<T, F>(
+        &self,
+        uri: lsp_types::Url,
+        build: F,
+    ) -> BoxFuture<'static, Result<Option<T>, ResponseError>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Worker, SourceFile, String) -> Result<Option<T>, ResponseError>
+            + Send
+            + 'static,
+    {
+        self.read(move |worker| {
+            let Some((file, text)) = worker.document(&uri) else {
+                return Ok(None);
+            };
+            build(worker, file, text)
+        })
+    }
+
+    fn read_position<T, F>(
+        &self,
+        position: lsp_types::TextDocumentPositionParams,
+        build: F,
+    ) -> BoxFuture<'static, Result<Option<T>, ResponseError>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Worker, SourceFile, String, TextSize) -> Result<Option<T>, ResponseError>
+            + Send
+            + 'static,
+    {
+        self.read(move |worker| {
+            let Some((file, text, offset)) = worker.document_at(&position) else {
+                return Ok(None);
+            };
+            build(worker, file, text, offset)
+        })
+    }
+
     fn submit<T: Send + 'static>(
         &self,
         job: Job,
@@ -1189,42 +1227,12 @@ impl Worker {
                 .map(salsa::Database::cancellation_token)
                 .collect(),
         );
-        // Shared rather than dealt out: per-file cost varies by orders of magnitude.
-        let next = AtomicUsize::new(0);
-        let finished: Vec<(usize, T)> = thread::scope(|scope| {
-            let handles: Vec<_> = clones
-                .into_iter()
-                .map(|db| {
-                    let (next, work, jobs, cancel) = (&next, &work, &jobs, &self.cancel);
-                    thread::Builder::new()
-                        .stack_size(crate::ANALYSIS_STACK_SIZE)
-                        .spawn_scoped(scope, move || {
-                            let mut done = Vec::new();
-                            while !cancel.has_queued_jobs() {
-                                let index = next.fetch_add(1, Ordering::Relaxed);
-                                let Some((_, file)) = jobs.get(index) else {
-                                    break;
-                                };
-                                match salsa::Cancelled::catch(AssertUnwindSafe(|| work(&db, *file)))
-                                {
-                                    Ok(result) => done.push((index, result)),
-                                    Err(_) => break,
-                                }
-                            }
-                            done
-                        })
-                        .expect("an analysis thread must spawn")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|payload| panic::resume_unwind(payload))
-                })
-                .collect()
-        });
+        let finished = crate::in_parallel(
+            clones,
+            jobs.len(),
+            &|| self.cancel.has_queued_jobs(),
+            |db, index| salsa::Cancelled::catch(AssertUnwindSafe(|| work(db, jobs[index].1))).ok(),
+        );
         self.cancel.set_helpers(Vec::new());
         let mut slots: Vec<Option<T>> = jobs.iter().map(|_| None).collect();
         for (index, result) in finished {
@@ -1521,6 +1529,35 @@ impl Worker {
         ))
     }
 
+    fn to_location(&self, file: SourceFile, range: TextRange) -> Option<lsp_types::Location> {
+        let path = self.path_of(file)?;
+        Some(lsp_types::Location {
+            uri: self.document_uri(path),
+            range: self.to_range_in(file, range),
+        })
+    }
+
+    fn semantic_tokens(
+        &mut self,
+        uri: &lsp_types::Url,
+        range: Option<lsp_types::Range>,
+    ) -> Option<lsp_types::SemanticTokens> {
+        let path = self.document_path(uri)?;
+        // A stub is small and has no tree, so its range request answers with every token.
+        let data = if let Some(stub) = self.stub_documents.get(&path) {
+            stub_semantic_tokens(stub, self.encoding)
+        } else {
+            let &file = self.files.get(&path)?;
+            let text = self.text(file);
+            let viewport = range.map(|range| self.to_text_range(&text, range));
+            ry_semantic_tokens(&self.db, file, &text, self.encoding, viewport)
+        };
+        Some(lsp_types::SemanticTokens {
+            result_id: None,
+            data,
+        })
+    }
+
     fn definition_location(&mut self, target: DefinitionTarget) -> Option<lsp_types::Location> {
         match target {
             DefinitionTarget::Package(target) => {
@@ -1534,13 +1571,7 @@ impl Worker {
                     range: self.to_range(&source.text, range),
                 })
             }
-            DefinitionTarget::Project(target) => {
-                let path = self.path_of(target.file)?;
-                Some(lsp_types::Location {
-                    uri: self.document_uri(path),
-                    range: self.to_range_in(target.file, target.range),
-                })
-            }
+            DefinitionTarget::Project(target) => self.to_location(target.file, target.range),
             DefinitionTarget::Stub(target) => self.stub_location(target),
         }
     }
@@ -2256,12 +2287,8 @@ impl Worker {
             .related
             .iter()
             .filter_map(|related| {
-                let path = self.path_of(related.file)?;
                 Some(lsp_types::DiagnosticRelatedInformation {
-                    location: lsp_types::Location {
-                        uri: self.document_uri(path),
-                        range: self.to_range_in(related.file, related.range),
-                    },
+                    location: self.to_location(related.file, related.range)?,
                     message: related.message.to_string(),
                 })
             })
@@ -2612,78 +2639,76 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::HoverParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::Hover>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text, offset)) =
-                worker.document_at(&params.text_document_position_params)
-            else {
-                return Ok(None);
-            };
-            let files = ProjectFiles::get(&worker.db);
-            let hover = worker
-                .cancellable(|worker| ide::hover(&worker.db, files, file, offset))
-                .unwrap_or_default();
-            let debug = if worker.debug {
-                worker
-                    .cancellable(|worker| ide::hover_debug(&worker.db, file, offset))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let names_global = worker
-                .cancellable(|worker| {
-                    names_a_console_global(
-                        &semantics::parse(&worker.db, file).syntax_node(),
-                        offset,
-                        hover.as_ref().and_then(|hover| hover.definition.as_ref()),
-                    )
-                })
-                .unwrap_or(false);
-            let live = names_global
-                .then(|| console_value(worker, &text, usize::from(offset)))
-                .flatten();
-            if hover.is_none()
-                && let Some(live) = live
-            {
-                return Ok(Some(lsp_types::Hover {
-                    contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
-                        kind: lsp_types::MarkupKind::Markdown,
-                        value: live,
-                    }),
-                    range: None,
-                }));
-            }
-            Ok(hover.map(|hover| {
-                let mut value = format!("```r\n{}\n```", hover.lines.join("\n"));
-                if let Some(live) = &live {
-                    value.push_str("\n\n---\n\n");
-                    value.push_str(live);
-                }
-                if let Some(summary) = hover
-                    .definition
-                    .as_ref()
-                    .and_then(|definition| worker.render_hover_definition(definition))
+        self.read_position(
+            params.text_document_position_params,
+            move |worker, file, text, offset| {
+                let files = ProjectFiles::get(&worker.db);
+                let hover = worker
+                    .cancellable(|worker| ide::hover(&worker.db, files, file, offset))
+                    .unwrap_or_default();
+                let debug = if worker.debug {
+                    worker
+                        .cancellable(|worker| ide::hover_debug(&worker.db, file, offset))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let names_global = worker
+                    .cancellable(|worker| {
+                        names_a_console_global(
+                            &semantics::parse(&worker.db, file).syntax_node(),
+                            offset,
+                            hover.as_ref().and_then(|hover| hover.definition.as_ref()),
+                        )
+                    })
+                    .unwrap_or(false);
+                let live = names_global
+                    .then(|| console_value(worker, &text, usize::from(offset)))
+                    .flatten();
+                if hover.is_none()
+                    && let Some(live) = live
                 {
-                    value.push_str("\n\n");
-                    value.push_str(&summary);
+                    return Ok(Some(lsp_types::Hover {
+                        contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                            kind: lsp_types::MarkupKind::Markdown,
+                            value: live,
+                        }),
+                        range: None,
+                    }));
                 }
-                if !debug.is_empty() {
-                    value.push_str("\n\n---\n\n### Debug");
-                    for section in &debug {
-                        value.push_str(&format!(
-                            "\n\n**{}**\n\n```\n{}\n```",
-                            section.title, section.body
-                        ));
+                Ok(hover.map(|hover| {
+                    let mut value = format!("```r\n{}\n```", hover.lines.join("\n"));
+                    if let Some(live) = &live {
+                        value.push_str("\n\n---\n\n");
+                        value.push_str(live);
                     }
-                }
-                lsp_types::Hover {
-                    contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
-                        kind: lsp_types::MarkupKind::Markdown,
-                        value,
-                    }),
-                    range: Some(worker.to_range(&text, hover.range)),
-                }
-            }))
-        })
+                    if let Some(summary) = hover
+                        .definition
+                        .as_ref()
+                        .and_then(|definition| worker.render_hover_definition(definition))
+                    {
+                        value.push_str("\n\n");
+                        value.push_str(&summary);
+                    }
+                    if !debug.is_empty() {
+                        value.push_str("\n\n---\n\n### Debug");
+                        for section in &debug {
+                            value.push_str(&format!(
+                                "\n\n**{}**\n\n```\n{}\n```",
+                                section.title, section.body
+                            ));
+                        }
+                    }
+                    lsp_types::Hover {
+                        contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                            kind: lsp_types::MarkupKind::Markdown,
+                            value,
+                        }),
+                        range: Some(worker.to_range(&text, hover.range)),
+                    }
+                }))
+            },
+        )
     }
 
     fn definition(
@@ -2729,69 +2754,61 @@ impl LanguageServer for ServerState {
         &mut self,
         params: request::GotoTypeDefinitionParams,
     ) -> BoxFuture<'static, Result<Option<request::GotoTypeDefinitionResponse>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, _, offset)) = worker.document_at(&params.text_document_position_params)
-            else {
-                return Ok(None);
-            };
-            let files = ProjectFiles::get(&worker.db);
-            let target = worker
-                .cancellable(|worker| ide::type_definition(&worker.db, files, file, offset))
-                .unwrap_or_default();
-            Ok(target.and_then(|target| {
-                Some(lsp_types::GotoDefinitionResponse::Scalar(
-                    worker.definition_location(target)?,
-                ))
-            }))
-        })
+        self.read_position(
+            params.text_document_position_params,
+            move |worker, file, _, offset| {
+                let files = ProjectFiles::get(&worker.db);
+                let target = worker
+                    .cancellable(|worker| ide::type_definition(&worker.db, files, file, offset))
+                    .unwrap_or_default();
+                Ok(target.and_then(|target| {
+                    Some(lsp_types::GotoDefinitionResponse::Scalar(
+                        worker.definition_location(target)?,
+                    ))
+                }))
+            },
+        )
     }
 
     fn references(
         &mut self,
         params: lsp_types::ReferenceParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::Location>>, Self::Error>> {
-        self.read(move |worker| {
-            let include_declaration = params.context.include_declaration;
-            let Some((file, _, offset)) = worker.document_at(&params.text_document_position) else {
-                return Ok(None);
-            };
-            let files = ProjectFiles::get(&worker.db);
-            let occurrences = worker
-                .cancellable(|worker| {
-                    ide::references(&worker.db, files, file, offset, include_declaration)
-                })
-                .unwrap_or_default();
-            let locations: Vec<lsp_types::Location> = occurrences
-                .into_iter()
-                .filter_map(|occurrence| {
-                    let path = worker.path_of(occurrence.file)?;
-                    Some(lsp_types::Location {
-                        uri: worker.document_uri(path),
-                        range: worker.to_range_in(occurrence.file, occurrence.range),
+        let include_declaration = params.context.include_declaration;
+        self.read_position(
+            params.text_document_position,
+            move |worker, file, _, offset| {
+                let files = ProjectFiles::get(&worker.db);
+                let occurrences = worker
+                    .cancellable(|worker| {
+                        ide::references(&worker.db, files, file, offset, include_declaration)
                     })
-                })
-                .collect();
-            Ok((!locations.is_empty()).then_some(locations))
-        })
+                    .unwrap_or_default();
+                let locations: Vec<lsp_types::Location> = occurrences
+                    .into_iter()
+                    .filter_map(|occurrence| worker.to_location(occurrence.file, occurrence.range))
+                    .collect();
+                Ok((!locations.is_empty()).then_some(locations))
+            },
+        )
     }
 
     fn prepare_call_hierarchy(
         &mut self,
         params: lsp_types::CallHierarchyPrepareParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::CallHierarchyItem>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, _, offset)) = worker.document_at(&params.text_document_position_params)
-            else {
-                return Ok(None);
-            };
-            let files = ProjectFiles::get(&worker.db);
-            let item = worker
-                .cancellable(|worker| ide::call_hierarchy_item(&worker.db, files, file, offset))
-                .unwrap_or_default();
-            Ok(item
-                .and_then(|item| worker.convert_hierarchy_item(item))
-                .map(|item| vec![item]))
-        })
+        self.read_position(
+            params.text_document_position_params,
+            move |worker, file, _, offset| {
+                let files = ProjectFiles::get(&worker.db);
+                let item = worker
+                    .cancellable(|worker| ide::call_hierarchy_item(&worker.db, files, file, offset))
+                    .unwrap_or_default();
+                Ok(item
+                    .and_then(|item| worker.convert_hierarchy_item(item))
+                    .map(|item| vec![item]))
+            },
+        )
     }
 
     fn incoming_calls(
@@ -2862,26 +2879,24 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::DocumentHighlightParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::DocumentHighlight>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text, offset)) =
-                worker.document_at(&params.text_document_position_params)
-            else {
-                return Ok(None);
-            };
-            let files = ProjectFiles::get(&worker.db);
-            let occurrences = worker
-                .cancellable(|worker| ide::references(&worker.db, files, file, offset, true))
-                .unwrap_or_default();
-            let highlights: Vec<lsp_types::DocumentHighlight> = occurrences
-                .into_iter()
-                .filter(|occurrence| occurrence.file == file)
-                .map(|occurrence| lsp_types::DocumentHighlight {
-                    range: worker.to_range(&text, occurrence.range),
-                    kind: None,
-                })
-                .collect();
-            Ok((!highlights.is_empty()).then_some(highlights))
-        })
+        self.read_position(
+            params.text_document_position_params,
+            move |worker, file, text, offset| {
+                let files = ProjectFiles::get(&worker.db);
+                let occurrences = worker
+                    .cancellable(|worker| ide::references(&worker.db, files, file, offset, true))
+                    .unwrap_or_default();
+                let highlights: Vec<lsp_types::DocumentHighlight> = occurrences
+                    .into_iter()
+                    .filter(|occurrence| occurrence.file == file)
+                    .map(|occurrence| lsp_types::DocumentHighlight {
+                        range: worker.to_range(&text, occurrence.range),
+                        kind: None,
+                    })
+                    .collect();
+                Ok((!highlights.is_empty()).then_some(highlights))
+            },
+        )
     }
 
     fn rename(
@@ -2946,63 +2961,59 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::CompletionParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::CompletionResponse>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text, offset)) = worker.document_at(&params.text_document_position)
-            else {
-                return Ok(None);
-            };
-            // Prose is blank to analysis, where every name would complete.
-            if worker.literate_documents.contains_key(&file)
-                && !r_regions(&text).iter().any(|region| {
-                    region.range.start <= usize::from(offset)
-                        && usize::from(offset) <= region.range.end
-                })
-            {
-                return Ok(None);
-            }
-            let files = ProjectFiles::get(&worker.db);
-            let result = worker
-                .cancellable(|worker| {
-                    ide::completion_with(&worker.db, files, file, offset, &mut worker.installed)
-                })
-                .unwrap_or_default();
-            let (mut items, is_incomplete) = match result {
-                Some(result) => (
-                    result
-                        .items
-                        .into_iter()
-                        .enumerate()
-                        .map(|(rank, item)| {
-                            convert_completion_item(item, rank, worker.supports_snippets)
-                        })
-                        .collect::<Vec<_>>(),
-                    result.is_incomplete,
-                ),
-                None => (Vec::new(), false),
-            };
-            items.extend(console_completions(
-                worker,
-                &text,
-                usize::from(offset),
-                &items,
-            ));
-            Ok((!items.is_empty()).then_some({
-                lsp_types::CompletionResponse::List(lsp_types::CompletionList {
-                    is_incomplete,
-                    items,
-                })
-            }))
-        })
+        self.read_position(
+            params.text_document_position,
+            move |worker, file, text, offset| {
+                // Prose is blank to analysis, where every name would complete.
+                if worker.literate_documents.contains_key(&file)
+                    && !r_regions(&text).iter().any(|region| {
+                        region.range.start <= usize::from(offset)
+                            && usize::from(offset) <= region.range.end
+                    })
+                {
+                    return Ok(None);
+                }
+                let files = ProjectFiles::get(&worker.db);
+                let result = worker
+                    .cancellable(|worker| {
+                        ide::completion_with(&worker.db, files, file, offset, &mut worker.installed)
+                    })
+                    .unwrap_or_default();
+                let (mut items, is_incomplete) = match result {
+                    Some(result) => (
+                        result
+                            .items
+                            .into_iter()
+                            .enumerate()
+                            .map(|(rank, item)| {
+                                convert_completion_item(item, rank, worker.supports_snippets)
+                            })
+                            .collect::<Vec<_>>(),
+                        result.is_incomplete,
+                    ),
+                    None => (Vec::new(), false),
+                };
+                items.extend(console_completions(
+                    worker,
+                    &text,
+                    usize::from(offset),
+                    &items,
+                ));
+                Ok((!items.is_empty()).then_some({
+                    lsp_types::CompletionResponse::List(lsp_types::CompletionList {
+                        is_incomplete,
+                        items,
+                    })
+                }))
+            },
+        )
     }
 
     fn inlay_hint(
         &mut self,
         params: lsp_types::InlayHintParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::InlayHint>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, text| {
             let viewport = worker.to_text_range(&text, params.range);
             let hints = worker
                 .cancellable(|worker| ide::inlay_hints(&worker.db, file, Some(viewport)))
@@ -3032,33 +3043,34 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::SignatureHelpParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::SignatureHelp>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, _, offset)) = worker.document_at(&params.text_document_position_params)
-            else {
-                return Ok(None);
-            };
-            let help = worker
-                .cancellable(|worker| {
-                    ide::signature_help_with(&worker.db, file, offset, &mut worker.installed)
-                })
-                .unwrap_or_default();
-            Ok(help.map(|help| {
-                let active_parameter = help
-                    .signatures
-                    .get(help.active_signature)
-                    .and_then(|signature| signature.active_parameter);
-                let signatures = help
-                    .signatures
-                    .into_iter()
-                    .map(|signature| convert_signature(signature, worker.supports_label_offsets))
-                    .collect();
-                lsp_types::SignatureHelp {
-                    signatures,
-                    active_signature: Some(help.active_signature as u32),
-                    active_parameter: active_parameter.map(|index| index as u32),
-                }
-            }))
-        })
+        self.read_position(
+            params.text_document_position_params,
+            move |worker, file, _, offset| {
+                let help = worker
+                    .cancellable(|worker| {
+                        ide::signature_help_with(&worker.db, file, offset, &mut worker.installed)
+                    })
+                    .unwrap_or_default();
+                Ok(help.map(|help| {
+                    let active_parameter = help
+                        .signatures
+                        .get(help.active_signature)
+                        .and_then(|signature| signature.active_parameter);
+                    let signatures = help
+                        .signatures
+                        .into_iter()
+                        .map(|signature| {
+                            convert_signature(signature, worker.supports_label_offsets)
+                        })
+                        .collect();
+                    lsp_types::SignatureHelp {
+                        signatures,
+                        active_signature: Some(help.active_signature as u32),
+                        active_parameter: active_parameter.map(|index| index as u32),
+                    }
+                }))
+            },
+        )
     }
 
     fn code_action(
@@ -3173,10 +3185,7 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::DocumentFormattingParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::TextEdit>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, text| {
             // A literate document formats chunk by chunk, so its prose is never touched.
             let edits = match worker.literate_documents.contains_key(&file) {
                 true => format::format_chunks(&text, worker.config.format).map(|edits| {
@@ -3203,10 +3212,7 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::DocumentRangeFormattingParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::TextEdit>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, text| {
             // A selection in a literate document can span prose; formatting it is whole chunks.
             if worker.literate_documents.contains_key(&file) {
                 return Ok(None);
@@ -3225,92 +3231,91 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::DocumentOnTypeFormattingParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::TextEdit>>, Self::Error>> {
-        self.read(move |worker| {
-            let position = params.text_document_position;
-            let Some((_, text)) = worker.document(&position.text_document.uri) else {
-                return Ok(None);
-            };
-            let caret = worker.to_offset(&text, position.position);
-            let cursor_line_start = text[..usize::from(caret)]
-                .rfind('\n')
-                .map_or(0, |at| at + 1);
-            if params.ch != "\n" {
-                // A `}` finishes the construct it closes, so the selection
-                // runs from where that statement starts.
-                let root = syntax::parse(&text).syntax_node();
-                let start = root
-                    .token_at_offset(caret)
-                    .left_biased()
-                    .filter(|token| token.kind() == SyntaxKind::R_BRACE)
-                    .and_then(|token| {
-                        token.parent_ancestors().find(|node| {
-                            node.parent().is_some_and(|parent| {
-                                matches!(
-                                    parent.kind(),
-                                    SyntaxKind::SOURCE_FILE | SyntaxKind::BRACE_EXPR
-                                )
+        let ch = params.ch;
+        self.read_position(
+            params.text_document_position,
+            move |worker, _, text, caret| {
+                let cursor_line_start = text[..usize::from(caret)]
+                    .rfind('\n')
+                    .map_or(0, |at| at + 1);
+                if ch != "\n" {
+                    // A `}` finishes the construct it closes, so the selection
+                    // runs from where that statement starts.
+                    let root = syntax::parse(&text).syntax_node();
+                    let start = root
+                        .token_at_offset(caret)
+                        .left_biased()
+                        .filter(|token| token.kind() == SyntaxKind::R_BRACE)
+                        .and_then(|token| {
+                            token.parent_ancestors().find(|node| {
+                                node.parent().is_some_and(|parent| {
+                                    matches!(
+                                        parent.kind(),
+                                        SyntaxKind::SOURCE_FILE | SyntaxKind::BRACE_EXPR
+                                    )
+                                })
                             })
                         })
-                    })
-                    .map_or(caret, |statement| statement.text_range().start());
-                let edits = format::format_range(
-                    &text,
-                    worker.config.format,
-                    TextRange::new(start.min(caret), caret),
-                );
-                return Ok(worker.format_edits(&text, edits));
-            }
-            // Formatting deletes blank lines at the end of the file and before
-            // a `}`, and collapses runs of them, so it would undo the Enter the
-            // user just pressed to open up space. A blank finished line
-            // therefore has nothing to lay out, and a finished line with code
-            // is laid out in a probe without the blank lines from the cursor
-            // on (the indented cursor line among them), with no edit allowed
-            // to reach the cursor's line. Offsets before it are the same in
-            // both texts.
-            let is_blank = |line: &str| line.trim().is_empty();
-            let finished_line_start = text[..cursor_line_start.saturating_sub(1)]
-                .rfind('\n')
-                .map_or(0, |at| at + 1);
-            if cursor_line_start == 0 || is_blank(&text[finished_line_start..cursor_line_start]) {
-                return Ok(None);
-            }
-            let mut blank_run_end = cursor_line_start;
-            while blank_run_end < text.len() {
-                let line_end = text[blank_run_end..]
-                    .find('\n')
-                    .map_or(text.len(), |at| blank_run_end + at + 1);
-                if !is_blank(&text[blank_run_end..line_end]) {
-                    break;
+                        .map_or(caret, |statement| statement.text_range().start());
+                    let edits = format::format_range(
+                        &text,
+                        worker.config.format,
+                        TextRange::new(start.min(caret), caret),
+                    );
+                    return Ok(worker.format_edits(&text, edits));
                 }
-                blank_run_end = line_end;
-            }
-            let probe = [&text[..cursor_line_start], &text[blank_run_end..]].concat();
-            let finished_line_break = TextSize::try_from(cursor_line_start - 1).unwrap_or_default();
-            let cursor_line_start = TextSize::try_from(cursor_line_start).unwrap_or_default();
-            let edits = format::format_range(
-                &probe,
-                worker.config.format,
-                TextRange::empty(finished_line_break),
-            )
-            .map(|mut edits| {
-                edits.retain(|edit| {
-                    edit.range.start() < cursor_line_start && edit.range.end() <= cursor_line_start
+                // Formatting deletes blank lines at the end of the file and before
+                // a `}`, and collapses runs of them, so it would undo the Enter the
+                // user just pressed to open up space. A blank finished line
+                // therefore has nothing to lay out, and a finished line with code
+                // is laid out in a probe without the blank lines from the cursor
+                // on (the indented cursor line among them), with no edit allowed
+                // to reach the cursor's line. Offsets before it are the same in
+                // both texts.
+                let is_blank = |line: &str| line.trim().is_empty();
+                let finished_line_start = text[..cursor_line_start.saturating_sub(1)]
+                    .rfind('\n')
+                    .map_or(0, |at| at + 1);
+                if cursor_line_start == 0 || is_blank(&text[finished_line_start..cursor_line_start])
+                {
+                    return Ok(None);
+                }
+                let mut blank_run_end = cursor_line_start;
+                while blank_run_end < text.len() {
+                    let line_end = text[blank_run_end..]
+                        .find('\n')
+                        .map_or(text.len(), |at| blank_run_end + at + 1);
+                    if !is_blank(&text[blank_run_end..line_end]) {
+                        break;
+                    }
+                    blank_run_end = line_end;
+                }
+                let probe = [&text[..cursor_line_start], &text[blank_run_end..]].concat();
+                let finished_line_break =
+                    TextSize::try_from(cursor_line_start - 1).unwrap_or_default();
+                let cursor_line_start = TextSize::try_from(cursor_line_start).unwrap_or_default();
+                let edits = format::format_range(
+                    &probe,
+                    worker.config.format,
+                    TextRange::empty(finished_line_break),
+                )
+                .map(|mut edits| {
+                    edits.retain(|edit| {
+                        edit.range.start() < cursor_line_start
+                            && edit.range.end() <= cursor_line_start
+                    });
+                    edits
                 });
-                edits
-            });
-            Ok(worker.format_edits(&text, edits))
-        })
+                Ok(worker.format_edits(&text, edits))
+            },
+        )
     }
 
     fn document_symbol(
         &mut self,
         params: lsp_types::DocumentSymbolParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::DocumentSymbolResponse>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, text| {
             let symbols = worker
                 .cancellable(|worker| ide::document_symbols(&worker.db, file))
                 .unwrap_or_default();
@@ -3336,16 +3341,12 @@ impl LanguageServer for ServerState {
             let symbols: Vec<lsp_types::SymbolInformation> = symbols
                 .into_iter()
                 .filter_map(|symbol| {
-                    let path = worker.path_of(symbol.target.file)?;
                     Some(lsp_types::SymbolInformation {
                         name: symbol.name,
                         kind: lsp_document_symbol_kind(symbol.kind),
                         tags: None,
                         deprecated: None,
-                        location: lsp_types::Location {
-                            uri: worker.document_uri(path),
-                            range: worker.to_range_in(symbol.target.file, symbol.target.range),
-                        },
+                        location: worker.to_location(symbol.target.file, symbol.target.range)?,
                         container_name: None,
                     })
                 })
@@ -3358,11 +3359,9 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::CodeLensParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::CodeLens>>, Self::Error>> {
-        self.read(move |worker| {
-            let uri = params.text_document.uri;
-            let Some((file, text)) = worker.document(&uri) else {
-                return Ok(None);
-            };
+        let uri = params.text_document.uri;
+        let uri_argument = serde_json::Value::String(uri.to_string());
+        self.read_document(uri, move |worker, file, text| {
             let literate = worker.literate_documents.contains_key(&file);
             // A literate document is rendered, not run, so it only gets reference counts.
             let lenses: Vec<_> = worker
@@ -3371,7 +3370,6 @@ impl LanguageServer for ServerState {
                 .into_iter()
                 .filter(|lens| !literate || lens.kind == ide::CodeLensKind::References)
                 .collect();
-            let uri_argument = serde_json::Value::String(uri.to_string());
             let mut result = Vec::new();
             for lens in lenses {
                 let range = worker.to_range(&text, lens.range);
@@ -3439,13 +3437,7 @@ impl LanguageServer for ServerState {
             let occurrences = ide::references(&worker.db, files, file, offset, false);
             let locations: Vec<lsp_types::Location> = occurrences
                 .into_iter()
-                .filter_map(|occurrence| {
-                    let path = worker.path_of(occurrence.file)?;
-                    Some(lsp_types::Location {
-                        uri: worker.document_uri(path),
-                        range: worker.to_range_in(occurrence.file, occurrence.range),
-                    })
-                })
+                .filter_map(|occurrence| worker.to_location(occurrence.file, occurrence.range))
                 .collect();
             let title = match locations.len() {
                 1 => "1 reference".to_owned(),
@@ -3478,10 +3470,7 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::FoldingRangeParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::FoldingRange>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, _)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, _| {
             let folds = worker
                 .cancellable(|worker| ide::folding_ranges(&worker.db, file))
                 .unwrap_or_default();
@@ -3510,10 +3499,7 @@ impl LanguageServer for ServerState {
         &mut self,
         params: lsp_types::SelectionRangeParams,
     ) -> BoxFuture<'static, Result<Option<Vec<lsp_types::SelectionRange>>, Self::Error>> {
-        self.read(move |worker| {
-            let Some((file, text)) = worker.document(&params.text_document.uri) else {
-                return Ok(None);
-            };
+        self.read_document(params.text_document.uri, move |worker, file, text| {
             let mut selections = Vec::new();
             for position in params.positions {
                 let offset = worker.to_offset(&text, position);
@@ -3544,29 +3530,9 @@ impl LanguageServer for ServerState {
         params: lsp_types::SemanticTokensParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::SemanticTokensResult>, Self::Error>> {
         self.read(move |worker| {
-            let Some(path) = worker.document_path(&params.text_document.uri) else {
-                return Ok(None);
-            };
-            if let Some(stub) = worker.stub_documents.get(&path).cloned() {
-                let tokens = stub_semantic_tokens(&stub, worker.encoding);
-                return Ok(Some(lsp_types::SemanticTokensResult::Tokens(
-                    lsp_types::SemanticTokens {
-                        result_id: None,
-                        data: tokens,
-                    },
-                )));
-            }
-            let Some(&file) = worker.files.get(&path) else {
-                return Ok(None);
-            };
-            let text = worker.text(file);
-            let tokens = ry_semantic_tokens(&worker.db, file, &text, worker.encoding, None);
-            Ok(Some(lsp_types::SemanticTokensResult::Tokens(
-                lsp_types::SemanticTokens {
-                    result_id: None,
-                    data: tokens,
-                },
-            )))
+            Ok(worker
+                .semantic_tokens(&params.text_document.uri, None)
+                .map(lsp_types::SemanticTokensResult::Tokens))
         })
     }
 
@@ -3575,32 +3541,9 @@ impl LanguageServer for ServerState {
         params: lsp_types::SemanticTokensRangeParams,
     ) -> BoxFuture<'static, Result<Option<lsp_types::SemanticTokensRangeResult>, Self::Error>> {
         self.read(move |worker| {
-            let Some(path) = worker.document_path(&params.text_document.uri) else {
-                return Ok(None);
-            };
-            // A stub is small and has no tree, so its range request answers with every token.
-            if let Some(stub) = worker.stub_documents.get(&path).cloned() {
-                let tokens = stub_semantic_tokens(&stub, worker.encoding);
-                return Ok(Some(lsp_types::SemanticTokensRangeResult::Tokens(
-                    lsp_types::SemanticTokens {
-                        result_id: None,
-                        data: tokens,
-                    },
-                )));
-            }
-            let Some(&file) = worker.files.get(&path) else {
-                return Ok(None);
-            };
-            let text = worker.text(file);
-            let viewport = worker.to_text_range(&text, params.range);
-            let tokens =
-                ry_semantic_tokens(&worker.db, file, &text, worker.encoding, Some(viewport));
-            Ok(Some(lsp_types::SemanticTokensRangeResult::Tokens(
-                lsp_types::SemanticTokens {
-                    result_id: None,
-                    data: tokens,
-                },
-            )))
+            Ok(worker
+                .semantic_tokens(&params.text_document.uri, Some(params.range))
+                .map(lsp_types::SemanticTokensRangeResult::Tokens))
         })
     }
 
