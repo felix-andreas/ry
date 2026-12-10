@@ -55,365 +55,470 @@ const fn library(name: &'static str, function: crate::builtins::BuiltinFn) -> Bu
     builtin(name, -1, function).accepting_native()
 }
 
-/// The library builtins that never run R code: they read their arguments, compute natively and
-/// return or raise an error, so compiled code may call them without saving its state first. A
-/// function that takes a callback runs R code, and one that updates its first argument in place
-/// must not be handed a value compiled code still holds, so neither is a leaf; the test
-/// `leaves_are_the_functions_without_callbacks` keeps this list equal to that rule. Reading an
-/// ALTREP argument can still run R code through its class's methods, so compiled code checks
-/// each boxed argument's ALTREP flag before trusting the leaf.
-const LEAVES: &[&str] = &[
-    "Result.is_ok",
-    "Result.is_err",
-    "Result.with_default",
-    "List.len",
-    "List.is_empty",
-    "List.get",
-    "List.contains",
-    "List.range",
-    "List.first",
-    "List.last",
-    "List.single",
-    "List.repeat",
-    "List.from_r",
-    "List.from_r_or",
-    "List.from_r_missing",
-    "List.to_r",
-    "List.prepend",
-    "List.prepend_if_ok",
-    "List.reverse",
-    "List.join",
-    "List.take_first",
-    "List.take_last",
-    "List.drop_first",
-    "List.drop_last",
-    "List.drop_at",
-    "List.sublist",
-    "List.split_at",
-    "List.split_first",
-    "List.split_last",
-    "List.split_on",
-    "List.split_on_list",
-    "List.chunks_of",
-    "List.intersperse",
-    "List.starts_with",
-    "List.ends_with",
-    "List.replace",
-    "List.sort_asc",
-    "List.sort_desc",
-    "List.sum",
-    "List.product",
-    "List.min",
-    "List.max",
-    "List.with_capacity",
-    "List.release_excess_capacity",
-    "Dict.empty",
-    "Dict.with_capacity",
-    "Dict.single",
-    "Dict.from_list",
-    "Dict.to_list",
-    "Dict.len",
-    "Dict.is_empty",
-    "Dict.get",
-    "Dict.contains",
-    "Dict.remove",
-    "Dict.keys",
-    "Dict.values",
-    "Dict.keep_shared",
-    "Dict.remove_all",
-    "Dict.capacity",
-    "Dict.release_excess_capacity",
-    "Dict.clear",
-    "Set.empty",
-    "Set.with_capacity",
-    "Set.single",
-    "Set.from_list",
-    "Set.to_list",
-    "Set.len",
-    "Set.is_empty",
-    "Set.contains",
-    "Set.remove",
-    "Set.intersection",
-    "Set.difference",
-    "Set.capacity",
-    "Set.release_excess_capacity",
-];
-
-/// Whether the library builtin `name` is one of [`LEAVES`], or a `Num`, `Bool` or `Str`
-/// function, all of which compute natively except the two `Str` walks that call back into R.
-pub fn is_leaf(name: &str) -> bool {
-    LEAVES.contains(&name)
-        || ["Num.", "Bool.", "Str."]
-            .iter()
-            .any(|module| name.starts_with(module))
-            && !name.starts_with("Str.walk")
+/// Builds a `BuiltinFn` from an inline body so one-line builtins stay in the table below.
+macro_rules! builtin_fn {
+    ($call:ident => $body:expr) => {{
+        unsafe fn f($call: &Call<'_>) -> R<Sexp> {
+            $body
+        }
+        f
+    }};
 }
 
-pub const BUILTINS: &[BuiltinDef] = &[
-    library("Result.is_ok", result_is_ok),
-    library("Result.is_err", result_is_err),
-    library("Result.with_default", result_with_default),
-    library("Result.map", result_map),
-    library("Result.map_err", result_map_err),
-    library("Result.map_both", result_map_both),
-    library("Result.and_then", result_and_then),
-    library("Result.on_err", result_on_err),
-    library("Result.map2", result_map2),
-    library(
-        "List.from_r",
-        numbers::list_from_r::<{ numbers::NA_REFUSED }>,
-    ),
-    library(
-        "List.from_r_or",
-        numbers::list_from_r::<{ numbers::NA_FILLED }>,
-    ),
-    library(
-        "List.from_r_missing",
-        numbers::list_from_r::<{ numbers::NA_KEPT }>,
-    ),
-    library("List.to_r", list_to_r),
-    library("List.len", list_len),
-    library("List.is_empty", list_is_empty),
-    library("List.get", list_get),
-    library("List.set", list_set).reusing_first_argument(),
-    library("List.update", list_update).reusing_first_argument(),
-    library("List.append", list_append).reusing_first_argument(),
-    library("List.prepend", list_prepend),
-    library("List.concat", list_concat).reusing_first_argument(),
-    library("List.single", list_single),
-    library("List.repeat", list_repeat),
-    library("List.range", list_range),
-    library("List.reverse", list_reverse),
-    library("List.join", list_join),
-    library("List.map", list_map),
-    library("List.map_with_index", list_map_with_index),
-    library("List.map2", list_map2),
-    library("List.map3", list_map3),
-    library("List.map4", list_map4),
-    library("List.join_map", list_join_map),
-    library("List.keep_if", list_keep_if),
-    library("List.keep_if_try", list_keep_if_try),
-    library("List.drop_if", list_drop_if),
-    library("List.keep_oks", list_keep_oks),
-    library("List.keep_errs", list_keep_errs),
-    library("List.map_try", list_map_try),
-    library("List.walk", list_walk),
-    library("List.walk_backwards", list_walk_backwards),
-    library("List.walk_until", list_walk_until),
-    library("List.walk_backwards_until", list_walk_backwards_until),
-    library("List.walk_with_index", list_walk_with_index),
-    library("List.walk_with_index_until", list_walk_with_index_until),
-    library("List.walk_from", list_walk_from),
-    library("List.walk_from_until", list_walk_from_until),
-    library("List.walk_try", list_walk_try),
-    library("List.for_each", list_for_each).invisible(),
-    library("List.for_each_try", list_for_each_try),
-    library("List.any", list_any),
-    library("List.all", list_all),
-    library("List.contains", list_contains),
-    library("List.count_if", list_count_if),
-    library("List.find_first", list_find_first),
-    library("List.find_last", list_find_last),
-    library("List.find_first_index", list_find_first_index),
-    library("List.find_last_index", list_find_last_index),
-    library("List.first", list_first),
-    library("List.last", list_last),
-    library("List.take_first", list_take_first),
-    library("List.take_last", list_take_last),
-    library("List.drop_first", list_drop_first),
-    library("List.drop_last", list_drop_last),
-    library("List.drop_at", list_drop_at),
-    library("List.sublist", list_sublist),
-    library("List.split_at", list_split_at),
-    library("List.chunks_of", list_chunks_of),
-    library("List.intersperse", list_intersperse),
-    library("List.sort_with", list_sort_with),
-    library("List.sum", list_sum),
-    library("List.product", list_product),
-    library("List.min", list_min),
-    library("List.max", list_max),
-    library("List.starts_with", list_starts_with),
-    library("List.ends_with", list_ends_with),
-    library("List.sort_asc", list_sort_asc),
-    library("List.sort_desc", list_sort_desc),
-    library("List.swap", list_swap).reusing_first_argument(),
-    library("List.replace", list_replace),
-    library("List.split_first", list_split_first),
-    library("List.split_last", list_split_last),
-    library("List.split_on", list_split_on),
-    library("List.split_on_list", list_split_on_list),
-    library("List.append_if_ok", list_append_if_ok).reusing_first_argument(),
-    library("List.prepend_if_ok", list_prepend_if_ok),
-    library("List.concat_utf8", list_concat_utf8).reusing_first_argument(),
-    library("List.with_capacity", list_with_capacity),
-    library("List.reserve", list_reserve).reusing_first_argument(),
-    library("List.release_excess_capacity", list_release_excess_capacity),
-    library("Str.is_empty", str_is_empty),
-    library("Str.concat", str_concat),
-    library("Str.join_with", str_join_with),
-    library("Str.split_on", str_split_on),
-    library("Str.repeat", str_repeat),
-    library("Str.starts_with", str_starts_with),
-    library("Str.ends_with", str_ends_with),
-    library("Str.contains", str_contains),
-    library("Str.trim", str_trim),
-    library("Str.trim_start", str_trim_start),
-    library("Str.trim_end", str_trim_end),
-    library("Str.drop_prefix", str_drop_prefix),
-    library("Str.drop_suffix", str_drop_suffix),
-    library("Str.with_prefix", str_with_prefix),
-    library("Str.replace_each", str_replace_each),
-    library("Str.replace_first", str_replace_first),
-    library("Str.replace_last", str_replace_last),
-    library("Str.split_first", str_split_first),
-    library("Str.split_last", str_split_last),
-    library("Str.count_utf8_bytes", str_count_utf8_bytes),
-    library("Str.to_utf8", str_to_utf8),
-    library("Str.from_utf8", str_from_utf8),
-    library("Str.to_i64", str_to_i64),
-    library("Str.to_f64", str_to_f64),
-    library("Str.from_r", numbers::str_from_r),
-    library("Str.with_ascii_lowercased", str_with_ascii_lowercased),
-    library("Str.with_ascii_uppercased", str_with_ascii_uppercased),
-    library("Str.caseless_ascii_equals", str_caseless_ascii_equals),
-    library("Str.walk_utf8", str_walk_utf8),
-    library("Str.walk_utf8_with_index", str_walk_utf8_with_index),
-    library("Str.from_utf8_lossy", str_from_utf8_lossy),
-    library("Str.to_utf16", str_to_utf16),
-    library("Str.from_utf16", str_from_utf16),
-    library("Str.from_utf16_lossy", str_from_utf16_lossy),
-    library("Str.to_utf32", str_to_utf32),
-    library("Str.from_utf32", str_from_utf32),
-    library("Str.from_utf32_lossy", str_from_utf32_lossy),
-    library("Num.to_str", num_to_str),
-    library("Num.compare", num_compare),
-    library("Num.min", num_min),
-    library("Num.max", num_max),
-    library("Num.is_zero", num_is_zero),
-    library("Num.is_positive", num_is_positive),
-    library("Num.is_negative", num_is_negative),
-    library("Num.is_even", num_is_even),
-    library("Num.is_odd", num_is_odd),
-    library("Num.add_checked", num_add_checked),
-    library("Num.sub_checked", num_sub_checked),
-    library("Num.mul_checked", num_mul_checked),
-    library("Num.div_checked", num_div_checked),
-    library("Num.div_trunc_checked", num_div_trunc_checked),
-    library("Num.rem_checked", num_rem_checked),
-    library("Num.sqrt_checked", num_sqrt_checked),
-    library("Num.log_checked", num_log_checked),
-    library("Num.is_lt", num_is_lt),
-    library("Num.is_gt", num_is_gt),
-    library("Num.is_lte", num_is_lte),
-    library("Num.is_gte", num_is_gte),
-    library("Num.is_approx_eq", num_is_approx_eq),
-    library("Num.is_multiple_of", num_is_multiple_of),
-    library("Num.is_finite", num_is_finite),
-    library("Num.is_infinite", num_is_infinite),
-    library("Num.abs", num_abs),
-    library("Num.abs_diff", num_abs_diff),
-    library("Num.neg", num_neg),
-    library("Num.ceiling", num_ceiling),
-    library("Num.floor", num_floor),
-    library("Num.round", num_round),
-    library("Num.pow", num_pow),
-    library("Num.sin", num_sin),
-    library("Num.cos", num_cos),
-    library("Num.tan", num_tan),
-    library("Num.atan", num_atan),
-    library("Num.add_saturated", num_add_saturated),
-    library("Num.sub_saturated", num_sub_saturated),
-    library("Num.mul_saturated", num_mul_saturated),
-    library("Num.div_ceil_checked", num_div_ceil_checked),
-    library("Num.truncate", num_truncate),
-    library("Num.to_f64", numbers::num_to_f64),
-    library("Num.to_i64", numbers::num_to_i64),
-    library("Num.to_i64_checked", numbers::num_to_i64_checked),
-    library("Num.add_wrap", numbers::num_add_wrap),
-    library("Num.sub_wrap", numbers::num_sub_wrap),
-    library("Num.mul_wrap", numbers::num_mul_wrap),
-    library("Num.from_r", numbers::num_from_r),
-    library("Num.to_r", numbers::num_to_r),
-    library("Bool.from_r", numbers::bool_from_r),
-    library("Num.add", num_add),
-    library("Num.sub", num_sub),
-    library("Num.mul", num_mul),
-    library("Num.div", num_div),
-    library("Num.div_trunc", num_div_trunc),
-    library("Num.div_ceil", num_div_ceil),
-    library("Num.rem", num_rem),
-    library("Num.pow_int", num_pow_int),
-    library("Num.sqrt", num_sqrt),
-    library("Num.log", num_log),
-    library("Num.exp", num_exp),
-    library("Num.asin", num_asin),
-    library("Num.acos", num_acos),
-    library("Num.is_nan", num_is_nan),
-    library("Num.bitwise_and", num_bitwise_and),
-    library("Num.bitwise_or", num_bitwise_or),
-    library("Num.bitwise_xor", num_bitwise_xor),
-    library("Num.bitwise_not", num_bitwise_not),
-    library("Num.shift_left_by", num_shift_left_by),
-    library("Num.shift_right_by", num_shift_right_by),
-    library("Num.shift_right_zf_by", num_shift_right_zf_by),
-    library("Num.count_one_bits", num_count_one_bits),
-    library("Num.count_leading_zero_bits", num_count_leading_zero_bits),
-    library("Num.count_trailing_zero_bits", num_count_trailing_zero_bits),
-    library("Bool.and", bool_and),
-    library("Bool.or", bool_or),
-    library("Bool.not", bool_not),
-    library("Bool.is_eq", bool_is_eq),
-    library("Bool.is_not_eq", bool_is_not_eq),
-    library("Dict.empty", dict_empty),
-    library("Dict.with_capacity", dict_with_capacity),
-    library("Dict.single", dict_single),
-    library("Dict.from_list", dict_from_list),
-    library("Dict.to_list", dict_to_list),
-    library("Dict.len", dict_len),
-    library("Dict.is_empty", dict_is_empty),
-    library("Dict.get", dict_get),
-    library("Dict.contains", dict_contains),
-    library("Dict.insert", dict_insert).reusing_first_argument(),
-    library("Dict.remove", dict_remove),
-    library("Dict.update", dict_update).reusing_first_argument(),
-    library("Dict.keys", dict_keys),
-    library("Dict.values", dict_values),
-    library("Dict.walk", dict_walk),
-    library("Dict.map", dict_map),
-    library("Dict.keep_if", dict_keep_if),
-    library("Dict.drop_if", dict_drop_if),
-    library("Dict.insert_all", dict_insert_all).reusing_first_argument(),
-    library("Dict.keep_shared", dict_keep_shared),
-    library("Dict.remove_all", dict_remove_all),
-    library("Dict.walk_until", dict_walk_until),
-    library("Dict.join_map", dict_join_map),
-    library("Dict.reserve", dict_reserve).reusing_first_argument(),
-    library("Dict.capacity", dict_capacity),
-    library("Dict.release_excess_capacity", dict_release_excess_capacity),
-    library("Dict.clear", dict_clear),
-    library("Set.empty", set_empty),
-    library("Set.with_capacity", set_with_capacity),
-    library("Set.single", set_single),
-    library("Set.from_list", set_from_list),
-    library("Set.to_list", set_to_list),
-    library("Set.len", set_len),
-    library("Set.is_empty", set_is_empty),
-    library("Set.contains", set_contains),
-    library("Set.insert", set_insert).reusing_first_argument(),
-    library("Set.remove", set_remove),
-    library("Set.union", set_union).reusing_first_argument(),
-    library("Set.intersection", set_intersection),
-    library("Set.difference", set_difference),
-    library("Set.walk", set_walk),
-    library("Set.map", set_map),
-    library("Set.keep_if", set_keep_if),
-    library("Set.drop_if", set_drop_if),
-    library("Set.walk_until", set_walk_until),
-    library("Set.join_map", set_join_map),
-    library("Set.reserve", set_reserve).reusing_first_argument(),
-    library("Set.capacity", set_capacity),
-    library("Set.release_excess_capacity", set_release_excess_capacity),
-];
+/// Builds a `Num.*` `BuiltinFn` that delegates to `numbers` when an `I64` argument is present.
+macro_rules! num_fn {
+    ($call:ident => $body:expr) => {
+        num_fn!($call => numbers::library($call); $body)
+    };
+    ($call:ident => $native:expr; $body:expr) => {
+        builtin_fn!($call => {
+            if numbers::has_number_argument($call) {
+                return $native;
+            }
+            $body
+        })
+    };
+}
+
+/// Declares [`BUILTINS`] and [`IS_LEAF`] together so every builtin's leaf status is derived from
+/// whether it takes a callback or updates its first argument in place.
+macro_rules! library_builtins {
+    (@def $name:literal, $func:expr) => { library($name, $func) };
+    (@def $name:literal, $func:expr, callback) => { library($name, $func) };
+    (@def $name:literal, $func:expr, reuses) => { library($name, $func).reusing_first_argument() };
+    (@def $name:literal, $func:expr, callback, reuses) => {
+        library($name, $func).reusing_first_argument()
+    };
+    (@def $name:literal, $func:expr, callback, invisible) => {
+        library($name, $func).invisible()
+    };
+    (@leaf) => { true };
+    (@leaf $($flag:ident),+) => { false };
+    ($( $name:literal $( [$($flag:ident),+] )? => $func:expr ; )*) => {
+        pub const BUILTINS: &[BuiltinDef] = &[
+            $( library_builtins!(@def $name, $func $(, $($flag),+ )?) ),*
+        ];
+        const IS_LEAF: &[bool] = &[
+            $( library_builtins!(@leaf $( $($flag),+ )?) ),*
+        ];
+    };
+}
+
+/// Whether the library builtin `name` never runs R code and never updates its first argument in
+/// place, so compiled code may call it without saving its state first. Reading an ALTREP argument
+/// can still run R code through its class's methods, so compiled code checks each boxed
+/// argument's ALTREP flag before trusting the leaf. The test
+/// `leaves_are_the_functions_without_callbacks` keeps this table equal to that rule.
+pub fn is_leaf(name: &str) -> bool {
+    static LEAVES: LazyLock<FxHashSet<&'static str>> = LazyLock::new(|| {
+        BUILTINS
+            .iter()
+            .zip(IS_LEAF)
+            .filter_map(|(definition, &leaf)| leaf.then_some(definition.name))
+            .collect()
+    });
+    LEAVES.contains(name)
+}
+
+library_builtins! {
+    "Result.is_ok" => builtin_fn!(call => {
+        let [result] = arguments(call, ["result"])?;
+        scalar_bool(result_parts(call, "result", result)?.0)
+    });
+    "Result.is_err" => builtin_fn!(call => {
+        let [result] = arguments(call, ["result"])?;
+        scalar_bool(!result_parts(call, "result", result)?.0)
+    });
+    "Result.with_default" => result_with_default;
+    "Result.map" [callback] => result_map::<true>;
+    "Result.map_err" [callback] => result_map::<false>;
+    "Result.map_both" [callback] => result_map_both;
+    "Result.and_then" [callback] => result_chain::<true>;
+    "Result.on_err" [callback] => result_chain::<false>;
+    "Result.map2" [callback] => result_map2;
+    "List.from_r" => numbers::list_from_r::<{ numbers::NA_REFUSED }>;
+    "List.from_r_or" => numbers::list_from_r::<{ numbers::NA_FILLED }>;
+    "List.from_r_missing" => numbers::list_from_r::<{ numbers::NA_KEPT }>;
+    "List.to_r" => list_to_r;
+    "List.len" => builtin_fn!(call => {
+        let [list] = arguments(call, ["list"])?;
+        whole_number(list_count(call, "list", list)?)
+    });
+    "List.is_empty" => builtin_fn!(call => {
+        let [list] = arguments(call, ["list"])?;
+        scalar_bool(list_count(call, "list", list)? == 0)
+    });
+    "List.get" => list_get;
+    "List.set" [reuses] => list_set;
+    "List.update" [callback, reuses] => list_update;
+    "List.append" [reuses] => list_append;
+    "List.prepend" => list_prepend;
+    "List.concat" [reuses] => list_concat;
+    "List.single" => builtin_fn!(call => {
+        let [value] = arguments(call, ["value"])?;
+        new_list(&[value])
+    });
+    "List.repeat" => list_repeat;
+    "List.range" => builtin_fn!(call => numbers::range(call, MAX_LIST_SIZE));
+    "List.reverse" => builtin_fn!(call => {
+        let [list] = arguments(call, ["list"])?;
+        let count = list_count(call, "list", list)?;
+        picked(call, list, (0..count).rev())
+    });
+    "List.join" => list_join;
+    "List.map" [callback] => list_map::<false>;
+    "List.map_with_index" [callback] => list_map::<true>;
+    "List.map2" [callback] => list_map_n::<3>;
+    "List.map3" [callback] => list_map_n::<4>;
+    "List.map4" [callback] => list_map_n::<5>;
+    "List.join_map" [callback] => list_join_map;
+    "List.keep_if" [callback] => list_filter::<true>;
+    "List.keep_if_try" [callback] => list_keep_if_try;
+    "List.drop_if" [callback] => list_filter::<false>;
+    "List.keep_oks" [callback] => list_keep_results::<true>;
+    "List.keep_errs" [callback] => list_keep_results::<false>;
+    "List.map_try" [callback] => list_map_try;
+    "List.walk" [callback] => list_walk::<false, false, false, false>;
+    "List.walk_backwards" [callback] => list_walk::<true, false, false, false>;
+    "List.walk_until" [callback] => list_walk::<false, false, true, false>;
+    "List.walk_backwards_until" [callback] => list_walk::<true, false, true, false>;
+    "List.walk_with_index" [callback] => list_walk::<false, true, false, false>;
+    "List.walk_with_index_until" [callback] => list_walk::<false, true, true, false>;
+    "List.walk_from" [callback] => list_walk::<false, false, false, true>;
+    "List.walk_from_until" [callback] => list_walk::<false, false, true, true>;
+    "List.walk_try" [callback] => list_walk_try;
+    "List.for_each" [callback, invisible] => list_for_each::<false>;
+    "List.for_each_try" [callback] => list_for_each::<true>;
+    "List.any" [callback] => builtin_fn!(call => scalar_bool(find(call, false)?.1.is_some()));
+    "List.all" [callback] => list_all;
+    "List.contains" => list_contains;
+    "List.count_if" [callback] => list_count_if;
+    "List.find_first" [callback] => list_find::<false, false>;
+    "List.find_last" [callback] => list_find::<true, false>;
+    "List.find_first_index" [callback] => list_find::<false, true>;
+    "List.find_last_index" [callback] => list_find::<true, true>;
+    "List.first" => list_end::<false>;
+    "List.last" => list_end::<true>;
+    "List.take_first" => list_slice::<true, false>;
+    "List.take_last" => list_slice::<true, true>;
+    "List.drop_first" => list_slice::<false, false>;
+    "List.drop_last" => list_slice::<false, true>;
+    "List.drop_at" => list_drop_at;
+    "List.sublist" => list_sublist;
+    "List.split_at" => list_split_at;
+    "List.chunks_of" => list_chunks_of;
+    "List.intersperse" => list_intersperse;
+    "List.sort_with" [callback] => list_sort_with;
+    "List.sum" => list_fold::<false>;
+    "List.product" => list_fold::<true>;
+    "List.min" => list_extreme::<false>;
+    "List.max" => list_extreme::<true>;
+    "List.starts_with" => list_affix::<true>;
+    "List.ends_with" => list_affix::<false>;
+    "List.sort_asc" => list_sort::<false>;
+    "List.sort_desc" => list_sort::<true>;
+    "List.swap" [reuses] => list_swap;
+    "List.replace" => list_replace;
+    "List.split_first" => list_split_around::<false>;
+    "List.split_last" => list_split_around::<true>;
+    "List.split_on" => list_split_on;
+    "List.split_on_list" => list_split_on_list;
+    "List.append_if_ok" [reuses] => list_append_if_ok;
+    "List.prepend_if_ok" => list_prepend_if_ok;
+    "List.concat_utf8" [reuses] => list_concat_utf8;
+    "List.with_capacity" => list_with_capacity;
+    "List.reserve" [reuses] => list_reserve;
+    "List.release_excess_capacity" => list_release_excess_capacity;
+    "Str.is_empty" => builtin_fn!(call => scalar_bool(one_string(call)?.is_empty()));
+    "Str.concat" => str_concat;
+    "Str.join_with" => str_join_with;
+    "Str.split_on" => str_split_on;
+    "Str.repeat" => str_repeat;
+    "Str.starts_with" => builtin_fn!(call => {
+        let (string, prefix) = two_strings(call, "prefix")?;
+        scalar_bool(string.starts_with(&*prefix))
+    });
+    "Str.ends_with" => builtin_fn!(call => {
+        let (string, suffix) = two_strings(call, "suffix")?;
+        scalar_bool(string.ends_with(&*suffix))
+    });
+    "Str.contains" => builtin_fn!(call => {
+        let (string, part) = two_strings(call, "part")?;
+        scalar_bool(string.contains(&*part))
+    });
+    "Str.trim" => builtin_fn!(call => scalar_string(one_string(call)?.trim()));
+    "Str.trim_start" => builtin_fn!(call => scalar_string(one_string(call)?.trim_start()));
+    "Str.trim_end" => builtin_fn!(call => scalar_string(one_string(call)?.trim_end()));
+    "Str.drop_prefix" => builtin_fn!(call => {
+        let (string, prefix) = two_strings(call, "prefix")?;
+        scalar_string(string.strip_prefix(&*prefix).unwrap_or(&string))
+    });
+    "Str.drop_suffix" => builtin_fn!(call => {
+        let (string, suffix) = two_strings(call, "suffix")?;
+        scalar_string(string.strip_suffix(&*suffix).unwrap_or(&string))
+    });
+    "Str.with_prefix" => builtin_fn!(call => {
+        let (string, prefix) = two_strings(call, "prefix")?;
+        scalar_string(&format!("{prefix}{string}"))
+    });
+    "Str.replace_each" => str_replace_each;
+    "Str.replace_first" => str_replace_once::<false>;
+    "Str.replace_last" => str_replace_once::<true>;
+    "Str.split_first" => str_split_once::<false>;
+    "Str.split_last" => str_split_once::<true>;
+    "Str.count_utf8_bytes" => builtin_fn!(call => whole_number(one_string(call)?.len()));
+    "Str.to_utf8" => builtin_fn!(call => {
+        let string = one_string(call)?;
+        number_list(string.as_bytes().iter().map(|&byte| i64::from(byte)))
+    });
+    "Str.from_utf8" => str_from_units::<8, false>;
+    "Str.to_i64" => builtin_fn!(call => match one_string(call)?.parse::<i64>() {
+        Ok(value) => ok(numbers::alloc(value)?),
+        _ => err("InvalidNumStr"),
+    });
+    "Str.to_f64" => builtin_fn!(call => match one_string(call)?.parse::<f64>() {
+        Ok(value) if !value.is_nan() => ok(scalar_real(value)?),
+        _ => err("InvalidNumStr"),
+    });
+    "Str.from_r" => numbers::str_from_r;
+    "Str.with_ascii_lowercased" => builtin_fn!(call => {
+        scalar_string(&one_string(call)?.to_ascii_lowercase())
+    });
+    "Str.with_ascii_uppercased" => builtin_fn!(call => {
+        scalar_string(&one_string(call)?.to_ascii_uppercase())
+    });
+    "Str.caseless_ascii_equals" => builtin_fn!(call => {
+        let [first, second] = arguments(call, ["first", "second"])?;
+        let first = text(call, "first", first)?;
+        let second = text(call, "second", second)?;
+        scalar_bool(first.eq_ignore_ascii_case(&second))
+    });
+    "Str.walk_utf8" [callback] => str_walk_bytes::<false>;
+    "Str.walk_utf8_with_index" [callback] => str_walk_bytes::<true>;
+    "Str.from_utf8_lossy" => str_from_units::<8, true>;
+    "Str.to_utf16" => builtin_fn!(call => {
+        let string = one_string(call)?;
+        number_list(string.encode_utf16().map(i64::from))
+    });
+    "Str.from_utf16" => str_from_units::<16, false>;
+    "Str.from_utf16_lossy" => str_from_units::<16, true>;
+    "Str.to_utf32" => builtin_fn!(call => {
+        let string = one_string(call)?;
+        number_list(string.chars().map(|character| i64::from(u32::from(character))))
+    });
+    "Str.from_utf32" => str_from_units::<32, false>;
+    "Str.from_utf32_lossy" => str_from_units::<32, true>;
+    "Num.to_str" => num_fn!(call => numbers::text_of(call); match one_number(call)? {
+        Number::Integer(value) => scalar_string(&value.to_string()),
+        Number::Double(value) => scalar_string(&crate::format::format_real_alone(value, 15)),
+    });
+    "Num.compare" => num_fn!(call => ordering_tag(numbers::compare(call)?); {
+        let (first, second) = two_numbers(call)?;
+        let order = first
+            .as_double()
+            .partial_cmp(&second.as_double())
+            .unwrap_or(Ordering::Equal);
+        ordering_tag(order)
+    });
+    "Num.min" => num_extreme::<false>;
+    "Num.max" => num_extreme::<true>;
+    "Num.is_zero" => num_fn!(call => scalar_bool(one_number(call)?.as_double() == 0.0));
+    "Num.is_positive" => num_fn!(call => scalar_bool(one_number(call)?.as_double() > 0.0));
+    "Num.is_negative" => num_fn!(call => scalar_bool(one_number(call)?.as_double() < 0.0));
+    "Num.is_even" => num_fn!(call => parity(call, 0.0));
+    "Num.is_odd" => num_fn!(call => parity(call, 1.0));
+    "Num.add_checked" => num_fn!(
+        call => numbers::overflowing(call, Op::Add, Overflow::Check);
+        checked(call, i32::checked_add, |left, right| left + right)
+    );
+    "Num.sub_checked" => num_fn!(
+        call => numbers::overflowing(call, Op::Subtract, Overflow::Check);
+        checked(call, i32::checked_sub, |left, right| left - right)
+    );
+    "Num.mul_checked" => num_fn!(
+        call => numbers::overflowing(call, Op::Multiply, Overflow::Check);
+        checked(call, i32::checked_mul, |left, right| left * right)
+    );
+    "Num.div_checked" => num_div::<true>;
+    "Num.div_trunc_checked" => num_fn!(
+        call => checked_division(call, i32::wrapping_div, |left, right| (left / right).trunc())
+    );
+    "Num.rem_checked" => num_fn!(
+        call => checked_division(call, i32::wrapping_rem, |left, right| left % right)
+    );
+    "Num.sqrt_checked" => num_sqrt::<true>;
+    "Num.log_checked" => num_log::<true>;
+    "Num.is_lt" => num_fn!(call => comparison(call, |first, second| first < second));
+    "Num.is_gt" => num_fn!(call => comparison(call, |first, second| first > second));
+    "Num.is_lte" => num_fn!(call => comparison(call, |first, second| first <= second));
+    "Num.is_gte" => num_fn!(call => comparison(call, |first, second| first >= second));
+    "Num.is_approx_eq" => num_is_approx_eq;
+    "Num.is_multiple_of" => num_fn!(call => {
+        let (first, second) = two_numbers(call)?;
+        let (first, second) = (first.as_double(), second.as_double());
+        scalar_bool(if second == 0.0 {
+            first == 0.0
+        } else {
+            first.is_finite() && first % second == 0.0
+        })
+    });
+    "Num.is_finite" => num_fn!(call => scalar_bool(one_number(call)?.as_double().is_finite()));
+    "Num.is_infinite" => num_fn!(call => scalar_bool(one_number(call)?.as_double().is_infinite()));
+    "Num.abs" => num_fn!(call => numbers::absolute(call); unary(call, i32::abs, f64::abs));
+    "Num.abs_diff" => num_fn!(call => num_abs_diff(call));
+    "Num.neg" => num_fn!(call => unary(call, |value| -value, |value| -value));
+    "Num.ceiling" => builtin_fn!(call => numbers::round(call, Rounding::Ceiling));
+    "Num.floor" => builtin_fn!(call => numbers::round(call, Rounding::Floor));
+    "Num.round" => builtin_fn!(call => numbers::round(call, Rounding::Nearest));
+    "Num.pow" => num_fn!(call => {
+        let [base, exponent] = arguments(call, ["base", "exponent"])?;
+        let base = number(call, "base", base)?.as_double();
+        let exponent = number(call, "exponent", exponent)?.as_double();
+        defined(call, base.powf(exponent))
+    });
+    "Num.sin" => num_fn!(call => real_function(call, f64::sin));
+    "Num.cos" => num_fn!(call => real_function(call, f64::cos));
+    "Num.tan" => num_fn!(call => real_function(call, f64::tan));
+    "Num.atan" => num_fn!(call => real_function(call, f64::atan));
+    "Num.add_saturated" => num_fn!(
+        call => numbers::overflowing(call, Op::Add, Overflow::Saturate);
+        saturated(call, |left, right| left + right, |left, right| left + right)
+    );
+    "Num.sub_saturated" => num_fn!(
+        call => numbers::overflowing(call, Op::Subtract, Overflow::Saturate);
+        saturated(call, |left, right| left - right, |left, right| left - right)
+    );
+    "Num.mul_saturated" => num_fn!(
+        call => numbers::overflowing(call, Op::Multiply, Overflow::Saturate);
+        saturated(call, |left, right| left * right, |left, right| left * right)
+    );
+    "Num.div_ceil_checked" => num_fn!(
+        call => checked_division(call, ceiling_division, |left, right| (left / right).ceil())
+    );
+    "Num.truncate" => builtin_fn!(call => numbers::round(call, Rounding::Truncate));
+    "Num.to_f64" => numbers::num_to_f64;
+    "Num.to_i64" => numbers::num_to_i64;
+    "Num.to_i64_checked" => numbers::num_to_i64_checked;
+    "Num.add_wrap" => numbers::num_add_wrap;
+    "Num.sub_wrap" => numbers::num_sub_wrap;
+    "Num.mul_wrap" => numbers::num_mul_wrap;
+    "Num.from_r" => numbers::num_from_r;
+    "Num.to_r" => numbers::num_to_r;
+    "Bool.from_r" => numbers::bool_from_r;
+    "Num.add" => num_fn!(
+        call => unchecked(call, "Num.add_checked", i32::checked_add, |left, right| left + right)
+    );
+    "Num.sub" => num_fn!(
+        call => unchecked(call, "Num.sub_checked", i32::checked_sub, |left, right| left - right)
+    );
+    "Num.mul" => num_fn!(
+        call => unchecked(call, "Num.mul_checked", i32::checked_mul, |left, right| left * right)
+    );
+    "Num.div" => num_div::<false>;
+    "Num.div_trunc" => num_fn!(
+        call => unchecked_division(call, "Num.div_trunc_checked", i32::wrapping_div, |left, right| (left / right).trunc())
+    );
+    "Num.div_ceil" => num_fn!(
+        call => unchecked_division(call, "Num.div_ceil_checked", ceiling_division, |left, right| (left / right).ceil())
+    );
+    "Num.rem" => num_fn!(
+        call => unchecked_division(call, "Num.rem_checked", i32::wrapping_rem, |left, right| left % right)
+    );
+    "Num.pow_int" => num_fn!(call => num_pow_int(call));
+    "Num.sqrt" => num_sqrt::<false>;
+    "Num.log" => num_log::<false>;
+    "Num.exp" => num_fn!(call => real_function(call, f64::exp));
+    "Num.asin" => num_fn!(call => inverse_trigonometric(call, f64::asin));
+    "Num.acos" => num_fn!(call => inverse_trigonometric(call, f64::acos));
+    "Num.is_nan" => num_fn!(call => num_is_nan(call));
+    "Num.bitwise_and" => num_fn!(call => bitwise(call, |left, right| left & right));
+    "Num.bitwise_or" => num_fn!(call => bitwise(call, |left, right| left | right));
+    "Num.bitwise_xor" => num_fn!(call => bitwise(call, |left, right| left ^ right));
+    "Num.bitwise_not" => num_fn!(call => {
+        let [number] = arguments(call, ["number"])?;
+        bits_value(call, !integer_argument(call, "number", number)?)
+    });
+    "Num.shift_left_by" => num_fn!(call => shift(call, |number, bits| number << bits));
+    "Num.shift_right_by" => num_fn!(call => shift(call, |number, bits| number >> bits));
+    "Num.shift_right_zf_by" => num_fn!(
+        call => shift(call, |number, bits| ((number as u32) >> bits) as i32)
+    );
+    "Num.count_one_bits" => num_fn!(call => bit_count(call, i32::count_ones));
+    "Num.count_leading_zero_bits" => num_fn!(call => bit_count(call, i32::leading_zeros));
+    "Num.count_trailing_zero_bits" => num_fn!(call => bit_count(call, i32::trailing_zeros));
+    "Bool.and" => builtin_fn!(call => {
+        let (first, second) = two_flags(call)?;
+        scalar_bool(first && second)
+    });
+    "Bool.or" => builtin_fn!(call => {
+        let (first, second) = two_flags(call)?;
+        scalar_bool(first || second)
+    });
+    "Bool.not" => builtin_fn!(call => {
+        let [value] = arguments(call, ["value"])?;
+        scalar_bool(!flag(call, "value", value)?)
+    });
+    "Bool.is_eq" => builtin_fn!(call => {
+        let [first, second] = arguments(call, ["first", "second"])?;
+        scalar_bool(identical(first, second, &IdenticalFlags::default()))
+    });
+    "Bool.is_not_eq" => builtin_fn!(call => {
+        let [first, second] = arguments(call, ["first", "second"])?;
+        scalar_bool(!identical(first, second, &IdenticalFlags::default()))
+    });
+    "Dict.empty" => collection_empty::<DICT>;
+    "Dict.with_capacity" => collection_with_capacity::<DICT>;
+    "Dict.single" => collection_single::<DICT>;
+    "Dict.from_list" => collection_from_list::<DICT>;
+    "Dict.to_list" => collection_to_list::<DICT>;
+    "Dict.len" => collection_len::<DICT>;
+    "Dict.is_empty" => collection_is_empty::<DICT>;
+    "Dict.get" => dict_get;
+    "Dict.contains" => collection_contains::<DICT>;
+    "Dict.insert" [reuses] => collection_insert::<DICT>;
+    "Dict.remove" => collection_remove::<DICT>;
+    "Dict.update" [callback, reuses] => dict_update;
+    "Dict.keys" => dict_keys;
+    "Dict.values" => dict_values;
+    "Dict.walk" [callback] => collection_walk::<DICT, false>;
+    "Dict.map" [callback] => dict_map;
+    "Dict.keep_if" [callback] => collection_filter::<DICT, true>;
+    "Dict.drop_if" [callback] => collection_filter::<DICT, false>;
+    "Dict.insert_all" [reuses] => collection_merge::<DICT>;
+    "Dict.keep_shared" => collection_intersect::<DICT, true>;
+    "Dict.remove_all" => collection_intersect::<DICT, false>;
+    "Dict.walk_until" [callback] => collection_walk::<DICT, true>;
+    "Dict.join_map" [callback] => collection_join_map::<DICT>;
+    "Dict.reserve" [reuses] => collection_reserve::<DICT>;
+    "Dict.capacity" => collection_capacity::<DICT>;
+    "Dict.release_excess_capacity" => collection_release_excess_capacity::<DICT>;
+    "Dict.clear" => builtin_fn!(call => {
+        one_collection::<DICT>(call)?;
+        Collection::new(NativeKind::Dict).write()
+    });
+    "Set.empty" => collection_empty::<SET>;
+    "Set.with_capacity" => collection_with_capacity::<SET>;
+    "Set.single" => collection_single::<SET>;
+    "Set.from_list" => collection_from_list::<SET>;
+    "Set.to_list" => collection_to_list::<SET>;
+    "Set.len" => collection_len::<SET>;
+    "Set.is_empty" => collection_is_empty::<SET>;
+    "Set.contains" => collection_contains::<SET>;
+    "Set.insert" [reuses] => collection_insert::<SET>;
+    "Set.remove" => collection_remove::<SET>;
+    "Set.union" [reuses] => collection_merge::<SET>;
+    "Set.intersection" => collection_intersect::<SET, true>;
+    "Set.difference" => collection_intersect::<SET, false>;
+    "Set.walk" [callback] => collection_walk::<SET, false>;
+    "Set.map" [callback] => set_map;
+    "Set.keep_if" [callback] => collection_filter::<SET, true>;
+    "Set.drop_if" [callback] => collection_filter::<SET, false>;
+    "Set.walk_until" [callback] => collection_walk::<SET, true>;
+    "Set.join_map" [callback] => collection_join_map::<SET>;
+    "Set.reserve" [reuses] => collection_reserve::<SET>;
+    "Set.capacity" => collection_capacity::<SET>;
+    "Set.release_excess_capacity" => collection_release_excess_capacity::<SET>;
+}
 
 /// The library's values that are not functions, which `attach` binds beside the builtins.
 pub const CONSTANTS: &[(&str, Constant)] = &[
@@ -1212,16 +1317,6 @@ unsafe fn returned_result(call: &Call<'_>, parameter: &str, value: Sexp) -> R<(b
 
 // Result.
 
-unsafe fn result_is_ok(call: &Call<'_>) -> R<Sexp> {
-    let [result] = arguments(call, ["result"])?;
-    scalar_bool(result_parts(call, "result", result)?.0)
-}
-
-unsafe fn result_is_err(call: &Call<'_>) -> R<Sexp> {
-    let [result] = arguments(call, ["result"])?;
-    scalar_bool(!result_parts(call, "result", result)?.0)
-}
-
 unsafe fn result_with_default(call: &Call<'_>) -> R<Sexp> {
     let [result, default] = arguments(call, ["result", "default"])?;
     match result_parts(call, "result", result)? {
@@ -1230,21 +1325,18 @@ unsafe fn result_with_default(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-unsafe fn result_map(call: &Call<'_>) -> R<Sexp> {
+unsafe fn result_map<const ON_OK: bool>(call: &Call<'_>) -> R<Sexp> {
     let [result, f] = arguments(call, ["result", "f"])?;
     let f = function(call, "f", f)?;
-    match result_parts(call, "result", result)? {
-        (true, value) => ok(invoke(call, f, &[value])?),
-        (false, _) => Ok(result),
+    let (is_ok, payload) = result_parts(call, "result", result)?;
+    if is_ok != ON_OK {
+        return Ok(result);
     }
-}
-
-unsafe fn result_map_err(call: &Call<'_>) -> R<Sexp> {
-    let [result, f] = arguments(call, ["result", "f"])?;
-    let f = function(call, "f", f)?;
-    match result_parts(call, "result", result)? {
-        (true, _) => Ok(result),
-        (false, reason) => tag("Err", &[invoke(call, f, &[reason])?]),
+    let mapped = invoke(call, f, &[payload])?;
+    if ON_OK {
+        ok(mapped)
+    } else {
+        tag("Err", &[mapped])
     }
 }
 
@@ -1258,30 +1350,16 @@ unsafe fn result_map_both(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-unsafe fn result_and_then(call: &Call<'_>) -> R<Sexp> {
+unsafe fn result_chain<const ON_OK: bool>(call: &Call<'_>) -> R<Sexp> {
     let [result, f] = arguments(call, ["result", "f"])?;
     let f = function(call, "f", f)?;
-    match result_parts(call, "result", result)? {
-        (true, value) => {
-            let next = invoke(call, f, &[value])?;
-            returned_result(call, "f", next)?;
-            Ok(next)
-        }
-        (false, _) => Ok(result),
+    let (is_ok, payload) = result_parts(call, "result", result)?;
+    if is_ok != ON_OK {
+        return Ok(result);
     }
-}
-
-unsafe fn result_on_err(call: &Call<'_>) -> R<Sexp> {
-    let [result, f] = arguments(call, ["result", "f"])?;
-    let f = function(call, "f", f)?;
-    match result_parts(call, "result", result)? {
-        (true, _) => Ok(result),
-        (false, reason) => {
-            let next = invoke(call, f, &[reason])?;
-            returned_result(call, "f", next)?;
-            Ok(next)
-        }
-    }
+    let next = invoke(call, f, &[payload])?;
+    returned_result(call, "f", next)?;
+    Ok(next)
 }
 
 unsafe fn result_map2(call: &Call<'_>) -> R<Sexp> {
@@ -1365,20 +1443,14 @@ unsafe fn list_to_r(call: &Call<'_>) -> R<Sexp> {
     Ok(vector)
 }
 
-unsafe fn list_len(call: &Call<'_>) -> R<Sexp> {
-    let [list] = arguments(call, ["list"])?;
-    whole_number(list_count(call, "list", list)?)
-}
-
-unsafe fn list_is_empty(call: &Call<'_>) -> R<Sexp> {
-    let [list] = arguments(call, ["list"])?;
-    scalar_bool(list_count(call, "list", list)? == 0)
-}
-
 /// A 1-based position as a 0-based index into `count` elements, if it is in range.
 fn position(index: i64, count: usize) -> Option<usize> {
     let index = usize::try_from(index).ok()?;
     (1..=count).contains(&index).then(|| index - 1)
+}
+
+unsafe fn same_list_item(list: Sexp, at: usize, value: Sexp, flags: &IdenticalFlags) -> R<bool> {
+    scope(|| Ok(identical(list_item(list, at)?, value, flags)))
 }
 
 unsafe fn list_get(call: &Call<'_>) -> R<Sexp> {
@@ -1424,14 +1496,8 @@ unsafe fn list_update(call: &Call<'_>) -> R<Sexp> {
     let Some(at) = position(index, count) else {
         return picked(call, list, 0..count);
     };
-    // The call holds a reference while the callback runs, the way an R closure's argument does,
-    // so a callback that assigns into the list with `<<-` copies it instead of changing the
-    // value being updated.
     let current = list_item(list, at)?;
-    list.increment_refcount();
-    let value = invoke(call, f, &[current]);
-    list.decrement_refcount();
-    let value = value?;
+    let value = holding(list, || invoke(call, f, &[current]))?;
     // Ownership is checked after the callback, which may have stored the list somewhere. A
     // callback that returns the list itself must not store it inside itself.
     if value != list && owned_for(call, list, value) {
@@ -1517,11 +1583,6 @@ unsafe fn list_concat(call: &Call<'_>) -> R<Sexp> {
     )
 }
 
-unsafe fn list_single(call: &Call<'_>) -> R<Sexp> {
-    let [value] = arguments(call, ["value"])?;
-    new_list(&[value])
-}
-
 unsafe fn list_repeat(call: &Call<'_>) -> R<Sexp> {
     let [value, times] = arguments(call, ["value", "count"])?;
     let times = list_size(call, count(call, "count", times)?)?;
@@ -1531,11 +1592,6 @@ unsafe fn list_repeat(call: &Call<'_>) -> R<Sexp> {
         .map_err(|_| error(format!("cannot allocate a list of {times} elements")))?;
     items.resize(times, value);
     new_list(&items)
-}
-
-/// The integers from `start` up to and including `end`, or an empty list when `end` is smaller.
-unsafe fn list_range(call: &Call<'_>) -> R<Sexp> {
-    numbers::range(call, MAX_LIST_SIZE)
 }
 
 /// The longest list `List.repeat` and `List.range` build: R's longest vector that an integer index
@@ -1551,12 +1607,6 @@ fn list_size(call: &Call<'_>, size: usize) -> R<usize> {
     Ok(size)
 }
 
-unsafe fn list_reverse(call: &Call<'_>) -> R<Sexp> {
-    let [list] = arguments(call, ["list"])?;
-    let count = list_count(call, "list", list)?;
-    picked(call, list, (0..count).rev())
-}
-
 unsafe fn list_join(call: &Call<'_>) -> R<Sexp> {
     let [lists] = arguments(call, ["lists"])?;
     let mut pieces = Vec::new();
@@ -1569,21 +1619,7 @@ unsafe fn list_join(call: &Call<'_>) -> R<Sexp> {
     assembled(call, lists, &pieces)
 }
 
-unsafe fn list_map(call: &Call<'_>) -> R<Sexp> {
-    let [list, f] = arguments(call, ["list", "f"])?;
-    let count = list_count(call, "list", list)?;
-    let f = function(call, "f", f)?;
-    let mut mapped = Vec::with_capacity(count);
-    holding(list, || {
-        for at in 0..count {
-            mapped.push(scope(|| invoke(call, f, &[list_item(list, at)?]))?);
-        }
-        Ok(())
-    })?;
-    sequence(call, list, &mapped)
-}
-
-unsafe fn list_map_with_index(call: &Call<'_>) -> R<Sexp> {
+unsafe fn list_map<const WITH_INDEX: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list, f] = arguments(call, ["list", "f"])?;
     let count = list_count(call, "list", list)?;
     let f = function(call, "f", f)?;
@@ -1592,8 +1628,12 @@ unsafe fn list_map_with_index(call: &Call<'_>) -> R<Sexp> {
         for at in 0..count {
             mapped.push(scope(|| {
                 let item = list_item(list, at)?;
-                let index = whole_number(at + 1)?;
-                invoke(call, f, &[item, index])
+                if WITH_INDEX {
+                    let index = whole_number(at + 1)?;
+                    invoke(call, f, &[item, index])
+                } else {
+                    invoke(call, f, &[item])
+                }
             })?);
         }
         Ok(())
@@ -1601,49 +1641,27 @@ unsafe fn list_map_with_index(call: &Call<'_>) -> R<Sexp> {
     sequence(call, list, &mapped)
 }
 
-unsafe fn list_map2(call: &Call<'_>) -> R<Sexp> {
-    let [first, second, f] = arguments(call, ["first", "second", "f"])?;
-    map_lists(call, &[("first", first), ("second", second)], f)
-}
+const MAP_FORMALS: [&str; 4] = ["first", "second", "third", "fourth"];
 
-unsafe fn list_map3(call: &Call<'_>) -> R<Sexp> {
-    let [first, second, third, f] = arguments(call, ["first", "second", "third", "f"])?;
-    map_lists(
-        call,
-        &[("first", first), ("second", second), ("third", third)],
-        f,
-    )
-}
-
-unsafe fn list_map4(call: &Call<'_>) -> R<Sexp> {
-    let [first, second, third, fourth, f] =
-        arguments(call, ["first", "second", "third", "fourth", "f"])?;
-    let lists = [
-        ("first", first),
-        ("second", second),
-        ("third", third),
-        ("fourth", fourth),
-    ];
-    map_lists(call, &lists, f)
-}
-
-/// Calls `f` with the elements at each position of the named `lists`, up to the shortest one.
-unsafe fn map_lists(call: &Call<'_>, lists: &[(&str, Sexp)], f: Sexp) -> R<Sexp> {
+/// Calls `f` with the elements at each position of `N - 1` lists, up to the shortest one.
+unsafe fn list_map_n<const N: usize>(call: &Call<'_>) -> R<Sexp> {
+    let formals: [&str; N] =
+        std::array::from_fn(|at| if at + 1 == N { "f" } else { MAP_FORMALS[at] });
+    let args = arguments(call, formals)?;
     let mut shortest = usize::MAX;
-    for &(parameter, list) in lists {
-        shortest = shortest.min(list_count(call, parameter, list)?);
+    for at in 0..N - 1 {
+        shortest = shortest.min(list_count(call, formals[at], args[at])?);
     }
-    let shortest = if lists.is_empty() { 0 } else { shortest };
-    let f = function(call, "f", f)?;
+    let f = function(call, "f", args[N - 1])?;
     let mut mapped = Vec::with_capacity(shortest);
-    for &(_, list) in lists {
+    for &list in &args[..N - 1] {
         list.increment_refcount();
     }
     let visited = (|| -> R<()> {
         for at in 0..shortest {
             mapped.push(scope(|| {
                 let mut row = SmallVec::<[Sexp; 4]>::new();
-                for &(_, list) in lists {
+                for &list in &args[..N - 1] {
                     row.push(list_item(list, at)?);
                 }
                 invoke(call, f, &row)
@@ -1651,12 +1669,11 @@ unsafe fn map_lists(call: &Call<'_>, lists: &[(&str, Sexp)], f: Sexp) -> R<Sexp>
         }
         Ok(())
     })();
-    for &(_, list) in lists {
+    for &list in &args[..N - 1] {
         list.decrement_refcount();
     }
     visited?;
-    let like = lists.first().map_or(nil(), |&(_, list)| list);
-    sequence(call, like, &mapped)
+    sequence(call, args[0], &mapped)
 }
 
 unsafe fn list_join_map(call: &Call<'_>) -> R<Sexp> {
@@ -1677,8 +1694,8 @@ unsafe fn list_join_map(call: &Call<'_>) -> R<Sexp> {
     assembled(call, list, &joined)
 }
 
-/// The elements for which `predicate` answers `keep`.
-unsafe fn filter(call: &Call<'_>, keep: bool) -> R<Sexp> {
+/// The elements for which `predicate` answers `KEEP`.
+unsafe fn list_filter<const KEEP: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list, predicate] = arguments(call, ["list", "predicate"])?;
     let count = list_count(call, "list", list)?;
     let predicate = function(call, "predicate", predicate)?;
@@ -1686,21 +1703,13 @@ unsafe fn filter(call: &Call<'_>, keep: bool) -> R<Sexp> {
     holding(list, || {
         for at in 0..count {
             let answer = scope(|| invoke(call, predicate, &[list_item(list, at)?]))?;
-            if verdict(call, "predicate", answer)? == keep {
+            if verdict(call, "predicate", answer)? == KEEP {
                 kept.push(at);
             }
         }
         Ok(())
     })?;
     picked(call, list, kept.into_iter())
-}
-
-unsafe fn list_keep_if(call: &Call<'_>) -> R<Sexp> {
-    filter(call, true)
-}
-
-unsafe fn list_drop_if(call: &Call<'_>) -> R<Sexp> {
-    filter(call, false)
 }
 
 /// The elements for which `predicate` returns `:Ok(TRUE)`, stopping at the first `:Err`.
@@ -1729,8 +1738,8 @@ unsafe fn list_keep_if_try(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-/// The payloads of the results `f` returns that are `:Ok` (when `oks`) or `:Err`.
-unsafe fn keep_results(call: &Call<'_>, oks: bool) -> R<Sexp> {
+/// The payloads of the results `f` returns that are `:Ok` (when `OKS`) or `:Err`.
+unsafe fn list_keep_results<const OKS: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list, f] = arguments(call, ["list", "f"])?;
     let count = list_count(call, "list", list)?;
     let f = function(call, "f", f)?;
@@ -1739,21 +1748,13 @@ unsafe fn keep_results(call: &Call<'_>, oks: bool) -> R<Sexp> {
         for at in 0..count {
             let result = scope(|| invoke(call, f, &[list_item(list, at)?]))?;
             let (is_ok, payload) = returned_result(call, "f", result)?;
-            if is_ok == oks {
+            if is_ok == OKS {
                 kept.push(payload);
             }
         }
         Ok(())
     })?;
     sequence(call, list, &kept)
-}
-
-unsafe fn list_keep_oks(call: &Call<'_>) -> R<Sexp> {
-    keep_results(call, true)
-}
-
-unsafe fn list_keep_errs(call: &Call<'_>) -> R<Sexp> {
-    keep_results(call, false)
 }
 
 unsafe fn list_map_try(call: &Call<'_>) -> R<Sexp> {
@@ -1777,26 +1778,6 @@ unsafe fn list_map_try(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-/// How a walk visits a list's elements and what it passes `f`.
-#[derive(Clone, Copy)]
-struct Walk {
-    /// From the last element to the first.
-    backwards: bool,
-    /// `f` also receives the element's 1-based position.
-    with_index: bool,
-    /// `f` returns `:Continue(state)` or `:Break(state)`, and a break ends the walk.
-    until: bool,
-    /// The walk starts at the 1-based position the `index` argument gives.
-    from: bool,
-}
-
-const FORWARDS: Walk = Walk {
-    backwards: false,
-    with_index: false,
-    until: false,
-    from: false,
-};
-
 /// A `walk_until` step: `Ok(state)` for `:Continue(state)` and `Err(state)` for `:Break(state)`.
 unsafe fn walk_step(call: &Call<'_>, step: Sexp) -> R<Result<Sexp, Sexp>> {
     match tag_parts(step)? {
@@ -1811,9 +1792,17 @@ unsafe fn walk_step(call: &Call<'_>, step: Sexp) -> R<Result<Sexp, Sexp>> {
     }
 }
 
-/// Folds `f` over the list's items, as `walk` describes.
-unsafe fn walk_list(call: &Call<'_>, walk: Walk) -> R<Sexp> {
-    let (list, index, state, f) = if walk.from {
+/// Folds `f` over the list's items: backwards, with 1-based index, stopping on `:Break`, or
+/// starting from a 1-based `index` argument according to the const flags.
+unsafe fn list_walk<
+    const BACKWARDS: bool,
+    const WITH_INDEX: bool,
+    const UNTIL: bool,
+    const FROM: bool,
+>(
+    call: &Call<'_>,
+) -> R<Sexp> {
+    let (list, index, state, f) = if FROM {
         let [list, index, state, f] = arguments(call, ["list", "index", "state", "f"])?;
         (list, Some(index), state, f)
     } else {
@@ -1826,25 +1815,26 @@ unsafe fn walk_list(call: &Call<'_>, walk: Walk) -> R<Sexp> {
         None => 0,
     };
     let f = function(call, "f", f)?;
-    let positions = start.min(count)..count;
-    let order: Box<dyn Iterator<Item = usize>> = if walk.backwards {
-        Box::new(positions.rev())
-    } else {
-        Box::new(positions)
-    };
+    let from = start.min(count);
+    let steps = count - from;
     holding(list, || {
         let mut state = state;
-        for at in order {
+        for step_index in 0..steps {
+            let at = if BACKWARDS {
+                count - 1 - step_index
+            } else {
+                from + step_index
+            };
             let step = scope(|| {
                 let item = list_item(list, at)?;
-                if walk.with_index {
+                if WITH_INDEX {
                     let index = whole_number(at + 1)?;
                     invoke(call, f, &[state, item, index])
                 } else {
                     invoke(call, f, &[state, item])
                 }
             })?;
-            if !walk.until {
+            if !UNTIL {
                 state = step;
                 continue;
             }
@@ -1855,73 +1845,6 @@ unsafe fn walk_list(call: &Call<'_>, walk: Walk) -> R<Sexp> {
         }
         Ok(state)
     })
-}
-
-unsafe fn list_walk(call: &Call<'_>) -> R<Sexp> {
-    walk_list(call, FORWARDS)
-}
-
-unsafe fn list_walk_backwards(call: &Call<'_>) -> R<Sexp> {
-    let walk = Walk {
-        backwards: true,
-        ..FORWARDS
-    };
-    walk_list(call, walk)
-}
-
-unsafe fn list_walk_until(call: &Call<'_>) -> R<Sexp> {
-    walk_list(
-        call,
-        Walk {
-            until: true,
-            ..FORWARDS
-        },
-    )
-}
-
-unsafe fn list_walk_backwards_until(call: &Call<'_>) -> R<Sexp> {
-    let walk = Walk {
-        backwards: true,
-        until: true,
-        ..FORWARDS
-    };
-    walk_list(call, walk)
-}
-
-unsafe fn list_walk_with_index(call: &Call<'_>) -> R<Sexp> {
-    let walk = Walk {
-        with_index: true,
-        ..FORWARDS
-    };
-    walk_list(call, walk)
-}
-
-unsafe fn list_walk_with_index_until(call: &Call<'_>) -> R<Sexp> {
-    let walk = Walk {
-        with_index: true,
-        until: true,
-        ..FORWARDS
-    };
-    walk_list(call, walk)
-}
-
-unsafe fn list_walk_from(call: &Call<'_>) -> R<Sexp> {
-    walk_list(
-        call,
-        Walk {
-            from: true,
-            ..FORWARDS
-        },
-    )
-}
-
-unsafe fn list_walk_from_until(call: &Call<'_>) -> R<Sexp> {
-    let walk = Walk {
-        from: true,
-        until: true,
-        ..FORWARDS
-    };
-    walk_list(call, walk)
 }
 
 unsafe fn list_walk_try(call: &Call<'_>) -> R<Sexp> {
@@ -1945,30 +1868,18 @@ unsafe fn list_walk_try(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-unsafe fn list_for_each(call: &Call<'_>) -> R<Sexp> {
-    let [list, f] = arguments(call, ["list", "f"])?;
-    let count = list_count(call, "list", list)?;
-    let f = function(call, "f", f)?;
-    holding(list, || {
-        for at in 0..count {
-            scope(|| invoke(call, f, &[list_item(list, at)?]))?;
-        }
-        Ok(nil())
-    })
-}
-
-unsafe fn list_for_each_try(call: &Call<'_>) -> R<Sexp> {
+unsafe fn list_for_each<const TRY: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list, f] = arguments(call, ["list", "f"])?;
     let count = list_count(call, "list", list)?;
     let f = function(call, "f", f)?;
     holding(list, || {
         for at in 0..count {
             let result = scope(|| invoke(call, f, &[list_item(list, at)?]))?;
-            if !returned_result(call, "f", result)?.0 {
+            if TRY && !returned_result(call, "f", result)?.0 {
                 return Ok(result);
             }
         }
-        ok(nil())
+        if TRY { ok(nil()) } else { Ok(nil()) }
     })
 }
 
@@ -1988,10 +1899,6 @@ unsafe fn find(call: &Call<'_>, from_end: bool) -> R<(Sexp, Option<usize>)> {
         Ok(None)
     })?;
     Ok((list, found))
-}
-
-unsafe fn list_any(call: &Call<'_>) -> R<Sexp> {
-    scalar_bool(find(call, false)?.1.is_some())
 }
 
 unsafe fn list_all(call: &Call<'_>) -> R<Sexp> {
@@ -2044,10 +1951,8 @@ unsafe fn list_contains(call: &Call<'_>) -> R<Sexp> {
     }
     let count = list_count(call, "list", list)?;
     let flags = IdenticalFlags::default();
-    let same_item =
-        |at: usize, value: Sexp| scope(|| Ok(identical(list_item(list, at)?, value, &flags)));
     for at in 0..count {
-        if same_item(at, value)? {
+        if same_list_item(list, at, value, &flags)? {
             return scalar_bool(true);
         }
     }
@@ -2071,16 +1976,10 @@ unsafe fn list_count_if(call: &Call<'_>) -> R<Sexp> {
     whole_number(counted)
 }
 
-unsafe fn found_element(call: &Call<'_>, from_end: bool) -> R<Sexp> {
-    match find(call, from_end)? {
+unsafe fn list_find<const FROM_END: bool, const INDEX: bool>(call: &Call<'_>) -> R<Sexp> {
+    match find(call, FROM_END)? {
+        (_, Some(at)) if INDEX => ok(whole_number(at + 1)?),
         (list, Some(at)) => ok(list_item(list, at)?),
-        (_, None) => err("NotFound"),
-    }
-}
-
-unsafe fn found_index(call: &Call<'_>, from_end: bool) -> R<Sexp> {
-    match find(call, from_end)? {
-        (_, Some(at)) => ok(whole_number(at + 1)?),
         (_, None) => err("NotFound"),
     }
 }
@@ -2110,35 +2009,11 @@ pub unsafe fn collection_parts(object: Sexp, kind: NativeKind) -> R<Option<(Sexp
     Ok(Some((keys, stored, length(keys))))
 }
 
-unsafe fn list_find_first(call: &Call<'_>) -> R<Sexp> {
-    found_element(call, false)
-}
-
-unsafe fn list_find_last(call: &Call<'_>) -> R<Sexp> {
-    found_element(call, true)
-}
-
-unsafe fn list_find_first_index(call: &Call<'_>) -> R<Sexp> {
-    found_index(call, false)
-}
-
-unsafe fn list_find_last_index(call: &Call<'_>) -> R<Sexp> {
-    found_index(call, true)
-}
-
-unsafe fn list_first(call: &Call<'_>) -> R<Sexp> {
+unsafe fn list_end<const LAST: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list] = arguments(call, ["list"])?;
     match list_count(call, "list", list)? {
         0 => err("ListWasEmpty"),
-        _ => ok(list_item(list, 0)?),
-    }
-}
-
-unsafe fn list_last(call: &Call<'_>) -> R<Sexp> {
-    let [list] = arguments(call, ["list"])?;
-    match list_count(call, "list", list)? {
-        0 => err("ListWasEmpty"),
-        count => ok(list_item(list, count - 1)?),
+        count => ok(list_item(list, if LAST { count - 1 } else { 0 })?),
     }
 }
 
@@ -2150,24 +2025,15 @@ unsafe fn list_and_count(call: &Call<'_>) -> R<(Sexp, usize, usize)> {
     Ok((list, total, taken))
 }
 
-unsafe fn list_take_first(call: &Call<'_>) -> R<Sexp> {
-    let (list, _, taken) = list_and_count(call)?;
-    picked(call, list, 0..taken)
-}
-
-unsafe fn list_take_last(call: &Call<'_>) -> R<Sexp> {
-    let (list, total, taken) = list_and_count(call)?;
-    picked(call, list, total - taken..total)
-}
-
-unsafe fn list_drop_first(call: &Call<'_>) -> R<Sexp> {
-    let (list, total, dropped) = list_and_count(call)?;
-    picked(call, list, dropped..total)
-}
-
-unsafe fn list_drop_last(call: &Call<'_>) -> R<Sexp> {
-    let (list, total, dropped) = list_and_count(call)?;
-    picked(call, list, 0..total - dropped)
+unsafe fn list_slice<const TAKE: bool, const FROM_END: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (list, total, amount) = list_and_count(call)?;
+    let range = match (TAKE, FROM_END) {
+        (true, false) => 0..amount,
+        (true, true) => total - amount..total,
+        (false, false) => amount..total,
+        (false, true) => 0..total - amount,
+    };
+    picked(call, list, range)
 }
 
 unsafe fn list_drop_at(call: &Call<'_>) -> R<Sexp> {
@@ -2400,30 +2266,31 @@ unsafe fn native_numbers(call: &Call<'_>) -> R<Option<Vec<i64>>> {
     Ok(Some(list.slice::<i64>().to_vec()))
 }
 
-/// A sum or product of native numbers in their own type from `start`, the operation's identity,
-/// where overflow is an error.
-unsafe fn fold_native(call: &Call<'_>, op: Op, start: i64, items: &[i64]) -> R<Sexp> {
-    let name = call.name();
-    let mut total = start;
-    for &item in items {
-        total = numbers::binary(name, op, total, item).map_err(|message| call.error(message))?;
+// Doubles are added in order in double precision, which is what a loop written in ry over the
+// list computes and what compiled code does. R's `sum()` accumulates in x87 long double, so the
+// two can differ in the last bits.
+unsafe fn list_fold<const PRODUCT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let start_i32 = if PRODUCT { 1 } else { 0 };
+    if let Some(items) = native_numbers(call)? {
+        let op = if PRODUCT { Op::Multiply } else { Op::Add };
+        let name = call.name();
+        let mut total = i64::from(start_i32);
+        for item in items {
+            total =
+                numbers::binary(name, op, total, item).map_err(|message| call.error(message))?;
+        }
+        return numbers::alloc(total);
     }
-    numbers::alloc(total)
-}
-
-/// Folds the list's numbers with `integer` (checked), or totals them with `double` once any is a
-/// double, starting at `start`.
-unsafe fn fold_numbers(
-    call: &Call<'_>,
-    start: i32,
-    integer: fn(i32, i32) -> Option<i32>,
-    double: fn(f64, &[f64]) -> f64,
-) -> R<Sexp> {
+    let fold_doubles = |items: &[f64]| {
+        items.iter().fold(f64::from(start_i32), |total, &item| {
+            if PRODUCT { total * item } else { total + item }
+        })
+    };
     // A double Array is totaled straight from its storage, which skips building a million boxed
     // numbers for a million-item Array.
     let [list] = arguments(call, ["list"])?;
     if list.is_array() && list.kind() == SexpType::Real {
-        return defined(call, double(f64::from(start), values::reals(list)));
+        return defined(call, fold_doubles(values::reals(list)));
     }
     let numbers = list_numbers(call)?;
     if numbers
@@ -2431,14 +2298,19 @@ unsafe fn fold_numbers(
         .any(|number| matches!(number, Number::Double(_)))
     {
         let doubles: Vec<f64> = numbers.iter().map(|number| number.as_double()).collect();
-        return defined(call, double(f64::from(start), &doubles));
+        return defined(call, fold_doubles(&doubles));
     }
-    let mut total = start;
+    let mut total: i32 = start_i32;
     for number in numbers {
         let Number::Integer(item) = number else {
             continue;
         };
-        total = match integer(total, item).filter(|value| *value != NA_INTEGER) {
+        let next = if PRODUCT {
+            total.checked_mul(item)
+        } else {
+            total.checked_add(item)
+        };
+        total = match next.filter(|value| *value != NA_INTEGER) {
             Some(value) => value,
             None => {
                 return Err(call
@@ -2449,28 +2321,12 @@ unsafe fn fold_numbers(
     number_value(Number::Integer(total))
 }
 
-// Doubles are added in order in double precision, which is what a loop written in ry over the
-// list computes and what compiled code does. R's `sum()` accumulates in x87 long double, so the
-// two can differ in the last bits.
-unsafe fn list_sum(call: &Call<'_>) -> R<Sexp> {
-    if let Some(items) = native_numbers(call)? {
-        return fold_native(call, Op::Add, 0, &items);
-    }
-    fold_numbers(call, 0, i32::checked_add, |start, items| {
-        items.iter().fold(start, |total, &item| total + item)
-    })
-}
-
-unsafe fn list_product(call: &Call<'_>) -> R<Sexp> {
-    if let Some(items) = native_numbers(call)? {
-        return fold_native(call, Op::Multiply, 1, &items);
-    }
-    fold_numbers(call, 1, i32::checked_mul, |start, items| {
-        items.iter().fold(start, |total, &item| total * item)
-    })
-}
-
-unsafe fn extreme(call: &Call<'_>, wanted: Ordering) -> R<Sexp> {
+unsafe fn list_extreme<const MAX: bool>(call: &Call<'_>) -> R<Sexp> {
+    let wanted = if MAX {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
     let [list] = arguments(call, ["list"])?;
     if list.is_array() && list.kind() == SexpType::Real {
         // An Array holds no `NA`, so every comparison is defined.
@@ -2511,47 +2367,30 @@ unsafe fn extreme(call: &Call<'_>, wanted: Ordering) -> R<Sexp> {
     ok(number_value(best)?)
 }
 
-unsafe fn list_min(call: &Call<'_>) -> R<Sexp> {
-    extreme(call, Ordering::Less)
-}
-
-unsafe fn list_max(call: &Call<'_>) -> R<Sexp> {
-    extreme(call, Ordering::Greater)
-}
-
-unsafe fn affix(call: &Call<'_>, parameter: &str, at_start: bool) -> R<Sexp> {
+unsafe fn list_affix<const AT_START: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = if AT_START { "prefix" } else { "suffix" };
     let [list, part] = arguments(call, ["list", parameter])?;
     let total = list_count(call, "list", list)?;
     let part = list_elements(call, parameter, part)?;
     if part.len() > total {
         return scalar_bool(false);
     }
-    let start = if at_start { 0 } else { total - part.len() };
+    let start = if AT_START { 0 } else { total - part.len() };
     let flags = IdenticalFlags::default();
-    let same_item =
-        |at: usize, value: Sexp| scope(|| Ok(identical(list_item(list, at)?, value, &flags)));
     for (offset, &wanted) in part.iter().enumerate() {
-        if !same_item(start + offset, wanted)? {
+        if !same_list_item(list, start + offset, wanted, &flags)? {
             return scalar_bool(false);
         }
     }
     scalar_bool(true)
 }
 
-unsafe fn list_starts_with(call: &Call<'_>) -> R<Sexp> {
-    affix(call, "prefix", true)
-}
-
-unsafe fn list_ends_with(call: &Call<'_>) -> R<Sexp> {
-    affix(call, "suffix", false)
-}
-
-unsafe fn sort_numbers(call: &Call<'_>, descending: bool) -> R<Sexp> {
+unsafe fn list_sort<const DESCENDING: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list] = arguments(call, ["list"])?;
     if let Some(mut items) = native_numbers(call)? {
         items.sort_by(|left, right| {
             let order = left.cmp(right);
-            if descending { order.reverse() } else { order }
+            if DESCENDING { order.reverse() } else { order }
         });
         return numbers::list(&items);
     }
@@ -2563,7 +2402,7 @@ unsafe fn sort_numbers(call: &Call<'_>, descending: bool) -> R<Sexp> {
                 // An Array holds no `NaN`, so the comparison is total.
                 items.sort_by(|left, right| {
                     let order = left.partial_cmp(right).unwrap_or(Ordering::Equal);
-                    if descending { order.reverse() } else { order }
+                    if DESCENDING { order.reverse() } else { order }
                 });
                 let sorted = values::alloc(SexpType::Real, items.len())?;
                 values::reals_mut(sorted).copy_from_slice(&items);
@@ -2573,7 +2412,7 @@ unsafe fn sort_numbers(call: &Call<'_>, descending: bool) -> R<Sexp> {
                 let mut items = values::ints(list).to_vec();
                 items.sort_by(|left, right| {
                     let order = left.cmp(right);
-                    if descending { order.reverse() } else { order }
+                    if DESCENDING { order.reverse() } else { order }
                 });
                 let sorted = values::alloc(SexpType::Integer, items.len())?;
                 values::ints_mut(sorted).copy_from_slice(&items);
@@ -2589,21 +2428,13 @@ unsafe fn sort_numbers(call: &Call<'_>, descending: bool) -> R<Sexp> {
             .as_double()
             .partial_cmp(&right.as_double())
             .unwrap_or(Ordering::Equal);
-        if descending { order.reverse() } else { order }
+        if DESCENDING { order.reverse() } else { order }
     });
     let mut items = Vec::with_capacity(numbers.len());
     for number in numbers {
         items.push(number_value(number)?);
     }
     subset(call, list, &items)
-}
-
-unsafe fn list_sort_asc(call: &Call<'_>) -> R<Sexp> {
-    sort_numbers(call, false)
-}
-
-unsafe fn list_sort_desc(call: &Call<'_>) -> R<Sexp> {
-    sort_numbers(call, true)
 }
 
 unsafe fn list_swap(call: &Call<'_>) -> R<Sexp> {
@@ -2672,17 +2503,15 @@ unsafe fn list_replace(call: &Call<'_>) -> R<Sexp> {
     record(&[("list", replaced), ("value", previous)])
 }
 
-/// Splits the list around its first (or, `last`, its final) element identical to `delimiter`.
-unsafe fn split_around(call: &Call<'_>, last: bool) -> R<Sexp> {
+/// Splits the list around its first (or, `LAST`, its final) element identical to `delimiter`.
+unsafe fn list_split_around<const LAST: bool>(call: &Call<'_>) -> R<Sexp> {
     let [list, delimiter] = arguments(call, ["list", "delimiter"])?;
     let count = list_count(call, "list", list)?;
     let flags = IdenticalFlags::default();
-    let same_item =
-        |at: usize, value: Sexp| scope(|| Ok(identical(list_item(list, at)?, value, &flags)));
     let mut found = None;
     for at in 0..count {
-        let at = if last { count - 1 - at } else { at };
-        if same_item(at, delimiter)? {
+        let at = if LAST { count - 1 - at } else { at };
+        if same_list_item(list, at, delimiter, &flags)? {
             found = Some(at);
             break;
         }
@@ -2697,24 +2526,14 @@ unsafe fn split_around(call: &Call<'_>, last: bool) -> R<Sexp> {
     }
 }
 
-unsafe fn list_split_first(call: &Call<'_>) -> R<Sexp> {
-    split_around(call, false)
-}
-
-unsafe fn list_split_last(call: &Call<'_>) -> R<Sexp> {
-    split_around(call, true)
-}
-
 /// The pieces of `list`'s `count` items between occurrences of the non-empty `delimiter` run.
 unsafe fn split_pieces(call: &Call<'_>, list: Sexp, count: usize, delimiter: &[Sexp]) -> R<Sexp> {
     let flags = IdenticalFlags::default();
-    let same_item =
-        |at: usize, value: Sexp| scope(|| Ok(identical(list_item(list, at)?, value, &flags)));
     let mut pieces = Vec::new();
     let (mut start, mut at) = (0, 0);
     'windows: while at + delimiter.len() <= count {
         for (offset, &wanted) in delimiter.iter().enumerate() {
-            if !same_item(at + offset, wanted)? {
+            if !same_list_item(list, at + offset, wanted, &flags)? {
                 at += 1;
                 continue 'windows;
             }
@@ -2861,10 +2680,6 @@ unsafe fn two_strings<'a>(
     Ok((text(call, "string", string)?, text(call, other, second)?))
 }
 
-unsafe fn str_is_empty(call: &Call<'_>) -> R<Sexp> {
-    scalar_bool(one_string(call)?.is_empty())
-}
-
 unsafe fn str_concat(call: &Call<'_>) -> R<Sexp> {
     let [first, second] = arguments(call, ["first", "second"])?;
     let mut joined = text(call, "first", first)?.into_owned();
@@ -2912,48 +2727,6 @@ unsafe fn str_repeat(call: &Call<'_>) -> R<Sexp> {
     scalar_string(&string.repeat(times))
 }
 
-unsafe fn str_starts_with(call: &Call<'_>) -> R<Sexp> {
-    let (string, prefix) = two_strings(call, "prefix")?;
-    scalar_bool(string.starts_with(&*prefix))
-}
-
-unsafe fn str_ends_with(call: &Call<'_>) -> R<Sexp> {
-    let (string, suffix) = two_strings(call, "suffix")?;
-    scalar_bool(string.ends_with(&*suffix))
-}
-
-unsafe fn str_contains(call: &Call<'_>) -> R<Sexp> {
-    let (string, part) = two_strings(call, "part")?;
-    scalar_bool(string.contains(&*part))
-}
-
-unsafe fn str_trim(call: &Call<'_>) -> R<Sexp> {
-    scalar_string(one_string(call)?.trim())
-}
-
-unsafe fn str_trim_start(call: &Call<'_>) -> R<Sexp> {
-    scalar_string(one_string(call)?.trim_start())
-}
-
-unsafe fn str_trim_end(call: &Call<'_>) -> R<Sexp> {
-    scalar_string(one_string(call)?.trim_end())
-}
-
-unsafe fn str_drop_prefix(call: &Call<'_>) -> R<Sexp> {
-    let (string, prefix) = two_strings(call, "prefix")?;
-    scalar_string(string.strip_prefix(&*prefix).unwrap_or(&string))
-}
-
-unsafe fn str_drop_suffix(call: &Call<'_>) -> R<Sexp> {
-    let (string, suffix) = two_strings(call, "suffix")?;
-    scalar_string(string.strip_suffix(&*suffix).unwrap_or(&string))
-}
-
-unsafe fn str_with_prefix(call: &Call<'_>) -> R<Sexp> {
-    let (string, prefix) = two_strings(call, "prefix")?;
-    scalar_string(&format!("{prefix}{string}"))
-}
-
 /// The string, the literal pattern and the replacement.
 unsafe fn replacement_arguments(call: &Call<'_>) -> R<(String, String, String)> {
     let [string, pattern, replacement] = arguments(call, ["string", "pattern", "replacement"])?;
@@ -2972,9 +2745,14 @@ unsafe fn str_replace_each(call: &Call<'_>) -> R<Sexp> {
     scalar_string(&string.replace(&pattern, &replacement))
 }
 
-unsafe fn str_replace_first(call: &Call<'_>) -> R<Sexp> {
+unsafe fn str_replace_once<const LAST: bool>(call: &Call<'_>) -> R<Sexp> {
     let (string, pattern, replacement) = replacement_arguments(call)?;
-    match string.find(&pattern).filter(|_| !pattern.is_empty()) {
+    let found = if LAST {
+        string.rfind(&pattern)
+    } else {
+        string.find(&pattern)
+    };
+    match found.filter(|_| !pattern.is_empty()) {
         Some(at) => scalar_string(&format!(
             "{}{replacement}{}",
             &string[..at],
@@ -2984,21 +2762,9 @@ unsafe fn str_replace_first(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-unsafe fn str_replace_last(call: &Call<'_>) -> R<Sexp> {
-    let (string, pattern, replacement) = replacement_arguments(call)?;
-    match string.rfind(&pattern).filter(|_| !pattern.is_empty()) {
-        Some(at) => scalar_string(&format!(
-            "{}{replacement}{}",
-            &string[..at],
-            &string[at + pattern.len()..]
-        )),
-        None => scalar_string(&string),
-    }
-}
-
-unsafe fn split_once(call: &Call<'_>, last: bool) -> R<Sexp> {
+unsafe fn str_split_once<const LAST: bool>(call: &Call<'_>) -> R<Sexp> {
     let (string, separator) = two_strings(call, "separator")?;
-    let found = if last {
+    let found = if LAST {
         string.rfind(&*separator)
     } else {
         string.find(&*separator)
@@ -3011,27 +2777,6 @@ unsafe fn split_once(call: &Call<'_>, last: bool) -> R<Sexp> {
         }
         None => err("NotFound"),
     }
-}
-
-unsafe fn str_split_first(call: &Call<'_>) -> R<Sexp> {
-    split_once(call, false)
-}
-
-unsafe fn str_split_last(call: &Call<'_>) -> R<Sexp> {
-    split_once(call, true)
-}
-
-unsafe fn str_count_utf8_bytes(call: &Call<'_>) -> R<Sexp> {
-    whole_number(one_string(call)?.len())
-}
-
-unsafe fn str_to_utf8(call: &Call<'_>) -> R<Sexp> {
-    let string = one_string(call)?;
-    number_list(string.as_bytes().iter().map(|&byte| i64::from(byte)))
-}
-
-unsafe fn str_from_utf8(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf8, false)
 }
 
 /// A Unicode encoding the standard library converts strings to and from.
@@ -3122,11 +2867,11 @@ pub fn in_range(encoding: UnicodeEncoding, unit: i64) -> bool {
 }
 
 /// `Str.from_utf8`, `Str.from_utf16` or `Str.from_utf32`, or a lossy form.
-unsafe fn from_units(call: &Call<'_>, encoding: UnicodeEncoding, lossy: bool) -> R<Sexp> {
-    let (parameter, reason) = match encoding {
-        UnicodeEncoding::Utf8 => ("bytes", "BadUtf8"),
-        UnicodeEncoding::Utf16 => ("units", "BadUtf16"),
-        UnicodeEncoding::Utf32 => ("code_points", "BadUtf32"),
+unsafe fn str_from_units<const BITS: u8, const LOSSY: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (encoding, parameter, reason) = match BITS {
+        8 => (UnicodeEncoding::Utf8, "bytes", "BadUtf8"),
+        16 => (UnicodeEncoding::Utf16, "units", "BadUtf16"),
+        _ => (UnicodeEncoding::Utf32, "code_points", "BadUtf32"),
     };
     let [list] = arguments(call, [parameter])?;
     let mut units = Vec::new();
@@ -3141,8 +2886,8 @@ unsafe fn from_units(call: &Call<'_>, encoding: UnicodeEncoding, lossy: bool) ->
         }
         units.push(unit);
     }
-    match decode(encoding, &units, lossy) {
-        Decoded::Text(text) if lossy => scalar_string(&text),
+    match decode(encoding, &units, LOSSY) {
+        Decoded::Text(text) if LOSSY => scalar_string(&text),
         Decoded::Text(text) => ok(scalar_string(&text)?),
         Decoded::Invalid => err(reason),
         Decoded::OutOfRange { position, unit } => {
@@ -3170,38 +2915,9 @@ fn out_of_range(
     ))
 }
 
-unsafe fn str_to_i64(call: &Call<'_>) -> R<Sexp> {
-    match one_string(call)?.parse::<i64>() {
-        Ok(value) => ok(numbers::alloc(value)?),
-        _ => err("InvalidNumStr"),
-    }
-}
-
-unsafe fn str_to_f64(call: &Call<'_>) -> R<Sexp> {
-    match one_string(call)?.parse::<f64>() {
-        Ok(value) if !value.is_nan() => ok(scalar_real(value)?),
-        _ => err("InvalidNumStr"),
-    }
-}
-
-unsafe fn str_with_ascii_lowercased(call: &Call<'_>) -> R<Sexp> {
-    scalar_string(&one_string(call)?.to_ascii_lowercase())
-}
-
-unsafe fn str_with_ascii_uppercased(call: &Call<'_>) -> R<Sexp> {
-    scalar_string(&one_string(call)?.to_ascii_uppercase())
-}
-
-unsafe fn str_caseless_ascii_equals(call: &Call<'_>) -> R<Sexp> {
-    let [first, second] = arguments(call, ["first", "second"])?;
-    let first = text(call, "first", first)?;
-    let second = text(call, "second", second)?;
-    scalar_bool(first.eq_ignore_ascii_case(&second))
-}
-
 /// Folds `f` over the string's UTF-8 bytes, passing each byte's 1-based position too when
-/// `with_index`.
-unsafe fn walk_bytes(call: &Call<'_>, with_index: bool) -> R<Sexp> {
+/// `WITH_INDEX`.
+unsafe fn str_walk_bytes<const WITH_INDEX: bool>(call: &Call<'_>) -> R<Sexp> {
     let [string, state, f] = arguments(call, ["string", "state", "f"])?;
     let string = text(call, "string", string)?.into_owned();
     let f = function(call, "f", f)?;
@@ -3209,7 +2925,7 @@ unsafe fn walk_bytes(call: &Call<'_>, with_index: bool) -> R<Sexp> {
     for (at, &byte) in string.as_bytes().iter().enumerate() {
         state = scope(|| {
             let byte = numbers::alloc(i64::from(byte))?;
-            if with_index {
+            if WITH_INDEX {
                 let index = whole_number(at + 1)?;
                 invoke(call, f, &[state, byte, index])
             } else {
@@ -3218,44 +2934,6 @@ unsafe fn walk_bytes(call: &Call<'_>, with_index: bool) -> R<Sexp> {
         })?;
     }
     Ok(state)
-}
-
-unsafe fn str_walk_utf8(call: &Call<'_>) -> R<Sexp> {
-    walk_bytes(call, false)
-}
-
-unsafe fn str_walk_utf8_with_index(call: &Call<'_>) -> R<Sexp> {
-    walk_bytes(call, true)
-}
-
-unsafe fn str_from_utf8_lossy(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf8, true)
-}
-
-unsafe fn str_to_utf16(call: &Call<'_>) -> R<Sexp> {
-    let string = one_string(call)?;
-    number_list(string.encode_utf16().map(i64::from))
-}
-
-unsafe fn str_from_utf16(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf16, false)
-}
-
-unsafe fn str_from_utf16_lossy(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf16, true)
-}
-
-unsafe fn str_to_utf32(call: &Call<'_>) -> R<Sexp> {
-    let string = one_string(call)?;
-    number_list(string.chars().map(|char| i64::from(u32::from(char))))
-}
-
-unsafe fn str_from_utf32(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf32, false)
-}
-
-unsafe fn str_from_utf32_lossy(call: &Call<'_>) -> R<Sexp> {
-    from_units(call, UnicodeEncoding::Utf32, true)
 }
 
 // Num.
@@ -3279,91 +2957,23 @@ unsafe fn two_numbers(call: &Call<'_>) -> R<(Number, Number)> {
     })
 }
 
-unsafe fn num_to_str(call: &Call<'_>) -> R<Sexp> {
+unsafe fn num_extreme<const MAX: bool>(call: &Call<'_>) -> R<Sexp> {
     if numbers::has_number_argument(call) {
-        return numbers::text_of(call);
-    }
-    match one_number(call)? {
-        Number::Integer(value) => scalar_string(&value.to_string()),
-        Number::Double(value) => scalar_string(&crate::format::format_real_alone(value, 15)),
-    }
-}
-
-unsafe fn num_compare(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return ordering_tag(numbers::compare(call)?);
+        return numbers::extreme(call, MAX);
     }
     let (first, second) = two_numbers(call)?;
-    let order = first
-        .as_double()
-        .partial_cmp(&second.as_double())
-        .unwrap_or(Ordering::Equal);
-    ordering_tag(order)
-}
-
-unsafe fn num_min(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::extreme(call, false);
-    }
-    let (first, second) = two_numbers(call)?;
-    number_value(if second.as_double() < first.as_double() {
-        second
+    let pick_second = if MAX {
+        second.as_double() > first.as_double()
     } else {
-        first
-    })
-}
-
-unsafe fn num_max(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::extreme(call, true);
-    }
-    let (first, second) = two_numbers(call)?;
-    number_value(if second.as_double() > first.as_double() {
-        second
-    } else {
-        first
-    })
-}
-
-unsafe fn num_is_zero(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    scalar_bool(one_number(call)?.as_double() == 0.0)
-}
-
-unsafe fn num_is_positive(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    scalar_bool(one_number(call)?.as_double() > 0.0)
-}
-
-unsafe fn num_is_negative(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    scalar_bool(one_number(call)?.as_double() < 0.0)
+        second.as_double() < first.as_double()
+    };
+    number_value(if pick_second { second } else { first })
 }
 
 /// Whether the number is whole and its remainder by two is `remainder`.
 unsafe fn parity(call: &Call<'_>, remainder: f64) -> R<Sexp> {
     let value = one_number(call)?.as_double();
     scalar_bool(value.is_finite() && value.fract() == 0.0 && (value % 2.0).abs() == remainder)
-}
-
-unsafe fn num_is_even(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    parity(call, 0.0)
-}
-
-unsafe fn num_is_odd(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    parity(call, 1.0)
 }
 
 /// `:Ok(result)` of an arithmetic operation, `:Err(:Overflow)` when an integer result does
@@ -3391,38 +3001,6 @@ unsafe fn checked(
             }
         }
     }
-}
-
-unsafe fn num_add_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Add, Overflow::Check);
-    }
-    checked(call, i32::checked_add, |left, right| left + right)
-}
-
-unsafe fn num_sub_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Subtract, Overflow::Check);
-    }
-    checked(call, i32::checked_sub, |left, right| left - right)
-}
-
-unsafe fn num_mul_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Multiply, Overflow::Check);
-    }
-    checked(call, i32::checked_mul, |left, right| left * right)
-}
-
-unsafe fn num_div_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let (first, second) = two_numbers(call)?;
-    if second.as_double() == 0.0 {
-        return err("DivByZero");
-    }
-    defined_ok(first.as_double() / second.as_double())
 }
 
 /// A checked operation's double result as `:Ok(value)`, or `:Err(:Undefined)` when it is `NaN`
@@ -3484,87 +3062,78 @@ unsafe fn unchecked_division(
     }
 }
 
-fn truncating_division(left: f64, right: f64) -> f64 {
-    (left / right).trunc()
-}
-
 fn ceiling_division(left: i32, right: i32) -> i32 {
     let rounds_up = left % right != 0 && (left < 0) == (right < 0);
     left / right + i32::from(rounds_up)
 }
 
-fn real_ceiling_division(left: f64, right: f64) -> f64 {
-    (left / right).ceil()
-}
-
-unsafe fn num_div_trunc_checked(call: &Call<'_>) -> R<Sexp> {
+unsafe fn num_div<const CHECKED: bool>(call: &Call<'_>) -> R<Sexp> {
     if numbers::has_number_argument(call) {
         return numbers::library(call);
     }
-    checked_division(call, i32::wrapping_div, truncating_division)
-}
-
-unsafe fn num_rem_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
+    let (first, second) = two_numbers(call)?;
+    if second.as_double() == 0.0 {
+        return if CHECKED {
+            err("DivByZero")
+        } else {
+            Err(call
+                .error("`second` is zero; `Num.div_checked()` returns `:Err(:DivByZero)` instead"))
+        };
     }
-    checked_division(call, i32::wrapping_rem, |left, right| left % right)
+    let quotient = first.as_double() / second.as_double();
+    if CHECKED {
+        defined_ok(quotient)
+    } else {
+        defined(call, quotient)
+    }
 }
 
-unsafe fn num_sqrt_checked(call: &Call<'_>) -> R<Sexp> {
+unsafe fn num_sqrt<const CHECKED: bool>(call: &Call<'_>) -> R<Sexp> {
     if numbers::has_number_argument(call) {
         return numbers::library(call);
     }
     let value = one_number(call)?.as_double();
     if value < 0.0 {
-        return err("SqrtOfNegative");
+        return if CHECKED {
+            err("SqrtOfNegative")
+        } else {
+            Err(call.error(format!(
+                "`number` must not be negative, not {}; `Num.sqrt_checked()` returns `:Err(:SqrtOfNegative)` instead",
+                crate::format::format_real_alone(value, 15)
+            )))
+        };
     }
-    ok(scalar_real(value.sqrt())?)
+    let root = scalar_real(value.sqrt())?;
+    if CHECKED { ok(root) } else { Ok(root) }
 }
 
-unsafe fn num_log_checked(call: &Call<'_>) -> R<Sexp> {
+unsafe fn num_log<const CHECKED: bool>(call: &Call<'_>) -> R<Sexp> {
     if numbers::has_number_argument(call) {
         return numbers::library(call);
     }
     let value = one_number(call)?.as_double();
     if value <= 0.0 {
-        return err("LogNeedsPositive");
+        return if CHECKED {
+            err("LogNeedsPositive")
+        } else {
+            Err(call.error(format!(
+                "`number` must be positive, not {}; `Num.log_checked()` returns `:Err(:LogNeedsPositive)` instead",
+                crate::format::format_real_alone(value, 15)
+            )))
+        };
     }
-    ok(scalar_real(value.ln())?)
+    let logarithm = scalar_real(value.ln())?;
+    if CHECKED {
+        ok(logarithm)
+    } else {
+        Ok(logarithm)
+    }
 }
 
 /// Compares two numbers with `holds`.
 unsafe fn comparison(call: &Call<'_>, holds: fn(f64, f64) -> bool) -> R<Sexp> {
     let (first, second) = two_numbers(call)?;
     scalar_bool(holds(first.as_double(), second.as_double()))
-}
-
-unsafe fn num_is_lt(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    comparison(call, |first, second| first < second)
-}
-
-unsafe fn num_is_gt(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    comparison(call, |first, second| first > second)
-}
-
-unsafe fn num_is_lte(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    comparison(call, |first, second| first <= second)
-}
-
-unsafe fn num_is_gte(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    comparison(call, |first, second| first >= second)
 }
 
 unsafe fn num_is_approx_eq(call: &Call<'_>) -> R<Sexp> {
@@ -3594,33 +3163,6 @@ unsafe fn num_is_approx_eq(call: &Call<'_>) -> R<Sexp> {
     scalar_bool(first == second || (first - second).abs() <= tolerance)
 }
 
-unsafe fn num_is_multiple_of(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let (first, second) = two_numbers(call)?;
-    let (first, second) = (first.as_double(), second.as_double());
-    scalar_bool(if second == 0.0 {
-        first == 0.0
-    } else {
-        first.is_finite() && first % second == 0.0
-    })
-}
-
-unsafe fn num_is_finite(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    scalar_bool(one_number(call)?.as_double().is_finite())
-}
-
-unsafe fn num_is_infinite(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    scalar_bool(one_number(call)?.as_double().is_infinite())
-}
-
 /// Applies an operation that keeps the number type. An integer cannot overflow here, because
 /// `NA` takes the one value, `i32::MIN`, whose negation does not fit.
 unsafe fn unary(call: &Call<'_>, integer: fn(i32) -> i32, double: fn(f64) -> f64) -> R<Sexp> {
@@ -3630,40 +3172,7 @@ unsafe fn unary(call: &Call<'_>, integer: fn(i32) -> i32, double: fn(f64) -> f64
     }
 }
 
-unsafe fn num_abs(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::absolute(call);
-    }
-    unary(call, i32::abs, f64::abs)
-}
-
-unsafe fn num_neg(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unary(call, |value| -value, |value| -value)
-}
-
-unsafe fn num_ceiling(call: &Call<'_>) -> R<Sexp> {
-    numbers::round(call, Rounding::Ceiling)
-}
-
-unsafe fn num_floor(call: &Call<'_>) -> R<Sexp> {
-    numbers::round(call, Rounding::Floor)
-}
-
-unsafe fn num_round(call: &Call<'_>) -> R<Sexp> {
-    numbers::round(call, Rounding::Nearest)
-}
-
-unsafe fn num_truncate(call: &Call<'_>) -> R<Sexp> {
-    numbers::round(call, Rounding::Truncate)
-}
-
 unsafe fn num_abs_diff(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     match two_numbers(call)? {
         (Number::Integer(first), Number::Integer(second)) => {
             match i32::try_from((i64::from(first) - i64::from(second)).abs()) {
@@ -3682,44 +3191,6 @@ unsafe fn real_function(call: &Call<'_>, function: fn(f64) -> f64) -> R<Sexp> {
     defined(call, function(one_number(call)?.as_double()))
 }
 
-unsafe fn num_pow(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let [base, exponent] = arguments(call, ["base", "exponent"])?;
-    let base = number(call, "base", base)?.as_double();
-    let exponent = number(call, "exponent", exponent)?.as_double();
-    defined(call, base.powf(exponent))
-}
-
-unsafe fn num_sin(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    real_function(call, f64::sin)
-}
-
-unsafe fn num_cos(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    real_function(call, f64::cos)
-}
-
-unsafe fn num_tan(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    real_function(call, f64::tan)
-}
-
-unsafe fn num_atan(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    real_function(call, f64::atan)
-}
-
 /// An operation whose integer result is clamped to the integers R can hold, `-2147483647` to
 /// `2147483647`, and whose double result is the plain one, with `NaN` (`Inf - Inf`) an error.
 unsafe fn saturated(
@@ -3735,34 +3206,6 @@ unsafe fn saturated(
         }
         (first, second) => defined(call, double(first.as_double(), second.as_double())),
     }
-}
-
-unsafe fn num_add_saturated(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Add, Overflow::Saturate);
-    }
-    saturated(call, |left, right| left + right, |left, right| left + right)
-}
-
-unsafe fn num_sub_saturated(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Subtract, Overflow::Saturate);
-    }
-    saturated(call, |left, right| left - right, |left, right| left - right)
-}
-
-unsafe fn num_mul_saturated(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::overflowing(call, Op::Multiply, Overflow::Saturate);
-    }
-    saturated(call, |left, right| left * right, |left, right| left * right)
-}
-
-unsafe fn num_div_ceil_checked(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    checked_division(call, ceiling_division, real_ceiling_division)
 }
 
 /// An operation that fails loudly where its checked variant returns a tag, as Roc's unchecked
@@ -3795,83 +3238,7 @@ unsafe fn defined(call: &Call<'_>, value: f64) -> R<Sexp> {
     scalar_real(value)
 }
 
-unsafe fn num_add(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked(call, "Num.add_checked", i32::checked_add, |left, right| {
-        left + right
-    })
-}
-
-unsafe fn num_sub(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked(call, "Num.sub_checked", i32::checked_sub, |left, right| {
-        left - right
-    })
-}
-
-unsafe fn num_mul(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked(call, "Num.mul_checked", i32::checked_mul, |left, right| {
-        left * right
-    })
-}
-
-unsafe fn num_div(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let (first, second) = two_numbers(call)?;
-    if second.as_double() == 0.0 {
-        return Err(
-            call.error("`second` is zero; `Num.div_checked()` returns `:Err(:DivByZero)` instead")
-        );
-    }
-    defined(call, first.as_double() / second.as_double())
-}
-
-unsafe fn num_div_trunc(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked_division(
-        call,
-        "Num.div_trunc_checked",
-        i32::wrapping_div,
-        truncating_division,
-    )
-}
-
-unsafe fn num_div_ceil(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked_division(
-        call,
-        "Num.div_ceil_checked",
-        ceiling_division,
-        real_ceiling_division,
-    )
-}
-
-unsafe fn num_rem(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    unchecked_division(call, "Num.rem_checked", i32::wrapping_rem, |left, right| {
-        left % right
-    })
-}
-
 unsafe fn num_pow_int(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     let [base, exponent] = arguments(call, ["base", "exponent"])?;
     let base = whole(call, "base", base)? as i32;
     let exponent = whole(call, "exponent", exponent)?;
@@ -3891,41 +3258,6 @@ unsafe fn num_pow_int(call: &Call<'_>) -> R<Sexp> {
     }
 }
 
-unsafe fn num_sqrt(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let value = one_number(call)?.as_double();
-    if value < 0.0 {
-        return Err(call.error(format!(
-            "`number` must not be negative, not {}; `Num.sqrt_checked()` returns `:Err(:SqrtOfNegative)` instead",
-            crate::format::format_real_alone(value, 15)
-        )));
-    }
-    scalar_real(value.sqrt())
-}
-
-unsafe fn num_log(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let value = one_number(call)?.as_double();
-    if value <= 0.0 {
-        return Err(call.error(format!(
-            "`number` must be positive, not {}; `Num.log_checked()` returns `:Err(:LogNeedsPositive)` instead",
-            crate::format::format_real_alone(value, 15)
-        )));
-    }
-    scalar_real(value.ln())
-}
-
-unsafe fn num_exp(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    real_function(call, f64::exp)
-}
-
 /// An inverse sine or cosine, whose argument must lie in `[-1, 1]`.
 unsafe fn inverse_trigonometric(call: &Call<'_>, function: fn(f64) -> f64) -> R<Sexp> {
     let value = one_number(call)?.as_double();
@@ -3938,26 +3270,9 @@ unsafe fn inverse_trigonometric(call: &Call<'_>, function: fn(f64) -> f64) -> R<
     scalar_real(function(value))
 }
 
-unsafe fn num_asin(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    inverse_trigonometric(call, f64::asin)
-}
-
-unsafe fn num_acos(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    inverse_trigonometric(call, f64::acos)
-}
-
 /// The one library function that takes `NaN`, since telling it apart is its job. `NA` is still
 /// refused, as everywhere.
 unsafe fn num_is_nan(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     let [value] = arguments(call, ["number"])?;
     if value.kind() == SexpType::Real && length(value) == 1 && !value.is_object() {
         let number = values::as_real_scalar(value);
@@ -3986,44 +3301,16 @@ unsafe fn bits_value(call: &Call<'_>, value: i32) -> R<Sexp> {
     scalar_integer(value)
 }
 
-/// A bitwise operation on two integers' two's-complement bits: 64 of them when either is an
-/// `I64`, otherwise the 32 of an R integer.
+/// A bitwise operation on two R integers' 32 two's-complement bits (`I64` runs in `numbers::library`).
 unsafe fn bitwise(call: &Call<'_>, operation: fn(i32, i32) -> i32) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     let [first, second] = arguments(call, ["first", "second"])?;
     let first = integer_argument(call, "first", first)?;
     let second = integer_argument(call, "second", second)?;
     bits_value(call, operation(first, second))
 }
 
-unsafe fn num_bitwise_and(call: &Call<'_>) -> R<Sexp> {
-    bitwise(call, |left, right| left & right)
-}
-
-unsafe fn num_bitwise_or(call: &Call<'_>) -> R<Sexp> {
-    bitwise(call, |left, right| left | right)
-}
-
-unsafe fn num_bitwise_xor(call: &Call<'_>) -> R<Sexp> {
-    bitwise(call, |left, right| left ^ right)
-}
-
-unsafe fn num_bitwise_not(call: &Call<'_>) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
-    let [number] = arguments(call, ["number"])?;
-    bits_value(call, !integer_argument(call, "number", number)?)
-}
-
-/// Shifts an integer's bits by `bits`: from 0 to 63 when either is an `I64`, otherwise from 0 to
-/// 31.
+/// Shifts an R integer's 32 bits by `bits` from 0 to 31 (`I64` runs in `numbers::library`).
 unsafe fn shift(call: &Call<'_>, operation: fn(i32, u32) -> i32) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     let [number, bits] = arguments(call, ["number", "bits"])?;
     let number = integer_argument(call, "number", number)?;
     let bits = whole(call, "bits", bits)?;
@@ -4033,38 +3320,10 @@ unsafe fn shift(call: &Call<'_>, operation: fn(i32, u32) -> i32) -> R<Sexp> {
     }
 }
 
-unsafe fn num_shift_left_by(call: &Call<'_>) -> R<Sexp> {
-    shift(call, |number, bits| number << bits)
-}
-
-unsafe fn num_shift_right_by(call: &Call<'_>) -> R<Sexp> {
-    shift(call, |number, bits| number >> bits)
-}
-
-unsafe fn num_shift_right_zf_by(call: &Call<'_>) -> R<Sexp> {
-    shift(call, |number, bits| ((number as u32) >> bits) as i32)
-}
-
-/// Counts bits of an integer's two's-complement pattern with `count`.
 /// A count of an R integer's 32 bits; an `I64`'s 64 bits count in `numbers::library`.
 unsafe fn bit_count(call: &Call<'_>, count: fn(i32) -> u32) -> R<Sexp> {
-    if numbers::has_number_argument(call) {
-        return numbers::library(call);
-    }
     let [number] = arguments(call, ["number"])?;
     scalar_integer(count(integer_argument(call, "number", number)?) as i32)
-}
-
-unsafe fn num_count_one_bits(call: &Call<'_>) -> R<Sexp> {
-    bit_count(call, i32::count_ones)
-}
-
-unsafe fn num_count_leading_zero_bits(call: &Call<'_>) -> R<Sexp> {
-    bit_count(call, i32::leading_zeros)
-}
-
-unsafe fn num_count_trailing_zero_bits(call: &Call<'_>) -> R<Sexp> {
-    bit_count(call, i32::trailing_zeros)
 }
 
 // Bool.
@@ -4083,31 +3342,6 @@ unsafe fn flag(call: &Call<'_>, parameter: &str, value: Sexp) -> R<bool> {
 unsafe fn two_flags(call: &Call<'_>) -> R<(bool, bool)> {
     let [first, second] = arguments(call, ["first", "second"])?;
     Ok((flag(call, "first", first)?, flag(call, "second", second)?))
-}
-
-unsafe fn bool_and(call: &Call<'_>) -> R<Sexp> {
-    let (first, second) = two_flags(call)?;
-    scalar_bool(first && second)
-}
-
-unsafe fn bool_or(call: &Call<'_>) -> R<Sexp> {
-    let (first, second) = two_flags(call)?;
-    scalar_bool(first || second)
-}
-
-unsafe fn bool_not(call: &Call<'_>) -> R<Sexp> {
-    let [value] = arguments(call, ["value"])?;
-    scalar_bool(!flag(call, "value", value)?)
-}
-
-unsafe fn bool_is_eq(call: &Call<'_>) -> R<Sexp> {
-    let [first, second] = arguments(call, ["first", "second"])?;
-    scalar_bool(identical(first, second, &IdenticalFlags::default()))
-}
-
-unsafe fn bool_is_not_eq(call: &Call<'_>) -> R<Sexp> {
-    let [first, second] = arguments(call, ["first", "second"])?;
-    scalar_bool(!identical(first, second, &IdenticalFlags::default()))
 }
 
 // In-place updates.
@@ -5038,27 +4272,62 @@ pub(crate) unsafe fn as_list(object: Sexp) -> R<Sexp> {
     new_list(&items)
 }
 
-// Dict.
+// Dict and Set.
 
-unsafe fn dict(call: &Call<'_>, value: Sexp) -> R<Sexp> {
-    collection(call, "dict", value, NativeKind::Dict)
+const DICT: bool = true;
+const SET: bool = false;
+
+const fn collection_kind<const IS_DICT: bool>() -> NativeKind {
+    if IS_DICT {
+        NativeKind::Dict
+    } else {
+        NativeKind::Set
+    }
 }
 
-unsafe fn dict_empty(call: &Call<'_>) -> R<Sexp> {
+const fn collection_param<const IS_DICT: bool>() -> &'static str {
+    if IS_DICT { "dict" } else { "set" }
+}
+
+const fn key_param<const IS_DICT: bool>() -> &'static str {
+    if IS_DICT { "key" } else { "element" }
+}
+
+unsafe fn one_collection<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = collection_param::<IS_DICT>();
+    let [object] = arguments(call, [parameter])?;
+    collection(call, parameter, object, collection_kind::<IS_DICT>())
+}
+
+unsafe fn collection_and_key<const IS_DICT: bool>(call: &Call<'_>) -> R<(Sexp, Key, KeyKind)> {
+    let (parameter, key_name) = (collection_param::<IS_DICT>(), key_param::<IS_DICT>());
+    let [object, key] = arguments(call, [parameter, key_name])?;
+    let object = collection(call, parameter, object, collection_kind::<IS_DICT>())?;
+    let (key, kind) = key_of(call, key_name, key)?;
+    Ok((object, key, kind))
+}
+
+unsafe fn collection_empty<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
     arguments(call, [])?;
-    Collection::new(NativeKind::Dict).write()
+    Collection::new(collection_kind::<IS_DICT>()).write()
 }
 
-unsafe fn dict_with_capacity(call: &Call<'_>) -> R<Sexp> {
+unsafe fn collection_with_capacity<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
     let [capacity] = arguments(call, ["capacity"])?;
     let capacity = count(call, "capacity", capacity)?;
-    Collection::with_room(NativeKind::Dict, capacity)?.write()
+    Collection::with_room(collection_kind::<IS_DICT>(), capacity)?.write()
 }
 
-unsafe fn dict_single(call: &Call<'_>) -> R<Sexp> {
-    let [key, value] = arguments(call, ["key", "value"])?;
-    let (key, kind) = key_of(call, "key", key)?;
-    let mut collection = Collection::new(NativeKind::Dict);
+unsafe fn collection_single<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (key_argument, value) = if IS_DICT {
+        let [key, value] = arguments(call, ["key", "value"])?;
+        (key, value)
+    } else {
+        let [element] = arguments(call, ["element"])?;
+        (element, nil())
+    };
+    let (key, kind) = key_of(call, key_param::<IS_DICT>(), key_argument)?;
+    let mut collection = Collection::new(collection_kind::<IS_DICT>());
     collection.insert(call, key, kind, value)?;
     collection.write()
 }
@@ -5079,53 +4348,62 @@ unsafe fn pair(call: &Call<'_>, item: Sexp) -> R<(Sexp, Sexp)> {
     ))
 }
 
-unsafe fn dict_from_list(call: &Call<'_>) -> R<Sexp> {
-    let [pairs] = arguments(call, ["pairs"])?;
-    let mut collection = Collection::new(NativeKind::Dict);
-    for item in list_elements(call, "pairs", pairs)? {
-        let (key, value) = pair(call, item)?;
-        let (key, kind) = key_of(call, "pairs", key)?;
+unsafe fn collection_from_list<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = if IS_DICT { "pairs" } else { "list" };
+    let [items] = arguments(call, [parameter])?;
+    let mut collection = Collection::new(collection_kind::<IS_DICT>());
+    for item in list_elements(call, parameter, items)? {
+        let (key_argument, value) = if IS_DICT {
+            pair(call, item)?
+        } else {
+            (item, nil())
+        };
+        let (key, kind) = key_of(call, parameter, key_argument)?;
         collection.insert(call, key, kind, value)?;
     }
     collection.write()
 }
 
-unsafe fn dict_to_list(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    as_list(dict(call, object)?)
+unsafe fn collection_to_list<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    as_list(one_collection::<IS_DICT>(call)?)
 }
 
-unsafe fn dict_len(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    whole_number(entry_count(dict(call, object)?))
+unsafe fn collection_len<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    whole_number(entry_count(one_collection::<IS_DICT>(call)?))
 }
 
-unsafe fn dict_is_empty(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    scalar_bool(entry_count(dict(call, object)?) == 0)
+unsafe fn collection_is_empty<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    scalar_bool(entry_count(one_collection::<IS_DICT>(call)?) == 0)
 }
 
 unsafe fn dict_get(call: &Call<'_>) -> R<Sexp> {
-    let [object, key] = arguments(call, ["dict", "key"])?;
-    let object = dict(call, object)?;
-    let (key, kind) = key_of(call, "key", key)?;
+    let (object, key, kind) = collection_and_key::<DICT>(call)?;
     match lookup(call, object, key, kind)? {
         Some(position) => ok(records::slot_value(object, 1)?.element(position)),
         None => err("KeyNotFound"),
     }
 }
 
-unsafe fn dict_contains(call: &Call<'_>) -> R<Sexp> {
-    let [object, key] = arguments(call, ["dict", "key"])?;
-    let object = dict(call, object)?;
-    let (key, kind) = key_of(call, "key", key)?;
+unsafe fn collection_contains<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (object, key, kind) = collection_and_key::<IS_DICT>(call)?;
     scalar_bool(lookup(call, object, key, kind)?.is_some())
 }
 
-unsafe fn dict_insert(call: &Call<'_>) -> R<Sexp> {
-    let [object, key, value] = arguments(call, ["dict", "key", "value"])?;
-    let object = dict(call, object)?;
-    let (key, kind) = key_of(call, "key", key)?;
+unsafe fn collection_insert<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (object, key_argument, value) = if IS_DICT {
+        let [object, key, value] = arguments(call, ["dict", "key", "value"])?;
+        (object, key, value)
+    } else {
+        let [object, element] = arguments(call, ["set", "element"])?;
+        (object, element, nil())
+    };
+    let object = collection(
+        call,
+        collection_param::<IS_DICT>(),
+        object,
+        collection_kind::<IS_DICT>(),
+    )?;
+    let (key, kind) = key_of(call, key_param::<IS_DICT>(), key_argument)?;
     if owned_collection(call, object) && keys_hold(object, kind) {
         insert_in_place(object, key, value)?;
         return Ok(object);
@@ -5135,10 +4413,8 @@ unsafe fn dict_insert(call: &Call<'_>) -> R<Sexp> {
     collection.write()
 }
 
-unsafe fn dict_remove(call: &Call<'_>) -> R<Sexp> {
-    let [object, key] = arguments(call, ["dict", "key"])?;
-    let object = dict(call, object)?;
-    let (key, kind) = key_of(call, "key", key)?;
+unsafe fn collection_remove<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (object, key, kind) = collection_and_key::<IS_DICT>(call)?;
     let Some(removed) = lookup(call, object, key, kind)? else {
         return Ok(object);
     };
@@ -5149,7 +4425,7 @@ unsafe fn dict_remove(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn dict_update(call: &Call<'_>) -> R<Sexp> {
     let [object, key_argument, f] = arguments(call, ["dict", "key", "f"])?;
-    let object = dict(call, object)?;
+    let object = collection(call, "dict", object, NativeKind::Dict)?;
     let (key, kind) = key_of(call, "key", key_argument)?;
     if owned_collection(call, object) && keys_hold(object, kind) {
         let f = function(call, "f", f)?;
@@ -5196,8 +4472,7 @@ unsafe fn dict_update(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn dict_keys(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    let keys: Vec<Sexp> = entries(dict(call, object)?)?
+    let keys: Vec<Sexp> = entries(one_collection::<DICT>(call)?)?
         .into_iter()
         .map(|(key, _)| key)
         .collect();
@@ -5205,28 +4480,41 @@ unsafe fn dict_keys(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn dict_values(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    let collection = Collection::read(dict(call, object)?)?;
+    let collection = Collection::read(one_collection::<DICT>(call)?)?;
     new_list(&collection.values)
 }
 
-unsafe fn dict_walk(call: &Call<'_>) -> R<Sexp> {
-    let [object, state, f] = arguments(call, ["dict", "state", "f"])?;
-    let collection = Collection::read(dict(call, object)?)?;
+unsafe fn collection_walk<const IS_DICT: bool, const UNTIL: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = collection_param::<IS_DICT>();
+    let [object, state, f] = arguments(call, [parameter, "state", "f"])?;
+    let object = collection(call, parameter, object, collection_kind::<IS_DICT>())?;
+    let collection = Collection::read(object)?;
     let f = function(call, "f", f)?;
     let mut state = state;
     for position in 0..collection.keys.len() {
-        state = scope(|| {
+        let step = scope(|| {
             let key = collection.key_value(position)?;
-            invoke(call, f, &[state, key, collection.values[position]])
+            if IS_DICT {
+                invoke(call, f, &[state, key, collection.values[position]])
+            } else {
+                invoke(call, f, &[state, key])
+            }
         })?;
+        if !UNTIL {
+            state = step;
+            continue;
+        }
+        match walk_step(call, step)? {
+            Ok(next) => state = next,
+            Err(last) => return Ok(last),
+        }
     }
     Ok(state)
 }
 
 unsafe fn dict_map(call: &Call<'_>) -> R<Sexp> {
     let [object, f] = arguments(call, ["dict", "f"])?;
-    let mut collection = Collection::read(dict(call, object)?)?;
+    let mut collection = Collection::read(collection(call, "dict", object, NativeKind::Dict)?)?;
     let f = function(call, "f", f)?;
     for position in 0..collection.keys.len() {
         let value = collection.values[position];
@@ -5238,40 +4526,49 @@ unsafe fn dict_map(call: &Call<'_>) -> R<Sexp> {
     collection.write()
 }
 
-unsafe fn dict_filter(call: &Call<'_>, keep: bool) -> R<Sexp> {
-    let [object, predicate] = arguments(call, ["dict", "predicate"])?;
-    let mut collection = Collection::read(dict(call, object)?)?;
+unsafe fn set_map(call: &Call<'_>) -> R<Sexp> {
+    let [object, f] = arguments(call, ["set", "f"])?;
+    let source = Collection::read(collection(call, "set", object, NativeKind::Set)?)?;
+    let f = function(call, "f", f)?;
+    let mut mapped = Collection::new(NativeKind::Set);
+    for position in 0..source.keys.len() {
+        let element = scope(|| {
+            let element = source.key_value(position)?;
+            invoke(call, f, &[element])
+        })?;
+        let (key, kind) = key_of(call, "f()", element)?;
+        mapped.insert(call, key, kind, nil())?;
+    }
+    mapped.write()
+}
+
+unsafe fn collection_filter<const IS_DICT: bool, const KEEP: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = collection_param::<IS_DICT>();
+    let [object, predicate] = arguments(call, [parameter, "predicate"])?;
+    let object = collection(call, parameter, object, collection_kind::<IS_DICT>())?;
+    let mut collection = Collection::read(object)?;
     let predicate = function(call, "predicate", predicate)?;
     let keys: Vec<Sexp> = (0..collection.keys.len())
         .map(|position| collection.key_value(position))
         .collect::<R<_>>()?;
     let stored = collection.values.clone();
     collection.retain(|position| {
-        let answer = scope(|| invoke(call, predicate, &[keys[position], stored[position]]))?;
-        Ok(verdict(call, "predicate", answer)? == keep)
+        let answer = scope(|| {
+            if IS_DICT {
+                invoke(call, predicate, &[keys[position], stored[position]])
+            } else {
+                invoke(call, predicate, &[keys[position]])
+            }
+        })?;
+        Ok(verdict(call, "predicate", answer)? == KEEP)
     })?;
     collection.write()
 }
 
-unsafe fn dict_keep_if(call: &Call<'_>) -> R<Sexp> {
-    dict_filter(call, true)
-}
-
-unsafe fn dict_drop_if(call: &Call<'_>) -> R<Sexp> {
-    dict_filter(call, false)
-}
-
-/// The two collections of a binary dictionary or set operation.
-unsafe fn two_collections(call: &Call<'_>, kind: NativeKind) -> R<(Collection, Collection)> {
-    let [first, second] = arguments(call, ["first", "second"])?;
-    let first = Collection::read(collection(call, "first", first, kind)?)?;
-    let second = Collection::read(collection(call, "second", second, kind)?)?;
-    Ok((first, second))
-}
-
 /// Inserts every entry of `second` into `first`, whose values `second`'s replace. An owned
 /// `first` whose keys hold `second`'s grows in place.
-unsafe fn merge(call: &Call<'_>, kind: NativeKind) -> R<Sexp> {
+unsafe fn collection_merge<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let kind = collection_kind::<IS_DICT>();
     let [first_object, second_object] = arguments(call, ["first", "second"])?;
     let first_object = collection(call, "first", first_object, kind)?;
     let second_object = collection(call, "second", second_object, kind)?;
@@ -5291,75 +4588,51 @@ unsafe fn merge(call: &Call<'_>, kind: NativeKind) -> R<Sexp> {
     let second_kind = second.key_kind.unwrap_or(KeyKind::Logical);
     for (position, &key) in second.keys.iter().enumerate() {
         let value = second.values.get(position).copied().unwrap_or_else(nil);
-        let kind = match (key, second_kind) {
+        let key_kind = match (key, second_kind) {
             (Key::Number(_), KeyKind::Integer) => KeyKind::Integer,
             _ => second_kind,
         };
-        first.insert(call, key, kind, value)?;
+        first.insert(call, key, key_kind, value)?;
     }
     first.write()
 }
 
-/// Keeps the entries of `first` whose key `second` has (`shared`) or lacks. For dictionaries a
+/// Keeps the entries of `first` whose key `second` has (`SHARED`) or lacks. For dictionaries a
 /// shared entry also needs an identical value, as Roc's `keep_shared` does.
-unsafe fn intersect(call: &Call<'_>, kind: NativeKind, shared: bool) -> R<Sexp> {
-    let (mut first, second) = two_collections(call, kind)?;
+unsafe fn collection_intersect<const IS_DICT: bool, const SHARED: bool>(
+    call: &Call<'_>,
+) -> R<Sexp> {
+    let kind = collection_kind::<IS_DICT>();
+    let [first, second] = arguments(call, ["first", "second"])?;
+    let mut first = Collection::read(collection(call, "first", first, kind)?)?;
+    let second = Collection::read(collection(call, "second", second, kind)?)?;
     let flags = IdenticalFlags::default();
     let keys = first.keys.clone();
     let stored = first.values.clone();
     first.retain(|position| {
         let found = second.find(keys[position]).filter(|&other| {
-            !shared
-                || kind == NativeKind::Set
-                || identical(stored[position], second.values[other], &flags)
+            !SHARED || !IS_DICT || identical(stored[position], second.values[other], &flags)
         });
-        Ok(found.is_some() == shared)
+        Ok(found.is_some() == SHARED)
     })?;
     first.write()
 }
 
-unsafe fn dict_insert_all(call: &Call<'_>) -> R<Sexp> {
-    merge(call, NativeKind::Dict)
-}
-
-unsafe fn dict_keep_shared(call: &Call<'_>) -> R<Sexp> {
-    intersect(call, NativeKind::Dict, true)
-}
-
-unsafe fn dict_remove_all(call: &Call<'_>) -> R<Sexp> {
-    intersect(call, NativeKind::Dict, false)
-}
-
-unsafe fn dict_walk_until(call: &Call<'_>) -> R<Sexp> {
-    let [object, state, f] = arguments(call, ["dict", "state", "f"])?;
-    let collection = Collection::read(dict(call, object)?)?;
-    let f = function(call, "f", f)?;
-    let mut state = state;
-    for position in 0..collection.keys.len() {
-        let step = scope(|| {
-            let key = collection.key_value(position)?;
-            invoke(call, f, &[state, key, collection.values[position]])
-        })?;
-        match walk_step(call, step)? {
-            Ok(next) => state = next,
-            Err(last) => return Ok(last),
-        }
-    }
-    Ok(state)
-}
-
 /// Unions the collections `f` returns for each entry of `object`, a later entry's value
 /// replacing an earlier one's.
-unsafe fn join_map(call: &Call<'_>, object: Sexp, f: Sexp, kind: NativeKind) -> R<Sexp> {
-    let source = Collection::read(object)?;
+unsafe fn collection_join_map<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let (parameter, kind) = (collection_param::<IS_DICT>(), collection_kind::<IS_DICT>());
+    let [object, f] = arguments(call, [parameter, "f"])?;
+    let source = Collection::read(collection(call, parameter, object, kind)?)?;
     let f = function(call, "f", f)?;
     let mut joined = Collection::new(kind);
     for position in 0..source.keys.len() {
         let inner = scope(|| {
             let key = source.key_value(position)?;
-            match source.values.get(position) {
-                Some(&value) => invoke(call, f, &[key, value]),
-                None => invoke(call, f, &[key]),
+            if IS_DICT {
+                invoke(call, f, &[key, source.values[position]])
+            } else {
+                invoke(call, f, &[key])
             }
         })?;
         let inner = Collection::read(collection(call, "f()", inner, kind)?)?;
@@ -5372,29 +4645,20 @@ unsafe fn join_map(call: &Call<'_>, object: Sexp, f: Sexp, kind: NativeKind) -> 
     joined.write()
 }
 
-unsafe fn dict_join_map(call: &Call<'_>) -> R<Sexp> {
-    let [object, f] = arguments(call, ["dict", "f"])?;
-    join_map(call, dict(call, object)?, f, NativeKind::Dict)
-}
-
-unsafe fn dict_reserve(call: &Call<'_>) -> R<Sexp> {
-    let [object, spare] = arguments(call, ["dict", "spare"])?;
-    let object = dict(call, object)?;
+unsafe fn collection_reserve<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let parameter = collection_param::<IS_DICT>();
+    let [object, spare] = arguments(call, [parameter, "spare"])?;
+    let object = collection(call, parameter, object, collection_kind::<IS_DICT>())?;
     let spare = count(call, "spare", spare)?;
     reserve_collection(call, object, spare)
 }
 
-unsafe fn dict_clear(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    dict(call, object)?;
-    Collection::new(NativeKind::Dict).write()
-}
-
 /// How many entries the collection holds before it must grow its storage.
-unsafe fn collection_capacity(object: Sexp) -> R<Sexp> {
+unsafe fn collection_capacity<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let object = one_collection::<IS_DICT>(call)?;
     let keys = records::slot_value(object, 0)?;
     let capacity = if keys == nil() {
-        let index = records::slot_value(object, index_slot(records::native_kind(object)))?;
+        let index = records::slot_value(object, index_slot(collection_kind::<IS_DICT>()))?;
         empty_room(keys, values::ints(index))
     } else if crate::heap().is_resizable(keys) {
         keys.capacity() as usize
@@ -5405,9 +4669,10 @@ unsafe fn collection_capacity(object: Sexp) -> R<Sexp> {
 }
 
 /// The collection with no room beyond its entries: the collection itself when it has none.
-unsafe fn release_collection(object: Sexp) -> R<Sexp> {
+unsafe fn collection_release_excess_capacity<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
+    let object = one_collection::<IS_DICT>(call)?;
     let count = entry_count(object);
-    let index = records::slot_value(object, index_slot(records::native_kind(object)))?;
+    let index = records::slot_value(object, index_slot(collection_kind::<IS_DICT>()))?;
     let excess = object
         .record_handle(0)
         .is_some_and(|keys| crate::heap().is_resizable(keys) && keys.capacity() as usize > count)
@@ -5418,202 +4683,6 @@ unsafe fn release_collection(object: Sexp) -> R<Sexp> {
     let mut collection = Collection::read(object)?;
     collection.rebuild_index()?;
     collection.write()
-}
-
-unsafe fn dict_capacity(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    collection_capacity(dict(call, object)?)
-}
-
-unsafe fn dict_release_excess_capacity(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["dict"])?;
-    release_collection(dict(call, object)?)
-}
-
-// Set.
-
-unsafe fn set_capacity(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["set"])?;
-    collection_capacity(set(call, object)?)
-}
-
-unsafe fn set_release_excess_capacity(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["set"])?;
-    release_collection(set(call, object)?)
-}
-
-unsafe fn set(call: &Call<'_>, value: Sexp) -> R<Sexp> {
-    collection(call, "set", value, NativeKind::Set)
-}
-
-unsafe fn set_empty(call: &Call<'_>) -> R<Sexp> {
-    arguments(call, [])?;
-    Collection::new(NativeKind::Set).write()
-}
-
-unsafe fn set_with_capacity(call: &Call<'_>) -> R<Sexp> {
-    let [capacity] = arguments(call, ["capacity"])?;
-    let capacity = count(call, "capacity", capacity)?;
-    Collection::with_room(NativeKind::Set, capacity)?.write()
-}
-
-unsafe fn set_single(call: &Call<'_>) -> R<Sexp> {
-    let [element] = arguments(call, ["element"])?;
-    let (key, kind) = key_of(call, "element", element)?;
-    let mut collection = Collection::new(NativeKind::Set);
-    collection.insert(call, key, kind, nil())?;
-    collection.write()
-}
-
-unsafe fn set_from_list(call: &Call<'_>) -> R<Sexp> {
-    let [list] = arguments(call, ["list"])?;
-    let mut collection = Collection::new(NativeKind::Set);
-    for item in list_elements(call, "list", list)? {
-        let (key, kind) = key_of(call, "list", item)?;
-        collection.insert(call, key, kind, nil())?;
-    }
-    collection.write()
-}
-
-unsafe fn set_to_list(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["set"])?;
-    as_list(set(call, object)?)
-}
-
-unsafe fn set_len(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["set"])?;
-    whole_number(entry_count(set(call, object)?))
-}
-
-unsafe fn set_is_empty(call: &Call<'_>) -> R<Sexp> {
-    let [object] = arguments(call, ["set"])?;
-    scalar_bool(entry_count(set(call, object)?) == 0)
-}
-
-unsafe fn set_contains(call: &Call<'_>) -> R<Sexp> {
-    let [object, element] = arguments(call, ["set", "element"])?;
-    let object = set(call, object)?;
-    let (key, kind) = key_of(call, "element", element)?;
-    scalar_bool(lookup(call, object, key, kind)?.is_some())
-}
-
-unsafe fn set_insert(call: &Call<'_>) -> R<Sexp> {
-    let [object, element] = arguments(call, ["set", "element"])?;
-    let object = set(call, object)?;
-    let (key, kind) = key_of(call, "element", element)?;
-    if owned_collection(call, object) && keys_hold(object, kind) {
-        insert_in_place(object, key, nil())?;
-        return Ok(object);
-    }
-    let mut collection = Collection::read(object)?;
-    collection.insert(call, key, kind, nil())?;
-    collection.write()
-}
-
-unsafe fn set_remove(call: &Call<'_>) -> R<Sexp> {
-    let [object, element] = arguments(call, ["set", "element"])?;
-    let object = set(call, object)?;
-    let (key, kind) = key_of(call, "element", element)?;
-    let Some(removed) = lookup(call, object, key, kind)? else {
-        return Ok(object);
-    };
-    let mut collection = Collection::read(object)?;
-    collection.retain(|position| Ok(position != removed))?;
-    collection.write()
-}
-
-unsafe fn set_union(call: &Call<'_>) -> R<Sexp> {
-    merge(call, NativeKind::Set)
-}
-
-unsafe fn set_intersection(call: &Call<'_>) -> R<Sexp> {
-    intersect(call, NativeKind::Set, true)
-}
-
-unsafe fn set_difference(call: &Call<'_>) -> R<Sexp> {
-    intersect(call, NativeKind::Set, false)
-}
-
-unsafe fn set_walk(call: &Call<'_>) -> R<Sexp> {
-    let [object, state, f] = arguments(call, ["set", "state", "f"])?;
-    let collection = Collection::read(set(call, object)?)?;
-    let f = function(call, "f", f)?;
-    let mut state = state;
-    for position in 0..collection.keys.len() {
-        state = scope(|| {
-            let element = collection.key_value(position)?;
-            invoke(call, f, &[state, element])
-        })?;
-    }
-    Ok(state)
-}
-
-unsafe fn set_map(call: &Call<'_>) -> R<Sexp> {
-    let [object, f] = arguments(call, ["set", "f"])?;
-    let source = Collection::read(set(call, object)?)?;
-    let f = function(call, "f", f)?;
-    let mut mapped = Collection::new(NativeKind::Set);
-    for position in 0..source.keys.len() {
-        let element = scope(|| {
-            let element = source.key_value(position)?;
-            invoke(call, f, &[element])
-        })?;
-        let (key, kind) = key_of(call, "f()", element)?;
-        mapped.insert(call, key, kind, nil())?;
-    }
-    mapped.write()
-}
-
-unsafe fn set_filter(call: &Call<'_>, keep: bool) -> R<Sexp> {
-    let [object, predicate] = arguments(call, ["set", "predicate"])?;
-    let mut collection = Collection::read(set(call, object)?)?;
-    let predicate = function(call, "predicate", predicate)?;
-    let elements: Vec<Sexp> = (0..collection.keys.len())
-        .map(|position| collection.key_value(position))
-        .collect::<R<_>>()?;
-    collection.retain(|position| {
-        let answer = scope(|| invoke(call, predicate, &[elements[position]]))?;
-        Ok(verdict(call, "predicate", answer)? == keep)
-    })?;
-    collection.write()
-}
-
-unsafe fn set_keep_if(call: &Call<'_>) -> R<Sexp> {
-    set_filter(call, true)
-}
-
-unsafe fn set_drop_if(call: &Call<'_>) -> R<Sexp> {
-    set_filter(call, false)
-}
-
-unsafe fn set_walk_until(call: &Call<'_>) -> R<Sexp> {
-    let [object, state, f] = arguments(call, ["set", "state", "f"])?;
-    let collection = Collection::read(set(call, object)?)?;
-    let f = function(call, "f", f)?;
-    let mut state = state;
-    for position in 0..collection.keys.len() {
-        let step = scope(|| {
-            let element = collection.key_value(position)?;
-            invoke(call, f, &[state, element])
-        })?;
-        match walk_step(call, step)? {
-            Ok(next) => state = next,
-            Err(last) => return Ok(last),
-        }
-    }
-    Ok(state)
-}
-
-unsafe fn set_join_map(call: &Call<'_>) -> R<Sexp> {
-    let [object, f] = arguments(call, ["set", "f"])?;
-    join_map(call, set(call, object)?, f, NativeKind::Set)
-}
-
-unsafe fn set_reserve(call: &Call<'_>) -> R<Sexp> {
-    let [object, spare] = arguments(call, ["set", "spare"])?;
-    let object = set(call, object)?;
-    let spare = count(call, "spare", spare)?;
-    reserve_collection(call, object, spare)
 }
 
 /// The names the library binds, for the test that keeps them equal to `types/std.Rtypes`.
