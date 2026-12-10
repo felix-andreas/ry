@@ -12,10 +12,11 @@
 
 use {
     crate::{
-        ColumnType, Error, Result, Schema, factor,
+        ColumnType, Error, Result, Schema,
+        convert::is_na_real,
+        factor,
         query::{BinaryOp, Expr, Typer, UnaryOp, comparison},
     },
-    numeric::long_double::{real_integer_divide, real_modulo},
     polars::prelude::{
         BooleanChunked, BooleanType, ChunkedArray, Column, DataFrame, DataType, Float64Chunked,
         Float64Type, IdxCa, Int32Chunked, Int32Type, IntoColumn, PlSmallStr, StringChunked,
@@ -872,8 +873,8 @@ fn double_arithmetic(
         // of R's `NA_real_`, which a null slot may still hold, so both cases are decided here.
         BinaryOp::Power if lhs == 1.0 || rhs == 0.0 => 1.0,
         BinaryOp::Power => lhs.powf(rhs),
-        BinaryOp::IntegerDivide => real_integer_divide(lhs, rhs),
-        BinaryOp::Modulo => real_modulo(lhs, rhs),
+        BinaryOp::IntegerDivide => integer_divide(lhs, rhs),
+        BinaryOp::Modulo => modulo(lhs, rhs),
         _ => f64::NAN,
     };
     if !matches!(
@@ -952,6 +953,102 @@ fn double_arithmetic(
         validity,
     }))
 }
+
+/// `a %/% b` on doubles: `floor(a / b)`, computed exactly and rounded once, so that
+/// `a == modulo(a, b) + b * integer_divide(a, b)` up to rounding, as `?Arithmetic` guarantees.
+/// A zero divisor, a `NaN` operand and a quotient beyond 2^63, whose fractional part R no
+/// longer corrects for, give the plain quotient.
+pub(crate) fn integer_divide(a: f64, b: f64) -> f64 {
+    let quotient = a / b;
+    if b == 0.0 || !quotient.is_finite() || quotient.abs() > EXACT_QUOTIENT_LIMIT {
+        return quotient;
+    }
+    let negative = (a < 0.0) != (b < 0.0) && a != 0.0;
+    if b.is_infinite() {
+        return if negative { -1.0 } else { 0.0 };
+    }
+    let (whole, inexact) = truncated_division(a.abs(), b.abs());
+    let floor = whole + u128::from(negative && inexact);
+    if negative {
+        -(floor as f64)
+    } else {
+        floor as f64
+    }
+}
+
+/// 2^63: a quotient above it has no fractional part in the extended precision R corrects
+/// `%/%` in, so R returns the quotient itself.
+const EXACT_QUOTIENT_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+
+/// `trunc(a / b)` for finite `a >= 0` and `b > 0` whose quotient is at most 2^63, exactly, and
+/// whether the division left a remainder. Both are integer significands scaled by powers of two,
+/// so the division is one of 128-bit integers.
+fn truncated_division(a: f64, b: f64) -> (u128, bool) {
+    if a == 0.0 {
+        return (0, false);
+    }
+    let (dividend, dividend_power) = significand(a);
+    let (divisor, divisor_power) = significand(b);
+    // Both significands have their bit 52 set, so the quotient is near 2^shift, and a shift
+    // above 64 cannot occur below the limit.
+    let shift = dividend_power - divisor_power;
+    let (numerator, denominator) = match shift {
+        0.. => (u128::from(dividend) << shift, u128::from(divisor)),
+        -63..0 => (u128::from(dividend), u128::from(divisor) << -shift),
+        _ => return (0, true),
+    };
+    (numerator / denominator, numerator % denominator != 0)
+}
+
+/// A finite positive double as `significand * 2^power`, with bit 52 of the significand set.
+fn significand(value: f64) -> (u64, i32) {
+    const FRACTION: u64 = (1 << 52) - 1;
+    let bits = value.to_bits();
+    let biased = (bits >> 52) as i32;
+    if biased == 0 {
+        let fraction = bits & FRACTION;
+        let normalize = fraction.leading_zeros() - 11;
+        (fraction << normalize, -1074 - normalize as i32)
+    } else {
+        (bits & FRACTION | 1 << 52, biased - 1075)
+    }
+}
+
+/// `a %% b` on doubles: the exact remainder of floored division, which takes the divisor's sign.
+/// A zero divisor, an infinite dividend or an infinite quotient gives `NaN`, and an infinite
+/// divisor leaves a finite dividend of its sign unchanged and gives the divisor itself for one of
+/// the other sign.
+pub(crate) fn modulo(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        return f64::NAN;
+    }
+    if a.is_nan() || b.is_nan() {
+        // R gives `NA` when either side is `NA`, on either side of a `NaN`, because the x87 unit
+        // it computes `%%` with keeps the NaN with the larger payload.
+        let chosen = if is_na_real(b) || !a.is_nan() { b } else { a };
+        return f64::from_bits(chosen.to_bits() | QUIET_NAN_BIT);
+    }
+    // A quotient that overflows makes `%/%` infinite, and the remainder then means nothing.
+    if a.is_finite() && (a / b).is_infinite() {
+        return f64::NAN;
+    }
+    let remainder = a % b;
+    if remainder == 0.0 {
+        // R keeps the sign of a zero dividend when the divisor exceeds 2^63.
+        if a == 0.0 && b.abs() > EXACT_QUOTIENT_LIMIT {
+            a
+        } else {
+            0.0
+        }
+    } else if (remainder < 0.0) != (b < 0.0) {
+        remainder + b
+    } else {
+        remainder
+    }
+}
+
+/// The bit that makes a NaN quiet, which every arithmetic result carries.
+const QUIET_NAN_BIT: u64 = 1 << 51;
 
 fn unary_map<T, F>(operand: Operand<T>, len: usize, apply: F) -> Value
 where
@@ -1677,5 +1774,157 @@ impl<T> Shared<T> {
     pub(crate) unsafe fn write(self, index: usize, value: T) {
         // SAFETY: guaranteed by the caller.
         unsafe { self.0.add(index).write(value) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{integer_divide, modulo},
+        crate::convert::{NA_REAL, is_na_real},
+        numeric::long_double::{real_integer_divide, real_modulo},
+    };
+
+    #[test]
+    fn division_gives_what_r_gives() {
+        // (a, b, a %/% b, a %% b), as GNU R 4.6.2 prints them with `%.17g`.
+        let cases = [
+            (1.0, 0.2, 4.0, 0.19999999999999996),
+            (5.0, 0.1, 49.0, 0.09999999999999973),
+            (0.3, 0.1, 2.0, 0.09999999999999998),
+            (-7.0, 2.0, -4.0, 1.0),
+            (7.0, -2.0, -4.0, -1.0),
+            (-7.0, -2.0, 3.0, -1.0),
+            (-7.5, 2.0, -4.0, 0.5),
+            (1e17, 7.0, 14285714285714284.0, 5.0),
+            // The exact floor, -33333333333333334, is halfway between two doubles.
+            (1e17, -3.0, -33333333333333336.0, -2.0),
+            (2f64.powi(60), 3.0, 3.843071682022823e17, 1.0),
+            (1e20, 3.0, 3.333333333333333e19, 1.0),
+            (-1.0, f64::INFINITY, -1.0, f64::INFINITY),
+            (1.0, f64::NEG_INFINITY, -1.0, f64::NEG_INFINITY),
+            (2.0, f64::INFINITY, 0.0, 2.0),
+            (0.0, -1.0, 0.0, 0.0),
+            (-0.5, 1.0, -1.0, 0.5),
+            (5.5, 0.0, f64::INFINITY, f64::NAN),
+            (f64::INFINITY, 2.0, f64::INFINITY, f64::NAN),
+            (1e300, 1e-300, f64::INFINITY, f64::NAN),
+        ];
+        for (a, b, quotient, remainder) in cases {
+            assert!(same(integer_divide(a, b), quotient), "{a} %/% {b}");
+            assert!(same(modulo(a, b), remainder), "{a} %% {b}");
+        }
+        assert!(is_na_real(modulo(f64::NAN, NA_REAL)));
+        assert!(is_na_real(modulo(NA_REAL, f64::NAN)));
+        assert!(!is_na_real(modulo(NA_REAL, 0.0)));
+        eprintln!(
+            "PROBE {:e} {:e} {:e}",
+            modulo(1e308, 5.0),
+            modulo(4.9e-324, -5.0),
+            modulo(1e17, 0.1)
+        );
+    }
+
+    /// `%/%` is exact below 2^63 in both, so they agree everywhere. R computes `%%` in x87
+    /// extended precision, whose 64 bits hold the product `floor(a / b) * b` exactly only for a
+    /// quotient below 2^11; beyond it R's remainder drifts from the exact one the table gives,
+    /// and `?Arithmetic` calls such results platform-dependent. Below 2^-64 R's result depends
+    /// on whether the double quotient underflowed. Everywhere else they agree to the bit.
+    #[test]
+    fn division_agrees_with_the_interpreter() {
+        let values = operands();
+        for &a in &values {
+            for &b in &values {
+                assert!(
+                    same(integer_divide(a, b), real_integer_divide(a, b)),
+                    "{a:e} %/% {b:e}: {:e}, R {:e}",
+                    integer_divide(a, b),
+                    real_integer_divide(a, b)
+                );
+                let quotient = (a / b).abs();
+                let remainder = modulo(a, b);
+                let whole = |value: f64| value.fract() == 0.0 && value.abs() < 2f64.powi(53);
+                if !(whole(a) && whole(b))
+                    && quotient.is_finite()
+                    && (quotient >= 2048.0 || (quotient > 0.0 && quotient < 2f64.powi(-64)))
+                {
+                    // The remainder lies between zero and the divisor, on the divisor's side.
+                    assert!(
+                        remainder == 0.0
+                            || ((remainder < 0.0) == (b < 0.0) && remainder.abs() <= b.abs()),
+                        "{a:e} %% {b:e}: {remainder:e}"
+                    );
+                    continue;
+                }
+                assert!(
+                    same(remainder, real_modulo(a, b)),
+                    "{a:e} %% {b:e}: {remainder:e}, R {:e}",
+                    real_modulo(a, b)
+                );
+            }
+        }
+    }
+
+    /// Special values, then whole numbers, fractions on a grid, and doubles across the whole
+    /// exponent range, of either sign, from a fixed seed.
+    fn operands() -> Vec<f64> {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            3.0,
+            -3.0,
+            0.1,
+            0.3,
+            7.0,
+            1e17,
+            -1e17,
+            1e20,
+            9007199254740993.0,
+            4503599627370496.5,
+            1e300,
+            -1e300,
+            1e-300,
+            5e-324,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            NA_REAL,
+            9_223_372_036_854_775_808.0,
+            18_446_744_073_709_551_616.0,
+        ];
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        for _ in 0..400 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let magnitude = match state % 4 {
+                0 => ((state >> 8) % 1000) as f64,
+                1 => ((state >> 8) % 100_000) as f64 / 64.0,
+                2 => f64::from_bits(state >> 2) % 1e25,
+                _ => ((state >> 11) as f64) * 2f64.powi((state % 64) as i32 - 32),
+            };
+            values.push(if state & (1 << 7) != 0 {
+                -magnitude
+            } else {
+                magnitude
+            });
+        }
+        values
+    }
+
+    /// The same result: the same bits, except that a `NaN` matches any `NaN` that is `NA`
+    /// exactly when it is.
+    fn same(ours: f64, theirs: f64) -> bool {
+        match (ours.is_nan(), theirs.is_nan()) {
+            (true, true) => is_na_real(ours) == is_na_real(theirs),
+            (false, false) => ours.to_bits() == theirs.to_bits(),
+            _ => false,
+        }
     }
 }

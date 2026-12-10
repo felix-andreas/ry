@@ -14,9 +14,8 @@ use {
         convert::{NA_REAL, is_na_real},
         factor::{self, Levels},
         group, join,
-        kernel::{Evaluator, Vector, scatter, scatters, selected_rows},
+        kernel::{Evaluator, Vector, integer_divide, modulo, scatter, scatters, selected_rows},
     },
-    numeric::long_double::{Exactness, real_integer_divide, real_modulo, strtod},
     polars::prelude::{
         AnyValue, AsOfOptions, AsofStrategy, ChunkAgg, Column, DataFrame, DataType, Duration,
         ExplodeOptions, Expr as PolarsExpr, Field, Float64Chunked, Int32Chunked, IntoColumn,
@@ -2842,60 +2841,6 @@ fn parse_strings(value: PolarsExpr, kind: ColumnType) -> PolarsExpr {
     }
 }
 
-/// A string read as R's `as.numeric` reads it: surrounding whitespace is ignored, `Inf`,
-/// `infinity` and `NaN` are accepted in any case, a `0x` prefix reads hexadecimal with an optional
-/// binary exponent (`0x1p3` is 8), and a trailing exponent marker without digits is ignored
-/// (`"1e"` is 1). `None` is R's `NA`.
-pub fn parse_number(text: &str) -> Option<f64> {
-    let trimmed = text.trim_matches(|character: char| {
-        matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
-    });
-    if trimmed == "NA" {
-        return None;
-    }
-    let (negative, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let magnitude = if let Some(digits) = unsigned
-        .strip_prefix("0x")
-        .or_else(|| unsigned.strip_prefix("0X"))
-    {
-        let (mantissa, exponent) = match digits.find(['p', 'P']) {
-            Some(position) => (&digits[..position], Some(&digits[position + 1..])),
-            None => (digits, None),
-        };
-        if mantissa.is_empty() {
-            return None;
-        }
-        let mut value = 0.0_f64;
-        for digit in mantissa.chars() {
-            value = value * 16.0 + f64::from(digit.to_digit(16)?);
-        }
-        match exponent {
-            Some(exponent) => value * 2f64.powi(exponent.parse::<i32>().ok()?),
-            None => value,
-        }
-    } else {
-        let lowered = unsigned.to_ascii_lowercase();
-        match lowered.as_str() {
-            "inf" | "infinity" => f64::INFINITY,
-            "nan" => f64::NAN,
-            // Rust's parser also reads these spellings and signs that R refuses.
-            _ if lowered.starts_with(['i', 'n', '+', '-']) => return None,
-            _ => match lowered.parse::<f64>() {
-                Ok(value) => value,
-                Err(_) => lowered
-                    .strip_suffix(['e'])
-                    .filter(|mantissa| !mantissa.is_empty())
-                    .and_then(|mantissa| mantissa.parse::<f64>().ok())?,
-            },
-        }
-    };
-    Some(if negative { -magnitude } else { magnitude })
-}
-
 /// Whether writing a `natural` value into a `kind` column can change it: a double into an integer
 /// column, or a number into a logical one.
 fn narrows(natural: ColumnType, kind: ColumnType) -> bool {
@@ -2948,22 +2893,111 @@ fn conversion_warning(
     }))
 }
 
-/// Formats a double as R's `as.character` does: fifteen significant digits without trailing
-/// Text read as a number as R's `as.numeric` reads it (`RealFromString`): white space around the
-/// number is allowed, hexadecimal and `Inf` are numbers, and anything else is `NA`.
-fn r_number(text: &str) -> Option<f64> {
-    let bytes = text.as_bytes();
-    let blank = |rest: &[u8]| rest.iter().all(u8::is_ascii_whitespace);
-    if blank(bytes) {
-        return None;
-    }
-    let number = strtod(bytes, b'.', false, Exactness::Allow);
-    match number.length > 0 && blank(bytes.get(number.length..).unwrap_or_default()) {
-        true => Some(number.value),
-        false => None,
-    }
+/// Text read as a number as R's `as.numeric` reads it: C white space around the number is
+/// allowed, `Inf`, `infinity` and `NaN` in any case and hexadecimal (`0x1.8p3`) are numbers, and
+/// anything else is `NA`. Decimals are correctly rounded.
+fn parse_number(text: &str) -> Option<f64> {
+    let body = text.trim_matches(|character: char| {
+        matches!(character, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+    });
+    let (negative, magnitude) = match body.as_bytes().first()? {
+        b'-' => (true, &body[1..]),
+        b'+' => (false, &body[1..]),
+        _ => (false, body),
+    };
+    let value = match magnitude.get(..2) {
+        Some("0x" | "0X") => hexadecimal(&magnitude[2..])?,
+        // Rust's reader accepts one sign of its own, which would let `-+1` through.
+        _ if magnitude.starts_with(['+', '-']) => return None,
+        _ => magnitude.parse::<f64>().ok()?,
+    };
+    Some(if negative { -value } else { value })
 }
 
+/// The digits of a hexadecimal number after its `0x`: hexadecimal digits with an optional
+/// point, then an optional `p` and a decimal power of two. The result is correctly rounded,
+/// except that R reads a power of two below -1023 as zero whatever the digits, because it
+/// divides by that power computed as a double, which overflows.
+fn hexadecimal(text: &str) -> Option<f64> {
+    let (digits, power) = match text.find(['p', 'P']) {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    let power: i64 = match power {
+        None => 0,
+        Some(power) => {
+            let unsigned = power.strip_prefix(['+', '-']).unwrap_or(power);
+            if unsigned.is_empty() || !unsigned.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            // A power beyond any double's range only needs its sign and a large size.
+            let size = unsigned.parse::<i64>().unwrap_or(i64::MAX).min(1 << 20);
+            if power.starts_with('-') { -size } else { size }
+        }
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    // The leading 64 bits of the digits, the power of two they are scaled by, and whether any
+    // nonzero digit fell below them.
+    let mut significand: u64 = 0;
+    let mut exponent = power;
+    let mut sticky = false;
+    for (position, digit) in whole.bytes().chain(fraction.bytes()).enumerate() {
+        let value = u64::from(char::from(digit).to_digit(16)?);
+        let in_fraction = position >= whole.len();
+        if significand >> 60 == 0 {
+            significand = significand << 4 | value;
+            exponent -= 4 * i64::from(in_fraction);
+        } else {
+            sticky |= value != 0;
+            exponent += 4 * i64::from(!in_fraction);
+        }
+    }
+    if significand == 0 || power < -1023 {
+        return Some(0.0);
+    }
+    Some(compose(significand, sticky, exponent))
+}
+
+/// `significand * 2^exponent`, plus a little more when `sticky` says digits were cut off,
+/// rounded to the nearest double, ties to even, through the subnormal range and into infinity.
+fn compose(significand: u64, sticky: bool, exponent: i64) -> f64 {
+    let leading = significand.leading_zeros();
+    let significand = significand << leading;
+    // The power of two of the leading bit.
+    let top = exponent + 63 - i64::from(leading);
+    if top > 1023 {
+        return f64::INFINITY;
+    }
+    // A subnormal result keeps fewer than the 53 bits of a normal one.
+    let kept = 53 - (-1022 - top).max(0);
+    if kept < 0 {
+        return 0.0;
+    }
+    let dropped = 64 - kept as u32;
+    let (mut rounded, rest) = match dropped {
+        64 => (0, significand),
+        _ => (significand >> dropped, significand << (64 - dropped)),
+    };
+    const HALF: u64 = 1 << 63;
+    if rest > HALF || (rest == HALF && (sticky || rounded & 1 == 1)) {
+        rounded += 1;
+    }
+    // `rounded` has at most 54 bits, and the scaled result is a double, so every product below
+    // is exact unless it overflows to infinity.
+    let mut value = rounded as f64;
+    let mut scale = top - kept + 1;
+    let power_of_two = |power: i64| f64::from_bits(((power + 1023) as u64) << 52);
+    while scale < -1000 {
+        value *= power_of_two(-1000);
+        scale += 1000;
+    }
+    value * power_of_two(scale)
+}
+
+/// Formats a double as R's `as.character` does: fifteen significant digits without trailing
 /// zeros, in fixed notation unless scientific notation (`1e+05`) is shorter.
 fn r_double(value: f64) -> String {
     if value.is_nan() {
@@ -3601,7 +3635,7 @@ fn r_cast(value: PolarsExpr, from: ColumnType, to: ColumnType) -> Result<PolarsE
                     .as_materialized_series()
                     .str()?
                     .iter()
-                    .map(|text| text.and_then(r_number))
+                    .map(|text| text.and_then(parse_number))
                     .collect();
                 Ok(numbers.with_name(column.name().clone()).into_column())
             },
@@ -4217,12 +4251,12 @@ impl Lowering<'_> {
             BinaryOp::IntegerDivide => rowwise_double(
                 self.numeric(left, ColumnType::Double)?,
                 self.numeric(right, ColumnType::Double)?,
-                real_integer_divide,
+                integer_divide,
             ),
             BinaryOp::Modulo => rowwise_double(
                 self.numeric(left, ColumnType::Double)?,
                 self.numeric(right, ColumnType::Double)?,
-                real_modulo,
+                modulo,
             )
             .cast(dtype(kind)),
             BinaryOp::Equal
@@ -4347,4 +4381,121 @@ fn checked_int32(value: PolarsExpr) -> PolarsExpr {
     when(fits)
         .then(value.cast(DataType::Int32))
         .otherwise(lit(polars::prelude::Null {}).cast(DataType::Int32))
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::parse_number,
+        numeric::long_double::{Exactness, strtod},
+    };
+
+    #[test]
+    fn numbers_read_as_r_reads_them() {
+        // What GNU R 4.6.2's `as.numeric` gives, printed with `%.17g`.
+        let cases = [
+            (" 1 ", Some(1.0)),
+            ("\u{b}-2.5e3\t", Some(-2500.0)),
+            ("1.", Some(1.0)),
+            (".5", Some(0.5)),
+            ("1.e1", Some(10.0)),
+            ("0.1", Some(0.1)),
+            ("1e-400", Some(0.0)),
+            ("1e400", Some(f64::INFINITY)),
+            ("4.9e-324", Some(5e-324)),
+            ("2.4703282292062328e-324", Some(5e-324)),
+            ("inf", Some(f64::INFINITY)),
+            ("-INFINITY", Some(f64::NEG_INFINITY)),
+            ("NaN", Some(f64::NAN)),
+            ("+0x1A", Some(26.0)),
+            ("-0x1.8p3", Some(-12.0)),
+            ("0x.1", Some(0.0625)),
+            ("0X1P-2", Some(0.25)),
+            ("0x1p-1023", Some(1.1125369292536007e-308)),
+            // R divides by 2^1024, which overflows to infinity, so the number is zero.
+            ("0x1p-1024", Some(0.0)),
+            ("0x1p99999", Some(f64::INFINITY)),
+            ("0x1.fffffffffffff8p1023", Some(f64::INFINITY)),
+            ("0x1.00000000000008p0", Some(1.0)),
+            ("0x1.000000000000081p0", Some(1.0000000000000002)),
+            ("1e", None),
+            ("1e+", None),
+            (".", None),
+            ("e5", None),
+            ("+", None),
+            ("--1", None),
+            ("-+1", None),
+            ("infin", None),
+            ("NA", None),
+            ("na", None),
+            ("0x", None),
+            ("0x1p", None),
+            ("0x1p2.5", None),
+            ("1d5", None),
+            ("1 2", None),
+            ("", None),
+            ("  ", None),
+        ];
+        for (text, expected) in cases {
+            let read = parse_number(text);
+            let matches = match (read, expected) {
+                (Some(read), Some(expected)) => {
+                    read.to_bits() == expected.to_bits() || (read.is_nan() && expected.is_nan())
+                }
+                (read, expected) => read.is_none() && expected.is_none(),
+            };
+            assert!(matches, "{text:?}: {read:?}, R {expected:?}");
+        }
+    }
+
+    /// The interpreter reads numbers as GNU R does, accumulating decimal digits in x87 extended
+    /// precision, which lands one unit in the last place from the correctly rounded double for
+    /// about one text in five thousand. The table rounds correctly, so decimals agree within one
+    /// unit, and hexadecimal numbers of at most 16 digits, which extended precision holds
+    /// exactly, agree to the bit.
+    #[test]
+    fn numbers_agree_with_the_interpreter() {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let (bits, digits) = (next(), next());
+            let value = f64::from_bits(bits >> 1);
+            let texts = [
+                format!("{value:e}"),
+                format!("{:.*e}", (digits % 20) as usize, value),
+                format!(
+                    "{}.{}e{}",
+                    digits % 1000,
+                    digits >> 40,
+                    (bits % 600) as i64 - 300
+                ),
+                format!(
+                    "0x{:x}p{}",
+                    digits >> (bits % 64),
+                    (bits % 2200) as i64 - 1100
+                ),
+                format!("0x{:x}.{:x}", digits >> 40, bits >> 20),
+            ];
+            for text in texts {
+                let ours = parse_number(&text);
+                let theirs = strtod(text.as_bytes(), b'.', false, Exactness::Allow);
+                let Some(ours) = ours else {
+                    panic!("{text:?}: NA, R {}", theirs.value);
+                };
+                assert_eq!(theirs.length, text.len(), "{text:?}");
+                let distance = ours.to_bits().abs_diff(theirs.value.to_bits());
+                let allowed = if text.starts_with("0x") { 0 } else { 1 };
+                assert!(
+                    distance <= allowed,
+                    "{text:?}: {ours:e}, R {:e}",
+                    theirs.value
+                );
+            }
+        }
+    }
 }
