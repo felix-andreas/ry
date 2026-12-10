@@ -22,7 +22,7 @@ use {
         interp, moves, scope,
         unwind::{ArgumentReader, Jump, R, Rooted, Unwind, error, error_in, missing_argument},
         utils::record_profile_sample,
-        values::{self, alloc, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
+        values::{self, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
     },
     heap::{
         ENVIRONMENT_BYTES, PendingAccess, TRIPLE_BYTES,
@@ -1510,7 +1510,7 @@ fn pending_of<'c>(context: &'c Cx<'_>, owner: usize) -> Gc<'c, Environment> {
 /// Moves the variables in `slots` of the slot frame at `owner` into binding cells of its
 /// environment, each as [`bind_environment`] and the assignments since would have bound it: a
 /// formal with its missing flag, an argument reference as the promise it stands for
-/// ([`detach_reference`]), since a cell can be read after the call that made the reference
+/// ([`detach`]), since a cell can be read after the call that made the reference
 /// returns. A slot that binds nothing is skipped. The slots give up their references and read
 /// as unbound from here on. The caller has suspended collection.
 #[inline(always)]
@@ -1900,7 +1900,7 @@ fn place_reference<'c>(
 /// until its frame is released (`Heap::release_frame`), which happens late for a frame that
 /// waits for a reconcile and never for the frame of a call that failed. Handed out with that
 /// count, the reference would not look held by its frame alone once a frame detached it
-/// ([`detach_reference`]), so the pool gives it up and makes another.
+/// ([`detach`]), so the pool gives it up and makes another.
 #[cold]
 #[inline(never)]
 fn renew_reference(context: &mut Cx<'_>, index: usize) -> R<()> {
@@ -2183,7 +2183,7 @@ fn reference_is_missing(context: &Cx<'_>, reference: Gc<'_, Promise>) -> R<bool>
 }
 
 /// Turns the argument references the frame at `index` was called with into ordinary promises
-/// over the frames they name ([`detach_reference`]). It converts each in place, so the frame's
+/// over the frames they name ([`detach`]). It converts each in place, so the frame's
 /// slots and the `...` it collected, which hold the same promises, change with its arguments.
 /// A reference is reused once the call
 /// returns, so the paths that hand a frame's arguments on as promises run this first: S4
@@ -2217,7 +2217,7 @@ pub fn detach_frame_references(context: &mut Cx<'_>, index: usize) -> R<()> {
     Ok(())
 }
 
-/// [`detach_reference`] for each argument reference in `args`, before they go to a call that
+/// [`detach`] for each argument reference in `args`, before they go to a call that
 /// may keep them past its return. Each promise is rooted in the current handle scope, which the
 /// caller opens around the call: the pool rooted the reference, and `args` is not scanned by the
 /// collector, so without the root a collection while the call binds its frame frees the promise.
@@ -2238,14 +2238,6 @@ pub unsafe fn detach_references(args: &[Arg]) -> R<()> {
 /// and gives its place in the pool to a fresh reference. Forwarding `...` hands the same
 /// reference to several frames, so converting it in place is what keeps it one promise that
 /// forces once for all of them.
-pub unsafe fn detach_reference(reference: Sexp) -> R<()> {
-    handles::with(|context| {
-        let reference = context.root(Gc::<Promise>::adopt(reference));
-        detach(context, reference)
-    })
-}
-
-/// [`detach_reference`] for code on the handle types.
 pub fn detach<'s>(context: &mut Cx<'s>, reference: Local<'s, Promise>) -> R<()> {
     let state = interp();
     let Some(index) = state.references[..state.references_used as usize]
@@ -6323,7 +6315,7 @@ pub(crate) unsafe fn count_package_call(function: Sexp, frame: Option<&Frame>, a
 /// variable a default names, the first time the formal is read. The reference comes from the
 /// pool, so a default costs the call no promise and no environment, and the frame gives it
 /// back when it returns ([`release_frame_references`]). A frame that moves the formal into a
-/// cell makes it the promise it stands for ([`detach_reference`]).
+/// cell makes it the promise it stands for ([`detach`]).
 pub(crate) unsafe fn default_promises(owner: usize, promised: u64) -> R<()> {
     handles::in_caller_scope(|context| promise_defaults(context, owner, promised))
 }
@@ -10717,8 +10709,4 @@ pub fn value_args(values: &[Sexp]) -> Args {
         .iter()
         .map(|&value| Arg { tag: nil(), value })
         .collect()
-}
-
-pub unsafe fn alloc_list(count: usize) -> R<Sexp> {
-    alloc(SexpType::List, count)
 }
