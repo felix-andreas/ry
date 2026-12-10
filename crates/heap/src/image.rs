@@ -5,7 +5,7 @@
 use {
     crate::{
         Heap, HeapError, bump_symbol_epoch,
-        env::{Frame, FrameImage, TableImage},
+        env::{Frame, FrameImage, HashTable},
         object::{ExternalPtrObject, Header, Sexp, SexpType, Shape, flag_bits, gp, holds_handles},
         space::{IMAGE_LARGE_BASE, PAGE_SIZE, SlotIndex, virtual_memory},
         strings,
@@ -877,8 +877,8 @@ impl Heap {
                 });
             }
             let table = (input.u8()? != 0)
-                .then(|| -> Result<TableImage, ImageError> {
-                    Ok(TableImage {
+                .then(|| -> Result<HashTable, ImageError> {
+                    Ok(HashTable {
                         heads: input.u32s()?,
                         next: input.u32s()?,
                         hashes: input.u32s()?,
