@@ -487,6 +487,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A guard never expands a long compact sequence
 - The compiled entry boxes from free cells and clears its window inline
 - The cost model prices each kind of work at its measured cost
+- A stepped closure call keeps the stepper's view, and compiled code hands tier 0 the frame's own objects
 
 ## Heap and collector
 

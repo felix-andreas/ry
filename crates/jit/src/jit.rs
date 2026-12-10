@@ -112,9 +112,9 @@ const COMPILE_PER_WORD: u64 = 50_000;
 ///
 /// An instruction compiled code hands back to tier 0 costs about [`STEP_COST`] more than the
 /// same instruction in the dispatch loop: the helper call with its panic guard and the
-/// registers read again after it. A closure call handed back costs [`CALL_STEP_COST`], because
-/// it makes the call through the general call path and the JIT's entry check rather than
-/// tier 0's fast closure call. Each variable written back before it costs about
+/// registers read again after it. A closure call handed back costs [`CALL_STEP_COST`] more than
+/// tier 0's: the same fast closure call, wrapped in the step's helper, the stepped call's setup
+/// and the return to compiled code. Each variable written back before it costs about
 /// [`WRITE_BACK_COST`] more than tier 0's assignment, which stores into the frame as it goes.
 /// A write-back inside a loop that compiled code stores itself into the box the pass before
 /// left ([`analysis::IN_PLACE_SLOTS`]) costs about [`REWRITE_COST`].
@@ -136,7 +136,7 @@ const DIRECT_ENTRY_COST: u64 = 155;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
-const CALL_STEP_COST: u64 = 490;
+const CALL_STEP_COST: u64 = 225;
 const WRITE_BACK_COST: u64 = 170;
 const REWRITE_COST: u64 = 30;
 /// A body's expected calls are its share of the closure calls the session made over its
