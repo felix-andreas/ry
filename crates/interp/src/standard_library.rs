@@ -4629,10 +4629,9 @@ unsafe fn collection_join_map<const IS_DICT: bool>(call: &Call<'_>) -> R<Sexp> {
     for position in 0..source.keys.len() {
         let inner = scope(|| {
             let key = source.key_value(position)?;
-            if IS_DICT {
-                invoke(call, f, &[key, source.values[position]])
-            } else {
-                invoke(call, f, &[key])
+            match source.values.get(position) {
+                Some(&value) => invoke(call, f, &[key, value]),
+                None => invoke(call, f, &[key]),
             }
         })?;
         let inner = Collection::read(collection(call, "f()", inner, kind)?)?;

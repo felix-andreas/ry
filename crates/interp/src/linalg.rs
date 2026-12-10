@@ -741,14 +741,17 @@ fn complex_product(
         return;
     }
     let finite = |values: &[Rcomplex]| values.iter().all(|value| value.is_finite());
+    // C99 Annex G complex multiplication (`arith::complex_multiply`) recovers infinite products
+    // where Fortran's plain formula overflows to NaN and preserves `NA` payloads deterministically.
     let multiply = if finite(x) && finite(y) {
         fortran_multiply
     } else {
         arith::complex_multiply
     };
+    // Keep the accumulator's NaN payload on the left so `NA + NaN` stays `NA`, as GNU R's loops do.
     let add = |sum: &mut Rcomplex, term: Rcomplex| {
-        sum.r += term.r;
-        sum.i += term.i;
+        sum.r = arith::add(sum.r, term.r);
+        sum.i = arith::add(sum.i, term.i);
     };
     match product {
         Product::Matrix | Product::TransposedCross => {
@@ -914,8 +917,9 @@ unsafe fn la_solve<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
         }));
     }
     if tol > 0.0 {
-        // GNU R takes the norm of its working copy, which for a coerced `a` is the copy
-        // `gesv` has just factored.
+        // GNU R takes the norm of its working copy, which for a coerced `a` (an integer or
+        // logical real `a`, or any coerced complex `a`) is the copy `dgesv`/`zgesv` has just
+        // factored: a coerced `a` is normed after factoring.
         let original = a_native.then(|| PlacedInput::vector(T::slice(a)));
         let anorm = (ops.lange)(
             c"1".as_ptr(),
@@ -1440,7 +1444,9 @@ unsafe fn only_values_flag(only_values: Sexp) -> R<bool> {
     }
 }
 
-/// `eigen(x, symmetric = TRUE)`: `dsyevr` for real matrices, `zheev` for complex ones.
+/// `eigen(x, symmetric = TRUE)`: `dsyevr` on the lower triangle (eigenvalues ascending) for real
+/// matrices, `zheev` on the lower triangle (eigenvalues ascending, overwriting the matrix with
+/// eigenvectors) for complex ones.
 unsafe fn la_rs<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
     let (x, only_values) = (call.arg(0), call.arg(1));
@@ -1451,7 +1457,9 @@ unsafe fn la_rs<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     eigen_result(eigenvalues, vectors)
 }
 
-/// `eigen(x, symmetric = FALSE)`: `dgeev` or `zgeev`, right eigenvectors only.
+/// `eigen(x, symmetric = FALSE)`: `dgeev` or `zgeev`, right eigenvectors only. For real `x`, the
+/// values are complex as soon as one has an imaginary part that is not negligible next to its
+/// real part.
 unsafe fn la_rg<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
     let (x, only_values) = (call.arg(0), call.arg(1));
@@ -1622,8 +1630,8 @@ unsafe fn la_gecon<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     if norm.kind() != SexpType::String {
         return Err(error("'norm' must be a character string"));
     }
-    // GNU R's `La_dgecon` accepts `rows >= cols` and factors m x n before estimating with n as
-    // leading dimension, whereas `La_zgecon` requires a square matrix.
+    // GNU R factors an m x n matrix but then estimates with n as the leading dimension, which
+    // reads past the matrix when m < n; `La_zgecon` requires a square matrix.
     if (T::KIND == SexpType::Real && rows < cols) || (T::KIND == SexpType::Complex && rows != cols)
     {
         return Err(error("'A' must be a square matrix"));
@@ -1693,7 +1701,8 @@ unsafe fn la_gecon<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     values::scalar_real(rcond)
 }
 
-/// `rcond(x, triangular = TRUE)`: `dtrcon` or `ztrcon`.
+/// `rcond(x, triangular = TRUE)`: `dtrcon` or `ztrcon` on the upper triangle (or `uplo` when
+/// supplied).
 unsafe fn la_trcon<T: LapackScalar, const HAS_UPLO: bool>(call: &Call<'_>) -> R<Sexp> {
     let triangle = if HAS_UPLO { uplo(call.arg(2))? } else { c"U" };
     let lapack = lapack()?;
