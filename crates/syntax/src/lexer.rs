@@ -56,7 +56,8 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<SyntaxError>) {
     }) {
         lexer.error("unterminated f-string; expected a closing quote", start);
     }
-    // No R string holds a NUL. R cuts a name at one, and reads past one in a comment.
+    // No R string holds a NUL. R cuts a name at one (so a leading NUL leaves it empty), and reads
+    // past one in a comment.
     if memchr(0, text.as_bytes()).is_some() {
         let mut start = 0;
         let mut in_annotation = false;
@@ -855,19 +856,32 @@ impl Lexer<'_> {
                     self.bump();
                 }
                 byte if byte == quote => {
+                    let before = self.errors.len();
                     if escaped {
                         self.check_escapes(start);
                     }
-                    if kind == IDENT && self.pos == start + 2 {
-                        let mut error = SyntaxError::new(
-                            "a name cannot be empty: write at least one character between the backquotes",
-                            TextRange::new(
-                                TextSize::from(start as u32),
-                                TextSize::from(self.pos as u32),
-                            ),
-                        );
-                        error.unexpected = Unexpected::Classed(Classed::EmptyName);
-                        self.errors.push(error);
+                    if kind == IDENT {
+                        if self.pos == start + 2 {
+                            let mut error = SyntaxError::new(
+                                "a name cannot be empty: write at least one character between the backquotes",
+                                TextRange::new(
+                                    TextSize::from(start as u32),
+                                    TextSize::from(self.pos as u32),
+                                ),
+                            );
+                            error.unexpected = Unexpected::Classed(Classed::EmptyName);
+                            self.errors.push(error);
+                        } else if self.errors.len() == before && bytes[start + 1] == 0 {
+                            let mut error = SyntaxError::new(
+                                "a backtick name cannot start with a NUL byte, which leaves the name empty",
+                                TextRange::at(
+                                    TextSize::from((start + 1) as u32),
+                                    TextSize::from(1),
+                                ),
+                            );
+                            error.unexpected = Unexpected::Classed(Classed::EmptyName);
+                            self.errors.push(error);
+                        }
                     }
                     return kind;
                 }
