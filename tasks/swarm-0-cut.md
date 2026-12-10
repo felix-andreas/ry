@@ -30,3 +30,4 @@ Report per landed step: the lines removed by crate, what kind of code it was, an
 ## Log
 - 2026-12-09T23:59Z: audited all 4 areas (343,672 baseline src lines), identified 22k to 31k lines of structural cuts in Pass 1, and dispatched all 4 subagents (plus NUL lexer bug fix first).
 - 2026-12-10T07:52Z: landed NUL lexer fix (`fb94c43`); resuming swarm in 2-worker waves (Wave A: `heap` and `builtins` finishing and verifying first ~2,500+ net lines of cuts; Wave B: `calls` and `analysis` next).
+- 2026-12-10T07:59Z: opened PR #826 (`antigravity/heap`, `bd77a45`): `crates/heap/src` 15,929 -> 14,609 (-1,320 net lines, -8.3%); `antigravity/heap-part2` underway.
