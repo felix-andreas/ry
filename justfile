@@ -643,7 +643,7 @@ release-assets version:
 
 # Publish release/VERSION: create the GitHub release with every archive and `.vsix` it holds (or
 # refresh the assets of one a failed run left behind), then publish each `.vsix` to the VS Code
-# Marketplace.
+# Marketplace (`release-marketplace`).
 # Needs `gh` signed in (GH_TOKEN in CI) and, outside CI, a VSCE_PAT.
 release-publish version:
     #!/usr/bin/env bash
@@ -664,14 +664,48 @@ release-publish version:
     	gh release create "$version" "$flag" --target "${GITHUB_SHA:-$(git rev-parse HEAD)}" --title "ry $version" \
     		--notes "See the [news page](https://ry-lang.org/news/) for what changed." "${assets[@]}"
     fi
-    # Without a VSCE_PAT, vsce publishes with trusted publishing (`--oidc`), which needs vsce 4.1 and
-    # a policy for the release workflow on the publisher's Marketplace page. Packaging stays on the
-    # locked vsce, because 4.1 rejects bun's node_modules layout when it lists dependencies, and
-    # publishing a finished .vsix lists none. `--skip-duplicate` lets a rerun finish a partly
-    # published release.
+    just release-marketplace "$version"
+
+# Publish the VS Code extension of a release that already exists, without rebuilding anything:
+# download its archives into release/VERSION, package the extension from them and publish only the
+# `.vsix` files. It never creates the release or changes its assets, and fails if the release or
+# one of its archives is missing. Run it from the release's tag, because the extension is packaged
+# from the checkout. Needs `gh` signed in (GH_TOKEN in CI) and, outside CI, a VSCE_PAT.
+release-vscode version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{ quote(version) }}
+    dir="release/$version"
+    just release-check "$version"
+    if ! gh release view "$version" >/dev/null; then
+    	echo "::error::there is no GitHub release $version to take the archives from; release it first"
+    	exit 1
+    fi
+    rm -rf "$dir" && mkdir -p "$dir"
+    for archive in ry-x86_64-unknown-linux-gnu.tar.gz ry-aarch64-apple-darwin.tar.gz ry-x86_64-pc-windows-gnullvm.zip; do
+    	if ! gh release download "$version" --pattern "$archive" --dir "$dir"; then
+    		echo "::error::the GitHub release $version has no $archive"
+    		exit 1
+    	fi
+    done
+    just release-assets "$version"
+    just release-marketplace "$version"
+
+# Publish each `.vsix` in release/VERSION to the VS Code Marketplace. In GitHub Actions it uses
+# trusted publishing (`--oidc`), which needs vsce 4.1 and the publisher's policy for release.yml;
+# outside Actions it needs a VSCE_PAT. Packaging stays on the locked vsce, because 4.1 rejects
+# bun's node_modules layout when it lists dependencies, and publishing a finished .vsix lists none.
+# `--skip-duplicate` lets a rerun finish a partly published release.
+release-marketplace version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{ quote(version) }}
+    dir="release/$version"
+    kind=$(just release-kind "$version")
     options=(--skip-duplicate)
     if [ "$kind" = pre-release ]; then options+=(--pre-release); fi
     if [ -z "${VSCE_PAT:-}" ]; then options+=(--oidc); fi
+    shopt -s nullglob
     for vsix in "$dir"/ry-*.vsix "$dir"/ry.vsi[x]; do
     	npx --yes @vscode/vsce@4.1.0 publish "${options[@]}" --packagePath "$vsix"
     done

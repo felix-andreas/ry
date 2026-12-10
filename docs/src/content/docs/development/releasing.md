@@ -13,6 +13,20 @@ Linux archive, and set to `unix` the Linux and macOS archives. Unticking `vscode
 extension out of the release and the Marketplace. A tag push always releases every platform and the
 extension.
 
+## Publishing only the VS Code extension
+
+When a release is on GitHub but its extension is missing from the Marketplace, publish the extension
+alone from the release's archives, without testing or building anything again: open **Actions**, then
+**Release**, then **Run workflow**, pick the release's tag (such as `0.5.1`) under **Use workflow
+from**, enter the same version, and tick `vscode_only`. The run skips the `tests`, `gate`, `build`
+and `publish` jobs, because the release passed its gate when it was published, and its `vscode` job
+runs `just release-vscode VERSION`. The recipe downloads the release's three archives with
+`gh release download`, packages the extension from them (`just release-assets`) and publishes only
+the `.vsix` files with `--skip-duplicate`, so a version already on the Marketplace is left as it is.
+It never creates the release or replaces its assets, and it fails with an error naming what is
+missing when the release or one of its archives does not exist. The tag matters, because the
+extension is packaged from the checkout and `release-check` fails unless its versions match.
+
 ## The release gate
 
 A release is cut only from a commit whose full gate is green. The full gate is `ci.yml`, and it has
@@ -54,9 +68,11 @@ one runs locally as well:
 | `just package VERSION TARGET` | Builds one platform's archive into `release/VERSION`. |
 | `just release-assets VERSION` | Unpacks the archives in `release/VERSION` and packages the VS Code extension from them. A platform without an archive is skipped with a note. |
 | `just release-publish VERSION` | Creates the GitHub release with every archive and `.vsix` in `release/VERSION` (or refreshes the assets of one a failed run left behind), then publishes each `.vsix` to the Marketplace. |
+| `just release-vscode VERSION` | Downloads the archives of the existing GitHub release `VERSION`, packages the extension from them and publishes only the `.vsix` files. |
+| `just release-marketplace VERSION` | Publishes each `.vsix` in `release/VERSION` to the Marketplace, the last step of the two recipes above. |
 
-`release-publish` needs `gh` signed in, and outside the workflow it needs a `VSCE_PAT`, because
-without one it publishes with `--oidc`, which works only inside GitHub Actions.
+The publishing recipes need `gh` signed in, and outside the workflow they need a `VSCE_PAT`, because
+without one they publish with `--oidc`, which works only inside GitHub Actions.
 
 ## The workflows
 
@@ -128,27 +144,20 @@ set there.
 The GitHub release needs no secret: the workflow's own `GITHUB_TOKEN` creates it, with the
 `contents: write` permission the publish job declares.
 
-The VS Code Marketplace also needs no secret. The publish job uses trusted publishing: `vsce publish
---oidc` exchanges a GitHub OIDC token (the job's `id-token: write` permission) for a Marketplace
-credential that lasts 15 minutes. The Marketplace accepts the exchange only from a workflow named in
-a policy on the publisher, which a publisher owner creates once:
+The VS Code Marketplace also needs no secret. The `publish` and `vscode` jobs use trusted
+publishing: `vsce publish --oidc` exchanges a GitHub OIDC token (the job's `id-token: write`
+permission) for a Marketplace credential that lasts 15 minutes. The Marketplace accepts the exchange
+only from the workflow file named in the policy on the publisher `felix-andreas`, which is
+`release.yml` with no environment, so publishing must stay in that file. The policy is set up, and
+releases have published with it since before 0.5.0. A publisher owner manages it on the
+[publisher management page](https://marketplace.visualstudio.com/manage), under **Trusted
+Publishing**.
 
-1. Sign in to the [publisher management page](https://marketplace.visualstudio.com/manage) and open
-   the publisher `felix-andreas`.
-2. Select **Trusted Publishing**, expand **Create**, and enter a policy name, the owner
-   `felix-andreas`, the repository `ry`, and the workflow file `release.yml`. Leave the environment
-   empty, because the job uses none.
-3. Select **Create**.
-
-A repository secret named `VSCE_PAT`, if one exists, takes precedence over trusted publishing. It is
-a fallback for when the policy does not work. The Marketplace accepts only a token created for
-**All accessible organizations**, and Azure DevOps retires such global tokens on December 1, 2026,
-so the fallback stops working on that date. To create one, open
-[Azure DevOps](https://dev.azure.com) with the account that owns the publisher, go to **User
-settings**, then **Personal access tokens**, and select **New Token**. Choose **All accessible
-organizations**, then **Custom defined** scopes, **Show all scopes**, and **Marketplace: Manage**.
-Paste the token under the repository's **Settings**, **Secrets and variables**, **Actions**, as a new
-repository secret named `VSCE_PAT`.
+Publishing from a checkout outside GitHub Actions has no OIDC token, so there the recipes need a
+`VSCE_PAT` in the environment: an Azure DevOps personal access token of the account that owns the
+publisher, created for **All accessible organizations** with the scope **Marketplace: Manage**.
+Azure DevOps scheduled such global tokens to retire on December 1, 2026, so this path may no longer
+be open.
 
 The extension is published to the VS Code Marketplace only, not to Open VSX. Positron and VSCodium
 users install the `.vsix` files attached to the GitHub release.

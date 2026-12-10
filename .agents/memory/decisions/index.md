@@ -826,6 +826,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - ry test forks its workers
 - Analysis oracles compare two computations that must agree
 - `ry debug type FILE:LINE:COLUMN` prints the hover at a position
+- The VS Code extension of an existing release publishes alone
 
 ## Docs, process and positioning
 

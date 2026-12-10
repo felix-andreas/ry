@@ -64,7 +64,7 @@ Build profiles, releases, platforms, the dev shell, CI, fuzzing harnesses and be
 - **Windows is `x86_64-pc-windows-gnullvm` with MSYS2's clang64,** so `ry.exe`, `R.dll` and `ry-rcmd.exe` link the UCRT as Rtools-built package DLLs do. `just package` refuses a binary importing a toolchain runtime the archive lacks.
 - **The VS Code extension bundles the archive's `ry`:** `just build-platform-vsix` copies it into `editors/code/bin`, and `just build-extension` adds the license and notices.
 - **One version per release:** `just bump-version` sets the CLI to `X.Y.Z-beta` and both extensions to `X.Y.Z`. The news page is the release record (no `CHANGELOG.md`).
-- **Marketplace only, by user decision** (no Open VSX; others use the release's `.vsix`). Publishing uses trusted publishing (`vsce publish --oidc`, vsce 4.1), because the Marketplace's only token is an Azure DevOps global PAT, retired December 1, 2026; packaging stays on vsce 3.6, which accepts bun's `node_modules`. `VSCE_PAT`, when set, is a fallback.
+- **Marketplace only, by user decision** (no Open VSX; others use the release's `.vsix`). Publishing uses trusted publishing (`vsce publish --oidc`, vsce 4.1), because the Marketplace's only token is an Azure DevOps global PAT, retired December 1, 2026; packaging stays on vsce 3.6, which accepts bun's `node_modules`. The workflow passes no `VSCE_PAT`; the recipes take one only outside Actions, where there is no OIDC token.
 - **glibc floor 2.35** (`ubuntu-22.04`), accepted for the beta; a manylinux-style container is the fix if users ask.
 - **Nix** wraps `ry` with `R_HOME` defaulting to nixpkgs' R, because a Nix-built binary cannot load another distribution's libR; a user-set `R_HOME` wins, and `ry-unwrapped` skips the wrapper.
 
@@ -448,3 +448,12 @@ contract in the type-system reference.
 
 - A CLI-only user had no way to ask what the checker inferred, which made an inference surprise guesswork. The command analyzes the project as `ry check` does, with typing forced on, and prints `ide::hover` at the position: one code path with the editor, so the two never disagree.
 - It sits under `debug` because it explains a result rather than checking code; the line and the column count from 1, the column in characters, as `ry check` reports them.
+
+## The VS Code extension of an existing release publishes alone
+
+**Status:** built.
+
+- **Previous shape:** the release workflow's `publish` job took the archives only from the same run's `build` artifacts, so publishing a missing extension rebuilt every platform (about 3.5 hours) and reran the test gate, which can fail on a change made since the release.
+- **Target shape:** `release.yml` has a `vscode_only` input. A run with it skips `tests`, `gate`, `build` and `publish`, and its `vscode` job runs `just release-vscode VERSION`: `gh release download` of the three archives, `just release-assets`, and `just release-marketplace`, the `vsce publish --oidc --skip-duplicate` step it shares with `release-publish`. It never creates or changes the release and fails naming a missing release or archive.
+- **Why in `release.yml`:** the Marketplace's trusted-publishing policy names that workflow file, so a second workflow could not publish without a token.
+
