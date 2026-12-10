@@ -79,7 +79,7 @@ around the instruction that compiled code keeps in machine registers.
 | Entering compiled code instead of starting the body in the dispatch loop | About 375 more, plus about 40 for each argument the body reads: the tier's entry (260), the scheduled entry's dispatch (284), the boxed result and the code's prologue, less tier 0's return (229). Bodies that add one, two, four and eight arguments (`a1 + a2 + 1`) fit 375 plus 39 per argument once their additions' savings are added back | `ENTRY_COST` (375) |
 | A variable read from the frame, against one kept in a machine register | About 40 for an argument passed as a constant | `LOAD_COST` (40) |
 | An instruction handed to tier 0 (a step) | 60 to 70 more for the helper call alone; about 180 with the registers reloaded after it | `STEP_COST` |
-| A closure call handed to tier 0 | About 490 more (489 for `g(a)` where `g` loops, so it is not inlined; 533 for `z <- g(a)`, whose `z` is written back before the next call): compiled code makes the call through `step_call` and the tier's entry check (`jit::enter`), while tier 0 uses its fast closure call (`fast_call_generic`) | `CALL_STEP_COST` (490) |
+| A closure call handed to tier 0 | About 225 more (225 for `g(a)` where `g` takes `...`, so it is not inlined; 219 for `z <- g(a)`). Tier 0's fast closure call (`fast_call_generic`) is the same call, so the difference is its wrapper: the step's helper (`jit_step`, about 140), the stepped call's setup in `step_call` (about 50) and the stepped return to compiled code (about 35) | `CALL_STEP_COST` (225) |
 | A variable written back to the frame before a step that can run R code | About 170 to 210 more than tier 0's assignment, which stores into the frame as it goes. In a body of 20 lines whose plan has seven such write-backs, the write-back path (the flush, the boxed scalar, the assignment) runs 1,940 instructions a call against 435 for tier 0's assignments. The first write of a variable in an activation allocates its box in both tiers, and the helper path around it costs about 280 a variable ("Measured", "Write-backs") | `WRITE_BACK_COST` |
 | A variable written back inside a loop, stored by compiled code into the box its slot holds from the pass before | About 33, which is less than tier 0's assignment (about 60). The model charges it in full, because the saving of the native instruction already credits the assignment | `REWRITE_COST` (30) |
 | A call inlined with a frame, no arguments | About 600 fewer. The functions involved account for 585: tier 0's call (368) and return (459), less the first start (152), the start (12), the register window (40) and the compiled code (38). The `f()` row of "Measured" with the entry added back gives about 640 | `SAVING_PER_FRAME` |
@@ -174,7 +174,14 @@ building that view costs about as much as a simple instruction.
 - **The view is built at an activation's first step and kept** (`bytecode::Stepper`, one per
   compiled activation and one per inlined call's activation). The addresses it holds do not move
   while the activation runs compiled. A stepped closure call that enters its callee in place points
-  the view at the callee's code, so the step after it builds the view again.
+  the interpreter's state at the callee's code while the callee runs, and every way out of the
+  callee points it back at the caller, so the view survives the call.
+- **A variable handed to tier 0 is the frame's own object while it is clean** (`box_for_tier0`,
+  `crates/jit/src/codegen.rs`). An argument passed on, or a variable returned as it was loaded,
+  is the object compiled code unboxed it from (the frame's value, or the value a promise or the
+  enclosure holds), so it reaches tier 0 without a fresh box. Boxing it again would allocate on
+  every call: a body that passes its argument to a closure and returns it spent about 1,900
+  instructions a call in young collections.
 - **A step's end is one byte**, not a result that carries a value or an unwind
   (`bytecode::StepEnd`). A failed step leaves its unwind in the view, and the helper takes it from
   there on the cold path.
@@ -497,16 +504,17 @@ compile before stretches and direct calls.
 The entry boxes a scalar result from the heap's free cells without the helper's handle scope, and
 clears its register window inline: a body of eight additions on one argument runs 1,517
 instructions a call compiled against 2,029 in tier 0. With every constant of the model at its
-measured value ("What compiled code costs against tier 0"), the workload compiles nothing: the
-`bodies` driver loop is refused because each pass hands its closure call to tier 0, which costs
-more compiled than the rest of the pass saves. At `SCALE=0.3` the JIT on runs 26.006G
-instructions against 25.952G with it off (+0.21%) and 26.012G with the model that compiled the
-driver loop. cli's `match_selector`, a `while`
+measured value ("What compiled code costs against tier 0"), the workload compiles nothing. Of the
+bodies the model refuses at `SCALE=0.3`, 54 do too little natively to repay the entry, 11 run too
+rarely and 9 have no type feedback yet; the `bodies` driver loop is refused because it has not
+run long enough to repay its compile. The JIT on runs 26.618G instructions against 26.565G with
+it off (+0.20%), which is the cost of counting and deciding. cli's `match_selector`, a `while`
 loop around two closure calls, shows the model's remaining error: it predicts about 65
 instructions saved per call where compiled code runs about 65 more (30,414 against 30,349), and
-it is refused only because it runs too rarely. Most of the work in the bodies the model refuses
-is closure calls handed to tier 0, so the next lever is a cheaper call from compiled code, not
-the model.
+it is refused only because it runs too rarely. A closure call handed to tier 0 costs about 225
+more than tier 0's own call, so the bodies the model refuses are mostly steps between which too
+little runs natively: the levers are a cheaper entry and compile for loop-free bodies, inlining
+through `...`, and a direct call into a callee's compiled code.
 
 ### Write-backs
 
@@ -549,7 +557,8 @@ the per-pattern instruction counts above, and the kernels, public and code-bases
 
 1. **Built.** Inlined frames for generic callees (no feedback, constant arguments, calling
    handlers, the profile summary), tier 0's own call in place of compiled code's, steps on a kept
-   view, the leaner entry, retiring code that keeps leaving, and the cost model in saved work.
+   view that survives a stepped closure call, the frame's own objects handed to tier 0, the
+   leaner entry, retiring code that keeps leaving, and the cost model in saved work.
 2. **Partly built.** Type predicates and `length` on the value's header, builtin calls with
    deferred signals, loops over boxed sequences, boxed arithmetic inside inlined frames, the exit
    profile that turns an instruction that keeps leaving into a step, a body with loops priced by

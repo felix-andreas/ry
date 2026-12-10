@@ -1228,7 +1228,16 @@ impl<'p> Translator<'p> {
                 let failed = self.deopt(pc, before.id, None, position, reason::PENDING);
                 self.finish_slots(&before, failed);
                 let ty = before.registers[src];
-                let value = if ty.is_unboxed() {
+                // A clean variable returned as it was loaded is the frame's own object, as tier
+                // 0 returns it, so the return allocates nothing.
+                let clean = match self.known_object(position, src) {
+                    Some(Known::Slot(slot)) => !before.slots[slot].may_be(status::DIRTY),
+                    Some(Known::Constant(_)) => true,
+                    None => false,
+                };
+                let value = if ty.is_unboxed() && clean {
+                    self.box_for_tier0(position, src, ty, &before)
+                } else if ty.is_unboxed() {
                     let unboxed = self.use_register(src, ty);
                     self.box_value(ty, unboxed)
                 } else {
@@ -2380,7 +2389,8 @@ impl<'p> Translator<'p> {
             }
             // An inlined call has no frame to write a variable back to.
             Some(Known::Slot(slot))
-                if before.slots[slot].may_be(status::LOCAL) && self.frame.call.is_none() =>
+                if before.slots[slot].may_be(status::LOCAL | status::ENCLOSING)
+                    && self.frame.call.is_none() =>
             {
                 slot
             }
@@ -2413,8 +2423,9 @@ impl<'p> Translator<'p> {
             self.builder.ins().jump(flushed, &[]);
             self.builder.switch_to_block(flushed);
         }
-        // A clean variable's cell holds the object it was unboxed from, unless that is a
-        // promise, whose value is what the register holds.
+        // A clean variable's cell holds the object it was unboxed from: the frame's own value
+        // or, for an enclosing one, the value the promise or the enclosure holds, which tier 0
+        // would read too.
         let kind = match ty {
             Ty::Int => SexpType::Integer,
             Ty::Dbl => SexpType::Real,
@@ -2422,16 +2433,21 @@ impl<'p> Translator<'p> {
         };
         let cell = self.load_slot_cell(slot);
         let status = self.status(slot);
-        let local = self
+        // [`status::RUNTIME_LOCAL`] and [`status::RUNTIME_ENCLOSING`] are 1 and 2.
+        let shifted = self
             .builder
             .ins()
-            .icmp_imm_s(IntCC::Equal, status, status::RUNTIME_LOCAL);
+            .iadd_imm_s(status, -status::RUNTIME_LOCAL);
+        let clean = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, shifted, 1);
         let held = self.builder.ins().uload8(I32, flags(), cell, KIND);
         let same_kind = self
             .builder
             .ins()
             .icmp_imm_s(IntCC::Equal, held, kind as i64);
-        let reusable = self.builder.ins().band(local, same_kind);
+        let reusable = self.builder.ins().band(clean, same_kind);
         let boxing = self.builder.create_block();
         let join = self.builder.create_block();
         self.builder.append_block_param(join, I64);

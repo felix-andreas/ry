@@ -7586,10 +7586,10 @@ fn step_end(state: &Activation<'_, '_>) -> StepEnd {
 }
 
 /// [`step_one`] for a closure call. A callee entered in place points the state at its own
-/// code while it runs, so the next step builds the state again.
+/// code while it runs, and every way out of the callee points it back at the caller
+/// ([`leave_fast`], [`resume_caller`]), so the stepper keeps its view.
 #[inline(never)]
 unsafe fn step_call(stepper: &mut Stepper, pc: usize) -> StepEnd {
-    stepper.built = false;
     let state = stepper.state.assume_init_mut();
     state.resume_base = (*state.interp).bytecode.resumes.len();
     state.stepping = true;
@@ -7617,8 +7617,11 @@ unsafe fn step_call(stepper: &mut Stepper, pc: usize) -> StepEnd {
             state.resume_base = NO_RESUMES;
             state.stepping = false;
             (*STEP_HANDLERS.as_ptr().add(op_index(state.code, pc)))(state, pc);
+            return step_end(state);
         }
     }
+    state.resume_base = NO_RESUMES;
+    state.stepping = false;
     step_end(state)
 }
 
@@ -8909,15 +8912,17 @@ unsafe fn fast_return(state: &mut Activation<'_, '_>, at: usize) {
     become return_discarding(state, at)
 }
 
-/// `Return` from a frame that handed out an environment nothing holds any more, through
-/// [`return_fast`], and the generic handler for every return that neither path took.
+/// `Return` from the callee of a stepped call ([`return_stepped`]), or from a frame that
+/// handed out an environment nothing holds any more ([`return_fast`]), and the generic handler
+/// for every return that neither path took. The stepped return is tested first, because it
+/// ends every closure call compiled code makes and its test is one load.
 #[inline(never)]
 unsafe fn return_discarding(state: &mut Activation<'_, '_>, at: usize) {
-    if let Some(next) = return_fast::<true>(state, at) {
-        dispatch!(state, next);
-    }
     if state.stepping && return_stepped(state, at) {
         return;
+    }
+    if let Some(next) = return_fast::<true>(state, at) {
+        dispatch!(state, next);
     }
     become GENERIC_HANDLERS[Op::Return as usize](state, at)
 }

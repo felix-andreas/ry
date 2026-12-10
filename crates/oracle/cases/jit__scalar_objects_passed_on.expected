@@ -1,0 +1,35 @@
+[stdout]
+| [1]   1.5 101.5
+| [1]   2.5 102.5
+| [1]   3.5 103.5
+| [1]   4.5 104.5
+| [1] -1  2
+| [1] -1  4
+| [1] -1  6
+| [1] -1  8
+| [1] 1
+| [1] 2
+| [1] 3
+| [1] 4
+| List of 2
+|  $ : logi FALSE
+|  $ : num 100
+| List of 2
+|  $ : logi FALSE
+|  $ : num 100
+| List of 2
+|  $ : logi TRUE
+|  $ : num 101
+| List of 2
+|  $ : logi TRUE
+|  $ : num 101
+| [1]   7 107
+| [1]   7 107
+| [1]   7 107
+| [1]   7 107
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL
