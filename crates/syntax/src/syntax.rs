@@ -80,8 +80,9 @@ pub enum Classed {
     Pipe { check: PipeCheck, target: TextRange },
     /// A `_` that no pipe replaces. The range is the `_`.
     StrayPlaceholder,
-    /// An empty name, which R cannot make a symbol of: a backquoted name, or an empty string
-    /// that names the function of a call or an argument. The range is the token.
+    /// An empty name, which R cannot make a symbol of: empty backquotes, a backquoted name
+    /// starting with a NUL byte, or an empty string that names the function of a call or an
+    /// argument. The range is the token, or the NUL byte for a NUL-prefixed backquoted name.
     EmptyName,
     /// A `;` at the top level that ends no statement, which R's grammar refuses. The range is
     /// the `;`.
@@ -163,8 +164,10 @@ pub fn input_is_unfinished(text: &str) -> bool {
                     | Classed::Pipe { .. }
                     | Classed::StrayPlaceholder,
                 ) => true,
-                // The lexer refuses an empty backquoted name at once.
-                Unexpected::Classed(Classed::EmptyName) => !text[error.range].starts_with('`'),
+                // The lexer refuses an empty backquoted name (or one starting with NUL) at once.
+                Unexpected::Classed(Classed::EmptyName) => {
+                    !text[error.range].starts_with(['`', '\0'])
+                }
                 _ => false,
             };
             refused_when_whole |= deferred && !error.in_annotation;

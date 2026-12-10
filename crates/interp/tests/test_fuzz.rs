@@ -150,6 +150,11 @@ const PARSE_VERDICT_REGRESSIONS: &[&str] = &[
     // A NUL byte in an f-string's text, and an escaped one.
     "f\"plaE\0\0\0in\"\n",
     "f\"a\\0b\"\n",
+    // A backtick name starting with a NUL byte leaves the name empty once GNU R cuts it at NUL,
+    // and backtick names matching before a NUL collide or match specials.
+    "x |> `\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0if`(a, b)\n",
+    "function(`a\0b`, `a\0c`) 1\n",
+    "x |> `if\0a`(1)\n",
 ];
 
 /// Mutated streams of serialized seeds must read or fail with an R error, never panic.

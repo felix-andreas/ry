@@ -101,6 +101,7 @@ fn a_console_reads_on_only_when_the_input_ended_too_early() {
         "function(a, a) 1\n",
         "f(g(_))\n",
         "f(``,\n",
+        "f(`\0a`,\n",
         "f(\"\\q\",\n",
     ];
     for text in unfinished {
@@ -148,6 +149,31 @@ fn a_nul_byte_is_an_error_in_a_string_only() {
         assert_eq!(u32::from(error.range.start()), offset, "{text:?}");
         assert_eq!(u32::from(error.range.len()), 1, "{text:?}");
     }
+    // A backtick name starting with a NUL byte becomes empty once GNU R cuts it at the NUL.
+    for (text, offset) in [
+        ("`\0` <- 1", 1),
+        ("`\0if` <- 1", 1),
+        (
+            "x |> `\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0if`(a, b)\n",
+            6,
+        ),
+    ] {
+        let parsed = parse(text);
+        let [error] = parsed.errors() else {
+            panic!("one error in {text:?}: {:?}", parsed.errors());
+        };
+        assert_eq!(
+            error.message,
+            "a backtick name cannot start with a NUL byte, which leaves the name empty"
+        );
+        assert_eq!(u32::from(error.range.start()), offset, "{text:?}");
+        assert_eq!(u32::from(error.range.len()), 1, "{text:?}");
+    }
+    // GNU R cuts a backtick name at a NUL, so names matching before NUL collide or match specials.
+    for text in ["function(`a\0b`, `a\0c`) 1", "x |> `if\0a`(1)"] {
+        let parsed = parse(text);
+        assert_eq!(parsed.errors().len(), 1, "{text:?}: {:?}", parsed.errors());
+    }
     // R cuts a name at a NUL and reads past one in a comment.
     let accepted = [
         "`a\0b` <- 1",
@@ -155,6 +181,7 @@ fn a_nul_byte_is_an_error_in_a_string_only() {
         "x <- 1 # a\0b",
         "# a\0b\nx <- 1",
         "#: fn(x: \0) -> I64\nf <- function(x) x",
+        "#: x |> `\0\0\0if`(a, b)\nx <- 1",
     ];
     for text in accepted {
         let parsed = parse(text);

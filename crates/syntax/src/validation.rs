@@ -510,14 +510,14 @@ fn repeated_parameters(function: NodeRef<'_>, errors: &mut Vec<SyntaxError>) {
     }
 }
 
-/// The name a name or string token spells, as the bytes R interns: without its quotes and
-/// with its escapes resolved.
+/// The name a name or string token spells, as the bytes R interns: without its quotes, with its
+/// escapes resolved, and for a backquoted name cut at the first NUL byte as GNU R's C string does.
 fn decoded_name(token: TokenRef<'_>) -> Cow<'_, [u8]> {
     let text = token.text();
-    let quoted = match token.kind() {
+    let (quoted, backquoted) = match token.kind() {
         RAW_STRING => return Cow::Borrowed(raw_string_content(text).as_bytes()),
-        STRING => true,
-        _ => text.starts_with('`'),
+        STRING => (true, false),
+        _ => (text.starts_with('`'), text.starts_with('`')),
     };
     if !quoted {
         return Cow::Borrowed(text.as_bytes());
@@ -525,8 +525,12 @@ fn decoded_name(token: TokenRef<'_>) -> Cow<'_, [u8]> {
     let inner = text
         .get(1..text.len().saturating_sub(1))
         .unwrap_or_default();
+    let inner_bytes = match inner.as_bytes().iter().position(|&byte| byte == 0) {
+        Some(nul) if backquoted => &inner.as_bytes()[..nul],
+        _ => inner.as_bytes(),
+    };
     if !inner.contains('\\') {
-        return Cow::Borrowed(inner.as_bytes());
+        return Cow::Borrowed(inner_bytes);
     }
     let mut bytes = Vec::with_capacity(inner.len());
     let decoded = unescape_quoted(inner, |piece| match piece {
@@ -537,7 +541,12 @@ fn decoded_name(token: TokenRef<'_>) -> Cow<'_, [u8]> {
     });
     // The lexer reports an escape it rejects, so the spelling stands in for the name here.
     match decoded {
-        Ok(()) => Cow::Owned(bytes),
-        Err(_) => Cow::Borrowed(inner.as_bytes()),
+        Ok(()) => {
+            if backquoted && let Some(nul) = bytes.iter().position(|&byte| byte == 0) {
+                bytes.truncate(nul);
+            }
+            Cow::Owned(bytes)
+        }
+        Err(_) => Cow::Borrowed(inner_bytes),
     }
 }

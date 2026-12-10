@@ -189,6 +189,8 @@ const REGRESSIONS: &[&str] = &[
     // definition's comment line, nor alone above the next statement.
     "alias Shape = :Circle(radius: double) |\n      :Rect(width: double, height: double)#: character\ny <- x\n",
     "#: @alias Size integer\nalias Size = integer #: character\ny <- 1L\n",
+    // A backtick name starting with a NUL byte leaves the name empty once GNU R cuts it at NUL.
+    "x |> `\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0if`(a, b)\n",
 ];
 
 const ITERATIONS: usize = 1500;
