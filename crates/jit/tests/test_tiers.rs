@@ -2442,9 +2442,9 @@ fn forced_compilation_refuses_a_body_that_costs_more_than_tier_zero() {
     }
 }
 
-/// A `for` loop turns hot in a body whose calls stay in tier 0. Its runs are one pass long,
-/// which saves less than entering compiled code costs, so the body waits, and it compiles when
-/// the loop runs long.
+/// A `for` loop turns hot in a body whose calls stay in tier 0. Its runs are one pass long, and
+/// a call of one pass costs more compiled than in tier 0, because each element store before the
+/// loop costs more in compiled code, so the body waits, and it compiles when the loop runs long.
 #[test]
 fn a_hot_loop_whose_runs_are_short_waits_for_a_long_run() {
     with_interpreter(|| unsafe {
@@ -2452,7 +2452,9 @@ fn a_hot_loop_whose_runs_are_short_waits_for_a_long_run() {
         jit::install_mode(Mode::Force);
         run(concat!(
             "check <- function(a, ...) {\n",
-            "  oldClass(a); n <- 0L\n",
+            "  y <- list(p = 0)\n",
+            "  y$p <- a; y$p <- a; y$p <- a; y$p <- a; y$p <- a; y$p <- a\n",
+            "  n <- 0L\n",
             "  for (v in a) n <- n + v * 2L + 1L\n",
             "  n\n",
             "}",
@@ -2504,9 +2506,9 @@ fn a_short_loop_that_repays_an_entry_compiles_on_its_last_pass() {
 }
 
 /// A body with a loop that turns hot by its calls is priced by the passes its loop has run per
-/// call. `few` and `many` are the same body. `few` runs one pass per call, which saves less than
-/// entering compiled code costs, so its calls stop asking and its loop may still compile it.
-/// `many` runs three passes per call and compiles.
+/// call. `few` and `many` are the same body. `few` runs no pass per call, so only the work around
+/// the loop is left to repay entering compiled code, which it does not: its calls stop asking,
+/// and its loop may still compile it. `many` runs three passes per call and compiles.
 #[test]
 fn a_body_with_a_loop_is_priced_by_its_passes_per_call() {
     with_interpreter(|| unsafe {
@@ -2516,7 +2518,7 @@ fn a_body_with_a_loop_is_priced_by_its_passes_per_call() {
         let body = "function(x) { n <- 0L; for (v in x) n <- n + v * 2L + 1L; n }";
         run(&format!("few <- {body}; many <- {body}"));
         for _ in 0..entries + 100 {
-            assert_eq!(run("few(5L)"), "11L");
+            assert_eq!(run("few(NULL)"), "0L");
             assert_eq!(run("many(c(1L, 2L, 3L))"), "15L");
         }
         let function = values::install("few")
@@ -2525,7 +2527,7 @@ fn a_body_with_a_loop_is_priced_by_its_passes_per_call() {
         let counters = values::ints(function.cdr().cdr().element(PROFILE)).to_vec();
         assert!(
             !has_compiled_code("few"),
-            "few compiled for one pass per call: {counters:?}"
+            "few compiled for no pass per call: {counters:?}"
         );
         assert!(
             counters[profile::TIER_STATE] >= 0,
