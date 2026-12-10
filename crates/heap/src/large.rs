@@ -1,10 +1,6 @@
-//! Memory for large vectors: each vector of at least [`MAPPED_BYTES`] gets an anonymous mapping of
-//! its own, which goes back to the kernel when the vector dies, as GNU R's large vectors do through
-//! glibc. A general-purpose allocator keeps freed memory resident instead (libR's mimalloc returns
-//! it only on `gc()`), so a loop whose temporaries differ in size kept the blocks it could not
-//! reuse on top of the live data. Freed mappings up to [`MappedPool::limit`] bytes are kept and
-//! resized with `mremap` for the next large vector, because a fresh mapping costs a page fault per
-//! page.
+//! Large-vector mappings and global allocator wrapper: blocks at or above [`MAPPED_BYTES`] get
+//! anonymous mappings returned to the kernel on free, with a size-bounded reuse pool (`mremap`)
+//! to avoid repeated page faults.
 
 use std::{
     alloc::{GlobalAlloc, Layout},
@@ -12,23 +8,14 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// The smallest vector, in bytes with its header, that gets its own mapping. Smaller large
-/// vectors come from the global allocator, which reuses their memory within its pages.
 pub(crate) const MAPPED_BYTES: usize = 1 << 20;
 
-/// Freed mappings kept for reuse: a pool of address space, not a cache of derived data, so it can
-/// never go stale. Reusing a mapping skips the page faults and kernel zeroing a fresh one costs.
 pub(crate) struct MappedPool {
     mappings: Vec<Mapping>,
     bytes: usize,
-    /// The most bytes kept, which [`crate::Heap`] keeps at its vector limit. The pool maps
-    /// nothing while it holds a mapping, so what it keeps never lifts the peak above the most
-    /// bytes the large vectors took at once; its limit only bounds the memory left idle after
-    /// such a peak. A smaller limit costs time without lowering the peak: at half the vector
-    /// limit, with a minimum of 32 MB, the 40 MB `1:n` a `for` loop over ten million elements
-    /// expands was unmapped after every call and faulted in again by the next, and a loop of
-    /// 8 MB vector arithmetic, which frees four temporaries between allocations, kept only two
-    /// at a quarter.
+    /// Kept at the heap's vector limit: the pool never lifts peak RSS above the live peak, while a
+    /// smaller limit unmaps and refaults buffers in loops (such as 40 MB `1:n` or 8 MB arithmetic
+    /// temporaries) without lowering peak memory.
     pub limit: usize,
 }
 
@@ -46,8 +33,6 @@ impl MappedPool {
         }
     }
 
-    /// Memory for an object of `size` bytes whose first `zeroed` bytes read as zero.
-    ///
     /// # Safety
     /// `size` must be at least [`MAPPED_BYTES`], and the memory must be released with
     /// [`MappedPool::release`] and the same `size`.
@@ -61,9 +46,6 @@ impl MappedPool {
         map(length)
     }
 
-    /// Gives back the memory of an object of `size` bytes, keeping it for reuse while the pool
-    /// has room.
-    ///
     /// # Safety
     /// `address` must come from [`MappedPool::allocate`] with the same `size`, and nothing may
     /// use it afterwards.
@@ -79,18 +61,16 @@ impl MappedPool {
         }
     }
 
-    /// Returns every kept mapping to the kernel, as an explicit `gc()` returns free memory.
     pub fn flush(&mut self) {
-        for mapping in self.mappings.drain(..) {
-            // SAFETY: a kept mapping is owned by the pool alone.
-            unsafe { unmap(mapping.address, mapping.length) };
-        }
-        self.bytes = 0;
+        self.drop_to(0);
     }
 
-    /// Drops kept mappings until the pool fits its limit.
     pub fn trim(&mut self) {
-        while self.bytes > self.limit {
+        self.drop_to(self.limit);
+    }
+
+    fn drop_to(&mut self, limit: usize) {
+        while self.bytes > limit {
             let Some(mapping) = self.mappings.pop() else {
                 break;
             };
@@ -100,11 +80,6 @@ impl MappedPool {
         }
     }
 
-    /// A kept mapping resized to `length`: the smallest one at least that long, which only
-    /// returns pages to the kernel. When none is long enough, the longest one grows and the rest
-    /// go back to the kernel, because the vector adds pages either way and memory the pool keeps
-    /// idle while pages are added would raise the peak above what returning every dead vector
-    /// gives. Between those moments the pool's idle mappings, at most its limit, stay resident.
     unsafe fn reuse(&mut self, length: usize) -> Option<NonNull<u8>> {
         let lengths = || {
             self.mappings
@@ -122,6 +97,7 @@ impl MappedPool {
         }
         let (chosen, _) = lengths().max_by_key(|&(_, kept)| kept)?;
         let mapping = self.mappings.swap_remove(chosen);
+        // Flush remaining idle mappings before growing so peak RSS does not exceed unpooled peak.
         self.flush();
         resize(mapping, length)
     }
@@ -144,11 +120,8 @@ impl Drop for MappedPool {
     }
 }
 
-/// A global allocator that serves every block of at least [`MAPPED_BYTES`] from a mapping of its
-/// own and everything smaller from `A`, as glibc's malloc does above its `mmap` threshold. A
-/// builtin's buffers are as large as the vector it copies them into, and an allocator keeping freed
-/// memory resident would hold them on top of the mapped vectors, which it cannot reuse. Growing a
-/// mapped block moves its pages with `mremap`.
+/// Serves blocks at or above [`MAPPED_BYTES`] from anonymous mappings (`mremap` on grow) so
+/// builtin buffers do not stay resident in the inner allocator on top of mapped vectors.
 pub struct Mapped<A>(pub A);
 
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Mapped<A> {
@@ -211,21 +184,14 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Mapped<A> {
     }
 }
 
-/// Asks the kernel for huge pages on the blocks [`Mapped`] maps while the returned guard lives, on
-/// every thread. A table operation holds one, because it maps column-sized buffers afresh each
-/// time: a 400 MB buffer takes a hundred thousand page faults with 4 KiB pages and two hundred with
-/// 2 MiB ones, and a gather through random row indices stops missing the TLB.
-///
-/// The advice is scoped because size cannot tell such a buffer from a reserved, partly filled one
-/// (a doubled hash table, a growing list, a stack), which on huge pages commits its last 2 MiB in
-/// full. Guards nest, and a block keeps the pages it was mapped with; growing it inside a later
-/// guard advises the whole block.
+/// Scopes `MADV_HUGEPAGE` advice on [`Mapped`] allocations (process-wide so worker threads inherit
+/// it). Scoped because size alone cannot tell a dense table buffer from a partly-filled reserved
+/// table, which under huge pages commits its trailing 2 MiB in full.
 pub fn huge_pages() -> HugePages {
     HUGE_PAGE_SCOPES.fetch_add(1, Ordering::Relaxed);
     HugePages(())
 }
 
-/// The guard of [`huge_pages`].
 pub struct HugePages(());
 
 impl Drop for HugePages {
@@ -234,19 +200,15 @@ impl Drop for HugePages {
     }
 }
 
-/// The number of live [`HugePages`] guards. It is one counter for the process, not one per
-/// thread, because an operation's buffers are mapped on the worker threads it hands its work to.
 static HUGE_PAGE_SCOPES: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether a block of `layout` gets a mapping. A mapping is aligned to a page, so a block that
-/// needs more alignment than that comes from the inner allocator.
-/// Elsewhere every block comes from the inner allocator, because the fallback below allocates
-/// mappings from the global allocator itself.
+/// Page-aligned mappings serve only Linux allocations with alignment at most a page; non-Linux
+/// falls back to the inner allocator because the fallback `map` calls the global allocator itself.
 fn is_mapped(layout: Layout) -> bool {
     cfg!(target_os = "linux") && layout.size() >= MAPPED_BYTES && layout.align() <= page_size()
 }
 
-/// Unmaps a block from inside the global allocator, where a panic must not unwind.
+/// Aborts on `munmap` failure because `GlobalAlloc::dealloc` must not unwind.
 unsafe fn unmap_block(address: NonNull<u8>, length: usize) {
     if !try_unmap(address, length) {
         std::process::abort();
@@ -278,10 +240,9 @@ unsafe fn map(length: usize) -> Option<NonNull<u8>> {
         -1,
         0,
     );
-    if address == libc::MAP_FAILED {
-        return None;
-    }
-    NonNull::new(address.cast())
+    (address != libc::MAP_FAILED)
+        .then(|| NonNull::new(address.cast()))
+        .flatten()
 }
 
 #[cfg(target_os = "linux")]
@@ -292,21 +253,17 @@ unsafe fn remap(address: NonNull<u8>, length: usize, new_length: usize) -> Optio
         new_length,
         libc::MREMAP_MAYMOVE,
     );
-    if resized == libc::MAP_FAILED {
-        return None;
-    }
-    NonNull::new(resized.cast())
+    (resized != libc::MAP_FAILED)
+        .then(|| NonNull::new(resized.cast()))
+        .flatten()
 }
 
-/// The size of a transparent huge page on the platforms ry targets.
 #[cfg(target_os = "linux")]
 const HUGE_PAGE_BYTES: usize = 2 << 20;
 
-/// Asks the kernel to back one of the global allocator's blocks with huge pages if a [`huge_pages`]
-/// guard is alive. Large vectors never ask: [`MappedPool`] resizes a kept mapping to each vector's
-/// length, and with huge pages a loop of subsets of differing lengths spent several times the
-/// system time zeroing and compacting. The call is advice a kernel without transparent huge pages
-/// refuses, so its result is not checked.
+/// Advises huge pages for `Mapped` buffers only. `MappedPool` large vectors never ask: resizing
+/// kept mappings with `mremap` under huge pages multiplied kernel zeroing and compaction time in
+/// subset loops. Return value is unchecked because kernels without THP refuse it harmlessly.
 #[cfg(target_os = "linux")]
 unsafe fn advise_huge(address: NonNull<u8>, length: usize) -> NonNull<u8> {
     if length >= HUGE_PAGE_BYTES && HUGE_PAGE_SCOPES.load(Ordering::Relaxed) > 0 {
@@ -330,9 +287,9 @@ unsafe fn unmap(address: NonNull<u8>, length: usize) {
     }
 }
 
-// Elsewhere the global allocator serves large vectors too. With no `mremap` to resize a kept
-// block in place, the pool reuses a block only for a vector of exactly its length. `Mapped`
-// passes every block through.
+// Non-Linux fallback: the global allocator serves large vectors too, and without `mremap` to
+// resize in place the pool reuses only exact-length blocks while `Mapped` passes every block
+// through.
 
 #[cfg(not(target_os = "linux"))]
 fn page_size() -> usize {

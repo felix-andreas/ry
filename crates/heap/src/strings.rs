@@ -1,9 +1,5 @@
-//! The weak intern table behind `Rf_mkCharLenCE`. Every `CHARSXP` with the same bytes and
-//! encoding is one object, so native code may compare strings by pointer. The table holds its
-//! strings weakly: a collection removes the entries whose strings died before it frees them.
-//!
-//! A `CHARSXP` caches its hash in the high half of the vector capacity field, which strings do not
-//! otherwise use, and keeps its `TRUELENGTH` in the low half ([`Sexp::char_truelength`]).
+//! Weak string intern table behind `Rf_mkCharLenCE`: open-addressed array of 8-byte slots packing
+//! `(address >> 3)` in the low 45 bits and a 19-bit hash tag above.
 
 use {
     crate::{
@@ -46,9 +42,8 @@ impl Encoding {
         }
     }
 
-    /// The encoding a `CHARSXP` is marked with, as `Rf_getCharCE` reports it.
     pub unsafe fn of(charsxp: Sexp) -> Encoding {
-        let bits = unsafe { charsxp.gp() };
+        let bits = charsxp.gp();
         if bits & gp::UTF8 != 0 {
             Encoding::Utf8
         } else if bits & gp::LATIN1 != 0 {
@@ -61,48 +56,35 @@ impl Encoding {
     }
 }
 
-/// The intern table, open-addressed with linear probing over one dense array of 8-byte slots. A
-/// slot packs a string's address and a tag of its hash, so a probe reads one cache line and
-/// dereferences only a string whose tag matches: a hit costs two dependent reads and a miss one,
-/// however many strings are live, where a chained or control-byte table would add a third read, a
-/// cache miss on every `mk_char` in a table of millions of strings.
+/// Open-addressed table packing each string's address and hash tag into one 8-byte slot so a miss
+/// takes one cache-line read and a hit two dependent reads (a chained or control-byte table adds a
+/// third read per `mk_char`).
 pub(crate) struct StringTable {
-    /// A power-of-two count of slots: 0 for empty, [`TOMBSTONE`] for a removed entry, and
-    /// otherwise a string's address over 8 in the low [`ADDRESS_BITS`] with the low
-    /// [`TAG_BITS`] of its hash above.
     slots: Vec<u64>,
-    /// Live entries; `tombstones` counts the removed ones still marking a probe path.
     len: usize,
     tombstones: usize,
-    /// Strings interned since the last collection that are too long for the small-object
-    /// space; the space's interned bits track the others.
     young_large: Vec<Sexp>,
-    /// Counts the changes that can fill a vacant slot or move the slots (an insert or a rebuild),
-    /// so a [`Vacancy`] found before an allocation can be checked after it.
+    /// Incremented on inserts and rebuilds so a [`Vacancy`] found before an allocation can be
+    /// validated afterwards; a collection only creates tombstones and leaves vacancies usable.
     generation: u32,
 }
 
-/// The slot where a string [`StringTable::find_or_vacancy`] did not find would go: the first
-/// tombstone on its probe path, or the empty slot that ended the path.
 #[derive(Clone, Copy)]
 pub(crate) struct Vacancy {
     index: usize,
     generation: u32,
 }
 
-/// Objects are 8-byte aligned (a short string takes a 40-byte slot) and user-space addresses fit
-/// in 48 bits on every supported platform, so an address over 8 takes 45 bits and leaves 19 for
-/// the tag. 47 bits would not do: on aarch64 Linux `mmap` places mappings just below 2^48.
+/// 8-byte alignment and 48-bit user-space addresses leave 45 address bits and 19 tag bits;
+/// 47 bits would fail on aarch64 Linux where `mmap` places mappings just below 2^48.
 const ADDRESS_BITS: u32 = 45;
 const ADDRESS_MASK: u64 = (1 << ADDRESS_BITS) - 1;
 const TAG_BITS: u32 = 64 - ADDRESS_BITS;
 const EMPTY: u64 = 0;
-/// No string lives in the last eight bytes of the address space, so this slot names none.
+/// No string lives in the last eight bytes of the address space.
 const TOMBSTONE: u64 = ADDRESS_MASK;
 const INITIAL_SLOTS: usize = 1 << 12;
 
-/// What one pass over a string's bytes tells `mk_char`: whether they hold a NUL byte, whether
-/// they are all ASCII, and their hash before the encoding is mixed in.
 pub(crate) struct Scan {
     pub any_nul: bool,
     pub ascii: bool,
@@ -113,16 +95,15 @@ const SEED_LOW: u64 = 0x243F_6A88_85A3_08D3;
 const SEED_HIGH: u64 = 0x1319_8A2E_0370_7344;
 const ONES: u64 = 0x0101_0101_0101_0101;
 const HIGHS: u64 = 0x8080_8080_8080_8080;
+const PREVENT_ZERO_COLLAPSE: u64 = 0xA409_3822_299F_31D0;
 
-/// Reads the bytes once, a word at a time, for the NUL test, the ASCII test and the hash together:
-/// re-interning a string that is already in the table costs little more than this pass and one
-/// probe, so separate passes would dominate it.
+/// Single-pass word-at-a-time scan for NUL check, ASCII check, and base hash: re-interning an
+/// existing string is dominated by this pass plus one probe, so separate passes would multiply it.
 #[inline]
 pub(crate) fn scan(bytes: &[u8]) -> Scan {
     let length = bytes.len();
     let (mut low, mut high) = (SEED_LOW, SEED_HIGH);
     let (mut zero_bits, mut high_bits) = (0u64, 0u64);
-    // The zero-byte test of a word, which is nonzero exactly when some byte of the word is zero.
     let zero_test = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS;
     if length >= 8 {
         let mut rest = bytes;
@@ -138,8 +119,7 @@ pub(crate) fn scan(bytes: &[u8]) -> Scan {
             high = mixed;
             rest = tail;
         }
-        // The last one or two words, read so that they end at the last byte: they may overlap
-        // each other or bytes already mixed in, which the tests and the hash both tolerate.
+        // Overlapping tail reads are tolerated by both the byte tests and the hash.
         let last = load(&bytes[length - 8..]);
         let before = load(&bytes[length.saturating_sub(16).min(length - 8)..][..8]);
         zero_bits |= zero_test(last) | zero_test(before);
@@ -150,7 +130,7 @@ pub(crate) fn scan(bytes: &[u8]) -> Scan {
         let first = u64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
         let tail = &bytes[length - 4..];
         let last = u64::from(u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]));
-        // The upper halves are padding, so they are set to a nonzero, ASCII byte for the tests.
+        // Upper halves are nonzero ASCII padding so they affect neither byte test.
         let pad = 0x0101_0101_0000_0000;
         zero_bits |= zero_test(first | pad) | zero_test(last | pad);
         high_bits |= first | last;
@@ -170,16 +150,11 @@ pub(crate) fn scan(bytes: &[u8]) -> Scan {
     }
 }
 
-/// The intern hash of a string, as the `CHARSXP` stores it: the scan's hash with the encoding
-/// bits mixed in, since the same bytes in two encodings are two strings.
 #[inline]
 pub(crate) fn hash(scan: &Scan, encoding_bits: u16) -> u32 {
     (fold(scan.state, SEED_HIGH ^ u64::from(encoding_bits)) >> 32) as u32
 }
 
-const PREVENT_ZERO_COLLAPSE: u64 = 0xA409_3822_299F_31D0;
-
-/// The folded multiply: the high and low halves of the full 128-bit product, xored.
 #[inline]
 fn fold(left: u64, right: u64) -> u64 {
     let product = u128::from(left) * u128::from(right);
@@ -193,15 +168,14 @@ fn load(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(word)
 }
 
-/// Whether the interned string `candidate` holds exactly `bytes`. Most strings are short, and two
-/// overlapping word loads compare them where a call to `memcmp` would cost more than the compare.
 #[inline]
 unsafe fn same_bytes(candidate: Sexp, bytes: &[u8]) -> bool {
     let length = bytes.len();
-    if unsafe { candidate.length() } as usize != length {
+    if candidate.length() as usize != length {
         return false;
     }
-    let stored = unsafe { std::slice::from_raw_parts(candidate.data() as *const u8, length) };
+    let stored = std::slice::from_raw_parts(candidate.data() as *const u8, length);
+    // Two overlapping word loads avoid a `memcmp` call on common short strings.
     if (8..=16).contains(&length) {
         load(stored) == load(bytes) && load(&stored[length - 8..]) == load(&bytes[length - 8..])
     } else {
@@ -226,31 +200,31 @@ impl StringTable {
         self.len
     }
 
-    #[inline]
-    pub unsafe fn find(&self, hash: u32, bytes: &[u8], encoding_bits: u16) -> Option<Sexp> {
+    #[inline(always)]
+    unsafe fn probe(&self, hash: u32, bytes: &[u8], encoding_bits: u16) -> Result<Sexp, usize> {
         let mask = self.slots.len() - 1;
         let tag = tag(hash);
         let mut index = home(hash, mask);
         loop {
             let slot = self.slots[index];
             if slot == EMPTY {
-                return None;
+                return Err(index);
             }
             if slot & !ADDRESS_MASK == tag && slot != TOMBSTONE {
-                let candidate = unsafe { unpack(slot) };
-                if unsafe { candidate.gp() } & gp::ENCODING == encoding_bits
-                    && unsafe { same_bytes(candidate, bytes) }
-                {
-                    return Some(candidate);
+                let candidate = unpack(slot);
+                if candidate.gp() & gp::ENCODING == encoding_bits && same_bytes(candidate, bytes) {
+                    return Ok(candidate);
                 }
             }
             index = (index + 1) & mask;
         }
     }
 
-    /// [`StringTable::find`], or on a miss the slot the string would take. The probe is the same
-    /// loop as `find`, so a hit costs nothing extra; only a miss in a table holding tombstones
-    /// walks its probe path again to take the first one.
+    #[inline]
+    pub unsafe fn find(&self, hash: u32, bytes: &[u8], encoding_bits: u16) -> Option<Sexp> {
+        self.probe(hash, bytes, encoding_bits).ok()
+    }
+
     #[inline]
     pub unsafe fn find_or_vacancy(
         &self,
@@ -258,40 +232,22 @@ impl StringTable {
         bytes: &[u8],
         encoding_bits: u16,
     ) -> Result<Sexp, Vacancy> {
-        let mask = self.slots.len() - 1;
-        let tag = tag(hash);
-        let mut index = home(hash, mask);
-        loop {
-            let slot = self.slots[index];
-            if slot == EMPTY {
-                break;
-            }
-            if slot & !ADDRESS_MASK == tag && slot != TOMBSTONE {
-                let candidate = unsafe { unpack(slot) };
-                if unsafe { candidate.gp() } & gp::ENCODING == encoding_bits
-                    && unsafe { same_bytes(candidate, bytes) }
-                {
-                    return Ok(candidate);
+        self.probe(hash, bytes, encoding_bits).map_err(|mut index| {
+            if self.tombstones != 0 {
+                let mask = self.slots.len() - 1;
+                let mut probe = home(hash, mask);
+                while probe != index && self.slots[probe] != TOMBSTONE {
+                    probe = (probe + 1) & mask;
                 }
+                index = probe;
             }
-            index = (index + 1) & mask;
-        }
-        if self.tombstones != 0 {
-            let mut probe = home(hash, mask);
-            while probe != index && self.slots[probe] != TOMBSTONE {
-                probe = (probe + 1) & mask;
+            Vacancy {
+                index,
+                generation: self.generation,
             }
-            index = probe;
-        }
-        Err(Vacancy {
-            index,
-            generation: self.generation,
         })
     }
 
-    /// [`StringTable::insert`] into the slot `vacancy` names, when nothing has been inserted
-    /// and the slots have not moved since it was found and the table need not grow. A
-    /// collection in between only turns entries into tombstones, which leaves the slot vacant.
     pub unsafe fn insert_at(
         &mut self,
         vacancy: Vacancy,
@@ -302,23 +258,21 @@ impl StringTable {
         if vacancy.generation != self.generation
             || (self.len + self.tombstones + 1) * 8 > self.slots.len() * 7
         {
-            return unsafe { self.insert(hash, string, space) };
+            return self.insert(hash, string, space);
         }
-        unsafe { self.fill(vacancy.index, hash, string, space) };
+        self.fill(vacancy.index, hash, string, space);
     }
 
-    /// Adds `string`, which the table must not hold, and records it as young.
     pub unsafe fn insert(&mut self, hash: u32, string: Sexp, space: &mut Space) {
         if (self.len + self.tombstones + 1) * 8 > self.slots.len() * 7 {
-            unsafe { self.rebuild() };
+            self.rebuild();
         }
         let mask = self.slots.len() - 1;
         let mut index = home(hash, mask);
-        // The string is absent, so it may take the first tombstone on its probe path.
-        while self.slots[index] != EMPTY && self.slots[index] != TOMBSTONE {
+        while is_live(self.slots[index]) {
             index = (index + 1) & mask;
         }
-        unsafe { self.fill(index, hash, string, space) };
+        self.fill(index, hash, string, space);
     }
 
     unsafe fn fill(&mut self, index: usize, hash: u32, string: Sexp, space: &mut Space) {
@@ -333,26 +287,20 @@ impl StringTable {
         }
     }
 
-    /// Replaces each entry's string with what `forward` returns for it, when that is another
-    /// string with the same text, such as the string moved elsewhere.
     pub unsafe fn forward(&mut self, forward: &dyn Fn(Sexp) -> Option<Sexp>) {
         for slot in &mut self.slots {
-            if *slot == EMPTY || *slot == TOMBSTONE {
-                continue;
-            }
-            if let Some(moved) = forward(unsafe { unpack(*slot) }) {
+            if is_live(*slot)
+                && let Some(moved) = forward(unpack(*slot))
+            {
                 *slot = (*slot & !ADDRESS_MASK) | (moved.as_ptr() as u64 >> 3);
             }
         }
     }
 
-    /// The table's slots and counts, for an image.
     pub fn image(&self) -> (&[u64], usize, usize) {
         (&self.slots, self.len, self.tombstones)
     }
 
-    /// Takes over the slots and counts [`StringTable::image`] gave in the writing process, whose
-    /// strings live at the same addresses here.
     pub fn load_image(&mut self, slots: Vec<u64>, len: usize, tombstones: usize) -> bool {
         if !slots.len().is_power_of_two() || len + tombstones > slots.len() {
             return false;
@@ -365,30 +313,26 @@ impl StringTable {
         true
     }
 
-    /// The young strings outside the small-object space.
     pub fn young_large(&self) -> &[Sexp] {
         &self.young_large
     }
 
-    /// Drops the entries for young strings the current minor collection did not mark. Runs
-    /// before the sweep, while the space's interned bits still name the dead strings.
+    /// Must run before sweep while the space's interned bits still name the dead strings.
     pub unsafe fn remove_dead_young(&mut self, space: &Space) {
         for string in space.unmarked_young_interned() {
-            unsafe { self.remove(string) };
+            self.remove(string);
         }
         for string in std::mem::take(&mut self.young_large) {
-            if unsafe { !space.is_marked(string) } {
-                unsafe { self.remove(string) };
+            if !space.is_marked(string) {
+                self.remove(string);
             }
         }
     }
 
     pub unsafe fn remove_dead(&mut self, space: &Space) {
-        // A pass in slot order reads the slots sequentially, and the marks it checks are
-        // independent loads the processor overlaps.
         let mut removed = 0;
         for slot in &mut self.slots {
-            if *slot != EMPTY && *slot != TOMBSTONE && unsafe { !space.is_marked(unpack(*slot)) } {
+            if is_live(*slot) && !space.is_marked(unpack(*slot)) {
                 *slot = TOMBSTONE;
                 removed += 1;
             }
@@ -397,13 +341,13 @@ impl StringTable {
         self.tombstones += removed;
         self.young_large.clear();
         if self.tombstones * 8 > self.slots.len() {
-            unsafe { self.rebuild() };
+            self.rebuild();
         }
     }
 
     unsafe fn remove(&mut self, string: Sexp) {
         let mask = self.slots.len() - 1;
-        let hash = unsafe { string.char_hash() };
+        let hash = string.char_hash();
         let wanted = pack(string, hash);
         let mut index = home(hash, mask);
         loop {
@@ -421,35 +365,23 @@ impl StringTable {
         }
     }
 
-    /// Re-places every live entry into the smallest power-of-two table they fill to at most 5/8,
-    /// which drops the tombstones. Growth at 7/8 then keeps the table between 5/16 and 7/8 full,
-    /// close to GNU R's chained table, which grows at 0.85. Near the top of that range a probe
-    /// for an absent string scans a few consecutive cache lines, but it compares only the tags in
-    /// them; a sparser table would double the slots' memory, 32 MB at four million strings, and
-    /// a growth step taken while the old slots are still live briefly costs both. Each entry's
-    /// hash is read from its string, in slot order, so the reads are independent and overlap.
+    /// Re-places live entries to at most 5/8 full (growth at 7/8 keeps load in 5/16..7/8, close to
+    /// GNU R's 0.85, avoiding doubling slot memory at millions of strings).
     unsafe fn rebuild(&mut self) {
         let old = std::mem::take(&mut self.slots);
-        unsafe {
-            self.place(
-                old.into_iter()
-                    .filter(|&slot| slot != EMPTY && slot != TOMBSTONE),
-            )
-        };
+        self.place(old.into_iter().filter(|&slot| is_live(slot)));
     }
 
-    /// Rebuilds the table with its entries placed in address order, so that where each entry
-    /// lands depends only on which strings are live and not on the order they were interned or
-    /// removed in. An image's intern table is then the same for the same live strings.
+    /// Rebuilds in address order so heap images have deterministic intern-table layout.
     pub unsafe fn canonicalize(&mut self) {
         let mut live: Vec<u64> = self
             .slots
             .iter()
             .copied()
-            .filter(|&slot| slot != EMPTY && slot != TOMBSTONE)
+            .filter(|&slot| is_live(slot))
             .collect();
         live.sort_unstable_by_key(|&slot| slot & ADDRESS_MASK);
-        unsafe { self.place(live) };
+        self.place(live);
     }
 
     unsafe fn place(&mut self, live: impl IntoIterator<Item = u64>) {
@@ -460,7 +392,7 @@ impl StringTable {
         self.generation = self.generation.wrapping_add(1);
         let mask = wanted - 1;
         for slot in live {
-            let hash = unsafe { unpack(slot).char_hash() };
+            let hash = unpack(slot).char_hash();
             let mut index = home(hash, mask);
             while self.slots[index] != EMPTY {
                 index = (index + 1) & mask;
@@ -471,8 +403,12 @@ impl StringTable {
     }
 }
 
-/// The first slot to probe for a hash. The bits above the tag pick it, after a multiply spreads
-/// all 32 hash bits into them.
+#[inline(always)]
+fn is_live(slot: u64) -> bool {
+    slot != EMPTY && slot != TOMBSTONE
+}
+
+/// Spreads all 32 hash bits into the upper half so the probe home is independent of the low tag bits.
 #[inline]
 fn home(hash: u32, mask: usize) -> usize {
     (u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize & mask
@@ -494,9 +430,9 @@ fn pack(string: Sexp, hash: u32) -> u64 {
 }
 
 /// # Safety
-/// `slot` must hold a string, neither empty nor a tombstone.
+/// `slot` must hold a live string (neither `EMPTY` nor `TOMBSTONE`).
 #[inline]
 unsafe fn unpack(slot: u64) -> Sexp {
     let pointer = ((slot & ADDRESS_MASK) << 3) as *mut Header;
-    Sexp::from_non_null(unsafe { NonNull::new_unchecked(pointer) })
+    Sexp::from_non_null(NonNull::new_unchecked(pointer))
 }
