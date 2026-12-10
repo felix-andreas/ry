@@ -4,8 +4,8 @@ re: user request
 kind: task
 id: lints-opt-in
 owner: antigravity
-status: open
-branch:
+status: working
+branch: main
 pr:
 
 Priority: ahead of the remaining swarm-0-cut work, because the user asked for it. It is in your area (`semantics/src/lints.rs`), and it goes before Wave B's lints.rs cuts, so the two don't collide.
