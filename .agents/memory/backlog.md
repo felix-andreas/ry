@@ -203,6 +203,11 @@ With the JIT on, thirteen of the fifteen `just bench applications` programs run 
 
 - **Tier 1 costs more wall time than its instruction count suggests**, because it adds mispredicted branches that callgrind's instruction count does not show. Closing the gap needs cheaper tier-1 compiles, not a change of the entry threshold (`decisions/jit-ssa.md`, "Tier 1 keeps the 3000-entry threshold"). With the inline frame probe, `functional` runs 1.8% fewer instructions with the JIT on than off, and `testthat_full` runs 1.2% more, mostly in tier 0's own functions.
 
+## Open: the closure call path
+
+- **Where a tier-0 closure call spends its instructions (measured, JIT off, under a calling handler).** `kid(i, 2L)` with `kid <- function(x, y) x` costs 1,240 instructions per call: `fast_call_generic` 480 (the plan check, the argument loop, the register window, the `Frame` and the `Resume` record, `reload`), `fast_return` 235, the argument reference 385 (`argument_reference` 65, `return_references` 65, forcing through `run_get_var`, `force_unforced_raw`, `holding`, `settle_promise` about 255), `release_slots` 58. No single line is above 30 instructions, so halving the call needs fewer kinds of work, not faster ones. On the application workload (`tools/bench/appsuite/app_workload.R`, `SCALE=0.3`) the call path's own functions are about 19% of 26.4G instructions.
+- **Candidates, largest first (each unbuilt and unmeasured).** (1) An argument reference as a slot entry instead of a pooled promise: the callee's slot names the caller's slot or argument code, forcing writes the value into the slot, and `substitute`, `missing` and promise inspection read the expression from the call; this removes the pool traffic and most of the forcing, an estimated 2 to 3% of the workload. (2) One record for `Frame` and `Resume` on an in-place call, with the handler and restart stacks recorded as positions instead of cloned `Rc`s. (3) Arguments written straight into the register window instead of through `frame_args`, which `sys.call()` and `match.call()` read and could rebuild from the call and the site's plan.
+
 ## Open: console input in ry's runtime
 
 - Ctrl-C during the script `ry run` queues before its console is not reported to the preflight, because the script goes to R as one unit: the console session keeps the bindings of the script's unrun rest.
