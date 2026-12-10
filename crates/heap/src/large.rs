@@ -13,6 +13,9 @@ pub(crate) const MAPPED_BYTES: usize = 1 << 20;
 pub(crate) struct MappedPool {
     mappings: Vec<Mapping>,
     bytes: usize,
+    /// Kept at the heap's vector limit: the pool never lifts peak RSS above the live peak, while a
+    /// smaller limit unmaps and refaults buffers in loops (such as 40 MB `1:n` or 8 MB arithmetic
+    /// temporaries) without lowering peak memory.
     pub limit: usize,
 }
 
@@ -30,15 +33,22 @@ impl MappedPool {
         }
     }
 
+    /// # Safety
+    /// `size` must be at least [`MAPPED_BYTES`], and the memory must be released with
+    /// [`MappedPool::release`] and the same `size`.
     pub unsafe fn allocate(&mut self, size: usize, zeroed: usize) -> Option<NonNull<u8>> {
         let length = page_rounded(size)?;
         if let Some(address) = self.reuse(length) {
             std::ptr::write_bytes(address.as_ptr(), 0, zeroed.min(size));
             return Some(address);
         }
+        // A fresh anonymous mapping reads as zero.
         map(length)
     }
 
+    /// # Safety
+    /// `address` must come from [`MappedPool::allocate`] with the same `size`, and nothing may
+    /// use it afterwards.
     pub unsafe fn release(&mut self, address: NonNull<u8>, size: usize) {
         let Some(length) = page_rounded(size) else {
             return;
@@ -110,6 +120,8 @@ impl Drop for MappedPool {
     }
 }
 
+/// Serves blocks at or above [`MAPPED_BYTES`] from anonymous mappings (`mremap` on grow) so
+/// builtin buffers do not stay resident in the inner allocator on top of mapped vectors.
 pub struct Mapped<A>(pub A);
 
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Mapped<A> {
@@ -124,6 +136,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Mapped<A> {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if is_mapped(layout) {
+            // A fresh anonymous mapping reads as zero.
             return self.alloc(layout);
         }
         self.0.alloc_zeroed(layout)
@@ -171,7 +184,9 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Mapped<A> {
     }
 }
 
-/// Scopes `MADV_HUGEPAGE` advice on [`Mapped`] allocations (process-wide for worker threads).
+/// Scopes `MADV_HUGEPAGE` advice on [`Mapped`] allocations (process-wide so worker threads inherit
+/// it). Scoped because size alone cannot tell a dense table buffer from a partly-filled reserved
+/// table, which under huge pages commits its trailing 2 MiB in full.
 pub fn huge_pages() -> HugePages {
     HUGE_PAGE_SCOPES.fetch_add(1, Ordering::Relaxed);
     HugePages(())
@@ -187,6 +202,8 @@ impl Drop for HugePages {
 
 static HUGE_PAGE_SCOPES: AtomicUsize = AtomicUsize::new(0);
 
+/// Page-aligned mappings serve only Linux allocations with alignment at most a page; non-Linux
+/// falls back to the inner allocator because the fallback `map` calls the global allocator itself.
 fn is_mapped(layout: Layout) -> bool {
     cfg!(target_os = "linux") && layout.size() >= MAPPED_BYTES && layout.align() <= page_size()
 }
@@ -244,6 +261,9 @@ unsafe fn remap(address: NonNull<u8>, length: usize, new_length: usize) -> Optio
 #[cfg(target_os = "linux")]
 const HUGE_PAGE_BYTES: usize = 2 << 20;
 
+/// Advises huge pages for `Mapped` buffers only. `MappedPool` large vectors never ask: resizing
+/// kept mappings with `mremap` under huge pages multiplied kernel zeroing and compaction time in
+/// subset loops. Return value is unchecked because kernels without THP refuse it harmlessly.
 #[cfg(target_os = "linux")]
 unsafe fn advise_huge(address: NonNull<u8>, length: usize) -> NonNull<u8> {
     if length >= HUGE_PAGE_BYTES && HUGE_PAGE_SCOPES.load(Ordering::Relaxed) > 0 {
@@ -266,6 +286,10 @@ unsafe fn unmap(address: NonNull<u8>, length: usize) {
         );
     }
 }
+
+// Non-Linux fallback: the global allocator serves large vectors too, and without `mremap` to
+// resize in place the pool reuses only exact-length blocks while `Mapped` passes every block
+// through.
 
 #[cfg(not(target_os = "linux"))]
 fn page_size() -> usize {

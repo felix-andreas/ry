@@ -138,6 +138,8 @@ impl SexpType {
         KIND_TRAITS[self as usize] & LEAF != 0
     }
 
+    /// ALTREP instances report a vector type but have the triple shape, so callers walking objects
+    /// must check `is_altrep` first.
     #[inline]
     pub fn shape(self) -> Shape {
         SHAPES[self as usize]
@@ -235,23 +237,34 @@ pub mod gp {
     pub const UTF8: u16 = 1 << 3;
     pub const S4_OBJECT: u16 = 1 << 4;
     pub const CACHED: u16 = 1 << 5;
+    /// GNU R's `GROWABLE_MASK` on a vector (shares bit 5 with `CACHED` on strings).
     pub const GROWABLE: u16 = 1 << 5;
     pub const ASCII: u16 = 1 << 6;
     pub const ENCODING: u16 = BYTES | LATIN1 | UTF8;
     pub const BINDING_MISSING: u16 = 1 << 0;
+    /// S4 method formal missing from generic call (GNU R `MISSING == 1`); stays missing when forwarded.
     pub const BINDING_ABSENT: u16 = 1 << 1;
     pub const BINDING_LOCKED: u16 = 1 << 14;
     pub const ACTIVE_BINDING: u16 = 1 << 15;
     pub const FRAME_LOCKED: u16 = 1 << 14;
+    /// Closure frame: bindings do not bump the binding epoch and cached lookups skip it.
     pub const FUNCTION_FRAME: u16 = 1 << 8;
+    /// Referenced as an enclosure or lookup start; re-parenting an env without it cannot invalidate caches.
     pub const ENCLOSING: u16 = 1 << 0;
+    /// Live compiled frame keeps uncounted values in registers; external writers must respect it.
     pub const COMPILED_FRAME: u16 = 1 << 9;
+    /// Live slot frame with all variables still in slots (no cells allocated yet).
     pub const PENDING_FRAME: u16 = 1 << 7;
+    /// Live slot frame with some variables moved into cells while others stay in slots.
     pub const PARTIAL_FRAME: u16 = 1 << 6;
     pub const SLOT_FRAME: u16 = PENDING_FRAME | PARTIAL_FRAME;
+    /// Cell or symbol depended on by a compiled lookup; rebinding bumps both epoch and symbol stamp.
     pub const WATCHED: u16 = 1 << 10;
+    /// Set (never cleared) when bound in any attached non-base frame or slot frame; absence lets
+    /// base-function guards skip walking the search path.
     pub const BOUND_ELSEWHERE: u16 = 1 << 11;
     pub const DISPATCH_VARIABLE: u16 = 1 << 12;
+    /// Enclosure chain may reach emptyenv without passing base; inherited from enclosure.
     pub const DETACHED: u16 = 1 << 11;
     pub const NATIVE_ENTRY: u16 = 1 << 11;
     pub const TYPED_DEFINITION: u16 = 1 << 12;
@@ -263,6 +276,7 @@ pub mod gp {
     pub const CLOSURE_TRACE: u16 = 1 << 13;
     pub const CLOSURE_MAYBE_JIT: u16 = 1 << 6;
     pub const CLOSURE_NO_JIT: u16 = 1 << 5;
+    /// Every bit a closure can carry; no two may share a position.
     pub const CLOSURE_BITS: [u16; 7] = [
         S4_OBJECT,
         CLOSURE_NO_JIT,
@@ -277,11 +291,14 @@ pub mod gp {
 pub(crate) mod gc_bits {
     pub const MARK: u8 = 1 << 0;
     pub const REMEMBERED: u8 = 1 << 1;
+    /// Header mirror of sticky mark so the write barrier avoids bitmap lookup; never cleared while alive.
     pub const OLD: u8 = 1 << 2;
+    /// Raw element pointer handed out (`STRING_PTR`/`DATAPTR`), so stores bypass the write barrier.
     pub const ESCAPED: u8 = 1 << 3;
     pub const ZERO_LISTED: u8 = 1 << 4;
     pub const HELD: u8 = 1 << 5;
     pub const RELEASED: u8 = 1 << 6;
+    /// Survived intermediate/major GC; unless remembered or escaped, points only to tenured objects.
     pub const TENURED: u8 = 1 << 7;
 }
 
@@ -289,11 +306,17 @@ pub(crate) mod flag_bits {
     pub const OBJECT: u8 = 1 << 0;
     pub const ALTREP: u8 = 1 << 1;
     pub const RESIZABLE: u8 = 1 << 2;
+    /// GNU R's `DISABLE_REFCNT`: fields do not count as references (e.g. `*tmp*` in complex assignment).
     pub const UNTRACKED: u8 = 1 << 3;
+    /// Ry Array (attribute-free, NA-free); lives here rather than `gp` so C `LEVELS()` never sees it.
     pub const ARRAY: u8 = 1 << 4;
+    /// Weak `(key, value)` cache list; GC zeroes dead pairs instead of marking through cards.
     pub const WEAK_PAIRS: u8 = 1 << 5;
+    /// Valid-UTF-8 fact on interned `CHARSXP` (not reachable from C, unlike `gp::ASCII`); shares bit 6 with `INERT_ELEMENTS`.
     pub const VALID_UTF8: u8 = 1 << 6;
+    /// Every list element is inert (`is_inert`), so dead-list release skips walking elements (safe to overcount).
     pub const INERT_ELEMENTS: u8 = 1 << 6;
+    /// Held in `R_PreserveObject` so frame release can skip it from the header alone.
     pub const PRECIOUS: u8 = 1 << 7;
 }
 
@@ -316,10 +339,15 @@ pub(crate) struct TripleObject {
     pub third: Cell<Sexp>,
 }
 
+/// Lookup caches are untraced: readers validate the stamp first, and a current stamp guarantees
+/// the cached cell is still bound on the search path.
 #[repr(C)]
 pub(crate) struct SymbolObject {
     pub triple: TripleObject,
+    /// 32-bit share of lookup stamp (packs with `method_row` to fit 64 bytes); wrap adds 2^32 to
+    /// the heap epoch.
     pub epoch: Cell<u32>,
+    /// 1-based row in the interpreter's S3 method table (0 for none); cleared in heap images.
     pub method_row: Cell<u32>,
     pub global_cell: Cell<Option<Sexp>>,
     pub global_stamp: Cell<u64>,
@@ -334,6 +362,7 @@ pub(crate) struct EnvironmentObject {
     pub enclosure: Cell<Sexp>,
 }
 
+// Every closure call allocates an environment; exceeding 192 bytes pushes calls to a larger class.
 const _: () = assert!(size_of::<EnvironmentObject>() <= 192);
 
 #[repr(C)]
@@ -364,6 +393,7 @@ pub(crate) struct PrimitiveObject {
 pub(crate) struct RecordObject {
     pub header: Header,
     pub layout: Cell<u32>,
+    /// Cached in the object (fills padding) so GC and sweep size and trace without the layout table.
     pub slot_count: Cell<u32>,
     pub unboxed: Cell<u64>,
 }
@@ -377,7 +407,8 @@ pub enum Slot {
 }
 
 pub const UNBOXED_SLOTS: usize = 64;
-/// Quiet-NaN upper words tagging unboxed 32-bit integer/logical record slots.
+/// Quiet-NaN upper words tagging unboxed 32-bit integer/logical record slots; doubles matching a
+/// prefix stay boxed so NaN payloads (`NA_real_`) stay exact.
 pub const INTEGER_PREFIX: u32 = 0xFFF9_A11E;
 pub const LOGICAL_PREFIX: u32 = 0xFFF9_A11F;
 
@@ -401,6 +432,7 @@ impl Slot {
     }
 }
 
+/// Keeps resizable vectors and Arrays boxed so grow-in-place and the Array flag are preserved.
 pub unsafe fn slot_for(value: Sexp, index: usize) -> Slot {
     if index >= UNBOXED_SLOTS
         || value.is_altrep()
@@ -430,12 +462,15 @@ pub unsafe fn slot_for(value: Sexp, index: usize) -> Slot {
     }
 }
 
+/// High bit of `RecordObject::layout`: slot 0 holds a typed-core value address, all slots are
+/// marked raw (GC skips), and compiled layout checks fail and settle the record first.
 pub const LAZY_RECORD: u32 = 1 << 31;
 pub const RECORD_DATA_OFFSET: usize = size_of::<RecordObject>();
 pub const RECORD_LAYOUT_OFFSET: usize = std::mem::offset_of!(RecordObject, layout);
 pub const RECORD_UNBOXED_OFFSET: usize = std::mem::offset_of!(RecordObject, unboxed);
 pub const VECTOR_DATA_OFFSET: usize = size_of::<VectorObject>();
 
+/// Header offsets read inline by tier-1 JIT variable loads (`crates/jit/src/codegen.rs`).
 pub mod header_layout {
     use super::Header;
     pub const KIND: usize = std::mem::offset_of!(Header, kind);
@@ -479,8 +514,10 @@ pub(crate) fn is_inert(kind: u8, flags: u8, size_class: u8) -> bool {
 }
 
 pub const LARGEST_SMALL_BYTES: usize = 2048;
+/// Large handle vectors append one card byte per 128 elements so minor GC rescans only dirty cards.
 pub const CARD_ELEMENTS: usize = 128;
 pub(crate) const CARD_CLEAN: u8 = 0;
+/// Tenured card with younger-old children only: skipped by minor GC, scanned by intermediate GC.
 pub(crate) const CARD_UNTENURED: u8 = 1;
 pub(crate) const CARD_YOUNG: u8 = 2;
 
@@ -560,6 +597,8 @@ macro_rules! flag_accessors {
 }
 
 impl Sexp {
+    /// # Safety
+    /// `pointer` must be null or point at a live heap object.
     pub unsafe fn from_raw(pointer: *mut Header) -> Option<Sexp> {
         NonNull::new(pointer).map(Sexp)
     }
@@ -586,6 +625,8 @@ impl Sexp {
 
     pub unsafe fn kind(self) -> SexpType {
         let kind = self.header().kind.get();
+        // Debug poisons with a non-`SexpType` byte and checks here; release poisons with `Free` to
+        // keep this hottest accessor branchless.
         if cfg!(debug_assertions) && kind > SexpType::Free as u8 {
             freed_object(self);
         }
@@ -680,6 +721,7 @@ impl Sexp {
         self.flags() & flag_bits::UNTRACKED == 0
     }
 
+    /// Tests kind and flags in one masked `u32` load of the header's first word.
     #[inline(always)]
     pub unsafe fn is_plain_scalar(self, kind: SexpType, nil: Sexp) -> bool {
         const MASK: u32 = u32::from_ne_bytes([
@@ -715,6 +757,7 @@ impl Sexp {
         }
     }
 
+    /// Increments refcount and checks `is_inert` from one header read so list copies stay branchless.
     #[inline(always)]
     pub(crate) unsafe fn increment_refcount_inert(self) -> bool {
         let header = self.header();
@@ -767,6 +810,8 @@ impl Sexp {
         (self.capacity() as u64 >> 32) as u32
     }
 
+    /// Low half of `CHARSXP`'s capacity field (high half is the intern hash), matching GNU R so
+    /// string kernels read it in one load.
     pub unsafe fn char_truelength(self) -> i32 {
         self.capacity() as u64 as u32 as i32
     }
@@ -806,6 +851,7 @@ impl Sexp {
         *(self.data() as *const Sexp).add(index)
     }
 
+    // Out of line so `element` stays small enough to inline into interpreter loops.
     #[cold]
     #[inline(never)]
     unsafe fn altrep_element(self, index: usize) -> Sexp {
@@ -815,6 +861,7 @@ impl Sexp {
         }
     }
 
+    /// Excludes `WEAK_PAIRS` lists so card scanning never marks weak pairs (GC clears dead pairs).
     #[inline]
     pub(crate) unsafe fn is_carded(self) -> bool {
         self.size_class() == LARGE_CLASS
@@ -892,6 +939,7 @@ impl Sexp {
         }
     }
 
+    /// Unlike [`Sexp::record_handle`], accepts lazy records (all slots marked raw, returning `None`).
     pub(crate) unsafe fn record_child(self, index: usize) -> Option<Sexp> {
         let (bits, raw) = self.record_slot_bits(index);
         (!raw).then(|| Sexp(NonNull::new_unchecked(bits as *mut Header)))

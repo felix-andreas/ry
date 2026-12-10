@@ -16,7 +16,10 @@ use {
     },
 };
 
+/// Frames up to this size are scanned (guarded by the filter and slot hints), avoiding index
+/// allocation on calls with many formals and locals such as `seq.default`.
 const INDEX_THRESHOLD: usize = 32;
+/// Keeps `EnvironmentObject` (with its symbol filter) inside the 192-byte size class.
 const INLINE_BINDINGS: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -26,6 +29,7 @@ struct Binding {
     cell: Sexp,
 }
 
+/// Tombstone symbol for O(1) removal without shifting slots; no real symbol lives at this address.
 const REMOVED: Sexp = Sexp::dangling();
 /// High bit of `Frame::formals`: set when a symbol is bound twice (duplicate formals), disabling hints.
 const SHADOWED: u32 = 1 << 31;
@@ -37,10 +41,19 @@ const EMPTY_CHAIN: u32 = u32::MAX;
 #[derive(Default)]
 pub struct Frame {
     bindings: Bindings,
+    /// Boxed because only hashed frames carry GNU R's listing-order table; widening `Frame` would
+    /// push every environment out of the 192-byte size class.
     table: Option<Box<HashTable>>,
+    /// Leading formal slots (listed last in GNU R). Shares top bit [`SHADOWED`] for size class.
     formals: u32,
+    /// Removed slot count, or live slot-frame stack index under [`SLOT_OWNER`] (slot-frame
+    /// environments lift all variables before any binding is removed).
     removed: u32,
+    /// Bloom bit per symbol ever bound or expected here; never cleared on removal so missed probes
+    /// skip scanning.
     filter: u64,
+    /// Slot-frame variable names kept alive by the frame's function; distinguishes real slot names
+    /// from filter false positives.
     expected: Option<Sexp>,
 }
 
@@ -49,6 +62,9 @@ fn filter_bit(symbol: Sexp) -> u64 {
     1 << ((symbol.as_ptr() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58)
 }
 
+/// Every attached-frame binding and slot-frame name passes here so [`gp::BOUND_ELSEWHERE`] stays
+/// sound; detached frames skip it until attached so tables under the empty env do not taint every
+/// primitive. Tests before storing to keep symbol headers clean.
 #[inline(always)]
 fn mark_bound_elsewhere(symbol: Sexp) {
     // SAFETY: frames hold only interned symbols, which live as long as the heap.
@@ -80,6 +96,7 @@ pub mod layout {
     }
 }
 
+/// Custom inline-or-spilled buffer (not `SmallVec`) so JIT code reads it at fixed [`layout`] offsets.
 struct Bindings {
     length: u32,
     capacity: u32,
@@ -95,7 +112,10 @@ union Storage {
 struct Spilled {
     /// First so machine code loads it from `layout::STORAGE`.
     slots: *mut Binding,
+    /// Leading slots already known old at the last minor GC; slots append so minor GC rescans only
+    /// the tail (compaction resets to 0).
     scanned: u32,
+    /// Built past [`INDEX_THRESHOLD`] once spilled; spilled frames never move back inline.
     index: Option<SlotIndex>,
 }
 
@@ -277,6 +297,9 @@ impl DerefMut for Bindings {
 
 impl Frame {
     /// Initializes an empty frame in place so closure calls avoid copying the inline buffer.
+    ///
+    /// # Safety
+    /// `frame` must be valid for writes and must not hold a live frame.
     #[inline(always)]
     pub unsafe fn write_empty(frame: *mut Frame, bindings: usize) {
         use std::ptr::{addr_of_mut, write};
@@ -394,6 +417,7 @@ impl Frame {
 
     #[inline(always)]
     pub fn find_hinted(&self, symbol: Sexp, hint: &mut u32) -> Option<Sexp> {
+        // Most probes miss, so the bloom filter runs before the slot hint.
         if self.filter & filter_bit(symbol) == 0 {
             return None;
         }
@@ -490,6 +514,8 @@ impl Frame {
         self.bindings.reindex();
     }
 
+    /// # Safety
+    /// Every cell in the frame must be live, which holds while the environment is reachable.
     pub unsafe fn listed_cells(&self) -> Vec<Sexp> {
         let Some(table) = &self.table else {
             let formals = ((self.formals & !SHADOWED) as usize).min(self.bindings.len());
@@ -513,6 +539,11 @@ impl Frame {
         listed
     }
 
+    /// Returns `(bucket_lengths, nchains)` for `env.profile`; `nchains` is GNU R's `HASHPRI` and
+    /// can exceed the number of non-empty buckets.
+    ///
+    /// # Safety
+    /// Every cell in the frame must be live, which holds while the environment is reachable.
     pub unsafe fn hash_profile(&self) -> Option<(Vec<usize>, usize)> {
         let table = self.table.as_ref()?;
         let lengths = table
@@ -531,6 +562,8 @@ impl Frame {
         Some((lengths, table.count as usize))
     }
 
+    /// Only duplicate formals (`formals<-`) repeat a symbol; the first cell keeps answering
+    /// lookups, matching GNU R's frame list.
     pub(crate) fn insert(&mut self, symbol: Sexp, cell: Sexp, attached: bool) {
         if attached {
             mark_bound_elsewhere(symbol);
@@ -656,6 +689,8 @@ impl Frame {
         self.bindings.reindex();
     }
 
+    /// Only frames owning external memory are marked finalizable (so sweep skips inline call
+    /// frames) and serialized separately in heap images.
     pub(crate) fn owns_memory(&self) -> bool {
         self.bindings.spilled() || self.table.is_some()
     }
@@ -839,6 +874,8 @@ impl SlotIndex {
                 break;
             }
             let home = SlotIndex::home((entry >> 32) as u32, capacity);
+            // Backward-shift deletion: fill `hole` when it lies between `home` and `next` so
+            // lookups need no tombstones.
             if (next.wrapping_sub(home) & mask) >= (next.wrapping_sub(hole) & mask) {
                 self.entries[hole] = entry;
                 hole = next;
@@ -850,7 +887,8 @@ impl SlotIndex {
     }
 }
 
-/// GNU R's chained hash table, maintained in step with inserts/removals to preserve listing order.
+/// GNU R's chained hash table, kept in step with inserts and removals to match listing order
+/// (never shrinks; `count` is GNU R's `HASHPRI` and falls only when a bucket empties).
 #[derive(Clone)]
 pub(crate) struct HashTable {
     pub heads: Vec<u32>,
@@ -880,6 +918,8 @@ impl HashTable {
         self.next.push(EMPTY_CHAIN);
     }
 
+    /// Matches GNU R's `R_HashSet`: prepends to bucket, increments `count` unconditionally, and
+    /// grows at >85% to `size * 1.2 + 1`.
     fn insert(&mut self, position: usize) {
         let bucket = self.hashes[position] as usize % self.heads.len();
         self.next[position] = self.heads[bucket];
@@ -890,9 +930,12 @@ impl HashTable {
         }
     }
 
+    /// Models a transient binding added and removed within one op (such as `*tmp*` in complex
+    /// assignment): it can trigger growth, and removal lowers `count` only if its bucket was empty.
     fn count_transient(&mut self, hash: u32) {
         self.count += 1;
         if self.count as f64 > self.heads.len() as f64 * 0.85 {
+            // The regrown count omits the transient, matching its removal.
             self.grow();
         } else if self.heads[hash as usize % self.heads.len()] == EMPTY_CHAIN {
             self.count -= 1;

@@ -1,6 +1,13 @@
 //! Start-up heap images: snapshots of a heap's small-object pages (at [`crate::space::IMAGE_BASE`])
 //! and large objects (at [`IMAGE_LARGE_BASE`]) that another process of the same build loads in
-//! place without pointer relocation, validated by a precondition digest.
+//! place without pointer relocation.
+//!
+//! Two invariants make loading without relocation sound:
+//! - **Same starting state:** [`Heap::image_precondition`] digests the allocation state before
+//!   start-up so every object the loading heap already holds sits at the same address in the image.
+//! - **No process-local addresses in pages:** spilled frames, external pointers, and native-address
+//!   fixed objects (primitives, ALTREP class tables) are cleared in the written pages and restored
+//!   by the loader for its own process.
 
 use {
     crate::{
@@ -33,6 +40,7 @@ impl Relocation {
                 continue;
             }
             let moved = [to.as_slice(), &text[from.len()..]].concat();
+            // A path keeps its encoding marks unless the new prefix is non-ASCII, which makes it UTF-8.
             let bits = if to.is_ascii() {
                 bits
             } else {
@@ -182,6 +190,7 @@ impl Heap {
         self.space.pin_allocated();
     }
 
+    /// Writes a compacted heap image; leaves this heap fit only to be dropped or exited from.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn write_image(
         &mut self,
@@ -225,11 +234,13 @@ impl Heap {
         }
         self.forward_roots(&mut roots, replace);
         for symbol in self.symbols.values() {
+            // Stamps saved in compiled code must not match after a load.
             bump_symbol_epoch(&mut self.enclosure_epoch, *symbol);
             symbol.reset_symbol_caches();
         }
         self.collect_for_image(&keep(&roots));
         if !self.ready_to_finalize.is_empty() {
+            // Finalizers left pending by start-up are not run by the loading process either.
             self.ready_to_finalize.clear();
             self.collect_for_image(&keep(&roots));
         }
@@ -253,6 +264,7 @@ impl Heap {
         let mut out = Writer::default();
         out.bytes.extend_from_slice(MAGIC);
         out.u64(precondition);
+        // Numbered before anything moves so `index` names each object by its pre-compaction address.
         let index = self.space.slot_index(self.large.iter().copied());
         let mut ids = self.number_for_image(&index, &fixed_objects, &roots);
         let mut numbering = Digest::new();
@@ -345,10 +357,12 @@ impl Heap {
         std::ptr::copy_nonoverlapping(source.add(copied), copy.add(copied), page_length - copied);
         for frame in &frames {
             let offset = frame.env.frame_ptr() as usize - base;
+            // An empty frame leaves inline storage uninitialized, which would keep the spilled pointer.
             std::ptr::write_bytes(copy.add(offset), 0, size_of::<Frame>());
             Frame::write_empty(copy.add(offset).cast(), 0);
         }
         let header = size_of::<Header>();
+        // The loader keeps its own contents of these objects, so the image's are zeroed.
         for &(offset, size) in &kept {
             if offset + size <= pages.len() * 8 {
                 std::ptr::write_bytes(copy.add(offset + header), 0, size - header);
@@ -361,6 +375,7 @@ impl Heap {
                 .cast::<*mut c_void>()
                 .write_unaligned(std::ptr::null_mut());
         }
+        // Empty pages are already zero in a loading process, so the image omits them.
         let page_words = PAGE_SIZE / 8;
         let mut stored = 0;
         for page in 0..pages.len() / page_words {
@@ -520,7 +535,8 @@ impl Heap {
         for &object in fixed_objects {
             fixed.insert(object);
         }
-        // Symbols, environments, fixed objects, and ALTREP instances keep their addresses.
+        // Symbols and environments stay (frames and record layouts hash their addresses), as do
+        // fixed objects (held by the loading process) and ALTREP instances (classes may keep them).
         let movable: Vec<Sexp> = ranked
             .iter()
             .copied()
@@ -674,6 +690,7 @@ impl Heap {
         Ok(section)
     }
 
+    /// Omits symbol print names, because relocating one would rename the symbol.
     unsafe fn relocatable_strings(
         &self,
         live: &[Sexp],
@@ -713,6 +730,7 @@ impl Heap {
         strings
     }
 
+    /// An [`ImageError::Mismatch`] leaves the heap unchanged; any other error leaves it unusable.
     pub unsafe fn load_image(
         &mut self,
         metadata: &[u8],
@@ -895,6 +913,7 @@ impl Heap {
                 removed,
                 table,
             };
+            // The page holds an empty frame that owns nothing, so it is overwritten unread.
             std::ptr::write(
                 env.frame_ptr(),
                 Frame::from_image(image, nil, !env.has_gp(gp::DETACHED)),
@@ -908,6 +927,8 @@ impl Heap {
             object.set_external_address(pointer);
         }
 
+        // The writer lists strings in address order, so `moved` stays sorted for binary search
+        // (the loader builds no slot index).
         let mut moved: Vec<(Sexp, Sexp)> = Vec::new();
         let mut previous = 0usize;
         for _ in 0..input.u32()? {
@@ -976,6 +997,8 @@ impl Heap {
     }
 }
 
+/// Fixed objects whose contents stay the loader's (primitives and plain vectors such as ALTREP
+/// class method tables that hold native addresses).
 unsafe fn keeps_contents(object: Sexp) -> bool {
     match object.kind().shape() {
         Shape::Primitive => true,

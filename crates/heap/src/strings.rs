@@ -56,11 +56,16 @@ impl Encoding {
     }
 }
 
+/// Open-addressed table packing each string's address and hash tag into one 8-byte slot so a miss
+/// takes one cache-line read and a hit two dependent reads (a chained or control-byte table adds a
+/// third read per `mk_char`).
 pub(crate) struct StringTable {
     slots: Vec<u64>,
     len: usize,
     tombstones: usize,
     young_large: Vec<Sexp>,
+    /// Incremented on inserts and rebuilds so a [`Vacancy`] found before an allocation can be
+    /// validated afterwards; a collection only creates tombstones and leaves vacancies usable.
     generation: u32,
 }
 
@@ -70,11 +75,13 @@ pub(crate) struct Vacancy {
     generation: u32,
 }
 
-/// 8-byte alignment + 48-bit user-space addresses leave 45 address bits and 19 tag bits.
+/// 8-byte alignment and 48-bit user-space addresses leave 45 address bits and 19 tag bits;
+/// 47 bits would fail on aarch64 Linux where `mmap` places mappings just below 2^48.
 const ADDRESS_BITS: u32 = 45;
 const ADDRESS_MASK: u64 = (1 << ADDRESS_BITS) - 1;
 const TAG_BITS: u32 = 64 - ADDRESS_BITS;
 const EMPTY: u64 = 0;
+/// No string lives in the last eight bytes of the address space.
 const TOMBSTONE: u64 = ADDRESS_MASK;
 const INITIAL_SLOTS: usize = 1 << 12;
 
@@ -90,7 +97,8 @@ const ONES: u64 = 0x0101_0101_0101_0101;
 const HIGHS: u64 = 0x8080_8080_8080_8080;
 const PREVENT_ZERO_COLLAPSE: u64 = 0xA409_3822_299F_31D0;
 
-/// Single-pass word-at-a-time scan for NUL check, ASCII check, and base hash.
+/// Single-pass word-at-a-time scan for NUL check, ASCII check, and base hash: re-interning an
+/// existing string is dominated by this pass plus one probe, so separate passes would multiply it.
 #[inline]
 pub(crate) fn scan(bytes: &[u8]) -> Scan {
     let length = bytes.len();
@@ -111,6 +119,7 @@ pub(crate) fn scan(bytes: &[u8]) -> Scan {
             high = mixed;
             rest = tail;
         }
+        // Overlapping tail reads are tolerated by both the byte tests and the hash.
         let last = load(&bytes[length - 8..]);
         let before = load(&bytes[length.saturating_sub(16).min(length - 8)..][..8]);
         zero_bits |= zero_test(last) | zero_test(before);
@@ -121,6 +130,7 @@ pub(crate) fn scan(bytes: &[u8]) -> Scan {
         let first = u64::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
         let tail = &bytes[length - 4..];
         let last = u64::from(u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]));
+        // Upper halves are nonzero ASCII padding so they affect neither byte test.
         let pad = 0x0101_0101_0000_0000;
         zero_bits |= zero_test(first | pad) | zero_test(last | pad);
         high_bits |= first | last;
@@ -165,6 +175,7 @@ unsafe fn same_bytes(candidate: Sexp, bytes: &[u8]) -> bool {
         return false;
     }
     let stored = std::slice::from_raw_parts(candidate.data() as *const u8, length);
+    // Two overlapping word loads avoid a `memcmp` call on common short strings.
     if (8..=16).contains(&length) {
         load(stored) == load(bytes) && load(&stored[length - 8..]) == load(&bytes[length - 8..])
     } else {
@@ -306,6 +317,7 @@ impl StringTable {
         &self.young_large
     }
 
+    /// Must run before sweep while the space's interned bits still name the dead strings.
     pub unsafe fn remove_dead_young(&mut self, space: &Space) {
         for string in space.unmarked_young_interned() {
             self.remove(string);
@@ -353,6 +365,8 @@ impl StringTable {
         }
     }
 
+    /// Re-places live entries to at most 5/8 full (growth at 7/8 keeps load in 5/16..7/8, close to
+    /// GNU R's 0.85, avoiding doubling slot memory at millions of strings).
     unsafe fn rebuild(&mut self) {
         let old = std::mem::take(&mut self.slots);
         self.place(old.into_iter().filter(|&slot| is_live(slot)));
@@ -394,6 +408,7 @@ fn is_live(slot: u64) -> bool {
     slot != EMPTY && slot != TOMBSTONE
 }
 
+/// Spreads all 32 hash bits into the upper half so the probe home is independent of the low tag bits.
 #[inline]
 fn home(hash: u32, mask: usize) -> usize {
     (u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize & mask
@@ -414,6 +429,8 @@ fn pack(string: Sexp, hash: u32) -> u64 {
     (address >> 3) | tag(hash)
 }
 
+/// # Safety
+/// `slot` must hold a live string (neither `EMPTY` nor `TOMBSTONE`).
 #[inline]
 unsafe fn unpack(slot: u64) -> Sexp {
     let pointer = ((slot & ADDRESS_MASK) << 3) as *mut Header;

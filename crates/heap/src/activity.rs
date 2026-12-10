@@ -2,7 +2,10 @@
 //!
 //! The R thread publishes one atomic word (`Activity` in the low byte, detail above) and updates
 //! single-writer counters with relaxed load/store pairs (avoiding locked RMW overhead). Call fast
-//! paths inspect `HOOKS` with one load.
+//! paths inspect `HOOKS` with one load: a summary never changes which path a call takes
+//! ([`observers`] force the general path, while [`SUMMARY`] and [`SAMPLE_TICK`] only add
+//! recording). The sampling thread sets [`SAMPLE_TICK`] and the R thread reads its own frames on
+//! the next stack change rather than publishing frames per call.
 
 use std::sync::{
     Mutex, MutexGuard,
@@ -39,6 +42,8 @@ macro_rules! define_metric_enum {
     };
 }
 
+// `Conditions` and `Introspection` are never published by the R thread: the summary reclassifies
+// `Builtin` samples into them by builtin name.
 define_metric_enum! {
     pub enum Activity {
         Other => ("other", "other (start-up, parsing, printing)"),
@@ -105,14 +110,18 @@ const LABEL_SLOTS: usize = 1024;
 const REASON_SLOTS: usize = 64 + BUILTIN_SLOTS;
 
 /// Hook bitmask checked on call fast paths (`SUMMARY | SAMPLE_TICK` stay on fast paths; other
-/// bits force the general call path).
+/// bits force the general call path). Atomic because timer threads set the two tick bits.
 static HOOKS: AtomicU8 = AtomicU8::new(0);
 pub const SUMMARY: u8 = 1;
+/// Set by `Rprof`'s timer thread and cleared when the R thread samples (replaces GNU R's `SIGPROF`).
 pub const PROFILE_TICK: u8 = 2;
 pub const DEBUGGER: u8 = 4;
 pub const MOVES: u8 = 8;
 pub const NO_OBJECT_SYSTEMS: u8 = 16;
+/// Set only with [`SUMMARY`] while boundary-call capture runs; forces closures and evaluators onto
+/// their frame path.
 pub const CAPTURE: u8 = 32;
+/// Set by the summary's sampling thread on each queued sample; cleared by the R thread once filed.
 pub const SAMPLE_TICK: u8 = 64;
 
 static CURRENT: AtomicU32 = AtomicU32::new(0);
@@ -204,6 +213,8 @@ pub struct Scope {
     active: bool,
 }
 
+/// A non-local exit skipping drop (a `longjmp` through native code) leaves `CURRENT` stale only
+/// until the next hook overwrites it.
 #[inline(always)]
 pub fn enter(activity: Activity, detail: u32) -> Scope {
     if !enabled() {

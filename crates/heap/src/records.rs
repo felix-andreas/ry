@@ -1,4 +1,8 @@
 //! Append-only tag-name and layout interners for ry records, tuples, tags, dicts, and sets.
+//!
+//! Dictionaries and sets are records with fixed layouts so every ry value shares one boundary
+//! check, one tracer, and one value-semantics rule. Tag and field names are interned symbols
+//! rooted for the heap's life, so the tables hold them without tracing.
 
 use {
     crate::object::{LAZY_RECORD, Sexp},
@@ -14,8 +18,11 @@ pub struct Layout {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Fields {
     Positional(u32),
+    /// Field-name symbols, sorted by the bytes of their names.
     Named(Box<[Sexp]>),
+    /// Slots: keys (atomic vector or `NULL` when empty), values (list), hash index (integer vector).
     Dict,
+    /// Slots: elements (atomic vector or `NULL` when empty), hash index.
     Set,
 }
 
@@ -84,6 +91,7 @@ pub struct Layouts {
     tag_ids: FxHashMap<Sexp, u32>,
     layouts: Vec<Layout>,
     layout_ids: FxHashMap<Layout, u32>,
+    /// Observed [`slot_kind`] bits per slot; native code speculates field types from them and guards.
     slot_kinds: Vec<u8>,
     kinds_start: Vec<u32>,
 }
@@ -92,6 +100,7 @@ pub mod slot_kind {
     pub const DOUBLE: u8 = 1 << 0;
     pub const INTEGER: u8 = 1 << 1;
     pub const LOGICAL: u8 = 1 << 2;
+    /// A handle to a plain (unclassed, attribute-free) record, tuple or tag.
     pub const RECORD: u8 = 1 << 3;
     pub const OTHER: u8 = 1 << 4;
 }
@@ -111,11 +120,13 @@ impl Layouts {
         self.tags.get(id as usize).copied()
     }
 
+    /// Named fields must already be sorted by byte order.
     pub fn intern(&mut self, layout: Layout) -> u32 {
         if let Some(&id) = self.layout_ids.get(&layout) {
             return id;
         }
         let id = self.layouts.len() as u32;
+        // A record's layout word keeps its top bit for the lazy mark.
         assert!(id < LAZY_RECORD, "too many record layouts");
         self.kinds_start.push(self.slot_kinds.len() as u32);
         self.slot_kinds

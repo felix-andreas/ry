@@ -57,6 +57,8 @@ const SLOT_INDEX_MULTIPLIERS: [u64; 256] = {
 };
 
 const POISON: u8 = 0xDB;
+/// Debug builds poison with a non-`SexpType` byte so `Sexp::kind` panics on freed slots; release
+/// skips that check and reads `Free`.
 pub(crate) const POISONED_KIND: u8 = if cfg!(debug_assertions) {
     POISON
 } else {
@@ -75,13 +77,17 @@ pub(crate) struct Space {
     live_slots: Vec<u16>,
     total_live_slots: usize,
     marks: Vec<Bitmap>,
+    /// Always a subset of `marks`: intermediate and major sweeps clear dead bits here.
     tenured: Vec<Bitmap>,
     allocated: Vec<Bitmap>,
     finalizable: Vec<Bitmap>,
+    /// Tracks interned strings per page so minor GC finds dead young strings without a per-string list.
     interned: Vec<Bitmap>,
     cursors: [Cursor; CLASS_COUNT],
     parked_cursors: [Cursor; CLASS_COUNT],
     pretenuring: bool,
+    /// Hold old and pretenured objects only (never young), so `allocated & !marks` are the
+    /// unflushed pretenured objects.
     pretenured_pages: Vec<u32>,
     available: [Vec<u32>; CLASS_COUNT],
     empty_pages: Vec<u32>,
@@ -91,6 +97,7 @@ pub(crate) struct Space {
     pub sweeping: u64,
     pub tenured_vector_cells: u64,
     pub promote_bits: u8,
+    /// Slots allocated before start-up ([`Space::pin_allocated`]); image compaction leaves them put.
     pinned: Vec<Bitmap>,
 }
 
@@ -109,6 +116,8 @@ const IDLE_CURSOR: Cursor = Cursor {
     next_slot: 0,
 };
 
+/// Holds freed poisoned slots out of reuse up to [`QUARANTINE_BYTES`] so stale references hit
+/// poison under collection stress or verification.
 struct Quarantine {
     slots: Vec<Bitmap>,
     queue: VecDeque<QuarantinedWord>,
@@ -130,6 +139,8 @@ pub(crate) struct Swept {
 impl Space {
     pub fn new() -> Space {
         let mut reserved_bytes = RESERVED_BYTES;
+        // First space takes `IMAGE_BASE`; later spaces or constrained address spaces reserve
+        // anywhere and cannot load an image.
         let fixed = virtual_memory::reserve_at(IMAGE_BASE as *mut u8, RESERVED_BYTES);
         let base_mapping = loop {
             if let Some(mapping) = fixed.or_else(|| virtual_memory::reserve(reserved_bytes)) {
@@ -182,6 +193,8 @@ impl Space {
         self.allocate_from_run(class).or_else(|| self.refill(class))
     }
 
+    /// Allocates without calling out so interpreter fast paths stay frameless and leave refills to
+    /// the slow path.
     #[inline(always)]
     pub fn allocate_from_run(&mut self, class: usize) -> Option<NonNull<u8>> {
         let cursor = &mut self.cursors[class];
@@ -199,6 +212,7 @@ impl Space {
     #[cold]
     #[inline(never)]
     fn refill(&mut self, class: usize) -> Option<NonNull<u8>> {
+        // Branch once per refill so the unquarantined claim loop stays free of quarantine checks.
         if self.quarantine.is_some() {
             self.refill_quarantined(class)
         } else {
@@ -456,6 +470,7 @@ impl Space {
     }
 
     pub unsafe fn tenure_all(&mut self) -> u64 {
+        // Unused cursor tails count as allocated until released.
         self.release_cursors();
         let mut cells = 0;
         let promoted = gc_bits::OLD | gc_bits::TENURED;
@@ -512,6 +527,7 @@ impl Space {
 
     pub fn marked_objects(&self) -> impl Iterator<Item = Sexp> + '_ {
         (0..self.page_count).flat_map(move |page| {
+            // Empty pages have no marks, so a zero fallback slot size is never used.
             let slot_size = SLOT_SIZES
                 .get(self.page_class[page] as usize)
                 .copied()
@@ -672,6 +688,7 @@ impl Space {
             .is_some_and(|slots| slots.iter().any(|&word| word != 0))
     }
 
+    /// Runs before each sweep so the quarantine keeps the previous sweep's dead slots in full.
     fn release_quarantine(&mut self, limit: usize) {
         let Some(quarantine) = &mut self.quarantine else {
             return;
@@ -709,6 +726,7 @@ impl Space {
         }
     }
 
+    /// Reads every dead object's header (one cache miss each), so only the profile summary calls it.
     pub fn count_dead_by_kind(&self, all: bool, by_kind: &mut [u64; 32]) {
         let mut count_page = |page: usize| {
             let slot_size = SLOT_SIZES[self.page_class[page] as usize];
@@ -742,6 +760,8 @@ impl Space {
         self.base.as_ptr() as usize
     }
 
+    /// Swaps to separate cursors so the inline allocation path is unchanged and pretenured objects
+    /// never share a page with young ones.
     pub fn set_pretenuring(&mut self, on: bool) {
         if self.pretenuring != on {
             std::mem::swap(&mut self.cursors, &mut self.parked_cursors);
@@ -753,6 +773,8 @@ impl Space {
         !self.pretenured_pages.is_empty()
     }
 
+    /// Sets `OLD` without marking so [`Space::for_each_pretenured`] still visits these objects
+    /// until [`Space::flush_pretenured`].
     pub unsafe fn age_pretenured(&mut self) -> u64 {
         debug_assert!(!self.pretenuring);
         release_runs(&mut self.parked_cursors, &mut self.allocated, self.base);
@@ -877,6 +899,7 @@ impl Space {
     }
 
     pub fn pin_allocated(&mut self) {
+        // Unused cursor tails count as allocated, but nothing holds those slots yet.
         let mut pinned = self.allocated[..self.page_count].to_vec();
         for mut cursors in [self.cursors, self.parked_cursors] {
             release_runs(&mut cursors, &mut pinned, self.base);
@@ -961,6 +984,7 @@ impl Space {
             }
             self.live_slots[page] -= 1;
         }
+        // Pages that keep an object keep their class; emptied pages are free for any class.
         let mut holes: [Vec<u32>; CLASS_COUNT] = Default::default();
         let mut free_pages = VecDeque::new();
         for page in 0..self.page_count {
@@ -1026,6 +1050,7 @@ impl Space {
                 Sexp::from_non_null(NonNull::new_unchecked(to).cast()),
             ));
         }
+        // Drop trailing empty pages down to what a loading process already holds.
         let mut page_count = self.page_count;
         while page_count > self.pinned.len() && self.page_class[page_count - 1] == EMPTY_PAGE {
             page_count -= 1;
@@ -1102,6 +1127,7 @@ impl Space {
                 bytes: needed * PAGE_SIZE,
             }));
         }
+        // Image pages replace every frame currently held in these pages.
         self.drop_frames();
         // Fill non-empty runs back-to-back; clear only empty pages previously touched by this heap.
         let used = self.page_count;
@@ -1273,6 +1299,9 @@ unsafe fn drop_frame(object: Sexp) {
     }
 }
 
+/// Overwrites a freed slot with [`POISON`] under [`POISONED_KIND`], clears GC bits so a stale
+/// reference never looks marked, stamps `collection` at [`FREED_BY_OFFSET`], and ASan-poisons past
+/// the first word (keeping the kind byte readable for diagnostics).
 pub(crate) unsafe fn poison(object: *mut u8, bytes: usize, collection: u64) {
     std::ptr::write_bytes(object, POISON, bytes);
     *object = POISONED_KIND;
@@ -1281,6 +1310,8 @@ pub(crate) unsafe fn poison(object: *mut u8, bytes: usize, collection: u64) {
     sanitizer::forbid(object.add(FREED_BY_OFFSET), bytes - FREED_BY_OFFSET);
 }
 
+/// Tells ASan when mmap'd heap slots are freed or reused, since ASan otherwise considers the
+/// entire reservation addressable.
 #[cfg(sanitize = "address")]
 pub(crate) mod sanitizer {
     unsafe extern "C" {
@@ -1379,7 +1410,8 @@ fn run_mask(bit: usize, run: usize) -> u64 {
     }
 }
 
-/// 8-byte vector cells for GNU R's `Vcells` (whole slot past header for small vectors).
+/// 8-byte vector cells for GNU R's `Vcells`: small vectors count their whole slot past the header
+/// (matching GNU R and avoiding length arithmetic on mark); ALTREP data lives in children.
 #[inline]
 pub(crate) unsafe fn vector_cells(object: Sexp) -> u64 {
     let kind = object.kind();
@@ -1499,6 +1531,7 @@ pub(crate) mod virtual_memory {
         !VirtualAlloc(start.cast(), bytes, MEM_COMMIT, PAGE_READWRITE).is_null()
     }
 
+    /// `MEM_RELEASE` takes size 0 to free the whole reservation.
     pub unsafe fn release(start: *mut u8, _bytes: usize) -> bool {
         VirtualFree(start.cast(), 0, MEM_RELEASE) != 0
     }

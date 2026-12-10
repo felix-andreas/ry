@@ -2,6 +2,7 @@
 
 use std::{alloc::Layout, ptr::NonNull};
 
+/// Covers every C scalar type, matching GNU R's `R_alloc` alignment.
 pub const ALIGN: usize = 16;
 const CHUNK_SIZE: usize = 64 * 1024;
 
@@ -9,6 +10,7 @@ const CHUNK_SIZE: usize = 64 * 1024;
 pub struct Arena {
     chunks: Vec<Chunk>,
     offset: usize,
+    /// One released standard chunk, kept so allocate/reset loops avoid repeated allocator calls.
     spare: Option<Chunk>,
 }
 
@@ -36,6 +38,8 @@ impl Arena {
         }
     }
 
+    /// Encodes a watermark as the pointer `vmaxget` returns. Offsets stay below 2^32 because a
+    /// chunk larger than the standard size is always full.
     pub fn encode(watermark: Watermark) -> usize {
         (watermark.chunks << 32) | watermark.offset
     }
@@ -47,6 +51,7 @@ impl Arena {
         }
     }
 
+    /// Ignores a watermark above the current top, matching GNU R's `vmaxset`.
     pub fn reset(&mut self, watermark: Watermark) {
         if watermark.chunks > self.chunks.len()
             || (watermark.chunks == self.chunks.len() && watermark.offset > self.offset)
