@@ -1024,6 +1024,79 @@ impl Module {
     pub fn pattern_bindings(&self, pattern: PatId) -> Vec<ExprId> {
         pattern_bindings(self, pattern)
     }
+
+    /// Unwraps any enclosing parentheses around `id`.
+    pub fn peel_parens(&self, mut id: ExprId) -> ExprId {
+        while let ExpressionKind::Paren(inner) = self.kind(id) {
+            id = *inner;
+        }
+        id
+    }
+
+    /// Whether `id` contains a `break` targeting the enclosing loop (stopping at nested loops and
+    /// functions).
+    pub(crate) fn breaks_out(&self, id: ExprId) -> bool {
+        match self.kind(id) {
+            ExpressionKind::Break => true,
+            ExpressionKind::For { .. }
+            | ExpressionKind::While { .. }
+            | ExpressionKind::Repeat { .. }
+            | ExpressionKind::Function { .. } => false,
+            _ => self.any_child(id, |child| self.breaks_out(child)),
+        }
+    }
+
+    /// Whether control never leaves `id` normally. `any_statement` treats a block as diverging
+    /// when any statement in it diverges (otherwise only the last); `loops` also treats
+    /// `repeat` / `while (TRUE)` without a `break` as diverging.
+    pub(crate) fn diverges(
+        &self,
+        id: ExprId,
+        any_statement: bool,
+        loops: bool,
+        is_diverging_call: &impl Fn(ExprId) -> bool,
+    ) -> bool {
+        match self.kind(id) {
+            ExpressionKind::Break | ExpressionKind::Next => true,
+            ExpressionKind::Call { callee, .. } => is_diverging_call(*callee),
+            ExpressionKind::Block { statements } => {
+                if any_statement {
+                    self[statements].iter().any(|&statement| {
+                        self.diverges(statement, any_statement, loops, is_diverging_call)
+                    })
+                } else {
+                    self[statements].last().is_some_and(|&last| {
+                        self.diverges(last, any_statement, loops, is_diverging_call)
+                    })
+                }
+            }
+            ExpressionKind::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => {
+                self.diverges(*then_branch, any_statement, loops, is_diverging_call)
+                    && self.diverges(*else_branch, any_statement, loops, is_diverging_call)
+            }
+            ExpressionKind::Paren(inner) => {
+                self.diverges(*inner, any_statement, loops, is_diverging_call)
+            }
+            ExpressionKind::Match { arms, .. } => {
+                !arms.is_empty()
+                    && self[arms]
+                        .iter()
+                        .all(|arm| self.diverges(arm.body, any_statement, loops, is_diverging_call))
+            }
+            ExpressionKind::Repeat { body } if loops => !self.breaks_out(*body),
+            ExpressionKind::While { condition, body } if loops => {
+                matches!(
+                    self.kind(*condition),
+                    ExpressionKind::Literal(LiteralKind::Logical(true))
+                ) && !self.breaks_out(*body)
+            }
+            _ => false,
+        }
+    }
 }
 
 fn pattern_bindings(arrays: &impl Arrays, pattern: PatId) -> Vec<ExprId> {

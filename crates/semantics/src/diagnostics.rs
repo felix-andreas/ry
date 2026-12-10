@@ -975,11 +975,7 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                     None if slots.is_empty() => ". It has no slots".to_owned(),
                     None => format!(
                         ". Its slots are {}",
-                        slots
-                            .iter()
-                            .map(|slot| format!("`{slot}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        quoted_list(slots.iter().map(|slot| slot.as_str()))
                     ),
                 };
                 diagnostics.push(Diagnostic::new(
@@ -1655,6 +1651,29 @@ fn file_annotation_references<'db>(
     collected
 }
 
+fn annotation_mismatch_diagnostic(
+    file: SourceFile,
+    range: TextRange,
+    disagreement: impl std::fmt::Display,
+    winner: &str,
+    fix: Option<Fix>,
+    comment_range: TextRange,
+    related: &'static str,
+) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Severity::Warning,
+        code: "annotation-mismatch",
+        message: format!("{disagreement}. {winner}; make the two agree, or delete one"),
+        fix,
+        related: vec![RelatedLocation {
+            file,
+            range: comment_range,
+            message: Cow::Borrowed(related),
+        }],
+    }
+}
+
 /// A statement annotated both ways must say the same thing both ways. Slots are compared
 /// one at a time (the value, each parameter, the rest parameter, the return), as types:
 /// an alias and its expansion agree, and so do two orders of one union.
@@ -1674,23 +1693,20 @@ fn annotation_agreement_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagno
             }
             AgreementCandidate::Definition(pair) => {
                 if !same_type(db, pair.inline_compared, pair.comment_compared, definitions) {
-                    diagnostics.push(Diagnostic {
-                        range: pair.range,
-                        severity: Severity::Warning,
-                        code: "annotation-mismatch",
-                        message: format!(
-                            "the inline definition of `{}` says `{}`, but the `#:` comment says `{}`. ry uses the inline definition; make the two agree, or delete one",
+                    diagnostics.push(annotation_mismatch_diagnostic(
+                        file,
+                        pair.range,
+                        format_args!(
+                            "the inline definition of `{}` says `{}`, but the `#:` comment says `{}`",
                             pair.name.text(db),
                             TypeRenderer::default().render(db, pair.inline),
                             TypeRenderer::default().render(db, pair.comment)
                         ),
-                        fix: comment_agreement_fix(db, file, pair.range, pair.comment_range),
-                        related: vec![RelatedLocation {
-                            file,
-                            range: pair.comment_range,
-                            message: Cow::Borrowed("the `#:` comment's type is here"),
-                        }],
-                    });
+                        "ry uses the inline definition",
+                        comment_agreement_fix(db, file, pair.range, pair.comment_range),
+                        pair.comment_range,
+                        "the `#:` comment's type is here",
+                    ));
                 }
                 continue;
             }
@@ -1721,24 +1737,22 @@ fn annotation_agreement_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagno
             Some((side, directive)) => format!("ry applies the {side} `{directive}`"),
             None => "ry uses the inline type".to_owned(),
         };
-        diagnostics.push(Diagnostic {
-            range: pair.range,
-            severity: Severity::Warning,
-            code: "annotation-mismatch",
-            message: format!("{disagreement}. {winner}; make the two agree, or delete one"),
-            // Rewriting the comment keeps the program's meaning only while the inline type is
-            // the one ry applies.
-            // The inline function's type parameters are bound on the inline signature, so a
-            // comment that copied one would name a type it never declares.
-            fix: (pair.governing.is_none() && !mentions_type_parameter(db, pair.inline))
-                .then(|| comment_agreement_fix(db, file, pair.range, pair.comment_range))
-                .flatten(),
-            related: vec![RelatedLocation {
-                file,
-                range: pair.comment_range,
-                message: Cow::Borrowed("the `#:` comment's type is here"),
-            }],
-        });
+        // Rewriting the comment keeps the program's meaning only while the inline type is
+        // the one ry applies.
+        // The inline function's type parameters are bound on the inline signature, so a
+        // comment that copied one would name a type it never declares.
+        let fix = (pair.governing.is_none() && !mentions_type_parameter(db, pair.inline))
+            .then(|| comment_agreement_fix(db, file, pair.range, pair.comment_range))
+            .flatten();
+        diagnostics.push(annotation_mismatch_diagnostic(
+            file,
+            pair.range,
+            disagreement,
+            &winner,
+            fix,
+            pair.comment_range,
+            "the `#:` comment's type is here",
+        ));
     }
     diagnostics
 }
@@ -1900,22 +1914,19 @@ fn agreement_candidates<'db>(db: &'db dyn Db, file: SourceFile) -> Vec<Agreement
                     None => "no constraint".to_owned(),
                 },
             };
-            candidates.push(AgreementCandidate::Finding(Diagnostic {
-                range: inline_range,
-                severity: Severity::Warning,
-                code: "annotation-mismatch",
-                message: format!(
-                    "the inline annotation gives this type parameter {}, but the `#:` comment gives it {}. ry uses the inline one; make the two agree, or delete one",
+            candidates.push(AgreementCandidate::Finding(annotation_mismatch_diagnostic(
+                file,
+                inline_range,
+                format_args!(
+                    "the inline annotation gives this type parameter {}, but the `#:` comment gives it {}",
                     describe(inline_binder),
                     describe(comment_binder)
                 ),
-                fix: None,
-                related: vec![RelatedLocation {
-                    file,
-                    range: comment_range,
-                    message: Cow::Borrowed("the `#:` comment's type parameter is here"),
-                }],
-            }));
+                "ry uses the inline one",
+                None,
+                comment_range,
+                "the `#:` comment's type parameter is here",
+            )));
         }
         // A coercion governs wherever it is written, the inline one first.
         let coercion = |annotation: &Annotation| {
@@ -2014,20 +2025,15 @@ fn definition_agreement_candidates<'db>(
                         disagreement: String,
                         related_range: TextRange,
                         related: &'static str| {
-            candidates.push(AgreementCandidate::Finding(Diagnostic {
+            candidates.push(AgreementCandidate::Finding(annotation_mismatch_diagnostic(
+                file,
                 range,
-                severity: Severity::Warning,
-                code: "annotation-mismatch",
-                message: format!(
-                    "{disagreement}. ry uses the inline definition; make the two agree, or delete one"
-                ),
-                fix: None,
-                related: vec![RelatedLocation {
-                    file,
-                    range: related_range,
-                    message: Cow::Borrowed(related),
-                }],
-            }));
+                disagreement,
+                "ry uses the inline definition",
+                None,
+                related_range,
+                related,
+            )));
         };
         let name_range = child_of(&inline_node, SyntaxKind::NAME)
             .map_or(inline_node.text_range(), |node| node.text_range());
@@ -3996,11 +4002,7 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
         }
         TypeErrorKind::MissingArguments { names, misspelled } => {
             let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-            let listed = match quoted.split_last() {
-                Some((last, [])) => last.clone(),
-                Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-                None => String::new(),
-            };
+            let listed = and_list(&quoted);
             // A declared required parameter need not be read, so the reason is the
             // signature's, not the body's.
             let hint = misspelled
@@ -4035,11 +4037,7 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
                 format!(
                     "this function has no parameter `{argument}`. Its named {} {}",
                     plural(expected_parameters.len(), "parameter is", "parameters are"),
-                    expected_parameters
-                        .iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    quoted_list(expected_parameters.iter().map(String::as_str)),
                 )
             }
         }
@@ -4071,82 +4069,9 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
                 "`{name}` defaults to `NULL`, which its declared type `{declared}` does not admit. A caller who omits it leaves `NULL` in the body. Declare it `{suggested}` and narrow with `is.null()`"
             )
         }
-        // `Date` has arithmetic with a number, so the message says what it lacks.
-        TypeErrorKind::ConstraintViolation {
-            constraint: constraint @ (Constraint::Numeric | Constraint::Num),
-            found,
-        } if matches!(found.kind(db), TyKind::Named(..)) => format!(
-            "expected {} or a class with arithmetic between two of its values, found `{}`",
-            constraint_description(*constraint),
-            renderer.render(db, *found)
-        ),
-        // A ry number meets a value that takes R's numbers only (`x / 2`, `x + 1`, a
-        // condition, a declared `numeric`), so the fix is to compute in ry numbers.
-        TypeErrorKind::ConstraintViolation {
-            constraint: Constraint::Numeric | Constraint::Arithmetic,
-            found,
-        } if matches!(found.kind(db), TyKind::Native(native) if native.is_number()) => {
-            let found = renderer.render(db, *found);
-            format!(
-                "expected a numeric value (`integer` or `double`), found `{found}`: this takes R's numbers only. To compute in ry numbers, declare the parameter `{found}`"
-            )
+        TypeErrorKind::ConstraintViolation { constraint, found } => {
+            format_constraint_violation(db, &mut renderer, *constraint, *found)
         }
-        // A class may satisfy `arithmetic` by declaring an operator method, so a class that
-        // fails it is told what it lacks; a plain value is not, because that would be noise.
-        TypeErrorKind::ConstraintViolation {
-            constraint: Constraint::Arithmetic,
-            found,
-        } if matches!(found.kind(db), TyKind::Named(..)) => format!(
-            "expected a numeric value (`integer` or `double`) or a class with arithmetic, found `{}`",
-            renderer.render(db, *found)
-        ),
-        TypeErrorKind::ConstraintViolation {
-            constraint: constraint @ (Constraint::Numeric | Constraint::Num),
-            found,
-        } if matches!(found.kind(db), TyKind::Rigid(_)) => {
-            let found = renderer.render(db, *found);
-            let description = constraint_description(*constraint);
-            match constraint {
-                Constraint::Num => format!(
-                    "expected {description}, found `{found}`. Declare `<{found}: num>` to combine two of its values, because `arithmetic` admits classes such as `Date` that only add a number"
-                ),
-                _ => format!(
-                    "expected {description}, found `{found}`. This arithmetic gives an R number, so declare `<{found}: numeric>`, which admits R's numbers and the classes with arithmetic between two of their values"
-                ),
-            }
-        }
-        TypeErrorKind::ConstraintViolation {
-            constraint:
-                constraint @ (Constraint::ArithmeticOrNumber
-                | Constraint::ArithmeticOrF64
-                | Constraint::NumericOrF64
-                | Constraint::ComparableOrNumber
-                | Constraint::ComparableOrOrdered
-                | Constraint::ComparableOrStr
-                | Constraint::EquatableOrNumber
-                | Constraint::EquatableOrStr
-                | Constraint::Eq),
-            found,
-        } if matches!(found.kind(db), TyKind::Rigid(_)) => {
-            let found = renderer.render(db, *found);
-            let description = constraint_description(*constraint);
-            let spelling = constraint.spelling().unwrap_or("num");
-            format!("expected {description}, found `{found}`. Declare `<{found}: {spelling}>`")
-        }
-        TypeErrorKind::ConstraintViolation {
-            constraint: Constraint::Arithmetic,
-            found,
-        } if matches!(found.kind(db), TyKind::Rigid(_)) => {
-            let found = renderer.render(db, *found);
-            format!(
-                "expected a numeric value (`integer` or `double`), found `{found}`. This arithmetic takes R's numbers and the classes with arithmetic, so declare `<{found}: arithmetic>`"
-            )
-        }
-        TypeErrorKind::ConstraintViolation { constraint, found } => format!(
-            "expected {}, found `{}`",
-            constraint_description(*constraint),
-            renderer.render(db, *found)
-        ),
         TypeErrorKind::ContextualParameter {
             name,
             expected,
@@ -4329,11 +4254,7 @@ fn render_type_error_message(db: &dyn Db, error: &TypeError<'_>) -> String {
                 None if columns.is_empty() => ", which has no columns".to_owned(),
                 None => format!(
                     ". Its columns are {}",
-                    columns
-                        .iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    quoted_list(columns.iter().map(String::as_str))
                 ),
             };
             format!("{subject} has no column `{column}`{hint}")
@@ -4784,11 +4705,7 @@ fn match_finding_diagnostic(text: &str, finding: &MatchFinding, offset: TextSize
                 if *more {
                     cases.push("more".to_owned());
                 }
-                let listed = match cases.split_last() {
-                    Some((last, [])) => last.clone(),
-                    Some((last, others)) => format!("{} and {last}", others.join(", ")),
-                    None => String::new(),
-                };
+                let listed = and_list(&cases);
                 let (arm, pronoun) = if cases.len() == 1 {
                     ("an arm", "it")
                 } else {
@@ -5162,6 +5079,79 @@ fn operand_description(expected: OperandExpectation) -> &'static str {
         OperandExpectation::ScalarNumeric => "a scalar numeric value (`integer` or `double`)",
         OperandExpectation::Logical => "a `logical` value",
         OperandExpectation::Comparable => "a comparable value (numeric, `character`, or `logical`)",
+    }
+}
+
+fn quoted_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("`{item}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn and_list(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+fn format_constraint_violation<'db>(
+    db: &'db dyn Db,
+    renderer: &mut TypeRenderer<'db>,
+    constraint: Constraint,
+    found: Ty<'db>,
+) -> String {
+    let rendered = renderer.render(db, found);
+    let description = constraint_description(constraint);
+    match (constraint, found.kind(db)) {
+        // `Date` has arithmetic with a number, so the message says what it lacks.
+        (Constraint::Numeric | Constraint::Num, TyKind::Named(..)) => format!(
+            "expected {description} or a class with arithmetic between two of its values, found `{rendered}`"
+        ),
+        // A class may satisfy `arithmetic` by declaring an operator method, so a class that
+        // fails it is told what it lacks; a plain value is not, because that would be noise.
+        (Constraint::Arithmetic, TyKind::Named(..)) => {
+            format!("expected {description} or a class with arithmetic, found `{rendered}`")
+        }
+        // A ry number meets a value that takes R's numbers only (`x / 2`, `x + 1`, a
+        // condition, a declared `numeric`), so the fix is to compute in ry numbers.
+        (Constraint::Numeric | Constraint::Arithmetic, TyKind::Native(native))
+            if native.is_number() =>
+        {
+            format!(
+                "expected {description}, found `{rendered}`: this takes R's numbers only. To compute in ry numbers, declare the parameter `{rendered}`"
+            )
+        }
+        (Constraint::Num, TyKind::Rigid(_)) => format!(
+            "expected {description}, found `{rendered}`. Declare `<{rendered}: num>` to combine two of its values, because `arithmetic` admits classes such as `Date` that only add a number"
+        ),
+        (Constraint::Numeric, TyKind::Rigid(_)) => format!(
+            "expected {description}, found `{rendered}`. This arithmetic gives an R number, so declare `<{rendered}: numeric>`, which admits R's numbers and the classes with arithmetic between two of their values"
+        ),
+        (Constraint::Arithmetic, TyKind::Rigid(_)) => format!(
+            "expected {description}, found `{rendered}`. This arithmetic takes R's numbers and the classes with arithmetic, so declare `<{rendered}: arithmetic>`"
+        ),
+        (
+            Constraint::ArithmeticOrNumber
+            | Constraint::ArithmeticOrF64
+            | Constraint::NumericOrF64
+            | Constraint::ComparableOrNumber
+            | Constraint::ComparableOrOrdered
+            | Constraint::ComparableOrStr
+            | Constraint::EquatableOrNumber
+            | Constraint::EquatableOrStr
+            | Constraint::Eq,
+            TyKind::Rigid(_),
+        ) => {
+            let spelling = constraint.spelling().unwrap_or("num");
+            format!(
+                "expected {description}, found `{rendered}`. Declare `<{rendered}: {spelling}>`"
+            )
+        }
+        _ => format!("expected {description}, found `{rendered}`"),
     }
 }
 

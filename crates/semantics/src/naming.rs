@@ -684,10 +684,7 @@ impl Context<'_> {
                     }
                 }
                 let call_end = module.range(id).end();
-                let mut inline = *callee;
-                while let ExpressionKind::Paren(inner) = module.kind(inline) {
-                    inline = *inner;
-                }
+                let inline = module.peel_parens(*callee);
                 match module.kind(inline) {
                     ExpressionKind::NameRef(_) => {
                         self.callee_reads.insert(inline, call_end);
@@ -2595,26 +2592,12 @@ fn data_table_marker(module: &Module, id: ExprId) -> bool {
 
 /// Kept in step with the checker's divergence rule.
 fn diverges(module: &Module, id: ExprId) -> bool {
-    match module.kind(id) {
-        ExpressionKind::Break | ExpressionKind::Next => true,
-        ExpressionKind::Call { callee, .. } => matches!(
-            module.kind(*callee),
+    module.diverges(id, false, false, &|callee| {
+        matches!(
+            module.kind(callee),
             ExpressionKind::NameRef(name) if name == "return" || name == "stop"
-        ),
-        ExpressionKind::Block { statements, .. } => module[statements]
-            .last()
-            .is_some_and(|&last| diverges(module, last)),
-        ExpressionKind::If {
-            then_branch,
-            else_branch: Some(else_branch),
-            ..
-        } => diverges(module, *then_branch) && diverges(module, *else_branch),
-        ExpressionKind::Paren(inner) => diverges(module, *inner),
-        ExpressionKind::Match { arms, .. } => {
-            !arms.is_empty() && module[arms].iter().all(|arm| diverges(module, arm.body))
-        }
-        _ => false,
-    }
+        )
+    })
 }
 
 /// Base functions that pass their function argument through `match.fun`.

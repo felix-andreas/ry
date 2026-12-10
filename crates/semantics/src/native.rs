@@ -1423,23 +1423,9 @@ impl<'a, 'db> Judge<'a, 'db> {
 
     /// Whether control never leaves `id` by its end.
     fn diverges(&self, id: ExprId) -> bool {
-        let module = self.judged.module;
-        match *module.kind(id) {
-            ExpressionKind::Break | ExpressionKind::Next => true,
-            ExpressionKind::Paren(inner) => self.diverges(inner),
-            ExpressionKind::Block { statements } => module[statements]
-                .last()
-                .is_some_and(|&last| self.diverges(last)),
-            ExpressionKind::If {
-                then_branch,
-                else_branch: Some(else_branch),
-                ..
-            } => self.diverges(then_branch) && self.diverges(else_branch),
-            ExpressionKind::Call { callee, .. } => {
-                matches!(self.callee(callee), Callee::Return | Callee::Stop)
-            }
-            _ => false,
-        }
+        self.judged.module.diverges(id, false, false, &|callee| {
+            matches!(self.callee(callee), Callee::Return | Callee::Stop)
+        })
     }
 
     fn walk(&mut self, id: ExprId, usage: Use) {
@@ -1922,10 +1908,7 @@ impl<'a, 'db> Judge<'a, 'db> {
             return;
         }
         let module = self.judged.module;
-        let mut inner = operand;
-        while let ExpressionKind::Paren(next) = *module.kind(inner) {
-            inner = next;
-        }
+        let inner = module.peel_parens(operand);
         let called = match *module.kind(inner) {
             ExpressionKind::Binary {
                 operator: BinaryOperator::Pipe,
