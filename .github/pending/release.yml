@@ -3,9 +3,9 @@
 # and smoke-tests every archive without publishing anything. A run started by hand can also limit
 # the release to Linux, or to Linux and macOS (`platforms`), and leave out the VS Code extension
 # (`vscode`). Every run also runs the tests of test.yml and the full gate of ci.yml on the release
-# commit, and nothing is published unless both pass. A run started by hand with `vscode_only`, from
-# the tag of a release that already exists, runs none of that: it packages the VS Code extension
-# from the release's archives and publishes only the extension.
+# commit, and nothing is published unless both pass. A run started by hand with `vscode_only` (from
+# main, for a release that already exists) runs none of that: it packages the VS Code extension of
+# the release's tag from the release's archives and publishes only the extension.
 # The checklist and the one-time Marketplace setup are in
 # docs/src/content/docs/development/releasing.md. Past runner setup, every step runs a `just`
 # recipe or tools/smoke-test.sh, so each one also runs locally.
@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       vscode_only:
-        description: "Only publish the VS Code extension of the existing release VERSION, from its archives (run from its tag; no tests, gate or build)"
+        description: "Only publish the VS Code extension of the existing release VERSION, from its archives (no tests, gate or build)"
         type: boolean
         default: false
 

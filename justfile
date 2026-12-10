@@ -667,28 +667,38 @@ release-publish version:
     just release-marketplace "$version"
 
 # Publish the VS Code extension of a release that already exists, without rebuilding anything:
-# download its archives into release/VERSION, package the extension from them and publish only the
-# `.vsix` files. It never creates the release or changes its assets, and fails if the release or
-# one of its archives is missing. Run it from the release's tag, because the extension is packaged
-# from the checkout. Needs `gh` signed in (GH_TOKEN in CI) and, outside CI, a VSCE_PAT.
+# download its archives, package the extension from them in a worktree of the release's tag (with
+# the tag's own `release-check` and `release-assets`, so the extension is the one the release
+# carries) and publish only the `.vsix` files. It never creates the release or changes its assets,
+# and fails if the release, its tag or one of its archives is missing. It runs from any checkout,
+# such as main in the release workflow. Needs `gh` signed in (GH_TOKEN in CI) and, outside CI, a
+# VSCE_PAT.
 release-vscode version:
     #!/usr/bin/env bash
     set -euo pipefail
     version={{ quote(version) }}
-    dir="release/$version"
-    just release-check "$version"
     if ! gh release view "$version" >/dev/null; then
     	echo "::error::there is no GitHub release $version to take the archives from; release it first"
     	exit 1
     fi
-    rm -rf "$dir" && mkdir -p "$dir"
+    if ! git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+    	depth=()
+    	if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=(--depth 1); fi
+    	git fetch --quiet "${depth[@]}" origin tag "$version"
+    fi
+    source=$(mktemp -d)
+    trap 'git worktree remove --force "$source"' EXIT
+    git worktree add --quiet --detach "$source" "refs/tags/$version"
+    mkdir -p "$source/release/$version"
     for archive in ry-x86_64-unknown-linux-gnu.tar.gz ry-aarch64-apple-darwin.tar.gz ry-x86_64-pc-windows-gnullvm.zip; do
-    	if ! gh release download "$version" --pattern "$archive" --dir "$dir"; then
+    	if ! gh release download "$version" --pattern "$archive" --dir "$source/release/$version"; then
     		echo "::error::the GitHub release $version has no $archive"
     		exit 1
     	fi
     done
-    just release-assets "$version"
+    (cd "$source" && just release-check "$version" && just release-assets "$version")
+    rm -rf "release/$version" && mkdir -p "release/$version"
+    cp "$source/release/$version"/*.vsix "release/$version/"
     just release-marketplace "$version"
 
 # Publish each `.vsix` in release/VERSION to the VS Code Marketplace. In GitHub Actions it uses

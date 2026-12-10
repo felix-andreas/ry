@@ -454,6 +454,7 @@ contract in the type-system reference.
 **Status:** built.
 
 - **Previous shape:** the release workflow's `publish` job took the archives only from the same run's `build` artifacts, so publishing a missing extension rebuilt every platform (about 3.5 hours) and reran the test gate, which can fail on a change made since the release.
-- **Target shape:** `release.yml` has a `vscode_only` input. A run with it skips `tests`, `gate`, `build` and `publish`, and its `vscode` job runs `just release-vscode VERSION`: `gh release download` of the three archives, `just release-assets`, and `just release-marketplace`, the `vsce publish --oidc --skip-duplicate` step it shares with `release-publish`. It never creates or changes the release and fails naming a missing release or archive.
+- **Target shape:** `release.yml` has a `vscode_only` input. A run with it skips `tests`, `gate`, `build` and `publish`, and its `vscode` job runs `just release-vscode VERSION`: a worktree of the release's tag, `gh release download` of the three archives into it, the tag's own `release-check` and `release-assets`, and `just release-marketplace`, the `vsce publish --oidc --skip-duplicate` step it shares with `release-publish`. It never creates or changes the release and fails naming a missing release, tag or archive.
+- **Started from main, packaged at the tag:** GitHub reads a dispatched run's inputs from the ref it starts on, and a tag older than `vscode_only` lacks it; the worktree keeps the extension the one the release's tag carries.
 - **Why in `release.yml`:** the Marketplace's trusted-publishing policy names that workflow file, so a second workflow could not publish without a token.
 

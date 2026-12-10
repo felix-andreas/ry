@@ -17,15 +17,17 @@ extension.
 
 When a release is on GitHub but its extension is missing from the Marketplace, publish the extension
 alone from the release's archives, without testing or building anything again: open **Actions**, then
-**Release**, then **Run workflow**, pick the release's tag (such as `0.5.1`) under **Use workflow
-from**, enter the same version, and tick `vscode_only`. The run skips the `tests`, `gate`, `build`
-and `publish` jobs, because the release passed its gate when it was published, and its `vscode` job
-runs `just release-vscode VERSION`. The recipe downloads the release's three archives with
-`gh release download`, packages the extension from them (`just release-assets`) and publishes only
-the `.vsix` files with `--skip-duplicate`, so a version already on the Marketplace is left as it is.
-It never creates the release or replaces its assets, and it fails with an error naming what is
-missing when the release or one of its archives does not exist. The tag matters, because the
-extension is packaged from the checkout and `release-check` fails unless its versions match.
+**Release**, then **Run workflow**, keep `main` under **Use workflow from**, enter the release's
+version (such as `0.5.1`), and tick `vscode_only`. Run it from main rather than the tag, because
+GitHub takes the workflow's inputs from the ref the run starts on, and a tag older than the input
+lacks it. The run skips the `tests`, `gate`, `build` and `publish` jobs, because the release passed
+its gate when it was published, and its `vscode` job runs `just release-vscode VERSION`. The recipe
+checks out the release's tag in a worktree, downloads the release's three archives into it with
+`gh release download`, packages the extension there with the tag's own `release-check` and
+`release-assets`, and publishes only the `.vsix` files with `--skip-duplicate`, so a version already
+on the Marketplace is left as it is. It never creates the release or replaces its assets, and it
+fails with an error naming what is missing when the release, its tag or one of its archives does not
+exist.
 
 ## The release gate
 
@@ -68,7 +70,7 @@ one runs locally as well:
 | `just package VERSION TARGET` | Builds one platform's archive into `release/VERSION`. |
 | `just release-assets VERSION` | Unpacks the archives in `release/VERSION` and packages the VS Code extension from them. A platform without an archive is skipped with a note. |
 | `just release-publish VERSION` | Creates the GitHub release with every archive and `.vsix` in `release/VERSION` (or refreshes the assets of one a failed run left behind), then publishes each `.vsix` to the Marketplace. |
-| `just release-vscode VERSION` | Downloads the archives of the existing GitHub release `VERSION`, packages the extension from them and publishes only the `.vsix` files. |
+| `just release-vscode VERSION` | Downloads the archives of the existing GitHub release `VERSION`, packages the extension from them in a worktree of its tag and publishes only the `.vsix` files. |
 | `just release-marketplace VERSION` | Publishes each `.vsix` in `release/VERSION` to the Marketplace, the last step of the two recipes above. |
 
 The publishing recipes need `gh` signed in, and outside the workflow they need a `VSCE_PAT`, because
