@@ -32,3 +32,4 @@ Report per landed step: the lines removed by crate, what kind of code it was, an
 - 2026-12-10T07:52Z: landed NUL lexer fix (`fb94c43`); resuming swarm in 2-worker waves (Wave A: `heap` and `builtins` finishing and verifying first ~2,500+ net lines of cuts; Wave B: `calls` and `analysis` next).
 - 2026-12-10T07:59Z: opened PR #826 (`antigravity/heap`, `bd77a45`): `crates/heap/src` 15,929 -> 14,609 (-1,320 net lines, -8.3%); `antigravity/heap-part2` underway.
 - 2026-12-10T08:12Z: opened PR #827 (`antigravity/builtins`, `2fb137a`): `standard_library.rs` + `linalg.rs` 9,693 -> 8,572 (-1,121 net lines, -178 `unsafe`); rotating slot to `wt-calls`.
+- 2026-12-10T08:13Z: opened PR #828 (`antigravity/heap-part2`, `b0ece98`, stacked on PR #826): `crates/heap/src` 14,609 -> 12,884 (-1,725 net lines; -3,045 / -19.1% combined); rotating slot to `wt-analysis` (Wave B: `calls` + `analysis`).
