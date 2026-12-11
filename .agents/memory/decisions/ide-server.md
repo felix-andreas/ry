@@ -109,7 +109,7 @@ The Zed extension bundles no binary: it locates `ry` at run time through the LSP
 
 ## Bug lints are on by default, style lints are opt-in
 
-**Status:** built.
+**Status:** built, except `trailing-comma` being on by default, which "Style and object-system lints are opt-in" supersedes.
 
 - **lintr parity is not a goal.** A lint is added only when it catches real bugs (every corpus hit of `length-test` was a bug) or fits the lint architecture cheaply; lints already ported stay, and nobody ports lintr's list for completeness.
 - **On by default** when the flagged code behaves differently from how it reads (`equals-na`, `vector-logic`, `length-sequence`, `class-equals`, `trailing-comma`, `T`/`F`, `unreachable-code`, `sprintf-arguments`, `length-test`; a CRAN corpus sweep found only true positives for the last three). **Off** when it only flags taste or speed (`redundant-return`, `commented-code`, naming, shadowing and the other lintr ports). lintr turns both on, which teaches users to ignore it; ry's defaults must stay clean on a tidy codebase.
@@ -316,3 +316,14 @@ The Zed extension bundles no binary: it locates `ry` at run time through the LSP
 
 - **foreach.** The `g` in `foreach(g = xs)` is a named argument that naming binds as a loop variable at that exact site, so the cursor there targets the binding (global for a top-level `%do%`, a slot otherwise), never `foreach`'s parameter. Only `foreach` stages of a `%:%` chain yield iterators, so `when(cond = ...)` binds nothing, and `write_tokens` counts `foreach` so a top-level loop's iterator is a top-level name.
 - **`<<-`.** A `<<-` that finds no binding above it stays a non-local write in naming, even at top level. R starts the search above the running frame: in a package that frame is the namespace, so a name found in the imports or base (`scale <<- 1L`) is a locked-binding error, and one found nowhere is assigned in the global environment, not the package. References mark such a target as a declaration, because goto-definition lands there.
+
+## Style and object-system lints are opt-in
+
+**Status:** built (`crates/semantics/src/lints.rs`, `crates/ry/src/config.rs`).
+
+- **Rule.** Only lints that flag code that is probably wrong (bugs and R traps) and mandate warnings (`annotation-mismatch`, `inline-annotation`, `ry-syntax`) are on by default. Style, preference and ideology lints carry `default_severity: None`, so `LintLevel::Default` leaves them off unless a project enables them under `[lint]` in `ry.toml` or `roughly.toml` (or through a project-root `.lintr`).
+- **On by default in `lints.rs` (8):** `boolean-shorthand` (`T`/`F` are mutable variables that any code can reassign, and `R CMD check` flags them), `equals-na`, `vector-logic`, `length-sequence`, `class-equals`, `unreachable-code`, `sprintf-arguments`, `length-test`.
+- **Opt-in in `lints.rs` (39):** `assignment-operator`, `trailing-comma`, `object-system`, `data-table`, `naming-style`, `line-length`, `redundant-return`, `commented-code`, `duplicate-argument`, `unused-parameter`, `unused-import`, `shadows-builtin`, `shadows-namespace`, `any-is-na`, `paste-sep`, `lengths`, `literal-coercion`, `redundant-equals`, `single-quotes`, `testthat-expectation`, `condition-message`, `comparison-negation`, `outer-negation`, `fixed-regex`, `which-grepl`, `length-levels`, `browser-call`, `numeric-leading-zero`, `implicit-assignment`, `while-true`, `scalar-in`, `order-subset`, `matrix-apply`, `empty-assignment`, `unnecessary-lambda`, `yoda-test`, `nzchar`, `sample-int`, `unnecessary-concatenation`.
+- **`object-systems = false` is independent.** `[check] object-systems = false` sets `object_systems_disabled`, turning every S4, R6 and Reference Class definition into an `object-system` error regardless of `[lint] object-system`.
+- **Implementation.** `push_lint` takes `Option<Severity>` directly so each call site declares whether the lint is on by default or opt-in, `may_lint` and `callee_may_lint` skip `assignment-operator`, `trailing-comma`, `object-system` and `NAMESPACE_EXPR` calls while disabled, and `LINTR_DEFAULTS_OFF_IN_RY` includes `"assignment"` so a `.lintr` calling `linters_with_defaults()` turns on `assignment-operator`.
+
