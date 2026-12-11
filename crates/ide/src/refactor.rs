@@ -18,7 +18,7 @@ use {
         Direction, SyntaxElement,
         SyntaxKind::{self, *},
         SyntaxNode, SyntaxToken, TextRange, TextSize,
-        ast::BinaryExpr,
+        ast::{BinaryExpr, is_expression_kind},
         infix_binding_power,
     },
 };
@@ -85,11 +85,11 @@ fn extract_variable(
             },
         ]
     };
-    Some(CodeAction {
-        title: "Extract into variable".to_owned(),
-        kind: CodeActionKind::ExtractVariable,
+    Some(CodeAction::new(
+        "Extract into variable",
+        CodeActionKind::ExtractVariable,
         edits,
-    })
+    ))
 }
 
 /// What an extracted function replaces: whole statements of one block, or one expression.
@@ -239,11 +239,11 @@ fn extract_function(
             },
         ]
     };
-    Some(CodeAction {
-        title: "Extract into function".to_owned(),
-        kind: CodeActionKind::ExtractFunction,
+    Some(CodeAction::new(
+        "Extract into function",
+        CodeActionKind::ExtractFunction,
         edits,
-    })
+    ))
 }
 
 fn inline_variable(
@@ -351,11 +351,11 @@ fn inline_variable(
             replacement,
         });
     }
-    Some(CodeAction {
-        title: format!("Inline variable `{}`", declared.text()),
-        kind: CodeActionKind::InlineVariable,
+    Some(CodeAction::new(
+        format!("Inline variable `{}`", declared.text()),
+        CodeActionKind::InlineVariable,
         edits,
-    })
+    ))
 }
 
 fn convert_annotation(root: &SyntaxNode, text: &str, offset: TextSize) -> Option<CodeAction> {
@@ -494,11 +494,11 @@ fn comment_to_inline(
     if statement.text_range().start() < annotation.text_range().end() {
         return None;
     }
-    Some(CodeAction {
-        title: "Convert to inline annotation".to_owned(),
-        kind: CodeActionKind::ConvertAnnotation,
+    Some(CodeAction::new(
+        "Convert to inline annotation",
+        CodeActionKind::ConvertAnnotation,
         edits,
-    })
+    ))
 }
 
 fn inline_to_comment(
@@ -588,11 +588,11 @@ fn inline_to_comment(
             replacement: format!("#: {comment}\n{indent}"),
         },
     );
-    Some(CodeAction {
-        title: "Convert to `#:` annotation".to_owned(),
-        kind: CodeActionKind::ConvertAnnotation,
+    Some(CodeAction::new(
+        "Convert to `#:` annotation",
+        CodeActionKind::ConvertAnnotation,
         edits,
-    })
+    ))
 }
 
 fn has_inline_types(statement: &SyntaxNode, function: &Option<SyntaxNode>) -> bool {
@@ -645,34 +645,6 @@ fn is_statement_container(kind: SyntaxKind) -> bool {
     matches!(kind, SOURCE_FILE | BRACE_EXPR)
 }
 
-fn is_expression(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        NAME | LITERAL
-            | BINARY_EXPR
-            | UNARY_EXPR
-            | PAREN_EXPR
-            | BRACE_EXPR
-            | CALL_EXPR
-            | SUBSET_EXPR
-            | SUBSET2_EXPR
-            | DOLLAR_EXPR
-            | AT_EXPR
-            | NAMESPACE_EXPR
-            | FUNCTION_DEF
-            | IF_EXPR
-            | FOR_EXPR
-            | WHILE_EXPR
-            | REPEAT_EXPR
-            | TUPLE_EXPR
-            | RECORD_EXPR
-            | ARRAY_EXPR
-            | TAG_EXPR
-            | MATCH_EXPR
-            | NEW_EXPR
-    )
-}
-
 /// The expression spanning exactly `range`, in a place that holds a value: not a `$` field, a
 /// half of `pkg::name`, an argument's name, a parameter, a loop variable, or type syntax. A bare
 /// name is never one, because it is already a variable.
@@ -684,7 +656,10 @@ fn expression_at(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
     let expression = start
         .ancestors()
         .take_while(|node| node.text_range() == range)
-        .filter(|node| is_expression(node.kind()))
+        .filter(|node| {
+            is_expression_kind(node.kind())
+                && !matches!(node.kind(), BREAK_EXPR | NEXT_EXPR | FSTRING | TRY_EXPR)
+        })
         .last()
         .filter(|expression| expression.kind() != NAME)?;
     let parent = expression.parent()?;

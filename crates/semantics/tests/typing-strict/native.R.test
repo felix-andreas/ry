@@ -1965,3 +1965,25 @@ long: fn(amount: F64) -> Bool
 92..96 warning[unused] `long` is assigned but never used
 155..169 error[native] this calls R's `format` inside the arguments of R's `nchar`. R evaluates an argument only when the function reads it, so native code cannot run the two in a fixed order. Compute the inner call into a variable first, as in `value <- Str.from_r(format(...))`, and pass the variable
   unsafe fix 134..169 "value <- Str.from_r(format(amount))\n  if (Num.from_r(nchar(value"
+
+#---- all_diverging_match_branch_does_not_block_other_branch_binding
+#~~~~ script.R
+# Every arm of the inner `match` returns or stops, so `out` is bound on every surviving path.
+pick <- function(value: Result<I64, Str>, flag: Bool) -> I64 {
+  match (flag) {
+    TRUE => {
+      match (value) {
+        :Ok(n) => return(n)
+        :Err(message) => stop(message)
+      }
+    }
+    FALSE => {
+      out <- 7i64
+    }
+  }
+  out
+}
+#++++
+== script.R
+pick: fn(value: Result<I64, Str>, flag: Bool) -> I64
+94..98 warning[unused] `pick` is assigned but never used

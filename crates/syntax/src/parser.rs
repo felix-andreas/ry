@@ -1146,20 +1146,8 @@ impl Parser<'_> {
                 );
                 break;
             }
-            let named_field = matches!(self.current(), Some(IDENT))
-                && self.ann_next_significant(end) == Some(COLON);
+            let named_field = self.ann_type_field_or_type(end);
             is_record.get_or_insert(named_field);
-            if named_field {
-                self.start(TYPE_FIELD);
-                self.wrap(NAME);
-                self.ann_trivia(end);
-                self.bump();
-                self.ann_trivia(end);
-                self.ann_type(end, false);
-                self.finish();
-            } else {
-                self.ann_type(end, false);
-            }
             self.ann_trivia(end);
             // `GroupBy{g: character[]; x: double[]}` lists the group keys before the `;`.
             if self.ann_at(COMMA, end) || (noun == "GroupBy type" && self.ann_at(SEMICOLON, end)) {
@@ -1181,6 +1169,22 @@ impl Parser<'_> {
             },
         );
         self.finish();
+    }
+
+    fn ann_type_field_or_type(&mut self, end: usize) -> bool {
+        if matches!(self.current(), Some(IDENT)) && self.ann_next_significant(end) == Some(COLON) {
+            self.start(TYPE_FIELD);
+            self.wrap(NAME);
+            self.ann_trivia(end);
+            self.bump();
+            self.ann_trivia(end);
+            self.ann_type(end, false);
+            self.finish();
+            true
+        } else {
+            self.ann_type(end, false);
+            false
+        }
     }
 
     /// `:Name` or `:Name(payload)`. The `(` must hug the name, so an inline return type `-> :A`
@@ -1208,19 +1212,7 @@ impl Parser<'_> {
                     break;
                 }
                 items += 1;
-                if matches!(self.current(), Some(IDENT))
-                    && self.ann_next_significant(end) == Some(COLON)
-                {
-                    self.start(TYPE_FIELD);
-                    self.wrap(NAME);
-                    self.ann_trivia(end);
-                    self.bump();
-                    self.ann_trivia(end);
-                    self.ann_type(end, false);
-                    self.finish();
-                } else {
-                    self.ann_type(end, false);
-                }
+                self.ann_type_field_or_type(end);
                 self.ann_trivia(end);
                 if self.ann_at(COMMA, end) {
                     self.bump();
@@ -1353,11 +1345,7 @@ impl Parser<'_> {
         self.start(SOURCE_FILE);
         self.statements(None);
         if self.pos < self.tokens.len() {
-            self.start(ERROR);
-            while self.pos < self.tokens.len() {
-                self.bump();
-            }
-            self.finish();
+            self.recover_to_pos(self.tokens.len());
         }
         self.finish();
     }
@@ -1422,9 +1410,7 @@ impl Parser<'_> {
                         self.error_expected("a statement");
                     }
                 }
-                self.start(ERROR);
                 self.recover_to_statement_boundary(terminator);
-                self.finish();
                 if self.at(SEMICOLON) {
                     self.bump();
                 }
@@ -1450,9 +1436,7 @@ impl Parser<'_> {
                             ));
                         }
                     }
-                    self.start(ERROR);
                     self.recover_to_statement_boundary(terminator);
-                    self.finish();
                     if self.at(SEMICOLON) {
                         self.bump();
                     }
@@ -1482,13 +1466,27 @@ impl Parser<'_> {
             && !before.is_some_and(|token| matches!(token.kind, DOLLAR | AT | COLON2 | COLON3))
     }
 
-    fn recover_to_statement_boundary(&mut self, terminator: Option<SyntaxKind>) {
+    fn recover_until(&mut self, stop: impl Fn(SyntaxKind) -> bool) {
+        self.start(ERROR);
         while let Some(kind) = self.current() {
-            if matches!(kind, NEWLINE | SEMICOLON) || Some(kind) == terminator {
-                return;
+            if stop(kind) {
+                break;
             }
             self.bump();
         }
+        self.finish();
+    }
+
+    fn recover_to_pos(&mut self, target: usize) {
+        self.start(ERROR);
+        while self.pos < target {
+            self.bump();
+        }
+        self.finish();
+    }
+
+    fn recover_to_statement_boundary(&mut self, terminator: Option<SyntaxKind>) {
+        self.recover_until(|kind| matches!(kind, NEWLINE | SEMICOLON) || Some(kind) == terminator);
     }
 
     /// A statement is an expression, or an annotated binding `name: TYPE <- value`.
@@ -1539,11 +1537,7 @@ impl Parser<'_> {
                     "unexpected {found} in this type annotation; expected `<-` after the type"
                 ));
             }
-            self.start(ERROR);
-            while self.pos < assignment {
-                self.bump();
-            }
-            self.finish();
+            self.recover_to_pos(assignment);
         }
         self.finish();
         self.operators(checkpoint, min_bp);
@@ -1729,11 +1723,7 @@ impl Parser<'_> {
             self.token_range(pos.saturating_sub(1)).end(),
         );
         self.error_at(range, message);
-        self.start(ERROR);
-        while self.pos < pos {
-            self.bump();
-        }
-        self.finish();
+        self.recover_to_pos(pos);
         self.ann_trivia(end);
         self.ann_type(end, false);
     }
@@ -2821,14 +2811,9 @@ impl Parser<'_> {
                     self.error_here(format!(
                         "unexpected {found} after this arm; expected a newline, `;` or `,`"
                     ));
-                    self.start(ERROR);
-                    while !matches!(
-                        self.current(),
-                        None | Some(NEWLINE | SEMICOLON | COMMA | R_BRACE)
-                    ) {
-                        self.bump();
-                    }
-                    self.finish();
+                    self.recover_until(|kind| {
+                        matches!(kind, NEWLINE | SEMICOLON | COMMA | R_BRACE)
+                    });
                 }
             }
         }
@@ -2847,14 +2832,12 @@ impl Parser<'_> {
     fn match_arm(&mut self) {
         self.start(MATCH_ARM);
         if !self.pattern() {
-            self.start(ERROR);
-            while !matches!(
-                self.current(),
-                None | Some(NEWLINE | SEMICOLON | COMMA | R_BRACE | FAT_ARROW | IF_KW)
-            ) {
-                self.bump();
-            }
-            self.finish();
+            self.recover_until(|kind| {
+                matches!(
+                    kind,
+                    NEWLINE | SEMICOLON | COMMA | R_BRACE | FAT_ARROW | IF_KW
+                )
+            });
         }
         self.eat_trivia(false);
         if self.at(IF_KW) {
@@ -2874,14 +2857,7 @@ impl Parser<'_> {
             }
         } else {
             self.error_expected("`=>` after this pattern");
-            self.start(ERROR);
-            while !matches!(
-                self.current(),
-                None | Some(NEWLINE | SEMICOLON | COMMA | R_BRACE)
-            ) {
-                self.bump();
-            }
-            self.finish();
+            self.recover_until(|kind| matches!(kind, NEWLINE | SEMICOLON | COMMA | R_BRACE));
         }
         self.finish();
     }
@@ -3080,14 +3056,8 @@ impl Parser<'_> {
                 Some(COMMA) => self.bump(),
                 Some(R_BRACKET) | None => break,
                 Some(_) => {
-                    self.error_expected("`,` or `]` in this list pattern");
-                    let before = self.pos;
-                    self.recover_in_list(R_BRACKET);
-                    match self.current() {
-                        Some(COMMA) => self.bump(),
-                        Some(R_BRACKET) => {}
-                        _ if self.pos == before => break,
-                        _ => {}
+                    if !self.recover_list_separator(R_BRACKET, "`,` or `]` in this list pattern") {
+                        break;
                     }
                 }
             }
@@ -3102,6 +3072,23 @@ impl Parser<'_> {
             );
         }
         self.finish();
+    }
+
+    /// Recovers past unexpected tokens inside a comma-separated list; returns `false` when a
+    /// stray closer belongs to an enclosing construct and the loop should stop.
+    fn recover_list_separator(&mut self, closer: SyntaxKind, expected: &str) -> bool {
+        self.error_expected(expected);
+        let before = self.pos;
+        self.recover_in_list(closer);
+        match self.current() {
+            Some(COMMA) => {
+                self.bump();
+                true
+            }
+            Some(kind) if kind == closer => true,
+            _ if self.pos == before => false,
+            _ => true,
+        }
     }
 
     /// The parenthesized items of a tuple, record or payload pattern, without the wrapping node.
@@ -3172,15 +3159,8 @@ impl Parser<'_> {
                 }
                 Some(R_PAREN) | None => break,
                 Some(_) => {
-                    self.error_expected("`,` or `)` in this pattern");
-                    let before = self.pos;
-                    self.recover_in_list(R_PAREN);
-                    match self.current() {
-                        Some(COMMA) => self.bump(),
-                        Some(R_PAREN) => {}
-                        // A stray closer belongs to an enclosing construct.
-                        _ if self.pos == before => break,
-                        _ => {}
+                    if !self.recover_list_separator(R_PAREN, "`,` or `)` in this pattern") {
+                        break;
                     }
                 }
             }

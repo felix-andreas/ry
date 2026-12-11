@@ -647,13 +647,19 @@ fn namespace_spec_of(root: &SyntaxNode) -> NamespaceSpec {
             arguments
                 .iter()
                 .filter(|argument| argument.name.is_none())
-                .filter_map(|argument| name_argument(&argument.value).map(|(name, _)| name))
+                .filter_map(|argument| {
+                    argument
+                        .value
+                        .as_ref()
+                        .and_then(name_argument)
+                        .map(|(name, _)| name)
+                })
         };
         let named = |wanted: &str| {
             arguments
                 .iter()
                 .find(|argument| argument.name.as_deref() == Some(wanted))
-                .map(|argument| &argument.value)
+                .and_then(|argument| argument.value.as_ref())
         };
         match directive.as_str() {
             "import" => {
@@ -701,7 +707,7 @@ fn namespace_spec_of(root: &SyntaxNode) -> NamespaceSpec {
                 let Some((library, symbols)) = arguments.split_first() else {
                     continue;
                 };
-                let Some((library, _)) = name_argument(&library.value) else {
+                let Some((library, _)) = library.value.as_ref().and_then(name_argument) else {
                     continue;
                 };
                 let flag = |wanted: &str| {
@@ -721,7 +727,7 @@ fn namespace_spec_of(root: &SyntaxNode) -> NamespaceSpec {
                             .is_some_and(|name| name.starts_with('.'))
                     })
                     .filter_map(|argument| {
-                        let (symbol, _) = name_argument(&argument.value)?;
+                        let (symbol, _) = argument.value.as_ref().and_then(name_argument)?;
                         let binding = argument.name.clone().unwrap_or_else(|| symbol.clone());
                         Some((binding, symbol))
                     })
@@ -877,7 +883,7 @@ pub struct Call {
 
 pub struct CallArgument {
     pub name: Option<String>,
-    pub value: SyntaxNode,
+    pub value: Option<SyntaxNode>,
 }
 
 /// `callee(...)` or `pkg::callee(...)`; anything else is not a call this reads.
@@ -903,15 +909,23 @@ pub fn call_parts(node: &SyntaxNode) -> Option<Call> {
         .map(|list| {
             list.children()
                 .filter(|child| child.kind() == SyntaxKind::ARGUMENT)
-                .filter_map(|argument| {
-                    let value = argument
-                        .children()
-                        .filter(|child| is_expression_kind(child.kind()))
-                        .last()?;
-                    Some(CallArgument {
+                .map(|argument| {
+                    let mut value = None;
+                    for element in argument.children_with_tokens() {
+                        match element {
+                            NodeOrToken::Token(token) if token.kind() == SyntaxKind::EQ => {
+                                value = None;
+                            }
+                            NodeOrToken::Node(child) if is_expression_kind(child.kind()) => {
+                                value = Some(child);
+                            }
+                            _ => {}
+                        }
+                    }
+                    CallArgument {
                         name: argument_name(&argument),
                         value,
-                    })
+                    }
                 })
                 .collect()
         })
@@ -952,7 +966,13 @@ fn name_list(value: &SyntaxNode) -> Vec<String> {
         Some(call) if call.callee == "c" => call
             .arguments
             .iter()
-            .filter_map(|argument| name_argument(&argument.value).map(|(name, _)| name))
+            .filter_map(|argument| {
+                argument
+                    .value
+                    .as_ref()
+                    .and_then(name_argument)
+                    .map(|(name, _)| name)
+            })
             .collect(),
         _ => Vec::new(),
     }
