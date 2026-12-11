@@ -262,12 +262,9 @@ impl Counter {
 /// The most builtins [`record_builtin`] keeps a count for; ry defines fewer than this.
 pub const BUILTIN_SLOTS: usize = 4096;
 
-/// The most [`label`]s [`count_jit_refusal`] and [`count_general_assignment`] keep a count for.
-pub const LABEL_SLOTS: usize = 1024;
-
-/// The most reasons [`count_reification`] and [`count_package_fallback`] keep a count for. The
-/// interpreter numbers the reasons: its own sites first, then one per builtin.
-pub const REASON_SLOTS: usize = 64 + BUILTIN_SLOTS;
+const LABEL_SLOTS: usize = 1024;
+/// Interpreter sites come first (up to 64), then one slot per builtin.
+const REASON_SLOTS: usize = 64 + BUILTIN_SLOTS;
 
 /// What a call's fast path asks about before it runs, one bit each. [`SUMMARY`] is set while
 /// events are counted and activities published (a profile summary, benchmark regions, the

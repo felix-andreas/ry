@@ -47,7 +47,7 @@
 23 crates/interp/src/interp.rs
 12 crates/interp/src/kernels.rs
 5 crates/interp/src/latex.rs
-112 crates/interp/src/linalg.rs
+104 crates/interp/src/linalg.rs
 40 crates/interp/src/lower.rs
 7 crates/interp/src/methods.rs
 2 crates/interp/src/methods_core.rs
@@ -67,7 +67,7 @@
 70 crates/interp/src/serialize.rs
 26 crates/interp/src/session.rs
 48 crates/interp/src/sort.rs
-383 crates/interp/src/standard_library.rs
+213 crates/interp/src/standard_library.rs
 4 crates/interp/src/strings.rs
 43 crates/interp/src/subset.rs
 148 crates/interp/src/system.rs

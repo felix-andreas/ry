@@ -3,9 +3,10 @@ use {
         ErrorCode, LanguageServer, MainLoop, ServerSocket,
         concurrency::ConcurrencyLayer,
         lsp_types::{
-            ClientCapabilities, CompletionClientCapabilities, CompletionItemCapability,
-            CompletionParams, CompletionResponse, DiagnosticClientCapabilities, DiagnosticSeverity,
-            DiagnosticWorkspaceClientCapabilities, DidChangeTextDocumentParams,
+            ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
+            CodeActionParams, CompletionClientCapabilities, CompletionItemCapability,
+            CompletionParams, CompletionResponse, Diagnostic, DiagnosticClientCapabilities,
+            DiagnosticSeverity, DiagnosticWorkspaceClientCapabilities, DidChangeTextDocumentParams,
             DidChangeWatchedFilesParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
             DidSaveTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
             DocumentDiagnosticReportResult, DocumentFormattingParams,
@@ -558,6 +559,20 @@ impl TestContext {
             .expect("pull diagnostics failed")
     }
 
+    async fn code_actions(&mut self, uri: &Url, range: Range) -> Vec<CodeActionOrCommand> {
+        self.server
+            .code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range,
+                context: CodeActionContext::default(),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            })
+            .await
+            .expect("codeAction request failed")
+            .unwrap_or_default()
+    }
+
     async fn shutdown(mut self) {
         self.server.shutdown(()).await.expect("shutdown failed");
         self.server.exit(()).expect("exit failed");
@@ -720,7 +735,7 @@ async fn burst_of_edits_settles_on_the_final_text() {
     context.recv_diagnostics(&uri).await;
     for version in 2..=6 {
         let text = if version == 6 {
-            "x = 1\n".to_owned()
+            "x <- T\n".to_owned()
         } else {
             format!("x <- {version}\n")
         };
@@ -729,7 +744,7 @@ async fn burst_of_edits_settles_on_the_final_text() {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let published = messages(context.recv_diagnostics(&uri).await);
-        if published.len() == 1 && published[0].contains("use <-, not =, for assignment") {
+        if published.len() == 1 && published[0].contains("use TRUE, not T, for Boolean values") {
             break;
         }
         assert!(
@@ -1131,7 +1146,7 @@ async fn on_type_formatting_keeps_the_line_breaks_just_typed() {
 #[tokio::test]
 async fn pull_diagnostics_report_known_diagnostics_and_unchanged_repeats() {
     let mut context = setup_with(&[], pull_capabilities(false)).await;
-    let uri = context.open("R/warn.R", "x = 1\n");
+    let uri = context.open("R/warn.R", "x <- T\n");
     let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) =
         context.document_diagnostic(&uri, None).await
     else {
@@ -1550,12 +1565,12 @@ async fn requests_for_unopened_non_file_uris_answer_gracefully() {
 async fn untitled_document_is_served_as_a_standalone_script() {
     let mut context = setup_test(&[]).await;
     let untitled = Url::parse("untitled:Untitled-1").expect("untitled uri should parse");
-    context.open_uri(&untitled, "answer <- 42L\nfinal = answer\n");
+    context.open_uri(&untitled, "answer <- 42L\nfinal <- answer == NA\n");
 
     let published = messages(context.recv_diagnostics(&untitled).await);
     assert!(
-        mentions(&published, "<-"),
-        "expected the `=` lint on the untitled buffer, got: {published:?}"
+        mentions(&published, "is.na()"),
+        "expected the equals-na lint on the untitled buffer, got: {published:?}"
     );
 
     let markdown = context.hover_markdown(&untitled, 1, 10).await;
@@ -1641,7 +1656,7 @@ async fn a_malformed_edit_suppresses_then_restores_semantic_diagnostics() {
 async fn pull_diagnostics_match_pushed_across_files() {
     let mut context = setup_test(&[]).await;
     let file_a = context.open("R/match_a.R", "x <- T\n");
-    let file_b = context.open("R/match_b.R", "y = 1\n");
+    let file_b = context.open("R/match_b.R", "y <- F\n");
 
     let pushed_a = messages(context.recv_diagnostics(&file_a).await);
     let pushed_b = messages(context.recv_diagnostics(&file_b).await);
@@ -1723,7 +1738,7 @@ async fn cancelled_pull_is_retryable_and_recovers() {
     })
     .await
     .expect("the server never started holding the pull");
-    context.change(&uri, 2, None, "y = 2\n");
+    context.change(&uri, 2, None, "y <- T\n");
 
     let result = pending.await;
     let Err(async_lsp::Error::Response(error)) = result else {
@@ -1740,8 +1755,8 @@ async fn cancelled_pull_is_retryable_and_recovers() {
 
     let retried = report_messages(context.document_diagnostic(&uri, None).await);
     assert!(
-        mentions(&retried, "<-"),
-        "expected the assignment-operator lint on the edited text: {retried:?}"
+        mentions(&retried, "TRUE"),
+        "expected the boolean-shorthand lint on the edited text: {retried:?}"
     );
     context.shutdown().await;
 }
@@ -2198,4 +2213,467 @@ async fn stub_documents_get_semantic_tokens_and_type_definitions() {
         Range::new(Position::new(0, 6), Position::new(0, 11))
     );
     context.shutdown().await;
+}
+
+#[tokio::test]
+async fn pull_client_opening_workspace_file_never_receives_push_and_clears_vector_logic_lint() {
+    let buggy = "check_value <- function(d) {\n  if (is.na(d) | is.infinite(d)) {\n    return(TRUE)\n  }\n  FALSE\n}\n";
+    let fixed = "check_value <- function(d) {\n  if (is.na(d) || is.infinite(d)) {\n    return(TRUE)\n  }\n  FALSE\n}\n";
+    let expected = "use ||, not |, in an `if` condition: | works element by element and always evaluates both sides";
+
+    for refresh_support in [true, false] {
+        let mut context = setup_with(
+            &[
+                ("DESCRIPTION", "Package: guards\nVersion: 0.1.0\n"),
+                ("R/check.R", buggy),
+            ],
+            pull_capabilities(refresh_support),
+        )
+        .await;
+        // Let startup warm-up finish before opening the workspace file so `did_open` takes the
+        // `pending_lowering` path (matching an editor opening a file after startup).
+        time::sleep(Duration::from_millis(200)).await;
+        let uri = context.open("R/check.R", buggy);
+
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(initial)) =
+            context.document_diagnostic(&uri, None).await
+        else {
+            panic!("expected a full diagnostic report after didOpen");
+        };
+        assert_eq!(
+            initial.full_document_diagnostic_report.items.len(),
+            1,
+            "{initial:?}"
+        );
+        assert_eq!(
+            initial.full_document_diagnostic_report.items[0].message,
+            expected
+        );
+        let id_buggy = initial
+            .full_document_diagnostic_report
+            .result_id
+            .expect("result_id on initial report");
+
+        // Let idle lowering and warming finish; a pull client must still never receive a push.
+        time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            context.diagnostics.try_recv().is_err(),
+            "pull client (refresh={refresh_support}) must never receive publishDiagnostics after didOpen"
+        );
+
+        // Repeating with `previous_result_id` reports Unchanged.
+        let repeat = context
+            .document_diagnostic(&uri, Some(id_buggy.clone()))
+            .await;
+        assert!(
+            matches!(
+                repeat,
+                DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(_))
+            ),
+            "expected Unchanged repeat, got {repeat:?}"
+        );
+
+        // Incremental range edit inserting a second `|` right after `|` (col 16 on line 1).
+        let pipe_end = Position::new(1, 16);
+        context.change(&uri, 2, Some(Range::new(pipe_end, pipe_end)), "|");
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(cleared)) =
+            context
+                .document_diagnostic(&uri, Some(id_buggy.clone()))
+                .await
+        else {
+            panic!("expected a full report after incremental `|` -> `||` edit");
+        };
+        assert!(
+            cleared.full_document_diagnostic_report.items.is_empty(),
+            "vector-logic lint must clear after incremental edit: {cleared:?}"
+        );
+        let id_clean = cleared
+            .full_document_diagnostic_report
+            .result_id
+            .expect("result_id on clean report");
+        assert_ne!(id_clean, id_buggy);
+
+        // Repeat pull on clean buffer returns Unchanged.
+        let repeat_clean = context
+            .document_diagnostic(&uri, Some(id_clean.clone()))
+            .await;
+        assert!(
+            matches!(
+                repeat_clean,
+                DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Unchanged(_))
+            ),
+            "expected Unchanged clean repeat, got {repeat_clean:?}"
+        );
+
+        // Full-text `didChange` (`range: None`) re-introducing `|` and then fixing it to `||`.
+        context.change(&uri, 3, None, buggy);
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(reintroduced)) =
+            context
+                .document_diagnostic(&uri, Some(id_clean.clone()))
+                .await
+        else {
+            panic!("expected a full report after full-text edit re-introducing `|`");
+        };
+        assert_eq!(
+            reintroduced.full_document_diagnostic_report.items.len(),
+            1,
+            "{reintroduced:?}"
+        );
+        let id_again = reintroduced
+            .full_document_diagnostic_report
+            .result_id
+            .expect("result_id on reintroduced report");
+
+        context.change(&uri, 4, None, fixed);
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(cleared_full)) =
+            context.document_diagnostic(&uri, Some(id_again)).await
+        else {
+            panic!("expected a full report after full-text edit fixing `|` -> `||`");
+        };
+        assert!(
+            cleared_full
+                .full_document_diagnostic_report
+                .items
+                .is_empty(),
+            "vector-logic lint must clear after full-text edit: {cleared_full:?}"
+        );
+
+        context.save(&uri);
+        time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            context.diagnostics.try_recv().is_err(),
+            "pull client (refresh={refresh_support}) must never receive publishDiagnostics"
+        );
+        context.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn push_client_clears_vector_logic_lint_after_incremental_full_and_quickfix_edits() {
+    let buggy = "check_value <- function(d) {\n  if (is.na(d) | is.infinite(d)) {\n    return(TRUE)\n  }\n  FALSE\n}\n";
+    let fixed = "check_value <- function(d) {\n  if (is.na(d) || is.infinite(d)) {\n    return(TRUE)\n  }\n  FALSE\n}\n";
+    let expected = "use ||, not |, in an `if` condition: | works element by element and always evaluates both sides";
+
+    let mut context = setup_test(&[
+        ("DESCRIPTION", "Package: guards\nVersion: 0.1.0\n"),
+        ("R/check.R", buggy),
+    ])
+    .await;
+    let uri = context.open("R/check.R", buggy);
+    let settled = context.recv_diagnostics(&uri).await;
+    assert_eq!(messages(settled), vec![expected.to_owned()]);
+
+    // Incremental range edit replacing `|` (line 1, col 15..16) with `||`.
+    context.change(
+        &uri,
+        2,
+        Some(Range::new(Position::new(1, 15), Position::new(1, 16))),
+        "||",
+    );
+    let first_wave = context.recv_first_diagnostics(&uri).await;
+    assert_eq!(first_wave.version, Some(2));
+    assert!(
+        first_wave.diagnostics.is_empty(),
+        "first wave must clear vector-logic after incremental edit: {first_wave:?}"
+    );
+    let settled = context.recv_diagnostics(&uri).await;
+    assert!(
+        settled.diagnostics.is_empty(),
+        "settled wave must clear vector-logic after incremental edit: {settled:?}"
+    );
+
+    // Full-text `didChange` (`range: None`) re-introducing `|` and then fixing it to `||`.
+    context.change(&uri, 3, None, buggy);
+    assert_eq!(
+        messages(context.recv_diagnostics(&uri).await),
+        vec![expected.to_owned()]
+    );
+    context.change(&uri, 4, None, fixed);
+    let first_wave = context.recv_first_diagnostics(&uri).await;
+    assert_eq!(first_wave.version, Some(4));
+    assert!(
+        first_wave.diagnostics.is_empty(),
+        "first wave must clear vector-logic after full-text edit: {first_wave:?}"
+    );
+    let settled = context.recv_diagnostics(&uri).await;
+    assert!(
+        settled.diagnostics.is_empty(),
+        "settled wave must clear vector-logic after full-text edit: {settled:?}"
+    );
+
+    // Quick fix via `textDocument/codeAction`.
+    context.change(&uri, 5, None, buggy);
+    assert_eq!(
+        messages(context.recv_diagnostics(&uri).await),
+        vec![expected.to_owned()]
+    );
+    let actions = context
+        .code_actions(&uri, Range::new(Position::new(1, 15), Position::new(1, 16)))
+        .await;
+    let action = actions
+        .into_iter()
+        .find_map(|item| match item {
+            CodeActionOrCommand::CodeAction(action) if action.title == "Change to `||`" => {
+                Some(action)
+            }
+            _ => None,
+        })
+        .expect("expected `Change to `||`` quick fix");
+    let edits = action
+        .edit
+        .and_then(|edit| edit.changes)
+        .and_then(|mut changes| changes.remove(&uri))
+        .expect("quick fix edits");
+    assert_eq!(edits.len(), 1);
+    context.change(&uri, 6, Some(edits[0].range), &edits[0].new_text);
+    let first_wave = context.recv_first_diagnostics(&uri).await;
+    assert_eq!(first_wave.version, Some(6));
+    assert!(
+        first_wave.diagnostics.is_empty(),
+        "first wave must clear vector-logic after quick fix: {first_wave:?}"
+    );
+    let settled = context.recv_diagnostics(&uri).await;
+    assert!(
+        settled.diagnostics.is_empty(),
+        "settled wave must clear vector-logic after quick fix: {settled:?}"
+    );
+    context.shutdown().await;
+}
+
+/// Every lint that ships a quick fix clears its own diagnostic when the quick fix returned by
+/// `textDocument/codeAction` is applied via incremental `didChange`, under both pull and push
+/// diagnostics, and pull clients never receive pushed document diagnostics.
+#[test]
+fn every_lint_quick_fix_clears_its_diagnostic_via_code_action() {
+    let cases: &[(&str, &str)] = &[
+        ("any-is-na", "f <- function(x) if (any(is.na(x))) 1\n"),
+        ("assignment-operator", "value = 1L\n"),
+        ("boolean-shorthand", "flag <- T\n"),
+        (
+            "class-equals",
+            "f <- function(x) if (class(x) == \"lm\") 1\n",
+        ),
+        ("comparison-negation", "f <- function(x) if (!(x == 1)) 1\n"),
+        (
+            "condition-message",
+            "f <- function(x) stop(paste0(\"bad \", x))\n",
+        ),
+        ("empty-assignment", "value <- {}\n"),
+        ("equals-na", "f <- function(x) if (x == NA) 1\n"),
+        ("fixed-regex", "f <- function(x) grepl(\"abc\", x)\n"),
+        ("length-levels", "f <- function(x) length(levels(x))\n"),
+        (
+            "length-sequence",
+            "f <- function(x) for (i in 1:length(x)) i\n",
+        ),
+        ("length-test", "f <- function(x) if (length(x == 0)) 1\n"),
+        ("lengths", "f <- function(x) sapply(x, length)\n"),
+        ("literal-coercion", "value <- as.integer(1)\n"),
+        ("matrix-apply", "f <- function(m) apply(m, 1, sum)\n"),
+        ("numeric-leading-zero", "value <- .5\n"),
+        ("nzchar", "f <- function(x) nchar(x) == 0\n"),
+        ("order-subset", "f <- function(x) x[order(x)]\n"),
+        ("outer-negation", "f <- function(x) all(!x)\n"),
+        (
+            "paste-sep",
+            "f <- function(x) paste(\"a\", x, sep = \"\")\n",
+        ),
+        ("redundant-equals", "f <- function(ok) if (ok == TRUE) 1\n"),
+        (
+            "redundant-return",
+            "f <- function(x) {\n  return(x + 1)\n}\n",
+        ),
+        ("sample-int", "f <- function(n) sample(1:n, 2)\n"),
+        ("scalar-in", "f <- function(x) x %in% \"a\"\n"),
+        ("single-quotes", "value <- 'hello'\n"),
+        (
+            "testthat-expectation",
+            "f <- function(x) expect_equal(x, NULL)\n",
+        ),
+        (
+            "trailing-comma",
+            "f <- function(a, b) a + b\nvalue <- f(1, 2,)\n",
+        ),
+        ("unnecessary-concatenation", "value <- c(\"a\")\n"),
+        (
+            "unnecessary-lambda",
+            "f <- function(xs) lapply(xs, function(x) toupper(x))\n",
+        ),
+        (
+            "vector-logic",
+            "f <- function(d) if (is.na(d) | is.infinite(d)) 1\n",
+        ),
+        (
+            "which-grepl",
+            "f <- function(x) which(grepl(\"a\", x, fixed = TRUE))\n",
+        ),
+        (
+            "while-true",
+            "f <- function() {\n  while (TRUE) {\n    break\n  }\n}\n",
+        ),
+        ("yoda-test", "f <- function(x) expect_equal(2, x)\n"),
+    ];
+    let mut config = String::from("[lint]\n");
+    for (code, _) in cases {
+        config.push_str(&format!("{code} = \"warn\"\n"));
+    }
+
+    for pull_diagnostics in [true, false] {
+        for (code, source) in cases {
+            let temp_dir = tempfile::tempdir().expect("tempdir");
+            let root = temp_dir.path();
+            fs::write(root.join("DESCRIPTION"), "Package: fixes\nVersion: 0.1.0\n")
+                .expect("write DESCRIPTION");
+            fs::write(root.join("ry.toml"), &config).expect("write ry.toml");
+            fs::create_dir_all(root.join("R")).expect("create R/");
+            let file_path = root.join("R/case.R");
+            fs::write(&file_path, source).expect("write R/case.R");
+            let uri = Url::from_file_path(&file_path).expect("file URI");
+
+            let mut simulation = Simulation::start(
+                root,
+                ClientOptions {
+                    pull_diagnostics,
+                    utf8: false,
+                    cold: false,
+                },
+            );
+            simulation.notify(Notification::DidOpen(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    uri.clone(),
+                    "r".to_owned(),
+                    1,
+                    (*source).to_owned(),
+                ),
+            }));
+            simulation.settle();
+
+            if pull_diagnostics {
+                for message in simulation.drain_outgoing() {
+                    if let Outgoing::PublishDiagnostics(params) = message {
+                        panic!("pull mode pushed diagnostics on open for `{code}`: {params:?}");
+                    }
+                }
+            } else {
+                let last_push = simulation
+                    .drain_outgoing()
+                    .into_iter()
+                    .filter_map(|message| match message {
+                        Outgoing::PublishDiagnostics(params) if params.uri == uri => Some(params),
+                        _ => None,
+                    })
+                    .next_back()
+                    .unwrap_or_else(|| panic!("push mode emitted nothing for `{code}`"));
+                assert!(
+                    last_push
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.code == Some(NumberOrString::String((*code).to_owned()))),
+                    "push mode missed `{code}` in {last_push:?}"
+                );
+            }
+
+            let pull_id = simulation.document_diagnostic(&uri, None);
+            simulation.settle();
+            let report = simulation
+                .take_response(pull_id)
+                .expect("pull response")
+                .expect("pull ok");
+            let items: Vec<Diagnostic> =
+                serde_json::from_value(report["items"].clone()).expect("items deserialize");
+            let target = items
+                .iter()
+                .find(|d| d.code == Some(NumberOrString::String((*code).to_owned())))
+                .unwrap_or_else(|| panic!("expected `{code}` diagnostic in {items:?}"));
+            let previous_result_id = report["resultId"].as_str().map(str::to_owned);
+
+            let action_id =
+                simulation.code_action(&uri, target.range, Some(vec![CodeActionKind::QUICKFIX]));
+            simulation.settle();
+            let actions_value = simulation
+                .take_response(action_id)
+                .expect("codeAction response")
+                .expect("codeAction ok");
+            let actions: Vec<CodeAction> = serde_json::from_value(actions_value.clone())
+                .unwrap_or_else(|error| {
+                    panic!("codeAction for `{code}`: {error} in {actions_value}")
+                });
+            let edits = actions
+                .iter()
+                .find_map(|action| {
+                    action
+                        .edit
+                        .as_ref()
+                        .and_then(|edit| edit.changes.as_ref())
+                        .and_then(|changes| changes.get(&uri))
+                        .filter(|edits| !edits.is_empty())
+                        .cloned()
+                })
+                .unwrap_or_else(|| panic!("no quick-fix edit offered for `{code}`: {actions:?}"));
+            let changes: Vec<TextDocumentContentChangeEvent> = edits
+                .into_iter()
+                .map(|edit| TextDocumentContentChangeEvent {
+                    range: Some(edit.range),
+                    range_length: None,
+                    text: edit.new_text,
+                })
+                .collect();
+            simulation.notify(Notification::DidChange(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier::new(uri.clone(), 2),
+                content_changes: changes,
+            }));
+            simulation.settle();
+
+            let outgoing = simulation.drain_outgoing();
+            if pull_diagnostics {
+                for message in outgoing {
+                    if let Outgoing::PublishDiagnostics(params) = message {
+                        panic!("pull mode pushed diagnostics after fix for `{code}`: {params:?}");
+                    }
+                }
+            } else {
+                let pushes: Vec<PublishDiagnosticsParams> = outgoing
+                    .into_iter()
+                    .filter_map(|message| match message {
+                        Outgoing::PublishDiagnostics(params) if params.uri == uri => Some(params),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    pushes.len() >= 2,
+                    "push mode should emit first and settled waves for `{code}`: {pushes:?}"
+                );
+                for push in &pushes {
+                    assert!(
+                        !push
+                            .diagnostics
+                            .iter()
+                            .any(|d| d.code == Some(NumberOrString::String((*code).to_owned()))),
+                        "push mode kept stale `{code}` after quick fix: {push:?}"
+                    );
+                }
+            }
+
+            let after_id = simulation.document_diagnostic(&uri, previous_result_id);
+            simulation.settle();
+            let after_report = simulation
+                .take_response(after_id)
+                .expect("after pull response")
+                .expect("after pull ok");
+            assert_eq!(
+                after_report["kind"].as_str(),
+                Some("full"),
+                "fixing `{code}` must yield a Full pull report, got {after_report}"
+            );
+            let after_items: Vec<Diagnostic> =
+                serde_json::from_value(after_report["items"].clone())
+                    .expect("after items deserialize");
+            assert!(
+                !after_items
+                    .iter()
+                    .any(|d| d.code == Some(NumberOrString::String((*code).to_owned()))),
+                "pull mode kept stale `{code}` after quick fix: {after_items:?}"
+            );
+        }
+    }
 }

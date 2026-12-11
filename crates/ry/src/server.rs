@@ -565,6 +565,10 @@ struct Worker {
     /// whose durability drops, so the first LOW write to a file re-derives everything that
     /// depends on it. Idle time pays that once, so the first keystroke does not.
     pending_lowering: Vec<PathBuf>,
+    /// Open documents whose durability just dropped to LOW and whose memos have not yet been
+    /// re-derived at LOW. Warming them in idle time keeps the first keystroke fast without
+    /// sending a `publishDiagnostics` notification.
+    pending_warming: Vec<PathBuf>,
     /// Whether the last walk over the `source()` literals met one that names no file on disk.
     /// Such a literal starts to resolve when the file appears, which no edit announces.
     source_literal_unresolved: bool,
@@ -705,6 +709,7 @@ impl Worker {
             prime_queue: Vec::new(),
             editor_folds_stale: false,
             pending_lowering: Vec::new(),
+            pending_warming: Vec::new(),
             source_literal_unresolved: false,
             attached_union_stale: false,
             published_fixes: HashMap::new(),
@@ -1089,6 +1094,7 @@ impl Worker {
             || self.attached_union_stale
             || !self.pending_semantic_publishes.is_empty()
             || !self.pending_lowering.is_empty()
+            || !self.pending_warming.is_empty()
             || !self.prime_queue.is_empty()
             || self.editor_folds_stale
     }
@@ -1134,6 +1140,23 @@ impl Worker {
             }
             return;
         }
+        if let Some(path) = self.pending_warming.pop() {
+            if self.open_documents.contains(&path)
+                && let Some(&file) = self.files.get(&path)
+            {
+                let config = self.config.clone();
+                if self
+                    .cancellable(|worker| {
+                        drop(document_diagnostics(&worker.db, file, &config));
+                        ide::warm_completion_indexes(&worker.db, file);
+                    })
+                    .is_err()
+                {
+                    self.pending_warming.push(path);
+                }
+            }
+            return;
+        }
         if let Some(path) = self.pending_lowering.pop() {
             if self.open_documents.contains(&path)
                 && let Some(&file) = self.files.get(&path)
@@ -1142,7 +1165,8 @@ impl Worker {
                 file.set_text(&mut self.db)
                     .with_durability(Durability::LOW)
                     .to(text);
-                self.defer_semantic_publish(&path);
+                self.pending_warming.retain(|owed| owed != &path);
+                self.pending_warming.push(path);
                 self.editor_folds_stale = true;
             }
             return;
@@ -1643,7 +1667,9 @@ impl Worker {
             // is cheap, and lowering at once spares a second check of the file.
             Some(&file) => {
                 if *file.text(&self.db) == params.text_document.text && self.unwarmed.is_empty() {
-                    self.pending_lowering.push(path.clone());
+                    if !self.pending_lowering.contains(&path) {
+                        self.pending_lowering.push(path.clone());
+                    }
                 } else {
                     if *file.text(&self.db) != params.text_document.text {
                         self.recorded_diagnostics.clear();
@@ -1712,6 +1738,7 @@ impl Worker {
             updated = analysed;
         }
         self.pending_lowering.retain(|owed| owed != &path);
+        self.pending_warming.retain(|owed| owed != &path);
         // The loaded scripts are a function of each file's `source()` literals and of which of
         // them name a file on disk. An edit can change only the edited file's literals, so the
         // walk over every file runs when they changed, or while some literal names no file,
@@ -1910,6 +1937,7 @@ impl Worker {
         }
         self.pending_semantic_publishes.retain(|owed| owed != &path);
         self.pending_lowering.retain(|owed| owed != &path);
+        self.pending_warming.retain(|owed| owed != &path);
 
         if self.is_package_path(&path) {
             // A closed package file reverts to its on-disk text, discarding unsaved edits.
@@ -2191,6 +2219,13 @@ impl Worker {
     }
 
     fn publish_first_wave(&mut self, path: &Path, version: i32) {
+        debug_assert!(
+            !self.supports_pull_diagnostics,
+            "pull-diagnostics clients never receive pushed diagnostics"
+        );
+        if self.supports_pull_diagnostics {
+            return;
+        }
         let Some(&file) = self.files.get(path) else {
             return;
         };
@@ -2220,6 +2255,13 @@ impl Worker {
     }
 
     fn defer_semantic_publish(&mut self, path: &Path) {
+        debug_assert!(
+            !self.supports_pull_diagnostics,
+            "pull-diagnostics clients never receive pushed diagnostics"
+        );
+        if self.supports_pull_diagnostics {
+            return;
+        }
         self.pending_semantic_publishes.retain(|owed| owed != path);
         self.pending_semantic_publishes.push(path.to_path_buf());
     }

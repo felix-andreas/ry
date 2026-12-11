@@ -373,6 +373,25 @@ impl Simulation {
         self.track(future)
     }
 
+    /// Pulls diagnostics for `uri`, optionally naming the previous report's `result_id`.
+    pub fn document_diagnostic(
+        &mut self,
+        uri: &Url,
+        previous_result_id: Option<String>,
+    ) -> RequestId {
+        let future = json(
+            self.state
+                .document_diagnostic(lsp_types::DocumentDiagnosticParams {
+                    text_document: lsp_types::TextDocumentIdentifier::new(uri.clone()),
+                    identifier: None,
+                    previous_result_id,
+                    work_done_progress_params: lsp_types::WorkDoneProgressParams::default(),
+                    partial_result_params: lsp_types::PartialResultParams::default(),
+                }),
+        );
+        self.track(future)
+    }
+
     /// The client gave up on a request (`$/cancelRequest`): its response is dropped, but the
     /// job it queued still runs, as it does over a real connection.
     pub fn abandon(&mut self, id: RequestId) {
@@ -688,6 +707,8 @@ struct Session {
     unchanged_since_sync: BTreeSet<String>,
     /// The most recent publishes per URI, read at checkpoints.
     publishes: BTreeMap<String, Publishes>,
+    /// The last pull diagnostic `resultId` and items per open URI, checked across edits.
+    last_result_ids: BTreeMap<String, (String, serde_json::Value)>,
     /// The last version each URI was synced at, kept across a close. A reopened document
     /// continues from it, as VS Code's does, because a version that restarted at zero would
     /// let a push owed to the closed buffer pass as one about the reopened text.
@@ -721,6 +742,7 @@ impl Session {
             current_pushes: BTreeSet::new(),
             unchanged_since_sync: BTreeSet::new(),
             publishes: BTreeMap::new(),
+            last_result_ids: BTreeMap::new(),
             last_versions: BTreeMap::new(),
             next_untitled: 1,
             report: SessionReport::default(),
@@ -741,7 +763,8 @@ impl Session {
 
     fn act(&mut self, entropy: &mut impl Entropy) -> Result<(), SessionFailure> {
         match entropy.below(100) {
-            0..=26 => self.edit(entropy),
+            0..=23 => self.edit(entropy),
+            24..=26 => self.apply_quick_fix(entropy)?,
             27..=29 => self.press_enter(entropy)?,
             30..=34 => self.type_burst(entropy),
             35..=41 => self.open_document(entropy),
@@ -799,6 +822,86 @@ impl Session {
         self.unchanged_since_sync.insert(uri.clone());
         self.current_pushes.insert(uri);
         self.notify(notification);
+    }
+
+    /// Requests quick fixes over an open document and applies one as an incremental `didChange`.
+    fn apply_quick_fix(&mut self, entropy: &mut impl Entropy) -> Result<(), SessionFailure> {
+        let Some(uri) = self.pick_open(entropy) else {
+            return Ok(());
+        };
+        let parsed = Url::parse(&uri).expect("open URIs parse");
+        let text = self.open[&uri].1.clone();
+        let utf8 = self.options.utf8;
+        let whole =
+            lsp_types::Range::new(Position::new(0, 0), position_of(&text, text.len(), utf8));
+        let id = self.simulation.code_action(
+            &parsed,
+            whole,
+            Some(vec![lsp_types::CodeActionKind::QUICKFIX]),
+        );
+        self.simulation.settle();
+        let Some(response) = self.simulation.take_response(id) else {
+            return Err(self.fail(format!("quick fix on {uri} got no response")));
+        };
+        let value =
+            response.map_err(|error| self.fail(format!("quick fix on {uri}: {error:?}")))?;
+        let actions: Vec<lsp_types::CodeAction> = value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| serde_json::from_value(action.clone()).ok())
+            .filter(|action: &lsp_types::CodeAction| {
+                action
+                    .edit
+                    .as_ref()
+                    .and_then(|edit| edit.changes.as_ref())
+                    .and_then(|changes| changes.get(&parsed))
+                    .is_some_and(|edits| !edits.is_empty())
+            })
+            .collect();
+        if actions.is_empty() {
+            return Ok(());
+        }
+        let action = &actions[entropy.below(actions.len())];
+        let mut edits = action
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.changes.as_ref())
+            .and_then(|changes| changes.get(&parsed))
+            .cloned()
+            .unwrap_or_default();
+        // Reverse order keeps earlier ranges valid while applying multiple edits sequentially.
+        edits.sort_by(|left, right| {
+            (right.range.start.line, right.range.start.character)
+                .cmp(&(left.range.start.line, left.range.start.character))
+        });
+        let (version, buffer) = self
+            .open
+            .get_mut(&uri)
+            .expect("quick fixes target open documents");
+        *version += 1;
+        let mut changes = Vec::with_capacity(edits.len());
+        for edit in edits {
+            let start = offset_of(buffer, edit.range.start, utf8);
+            let end = offset_of(buffer, edit.range.end, utf8);
+            buffer.replace_range(start.min(end)..start.max(end), &edit.new_text);
+            changes.push(lsp_types::TextDocumentContentChangeEvent {
+                range: Some(edit.range),
+                range_length: None,
+                text: edit.new_text,
+            });
+        }
+        let version = *version;
+        self.mark_input_change();
+        self.unchanged_since_sync.insert(uri.clone());
+        self.current_pushes.insert(uri);
+        self.notify(Notification::DidChange(
+            lsp_types::DidChangeTextDocumentParams {
+                text_document: lsp_types::VersionedTextDocumentIdentifier::new(parsed, version),
+                content_changes: changes,
+            },
+        ));
+        Ok(())
     }
 
     /// One `didChange` against the client's buffer, applied to the client's copy too.
@@ -1051,6 +1154,7 @@ impl Session {
         if let Some((version, _)) = self.open.remove(&uri) {
             self.last_versions.insert(uri.clone(), version);
         }
+        self.last_result_ids.remove(&uri);
         self.mark_input_change();
         self.notify(Notification::DidClose(
             lsp_types::DidCloseTextDocumentParams {
@@ -1382,6 +1486,12 @@ impl Session {
         for message in self.simulation.drain_outgoing() {
             self.report.transcript.push(render_outgoing(&message));
             if let Outgoing::PublishDiagnostics(params) = &message {
+                if self.options.pull_diagnostics && !is_config_uri(&params.uri) {
+                    return Err(self.fail(format!(
+                        "pull-diagnostics client received push diagnostics for {}: {:?}",
+                        params.uri, params.diagnostics
+                    )));
+                }
                 self.check_publish_geometry(params)?;
             }
             self.last_publishes(message);
@@ -1450,8 +1560,11 @@ impl Session {
                         ))
                     })?;
                 }
-                if kind == RequestKind::Diagnostic && !self.options.pull_diagnostics {
-                    self.check_push_contract(uri, &ours)?;
+                if kind == RequestKind::Diagnostic {
+                    self.check_pull_result_id(uri, &parsed, &ours)?;
+                    if !self.options.pull_diagnostics {
+                        self.check_push_contract(uri, &ours)?;
+                    }
                 }
             }
         }
@@ -1469,6 +1582,73 @@ impl Session {
             }
             entry.last = Some(params);
         }
+    }
+
+    /// Checks pull `previousResultId` transitions: pulling with the previous checkpoint's id
+    /// returns `unchanged` when items are equal and `full` with the new items when they moved,
+    /// and repeating with the current id always returns `unchanged`.
+    fn check_pull_result_id(
+        &mut self,
+        uri: &str,
+        parsed: &Url,
+        ours: &Response,
+    ) -> Result<(), SessionFailure> {
+        let Ok(value) = ours else {
+            return Ok(());
+        };
+        let Some(current_id) = value.get("resultId").and_then(serde_json::Value::as_str) else {
+            return Ok(());
+        };
+        let current_items = value
+            .get("items")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let pull_with = |simulation: &mut Simulation, previous: String| {
+            let id = simulation.document_diagnostic(parsed, Some(previous));
+            simulation.settle();
+            simulation.take_response(id)
+        };
+        if let Some((previous_id, previous_items)) = self.last_result_ids.get(uri).cloned() {
+            let Some(Ok(report)) = pull_with(&mut self.simulation, previous_id.clone()) else {
+                return Err(self.fail(format!(
+                    "pull with previousResultId on {uri} failed or gave no response"
+                )));
+            };
+            let kind = report
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if current_items == previous_items {
+                if kind != "unchanged"
+                    || report.get("resultId").and_then(serde_json::Value::as_str)
+                        != Some(current_id)
+                {
+                    return Err(self.fail(format!(
+                        "pull with unchanged previousResultId on {uri} returned {report}"
+                    )));
+                }
+            } else if kind != "full"
+                || report.get("items") != Some(&current_items)
+                || report.get("resultId").and_then(serde_json::Value::as_str) != Some(current_id)
+            {
+                return Err(self.fail(format!(
+                    "pull with stale previousResultId on {uri} returned {report}, expected items {current_items}"
+                )));
+            }
+        }
+        let Some(Ok(repeat)) = pull_with(&mut self.simulation, current_id.to_owned()) else {
+            return Err(self.fail(format!(
+                "repeat pull with current resultId on {uri} failed or gave no response"
+            )));
+        };
+        if repeat.get("kind").and_then(serde_json::Value::as_str) != Some("unchanged") {
+            return Err(self.fail(format!(
+                "repeat pull with current resultId on {uri} did not return unchanged: {repeat}"
+            )));
+        }
+        self.last_result_ids
+            .insert(uri.to_owned(), (current_id.to_owned(), current_items));
+        Ok(())
     }
 
     /// The two-wave push contract at quiescence: the last publish for an analyzed open
@@ -1786,6 +1966,13 @@ fn pretty_value(value: &serde_json::Value) -> String {
     text
 }
 
+fn is_config_uri(uri: &Url) -> bool {
+    let path = uri.path();
+    crate::config::CONFIG_FILE_NAMES
+        .iter()
+        .any(|name| path.ends_with(&format!("/{name}")))
+}
+
 fn render_outgoing(message: &Outgoing) -> String {
     match message {
         Outgoing::PublishDiagnostics(params) => format!(
@@ -1937,6 +2124,8 @@ const DOCUMENT_LINES: &[&str] = &[
     "  a + b",
     "}",
     "if (TRUE) area(1, 2) else NULL",
+    "if (is.na(x) | is.infinite(x)) x",
+    "if (x > 0 & y > 0) x + y",
     "for (i in 1:3) print(i)",
     "z <- c(1, 2, 3) |> rev()",
     "s <- \"emoji 🎉 \\u00e9\"",
@@ -1974,6 +2163,10 @@ const SNIPPETS: &[&str] = &[
     "# comment\n",
     "total <- NULL\n",
     "|>",
+    "|",
+    "||",
+    "&",
+    "&&",
     "<-",
     ",",
     "`",
@@ -1986,6 +2179,8 @@ const TYPED_WORDS: &[&str] = &[
     "medi",
     "é👋",
     "function(",
+    "||",
+    "&&",
     "\n\n",
 ];
 

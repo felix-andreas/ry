@@ -844,6 +844,50 @@ fn an_edit_after_a_cold_check_reparses_and_relints_only_the_edited_file() {
     );
 }
 
+#[test]
+fn operator_token_growth_clears_vector_logic_lint_incrementally() {
+    let mut db = ProbeDatabase::default();
+    let initial = "f <- function(d) {\n  if (is.na(d) | is.infinite(d)) {\n    return(TRUE)\n  }\n  while (a & b) break\n  FALSE\n}\n";
+    let files = db.project(&[initial, "other <- function(x) x + 1L\n"]);
+    let lints = LintConfig::default();
+    let before = lint_file(&db, files[0], &lints);
+    assert!(
+        before
+            .iter()
+            .any(|d| d.code == "vector-logic" && d.message.contains("use ||, not |")),
+        "{before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|d| d.code == "vector-logic" && d.message.contains("use &&, not &")),
+        "{before:?}"
+    );
+    db.checked_since();
+
+    let fixed_pipe = initial.replace("is.na(d) |", "is.na(d) ||");
+    db.edit(files[0], fixed_pipe.clone());
+    let mid = lint_file(&db, files[0], &lints);
+    assert!(
+        !mid.iter().any(|d| d.message.contains("use ||, not |")),
+        "growing `|` to `||` must clear the `|` lint: {mid:?}"
+    );
+    assert!(
+        mid.iter().any(|d| d.message.contains("use &&, not &")),
+        "the untouched `&` lint must stay: {mid:?}"
+    );
+    assert_eq!(db.executions_since(&["file_syntax_lints"]), [1]);
+
+    let fixed_both = fixed_pipe.replace("a & b", "a && b");
+    db.edit(files[0], fixed_both);
+    let after = lint_file(&db, files[0], &lints);
+    assert!(
+        !after.iter().any(|d| d.code == "vector-logic"),
+        "growing `&` to `&&` must clear the remaining vector-logic lint: {after:?}"
+    );
+    assert_eq!(db.executions_since(&["file_syntax_lints"]), [1]);
+}
+
 fn wide_project_source(index: usize) -> String {
     format!(
         "f{index} <- function(x) x + {index}L\n#: integer\nn{index} <- T\n#: integer\nm{index}: integer <- 1L\nsetClass(\"A{index}\")\n"

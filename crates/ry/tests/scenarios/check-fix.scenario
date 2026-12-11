@@ -3,6 +3,10 @@
 file DESCRIPTION
 | Package: ledger
 | Version: 0.1.0
+file ry.toml
+| [lint]
+| assignment-operator = "warn"
+| trailing-comma = "warn"
 file R/ledger.R
 | balance <- function(entries) {
 |   total = sum(entries, na.rm = T)
