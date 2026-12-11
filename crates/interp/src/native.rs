@@ -354,23 +354,6 @@ unsafe fn loaded_dlls() -> R<Sexp> {
     Ok(list)
 }
 
-/// The routine tables of a library that registered none.
-pub unsafe fn empty_routines() -> R<Sexp> {
-    let mut tables = Vec::new();
-    for _ in 0..4 {
-        let table = values::list_vector(&[])?;
-        let names = string_vector::<&str>(&[])?;
-        values::set_attr(table, symbols().names, names)?;
-        let class = values::scalar_string("NativeRoutineList")?;
-        values::set_attr(table, symbols().class, class)?;
-        tables.push(table);
-    }
-    let result = values::list_vector(&tables)?;
-    let names = string_vector(&[".C", ".Call", ".Fortran", ".External"])?;
-    values::set_attr(result, symbols().names, names)?;
-    Ok(result)
-}
-
 /// Base's routine tables, listing [`BASE_ROUTINES`] by interface. Base registers no
 /// `.External` routines.
 pub unsafe fn base_routines() -> R<Sexp> {

@@ -177,7 +177,7 @@ only on standard kinds.
 | Copy | Raw function | Typed form | Returns |
 | --- | --- | --- | --- |
 | An owning copy, for a caller that writes elements | `values::duplicate`, `values::shallow_duplicate` | `handles::duplicate(cx, vector)`, `handles::shallow_duplicate(cx, vector)` | `Fresh<'s, T>`: a standard vector nothing else sees |
-| A copy for a caller that changes only attributes | `values::shallow_duplicate_attr` | `handles::attribute_copy(cx, value)` | `Local<'s, Value>`: for a vector of 64 or more elements, a wrapper that shares the original's data |
+| A copy for a caller that changes only attributes | (migrated) | `handles::attribute_copy(cx, value)` | `Local<'s, Value>`: for a vector of 64 or more elements, a wrapper that shares the original's data |
 
 The second has no storage of its own when it is a wrapper, so a `Sexp::slice_mut` on it is an
 empty slice, and an indexed write through that slice lands on the next object in the heap. That
@@ -699,7 +699,7 @@ that states what the caller must hold. Which helper the entry uses decides its c
 | Returns no object | `handles::with` | a scope of its own, released on return |
 | Returns an object to a caller that treats it as rooted | `handles::with_result` | a scope of its own, and the result rooted again in the caller's |
 | Runs once per instruction or per loop iteration, and its caller releases the handle stack | `handles::in_caller_scope` with `handles::held` operands | none of its own: the caller's roots hold the operands, and what the entry roots stays until the caller's release |
-| Reads one object its caller holds, on every dispatch (`class_of_raw`, `implicit_class_raw`) | `handles::held_in_caller_scope` | none of its own: the caller holds the object, which holds its class attribute, and a new answer stays rooted until the caller's release |
+| Reads one object its caller holds, on every dispatch (`dispatch::class_of`, `implicit_class_raw`) | `handles::held_in_caller_scope` | none of its own: the caller holds the object, which holds its class attribute, and a new answer stays rooted until the caller's release |
 | Finds a binding and runs no code in the common case (`eval_symbol_reporting`, `find_var`, `find_called_fun`, `set_var`) | `handles::reading`, then `handles::in_caller_scope` out of line for the rare cases (`...`, `..N`, an unbound name, an active binding where the caller cannot call it raw) | none on the common path: the binding holds the value it returns or the cell it writes, and symbol evaluation forces a promise through `force_promise`, which roots its result |
 
 The third form is what `subset::vector_element` (the element read of `for` and the apply

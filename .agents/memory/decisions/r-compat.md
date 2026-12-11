@@ -199,7 +199,7 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   two or more elements is a compact sequence (`sequence` in `crates/interp/src/arith.rs`);
   `as.numeric` of one stays compact; `as.character` of an attribute-free number vector is a
   deferred string; `duplicate` of 64+ elements that changes only attributes makes a wrapper
-  (`values::shallow_duplicate_attr`, `WRAP_THRESHOLD`). `inspect` and data.table's ALTREP tests
+  (`handles::attribute_copy`, `WRAP_THRESHOLD`). `inspect` and data.table's ALTREP tests
   (754.07, .08, .10) therefore match GNU R. Lower thresholds than GNU R's (2^20 for sequences, 256 for deferred
   strings, no wrappers) were dropped: they existed only because tier 0 and the JIT read plain data
   in place, which the placement rule makes cheap.

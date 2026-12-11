@@ -369,7 +369,7 @@ empty environment and no binding cell.
 
 `x[i] <- v`, `x[[i]] <- v`, `x$name <- v`, `x@name <- v` and one-level replacement calls such as
 `names(x) <- v` update a slot without an environment unless a method must run
-(`assign_slot_element`, `replace_variable` in `bytecode.rs`). The primitive's own code runs with
+(`assign_element`, `replace_variable` in `bytecode.rs`). The primitive's own code runs with
 the replacement call `` `[<-`(`*tmp*`, i, value = v) `` that the compiler stores beside the
 instruction, so errors name the same call as the general assignment's. The value changes in place
 only when the slot alone holds it (`slot_owns`: a reference count of one and no expression
@@ -412,10 +412,10 @@ up `f<-`) before any subscript runs, and an object target or a closure setter br
 known to be bound (the variable of an enclosing `for`, or one an earlier statement of an
 enclosing block assigned), skips that read: evaluating it runs nothing and cannot fail, and the
 method receives the forced promise of its code.
-A subscript that is a formal is forced before the target is read. This differs from GNU R in one
-case: a formal's default that assigns the target, as in
-`function(x, i = { x[1] <- 100; 2 }) { x[i] <- 0; x }`, runs first, so the assignment starts from
-the changed `x` where GNU R's starts from the value `x` had before.
+A subscript that is a formal reads its value in place only when it is already bound or forced
+(`resolve_subscript`); an unforced promise or active binding declines to `complex_assign`, so
+the target is read before the subscript runs, matching GNU R even when the subscript's promise
+locks, removes, or reassigns the target.
 `x$name` reads on a non-object likewise skip the environment.
 
 ## Element calls from slots
@@ -500,7 +500,7 @@ code.
   its items unchanged, which hands the same reference to a second frame.
 - **Who may hold one.** A reference is reused once the call it was made for returns, so only a
   slot of a frame above the caller may hold it. Each path that puts an argument anywhere else
-  turns the reference into the ordinary promise it stands for first (`detach_reference`): a
+  turns the reference into the ordinary promise it stands for first (`eval::detach`): a
   forced one into a forced promise of its name, an unforced one into a promise over the caller's
   environment. The conversion happens in place, and a fresh object takes the reference's place in
   the pool, so every frame that holds it, through its slots or a forwarded `...`, holds the same

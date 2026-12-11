@@ -70,24 +70,6 @@ pub fn class_read<'a, 's>(context: &'a mut Cx<'s>, object: Local<'s>) -> R<Gc<'a
     answer.ok_or_else(|| error("internal error: an object has no class"))
 }
 
-/// [`class_of`] for a raw caller.
-///
-/// # Safety
-///
-/// The caller is on the interpreter's thread, holds no reference into the heap and keeps
-/// `object` alive until this returns. The result is the object's class attribute, which the
-/// object holds, or a new vector rooted in the caller's scope.
-pub unsafe fn class_of_raw(object: Sexp) -> R<Sexp> {
-    // SAFETY: the caller's contract. A scope of its own would mark, release and root the
-    // answer again on every dispatch; the answer is the object's attribute or a vector rooted
-    // in the caller's scope.
-    unsafe {
-        handles::held_in_caller_scope(object, |context, object| {
-            Ok(class_read(context, object)?.raw())
-        })
-    }
-}
-
 /// The class `UseMethod` dispatches on: for an S4 object, its class and every class it
 /// extends; otherwise the class attribute, or the implicit class, which adds `matrix`/`array`,
 /// and for numbers both the type and `numeric`. The answer is the object's attribute or a
@@ -149,11 +131,14 @@ pub fn implicit_class<'a, 's>(context: &'a mut Cx<'s>, object: Local<'s>) -> R<G
 ///
 /// # Safety
 ///
-/// As for [`class_of_raw`], and the result may also be a vector the implicit-class cache holds,
-/// whose entries nothing replaces.
+/// The caller is on the interpreter's thread, holds no reference into the heap and keeps
+/// `object` alive until this returns. The result is the object's class attribute, a vector
+/// the implicit-class cache holds (whose entries nothing replaces), or a new vector rooted in
+/// the caller's scope.
 pub unsafe fn implicit_class_raw(object: Sexp) -> R<Sexp> {
-    // SAFETY: the caller's contract, as in `class_of_raw`. An S4 class vector comes rooted from
-    // `s4_extends`, because `.cache_class` can replace the cache's entry.
+    // SAFETY: the caller's contract. A scope of its own would mark, release and root the answer
+    // again on every dispatch; an S4 class vector comes rooted from `s4_extends`, because
+    // `.cache_class` can replace the cache's entry.
     unsafe {
         handles::held_in_caller_scope(object, |context, object| {
             Ok(implicit_class(context, object)?.raw())
