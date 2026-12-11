@@ -224,6 +224,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - An item's syntax has a stamp, so an edit lowers only the items it changed
 - The analysis core's per-item and per-file tables after the type store
 - `item_links` resolves every name an item spells (settled)
+- One R argument matcher serves semantics, loading, lints, and editor features
 
 ## Editor and language server
 

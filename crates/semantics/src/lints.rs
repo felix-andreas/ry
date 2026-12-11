@@ -2941,6 +2941,7 @@ fn match_formals<'a>(
         arguments
             .iter()
             .map(|argument| argument.name.as_ref().map(|(name, _)| name.as_str())),
+        crate::MatchMode::Partial,
     );
     if matched.error.is_some() {
         return None;

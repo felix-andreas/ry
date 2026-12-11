@@ -947,6 +947,7 @@ pub fn file_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
             let matched = crate::match_r_arguments(
                 s4::NEW_FORMALS,
                 names.iter().map(|name| name.map(Symbol::as_str)),
+                crate::MatchMode::Partial,
             );
             let Some(class_index) = matched.formals[0] else {
                 continue;
@@ -2463,7 +2464,12 @@ fn generic_over_existing_function(db: &dyn Db, item: crate::Item<'_>) -> bool {
     if callee_name != Some("setGeneric") {
         return false;
     }
-    let matched = crate::match_hir_arguments(module, &module[arguments], s4::SET_GENERIC_FORMALS);
+    let matched = crate::match_hir_arguments(
+        module,
+        &module[arguments],
+        s4::SET_GENERIC_FORMALS,
+        crate::MatchMode::Partial,
+    );
     !(matched[1].is_some() && matched[7].is_some())
 }
 

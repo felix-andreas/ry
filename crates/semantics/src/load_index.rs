@@ -866,7 +866,7 @@ fn registrations(node: &SyntaxNode) -> Vec<Registration> {
                     .filter(|argument| argument.name.is_none())
                     .nth(position)
             })
-            .map(|argument| &argument.value)
+            .and_then(|argument| argument.value.as_ref())
     };
     let string_argument =
         |position: usize, name: &str| argument(position, name).and_then(string_literal);
@@ -887,7 +887,9 @@ fn registrations(node: &SyntaxNode) -> Vec<Registration> {
                                 .map(|call| {
                                     call.arguments
                                         .iter()
-                                        .filter_map(|argument| string_literal(&argument.value))
+                                        .filter_map(|argument| {
+                                            argument.value.as_ref().and_then(string_literal)
+                                        })
                                         .collect()
                                 })
                                 .unwrap_or_default()
@@ -975,7 +977,10 @@ fn s4_definition(node: &SyntaxNode) -> Option<S4Definition> {
                     call.arguments
                         .iter()
                         .map(|argument| {
-                            Some((argument.name.clone(), string_literal(&argument.value)?))
+                            Some((
+                                argument.name.clone(),
+                                argument.value.as_ref().and_then(string_literal)?,
+                            ))
                         })
                         .collect::<Option<Vec<_>>>()?
                 }
@@ -1001,7 +1006,7 @@ fn s4_definition(node: &SyntaxNode) -> Option<S4Definition> {
                     }
                     call.arguments
                         .iter()
-                        .map(|argument| string_literal(&argument.value))
+                        .map(|argument| argument.value.as_ref().and_then(string_literal))
                         .collect::<Option<Vec<String>>>()?
                 }
             };

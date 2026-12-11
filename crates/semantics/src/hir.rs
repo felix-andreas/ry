@@ -1046,49 +1046,43 @@ impl Module {
         }
     }
 
-    /// Whether control never leaves `id` normally. `any_statement` treats a block as diverging
-    /// when any statement in it diverges (otherwise only the last); `loops` also treats
-    /// `repeat` / `while (TRUE)` without a `break` as diverging.
+    /// Whether control never leaves `id` normally under `mode`.
     pub(crate) fn diverges(
         &self,
         id: ExprId,
-        any_statement: bool,
-        loops: bool,
+        mode: DivergenceMode,
         is_diverging_call: &impl Fn(ExprId) -> bool,
     ) -> bool {
         match self.kind(id) {
             ExpressionKind::Break | ExpressionKind::Next => true,
             ExpressionKind::Call { callee, .. } => is_diverging_call(*callee),
-            ExpressionKind::Block { statements } => {
-                if any_statement {
-                    self[statements].iter().any(|&statement| {
-                        self.diverges(statement, any_statement, loops, is_diverging_call)
-                    })
-                } else {
-                    self[statements].last().is_some_and(|&last| {
-                        self.diverges(last, any_statement, loops, is_diverging_call)
-                    })
-                }
-            }
+            ExpressionKind::Block { statements } => match mode {
+                DivergenceMode::Full => self[statements]
+                    .iter()
+                    .any(|&statement| self.diverges(statement, mode, is_diverging_call)),
+                DivergenceMode::Trailing => self[statements]
+                    .last()
+                    .is_some_and(|&last| self.diverges(last, mode, is_diverging_call)),
+            },
             ExpressionKind::If {
                 then_branch,
                 else_branch: Some(else_branch),
                 ..
             } => {
-                self.diverges(*then_branch, any_statement, loops, is_diverging_call)
-                    && self.diverges(*else_branch, any_statement, loops, is_diverging_call)
+                self.diverges(*then_branch, mode, is_diverging_call)
+                    && self.diverges(*else_branch, mode, is_diverging_call)
             }
-            ExpressionKind::Paren(inner) => {
-                self.diverges(*inner, any_statement, loops, is_diverging_call)
-            }
+            ExpressionKind::Paren(inner) => self.diverges(*inner, mode, is_diverging_call),
             ExpressionKind::Match { arms, .. } => {
                 !arms.is_empty()
                     && self[arms]
                         .iter()
-                        .all(|arm| self.diverges(arm.body, any_statement, loops, is_diverging_call))
+                        .all(|arm| self.diverges(arm.body, mode, is_diverging_call))
             }
-            ExpressionKind::Repeat { body } if loops => !self.breaks_out(*body),
-            ExpressionKind::While { condition, body } if loops => {
+            ExpressionKind::Repeat { body } if mode == DivergenceMode::Full => {
+                !self.breaks_out(*body)
+            }
+            ExpressionKind::While { condition, body } if mode == DivergenceMode::Full => {
                 matches!(
                     self.kind(*condition),
                     ExpressionKind::Literal(LiteralKind::Logical(true))
@@ -1097,6 +1091,16 @@ impl Module {
             _ => false,
         }
     }
+}
+
+/// How broadly `Module::diverges` looks for non-returning control flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DivergenceMode {
+    /// Only the trailing statement of a block diverges; loops do not count as diverging.
+    Trailing,
+    /// Any diverging statement makes a block diverge, and `repeat` / `while (TRUE)` without a
+    /// `break` also diverge.
+    Full,
 }
 
 fn pattern_bindings(arrays: &impl Arrays, pattern: PatId) -> Vec<ExprId> {

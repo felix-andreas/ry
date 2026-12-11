@@ -1423,9 +1423,11 @@ impl<'a, 'db> Judge<'a, 'db> {
 
     /// Whether control never leaves `id` by its end.
     fn diverges(&self, id: ExprId) -> bool {
-        self.judged.module.diverges(id, false, false, &|callee| {
-            matches!(self.callee(callee), Callee::Return | Callee::Stop)
-        })
+        self.judged
+            .module
+            .diverges(id, crate::hir::DivergenceMode::Trailing, &|callee| {
+                matches!(self.callee(callee), Callee::Return | Callee::Stop)
+            })
     }
 
     fn walk(&mut self, id: ExprId, usage: Use) {
@@ -3167,6 +3169,7 @@ fn matched_formals(
     let matched = crate::match_r_arguments(
         &formal_names,
         arguments.iter().map(|(name, _)| name.map(Symbol::as_str)),
+        crate::MatchMode::Partial,
     );
     if matched.error.is_some() {
         return None;

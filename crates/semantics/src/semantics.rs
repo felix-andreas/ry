@@ -1789,7 +1789,8 @@ pub fn file_source_calls(db: &dyn Db, file: SourceFile) -> Vec<String> {
                 "sys.source" => (SYS_SOURCE_FORMALS, Some(SYS_SOURCE_KEEP_SOURCE)),
                 _ => continue,
             };
-            let values = match_hir_arguments(module, &module[arguments], formals);
+            let values =
+                match_hir_arguments(module, &module[arguments], formals, MatchMode::Partial);
             if let Some(keep_source) = keep_source {
                 let kept = values[keep_source].is_some_and(|value| {
                     matches!(
@@ -1900,9 +1901,19 @@ impl MatchedArguments {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    /// Full R rules: exact names, unique prefix matching before `...`, then positionals.
+    Partial,
+    /// Exact names, then positionals; used for truncated formal lists or non-R signatures where
+    /// partial matching could bind a name that is ambiguous or absent in the real signature.
+    Exact,
+}
+
 pub fn match_r_arguments<'a>(
     formals: &[&str],
     arguments: impl IntoIterator<Item = Option<&'a str>>,
+    mode: MatchMode,
 ) -> MatchedArguments {
     let names: SmallVec<[Option<&'a str>; 16]> = arguments.into_iter().collect();
     let dots = formals.iter().position(|formal| *formal == "...");
@@ -1932,7 +1943,7 @@ pub fn match_r_arguments<'a>(
             continue;
         }
         let Some(name) = name else { continue };
-        if !name.is_empty() {
+        if mode == MatchMode::Partial && !name.is_empty() {
             let mut candidates = (0..before_dots)
                 .filter(|&formal| !exact[formal] && formals[formal].starts_with(name));
             match (candidates.next(), candidates.next()) {
@@ -1985,17 +1996,22 @@ pub fn match_r_arguments<'a>(
     }
 }
 
-/// The HIR expression passed for each formal in `formals`, matched by R's rules.
+/// The HIR expression passed for each formal in `formals`, matched under `mode`.
 pub(crate) fn match_hir_arguments(
     module: &hir::Module,
     arguments: &[hir::Argument],
     formals: &[&str],
+    mode: MatchMode,
 ) -> Vec<Option<hir::ExprId>> {
     let names: SmallVec<[Option<Symbol>; 16]> = arguments
         .iter()
         .map(|argument| module.argument_name(argument))
         .collect();
-    let matched = match_r_arguments(formals, names.iter().map(|name| name.map(Symbol::as_str)));
+    let matched = match_r_arguments(
+        formals,
+        names.iter().map(|name| name.map(Symbol::as_str)),
+        mode,
+    );
     matched
         .formals
         .into_iter()
@@ -2011,6 +2027,7 @@ pub fn match_syntax_arguments<'a>(
     let matched = match_r_arguments(
         formals,
         arguments.iter().map(|argument| argument.name.as_deref()),
+        MatchMode::Partial,
     );
     if matched.error.is_some() {
         return None;
@@ -2019,7 +2036,7 @@ pub fn match_syntax_arguments<'a>(
         matched
             .formals
             .into_iter()
-            .map(|slot| slot.map(|index| &arguments[index].value))
+            .map(|slot| slot.and_then(|index| arguments[index].value.as_ref()))
             .collect(),
     )
 }
@@ -5131,9 +5148,10 @@ fn set_generic_target(node: &SyntaxNode) -> Option<(String, TextRange)> {
         call.arguments
             .iter()
             .map(|argument| argument.name.as_deref()),
+        MatchMode::Partial,
     );
     let argument = matched.formal_at(s4::SET_GENERIC_FORMALS, "name", &call.arguments)?;
-    s4::string_content(&argument.value)
+    argument.value.as_ref().and_then(s4::string_literal)
 }
 
 #[cfg(test)]
@@ -5167,6 +5185,7 @@ mod tests {
         let matched = match_r_arguments(
             formals,
             [Some("after"), Some("alp"), None, Some("aft"), None],
+            MatchMode::Partial,
         );
         assert_eq!(matched.error, None);
         assert_eq!(matched.formals, vec![Some(1), Some(2), None, Some(0)]);
@@ -5182,27 +5201,51 @@ mod tests {
         );
 
         // Exact match removes a formal from partial ambiguity (`alpha` exact lets `al` match `along`).
-        let disambiguated = match_r_arguments(&["alpha", "along"], [Some("alpha"), Some("al")]);
+        let disambiguated = match_r_arguments(
+            &["alpha", "along"],
+            [Some("alpha"), Some("al")],
+            MatchMode::Partial,
+        );
         assert_eq!(disambiguated.error, None);
         assert_eq!(disambiguated.formals, vec![Some(0), Some(1)]);
 
         // Ambiguous partial match, duplicate formal, and overflow without `...` all report errors.
         assert_eq!(
-            match_r_arguments(&["alpha", "along"], [Some("al")]).error,
+            match_r_arguments(&["alpha", "along"], [Some("al")], MatchMode::Partial).error,
             Some(MatchError::AmbiguousPartial(0))
         );
         assert_eq!(
-            match_r_arguments(&["alpha", "..."], [Some("alpha"), Some("alpha")]).error,
+            match_r_arguments(
+                &["alpha", "..."],
+                [Some("alpha"), Some("alpha")],
+                MatchMode::Partial,
+            )
+            .error,
             Some(MatchError::DuplicateFormal(0))
         );
         assert_eq!(
-            match_r_arguments(&["alpha", "..."], [Some("a"), Some("al")]).error,
+            match_r_arguments(
+                &["alpha", "..."],
+                [Some("a"), Some("al")],
+                MatchMode::Partial,
+            )
+            .error,
             Some(MatchError::DuplicateFormal(0))
         );
         assert_eq!(
-            match_r_arguments(&["alpha"], [None, None]).error,
+            match_r_arguments(&["alpha"], [None, None], MatchMode::Partial).error,
             Some(MatchError::UnusedArgument(1))
         );
+
+        // Exact mode skips partial matching so truncated formal lists never bind ambiguous prefixes.
+        let exact = match_r_arguments(
+            &["input", "file", "text", "cmd"],
+            [Some("fi")],
+            MatchMode::Exact,
+        );
+        assert_eq!(exact.formals, vec![None, None, None, None]);
+        assert_eq!(exact.targets, vec![MatchedTarget::Unmatched]);
+        assert_eq!(exact.error, Some(MatchError::UnusedArgument(0)));
     }
 
     #[test]

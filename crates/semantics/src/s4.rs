@@ -3,7 +3,7 @@
 
 use {
     crate::{
-        Db, DocumentKind, ProjectFiles, SourceFile,
+        Db, DocumentKind, MatchMode, ProjectFiles, SourceFile,
         hir::{ExprId, ExpressionKind, LiteralKind, Module, Symbol},
         item_hir, item_tree, match_hir_arguments,
         types::QueryName,
@@ -84,7 +84,7 @@ pub fn s4_formals(callee: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The unquoted content and inner range of a plain (non-raw, non-empty) string-literal node.
-pub fn string_content(node: &SyntaxNode) -> Option<(String, TextRange)> {
+pub fn string_literal(node: &SyntaxNode) -> Option<(String, TextRange)> {
     let token = node
         .children_with_tokens()
         .filter_map(|element| element.into_token())
@@ -236,7 +236,8 @@ pub fn file_classes(db: &dyn Db, file: SourceFile) -> FileClasses {
         let arguments = &module[arguments];
         match methods_function(module, *callee) {
             Some("setClass") => {
-                let matched = match_hir_arguments(module, arguments, SET_CLASS_FORMALS);
+                let matched =
+                    match_hir_arguments(module, arguments, SET_CLASS_FORMALS, MatchMode::Partial);
                 let Some(class) = matched[0].and_then(|value| string(module, value)) else {
                     continue;
                 };
@@ -246,7 +247,8 @@ pub fn file_classes(db: &dyn Db, file: SourceFile) -> FileClasses {
                 });
             }
             Some("setMethod") => {
-                let matched = match_hir_arguments(module, arguments, SET_METHOD_FORMALS);
+                let matched =
+                    match_hir_arguments(module, arguments, SET_METHOD_FORMALS, MatchMode::Partial);
                 if matched[0]
                     .and_then(|value| string(module, value))
                     .map(Symbol::as_str)

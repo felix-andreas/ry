@@ -3,17 +3,17 @@
 
 use {
     crate::{
-        DataPath, Db, TypeDefinitions,
+        DataPath, Db, MatchMode, TypeDefinitions,
         annotations::{Annotation, Opaque},
         canonical_spelling, data_file_layout,
         dense::{Bitset, Column},
         diagnostics::{STANDARD_MODULES, annotation_misuses_vocabulary, nearest_name},
         exhaustiveness::{MatchFinding, match_findings},
         hir::{
-            Argument, AssignSpelling, BinaryOperator, ExprId, ExpressionKind, LiteralKind,
-            MatchArm, Module, NaAtom, NameSite, Parameter as Formal, PatId, PatternKind,
-            RecordField as HirRecordField, Rest, Symbol, UnaryOperator, integer_literal_position,
-            is_whole_number_double,
+            Argument, AssignSpelling, BinaryOperator, DivergenceMode, ExprId, ExpressionKind,
+            LiteralKind, MatchArm, Module, NaAtom, NameSite, Parameter as Formal, PatId,
+            PatternKind, RecordField as HirRecordField, Rest, Symbol, UnaryOperator,
+            integer_literal_position, is_whole_number_double,
         },
         infer::{
             Entry, FoldTargets, FunctionMismatch, InferenceTable, PendingComparison,
@@ -3771,22 +3771,15 @@ fn literal_meets(literal: &NumberLiteral, constraint: Constraint) -> bool {
     }
 }
 
-/// The expression inside any number of parentheses.
-fn strip_parens(module: &Module, id: ExprId) -> ExprId {
-    let mut id = id;
-    id = module.peel_parens(id);
-    id
-}
-
 /// The number literal an operand is, through parentheses.
 fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
-    number_literal(module, strip_parens(module, id))
+    number_literal(module, module.peel_parens(id))
 }
 
 /// Whether `id` is a string literal, in parentheses or not.
 fn string_operand(module: &Module, id: ExprId) -> bool {
     matches!(
-        module.kind(strip_parens(module, id)),
+        module.kind(module.peel_parens(id)),
         ExpressionKind::Literal(LiteralKind::String(_))
     )
 }
@@ -3811,7 +3804,7 @@ fn number_literal(module: &Module, id: ExprId) -> Option<NumberLiteral> {
 /// which adapts to a ry number type as a lone literal does. An operand may be an `if` of number
 /// literals too.
 fn is_literal_arithmetic(module: &Module, id: ExprId) -> bool {
-    let id = strip_parens(module, id);
+    let id = module.peel_parens(id);
     matches!(module.kind(id), ExpressionKind::Binary { operator, .. } if is_arithmetic(*operator))
         && is_number_value(module, id)
 }
@@ -4355,8 +4348,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !fits {
             return false;
         }
-        let mut current = value;
-        current = self.module.peel_parens(current);
+        let current = self.module.peel_parens(value);
         match self.module.kind(current) {
             ExpressionKind::Field { target, .. } => {
                 !matches!(self.module.kind(*target), ExpressionKind::NameRef(_))
@@ -4375,8 +4367,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let [field] = fields else {
             return None;
         };
-        let mut current = value;
-        current = self.module.peel_parens(current);
+        let current = self.module.peel_parens(value);
         let ExpressionKind::Assign { target, .. } = self.module.kind(current) else {
             return None;
         };
@@ -4424,8 +4415,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             return;
         }
         let module = self.module;
-        let mut inner = value;
-        inner = module.peel_parens(inner);
+        let inner = module.peel_parens(value);
         let is_literal = matches!(
             module.kind(inner),
             ExpressionKind::Record(_) | ExpressionKind::Tuple(_) | ExpressionKind::Tag { .. }
@@ -4453,8 +4443,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         found: Ty<'db>,
     ) -> Option<(ExprId, Ty<'db>, Ty<'db>)> {
         let module = self.module;
-        let mut value = value;
-        value = module.peel_parens(value);
+        let value = module.peel_parens(value);
         let found = self.table.resolve(self.db, found);
         let expected = self.structural(expected);
         // Of a union such as `Record{...} | NULL`, only a member of the literal's own shape can
@@ -4773,11 +4762,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     if binds_name
                                         && !value_annotated
                                         && matches!(
-                                            self.module.kind(strip_parens(self.module, value)),
+                                            self.module.kind(self.module.peel_parens(value)),
                                             ExpressionKind::NameRef(_)
                                         ) =>
                                 {
-                                    let copied = strip_parens(self.module, value);
+                                    let copied = self.module.peel_parens(value);
                                     let fresh = self.literal_reads.insert(copied);
                                     let ty = self.infer_open(value);
                                     if fresh {
@@ -8105,8 +8094,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `if (c) 0.1 else 3.0` or `1 + 2`, is a ry value like a lone literal item, taking the ry
     /// scalar its literals are written as.
     fn infer_list_item(&mut self, item: ExprId) -> Ty<'db> {
-        let mut inner = item;
-        inner = self.module.peel_parens(inner);
+        let inner = self.module.peel_parens(item);
         if let ExpressionKind::NameRef(_) = self.module.kind(inner) {
             let fresh = self.literal_reads.insert(inner);
             let ty = self.infer_open(item);
@@ -8134,8 +8122,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// decides (`I64` or `F64` when nothing does), a string `Str` and `TRUE` or `FALSE` `Bool`.
     fn list_item_literal(&mut self, item: ExprId) -> Option<Ty<'db>> {
         let module = self.module;
-        let mut inner = item;
-        inner = module.peel_parens(inner);
+        let inner = module.peel_parens(item);
         let ty = if let Some(literal) = number_literal(module, inner) {
             let constraint = if literal.integer {
                 Constraint::Int
@@ -8285,8 +8272,8 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn mark_ry_components(&mut self, value: ExprId) {
         let module = self.module;
         let mut pending: SmallVec<[ExprId; 8]> = smallvec![value];
-        while let Some(mut id) = pending.pop() {
-            id = module.peel_parens(id);
+        while let Some(id) = pending.pop() {
+            let id = module.peel_parens(id);
             match module.kind(id) {
                 ExpressionKind::Tuple(items) => {
                     for &item in &module[*items] {
@@ -8319,8 +8306,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// literal bound to a name where `binds_ry_value` holds (`ry_components`).
     fn component(&mut self, value: ExprId) -> Ty<'db> {
         let module = self.module;
-        let mut inner = value;
-        inner = module.peel_parens(inner);
+        let inner = module.peel_parens(value);
         // A variable written with a literal is as open here as the literal would be, so
         // `(e, o)` in a function declared `-> Tuple{I64, I64}` decides both.
         if let ExpressionKind::NameRef(_) = module.kind(inner) {
@@ -8523,7 +8509,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let sequence_range = self.blame_range(sequence);
         let inferred = self.infer(sequence);
         let resolved = self.structural(inferred);
-        let range = strip_parens(self.module, sequence);
+        let range = self.module.peel_parens(sequence);
         let i64 = native_scalar(self.db, NativeScalar::I64);
         // `from:to` with an `I64` endpoint is a type error (`infer_colon`) that asks for
         // `List.range`, so the loop counts in `I64` as it would over that call.
@@ -9079,8 +9065,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         return;
                     }
                 }
-                let mut called = *callee;
-                called = self.module.peel_parens(called);
+                let called = self.module.peel_parens(*callee);
                 let runs = match self.module.kind(called) {
                     ExpressionKind::Function { .. } => Some(self.closure_forced(called, uses)),
                     ExpressionKind::NameRef(name) => uses.closures.get(name).cloned(),
@@ -9413,8 +9398,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Adds to `uses.forced` what the right operands of a condition's `&&` chain read, which
     /// only the true edge has evaluated.
     fn collect_true_edge_reads(&self, condition: ExprId, uses: &mut FormalUses) {
-        let mut condition = condition;
-        condition = self.module.peel_parens(condition);
+        let condition = self.module.peel_parens(condition);
         if let ExpressionKind::Binary {
             operator: BinaryOperator::And2,
             lhs,
@@ -9462,7 +9446,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn diverges(&self, id: ExprId) -> bool {
         // Code after a `stop()` never runs, as psych's placeholder definitions after
         // `stop("needs Rgraphviz")` never bind.
-        self.module.diverges(id, true, true, &|callee| {
+        self.module.diverges(id, DivergenceMode::Full, &|callee| {
             matches!(
                 self.module.kind(callee),
                 ExpressionKind::NameRef(name) if name == "return" || name == "stop"
@@ -10024,10 +10008,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// differ.
     fn null_states_compared(&self, condition: ExprId) -> Option<((BindingId, BindingId), bool)> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            id = module.peel_parens(id);
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let null_test = |id: ExprId| -> Option<(BindingId, bool)> {
             let mut id = strip(id);
             let mut holds = true;
@@ -11317,8 +11298,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// recorded for the literal, so the editor shows the type the literal took.
     fn adapt_literal(&mut self, value: ExprId, expected: Ty<'db>) -> LiteralFit {
         let module = self.module;
-        let mut value = value;
-        value = module.peel_parens(value);
+        let value = module.peel_parens(value);
         let expected = self.structural(expected);
         let target = match expected.kind(self.db) {
             TyKind::Native(native) => Some(*native),
@@ -12287,9 +12267,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         None
     }
 
-    fn blame_range(&self, mut id: ExprId) -> TextRange {
-        id = self.module.peel_parens(id);
-        self.module.range(id)
+    fn blame_range(&self, id: ExprId) -> TextRange {
+        self.module.range(self.module.peel_parens(id))
     }
 
     fn expect_scalar_logical(&mut self, condition: ExprId, site: ConditionSite) {
@@ -12353,8 +12332,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Whether a string value may read as a logical through `as.logical`: only a literal shows
     /// its text, and then only R's logical spellings do.
     fn reads_as_logical_text(&self, value: ExprId) -> bool {
-        let mut value = value;
-        value = self.module.peel_parens(value);
+        let value = self.module.peel_parens(value);
         match self.module.kind(value) {
             ExpressionKind::Literal(LiteralKind::String(text)) => matches!(
                 &self.module[text],
@@ -12386,8 +12364,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `1` or `0` as often as with a logical, and R's condition coerces them, so testing a
     /// defaulted formal leaves its type to its other uses rather than pinning `logical`.
     fn reads_open_defaulted_formal(&self, operand: ExprId, resolved: Ty<'db>) -> bool {
-        let mut operand = operand;
-        operand = self.module.peel_parens(operand);
+        let operand = self.module.peel_parens(operand);
         self.is_open_parameter(resolved)
             && self
                 .naming
@@ -13794,10 +13771,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         early_returns: &[EarlyReturn<'db>],
     ) -> Option<FlagReturn<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            id = module.peel_parens(id);
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let flag = |condition: ExprId| match module.kind(strip(condition)) {
             ExpressionKind::NameRef(name) => Some((*name, false)),
             ExpressionKind::Unary {
@@ -13939,10 +13913,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// a formal or a local `function(a, b) formal(a, b, ...)`.
     fn reduce_forward(&self, parameters: &[Formal], body: ExprId) -> Option<ReduceForward<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            id = module.peel_parens(id);
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let mut statements: &[ExprId] = &[];
         let mut tail = strip(body);
         while let ExpressionKind::Block { statements: inner } = module.kind(tail) {
@@ -14062,10 +14033,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         trailing: Ty<'db>,
     ) -> Option<NullUnless<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            id = module.peel_parens(id);
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         // An open or unchecked member may be instantiated as `NULL` at the call, so it counts.
         let may_be_null = |member: Ty<'db>| {
             matches!(
@@ -14317,12 +14285,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// with such a value), the formal's own shape, or a plain number.
     fn elementwise_shape(
         &self,
-        mut id: ExprId,
+        id: ExprId,
         name: Symbol,
         formals: &[Formal],
     ) -> Option<ElementwiseShape> {
         let module = self.module;
-        id = module.peel_parens(id);
+        let id = module.peel_parens(id);
         match module.kind(id) {
             ExpressionKind::NameRef(read) if *read == name => Some(ElementwiseShape::Formal),
             ExpressionKind::Literal(LiteralKind::Integer(_) | LiteralKind::Double(_)) => {
@@ -14684,8 +14652,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         // A condition that is a tracked name, through any parentheses, is a condition read
         // of it, and holds no other read.
-        let condition_name = |mut condition: ExprId| {
-            condition = module.peel_parens(condition);
+        let condition_name = |condition: ExprId| {
+            let condition = module.peel_parens(condition);
             match module.kind(condition) {
                 ExpressionKind::NameRef(name) => reads.iter().position(|read| read.0 == *name),
                 _ => None,
@@ -15487,8 +15455,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// R never uses an always-`NULL` value where `NULL` fails, so such a read is not reported
     /// there. A parameter's `NULL` is what the caller passed, and stays checked.
     fn reads_null_placeholder(&self, value: ExprId, ty: Ty<'db>) -> bool {
-        let mut value = value;
-        value = self.module.peel_parens(value);
+        let value = self.module.peel_parens(value);
         if !matches!(self.module.kind(value), ExpressionKind::NameRef(_))
             || self.binds_parameter(value)
         {
@@ -15539,8 +15506,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !stored_in_field {
             return false;
         }
-        let mut condition = condition;
-        condition = self.module.peel_parens(condition);
+        let condition = self.module.peel_parens(condition);
         let Some(name) = self.naming.non_locals.get(&condition) else {
             return false;
         };
@@ -16286,7 +16252,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 known.then(|| frame_with_columns_and_row(db, frame_kind(lazy), result, row))
             }
             DataFrameVerb::WithRowIndex { lazy } => {
-                let given = match_hir_arguments(module, rest, &["name"])
+                let given = match_hir_arguments(module, rest, &["name"], MatchMode::Exact)
                     .first()
                     .copied()
                     .flatten();
@@ -16326,6 +16292,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     module,
                     rest,
                     &["on", "index", "variable_name", "value_name"],
+                    MatchMode::Exact,
                 );
                 let listed = |position: usize| {
                     matched.get(position).copied().flatten().filter(|&value| {
@@ -16607,7 +16574,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         } else {
             &["other", "on", "how", "left_on", "right_on", "suffix"]
         };
-        let matched = match_hir_arguments(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals, MatchMode::Exact);
         let other = matched[0]?;
         let other_ty = *self.recorded.get(&other)?;
         let (right, right_row) = match *self.structural(other_ty).kind(db) {
@@ -16939,6 +16906,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                             module,
                             &module[arguments],
                             &["expr", "start", "length"],
+                            MatchMode::Exact,
                         )
                         .get(2)
                             && let Some(literal) = number_literal(module, *length)
@@ -16957,10 +16925,15 @@ impl<'db, 'a> Checker<'db, 'a> {
                             &column,
                             ExpressionNeeds::Temporal,
                         );
-                        let by = match_hir_arguments(module, &module[arguments], &["expr", "by"])
-                            .get(1)
-                            .copied()
-                            .flatten();
+                        let by = match_hir_arguments(
+                            module,
+                            &module[arguments],
+                            &["expr", "by"],
+                            MatchMode::Exact,
+                        )
+                        .get(1)
+                        .copied()
+                        .flatten();
                         if let (true, Some(by)) = (fits, by)
                             && let ExpressionKind::Literal(LiteralKind::String(text)) =
                                 module.kind(by)
@@ -17052,9 +17025,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                     }
                     "Expr.cast" => {
                         let column = argument(self)?;
-                        let target =
-                            *match_hir_arguments(module, &module[arguments], &["expr", "type"])
-                                .get(1)?;
+                        let target = *match_hir_arguments(
+                            module,
+                            &module[arguments],
+                            &["expr", "type"],
+                            MatchMode::Exact,
+                        )
+                        .get(1)?;
                         let target = target?;
                         let ExpressionKind::Literal(LiteralKind::String(text)) =
                             module.kind(target)
@@ -17258,7 +17235,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         columns: &[RecordField<'db>],
         frame: Option<Symbol>,
     ) -> Option<Vec<(ExprId, ComputedColumn<'db>)>> {
-        let matched = match_hir_arguments(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals, MatchMode::Exact);
         let mut operands = Vec::with_capacity(matched.len());
         for (position, value) in matched.into_iter().enumerate() {
             let value = value?;
@@ -17659,8 +17636,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fread_type(&mut self, arguments: &[Argument]) -> Ty<'db> {
         let unknown_columns = Ty::new(self.db, TyKind::Frame(FrameKind::DataTable, None, None));
         let module = self.module;
-        let matched =
-            match_hir_arguments(self.module, arguments, &["input", "file", "text", "cmd"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["input", "file", "text", "cmd"],
+            MatchMode::Exact,
+        );
         let literal = |position: usize| {
             matched[position].and_then(|value| match module.kind(value) {
                 ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text]),
@@ -17747,7 +17728,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             FrameKind::LazyFrame => &["path"],
             _ => &["path", "strings_as_factors"],
         };
-        let matched = match_hir_arguments(module, arguments, formals);
+        let matched = match_hir_arguments(module, arguments, formals, MatchMode::Exact);
         let path = match module.kind(matched[0]?) {
             ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text])?,
             _ => return None,
@@ -17780,8 +17761,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn set_names(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched =
-            match_hir_arguments(self.module, arguments, &["x", "old", "new", "skip_absent"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["x", "old", "new", "skip_absent"],
+            MatchMode::Exact,
+        );
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let kind = self.frame_kind_of(subject);
@@ -17841,6 +17826,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.module,
             arguments,
             &["x", "neworder", "before", "after"],
+            MatchMode::Exact,
         );
         if matched[2].is_some() || matched[3].is_some() {
             return None;
@@ -17920,7 +17906,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn check_column_vector(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_hir_arguments(self.module, arguments, &["x", "cols"]);
+        let matched = match_hir_arguments(self.module, arguments, &["x", "cols"], MatchMode::Exact);
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let frame = variable_name(module, subject);
@@ -17940,8 +17926,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         let db = self.db;
         let unknown_columns = Ty::new(db, TyKind::Frame(FrameKind::DataTable, None, None));
-        let matched =
-            match_hir_arguments(self.module, arguments, &["l", "use.names", "fill", "idcol"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["l", "use.names", "fill", "idcol"],
+            MatchMode::Exact,
+        );
         let Some(list) = matched[0] else {
             return unknown_columns;
         };
@@ -18025,7 +18015,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_hir_arguments(self.module, arguments, &["test", "yes", "no", "na"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["test", "yes", "no", "na"],
+            MatchMode::Exact,
+        );
         let mut shared: Option<(Atomic, &'static str, Ty<'db>)> = None;
         for (position, formal) in [(1, "yes"), (2, "no"), (3, "na")] {
             let Some(value) = matched[position] else {
@@ -18076,7 +18071,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn ifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_hir_arguments(self.module, arguments, &["test", "yes", "no"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["test", "yes", "no"],
+            MatchMode::Exact,
+        );
         let test = matched[0]?;
         let scalar_test = match self.structural(*self.recorded.get(&test)?).kind(db) {
             // A comparison on a matrix, and `is.na` of one, type as a scalar (`Compare.matrix`),
@@ -18143,6 +18143,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 "variable.name",
                 "value.name",
             ],
+            MatchMode::Exact,
         );
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
@@ -19803,7 +19804,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if name.as_str() != "Reduce" || !self.calls_base(callee) {
             return None;
         }
-        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
         if bound[2].is_some() {
             return None;
         }
@@ -20213,8 +20214,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Whether `value` is a literal that checking will adapt to `expected`, a ry scalar or an
     /// undecided `List` item, so a probe that only asks about compatibility does not refuse it.
     fn literal_may_adapt(&self, value: ExprId, expected: Ty<'db>) -> bool {
-        let mut value = value;
-        value = self.module.peel_parens(value);
+        let value = self.module.peel_parens(value);
         let expected = self.table.resolve(self.db, expected);
         let target = match expected.kind(self.db) {
             TyKind::Native(native) => Some(*native),
@@ -21028,8 +21028,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let value = match passed {
             None => flag.default,
             Some((argument, _)) => {
-                let mut value = argument.value?;
-                value = self.module.peel_parens(value);
+                let value = self.module.peel_parens(argument.value?);
                 match self.module.kind(value) {
                     ExpressionKind::Literal(LiteralKind::Logical(value)) => *value,
                     _ => return None,
@@ -21133,8 +21132,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let (argument, _) = arguments.iter().zip(targets).find(
             |(_, target)| matches!(target, Some(ArgumentTarget::Named(index)) if *index == formal),
         )?;
-        let mut value = argument.value?;
-        value = self.module.peel_parens(value);
+        let value = self.module.peel_parens(argument.value?);
         // A class dispatch answers `NULL` for an object of no class it handles, and only a
         // plain atomic vector, `NULL` or a function is known to carry no class.
         let may_carry_class = guard.class_fallback
@@ -22053,8 +22051,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `matrix` when that value is one (`Arith.matrix`), so `solve.QP(Dmat = 2 * sigma)`
     /// on a parameter `sigma` passes. Any class with arithmetic methods takes such a value.
     fn arithmetic_on_open_operand_fits(&self, expected: Ty<'db>, value: ExprId) -> bool {
-        let mut value = value;
-        value = self.module.peel_parens(value);
+        let value = self.module.peel_parens(value);
         let ExpressionKind::Binary {
             operator, lhs, rhs, ..
         } = self.module.kind(value)
@@ -23743,10 +23740,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     ) -> Option<Vec<RecordField<'db>>> {
         let module = self.module;
         let db = self.db;
-        let unparenthesized = |mut id: ExprId| {
-            id = module.peel_parens(id);
-            id
-        };
+        let unparenthesized = |id: ExprId| module.peel_parens(id);
         let (negated, selection) = match module.kind(unparenthesized(value)) {
             ExpressionKind::Unary {
                 operator: UnaryOperator::Not | UnaryOperator::Minus,
@@ -23900,7 +23894,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ExpressionKind::Call { callee, arguments } = module.kind(value) else {
             return None;
         };
-        let bound = match_hir_arguments(module, &module[arguments], &["X", "FUN", "..."]);
+        let bound = match_hir_arguments(
+            module,
+            &module[arguments],
+            &["X", "FUN", "..."],
+            MatchMode::Partial,
+        );
         let subset = bound[0]?;
         if variable_name(module, *callee).as_deref() != Some("lapply")
             || self.naming.resolutions.contains_key(callee)
@@ -24074,7 +24073,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             "Reduce" => (REDUCE_FORMALS, &[]),
             _ => return None,
         };
-        let bound = match_hir_arguments(self.module, arguments, formals);
+        let bound = match_hir_arguments(self.module, arguments, formals, MatchMode::Partial);
         let (x, function) = if family == "Reduce" {
             (bound[1]?, bound[0]?)
         } else {
@@ -24228,6 +24227,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.module,
                 arguments,
                 &["X", "FUN", "...", "simplify", "USE.NAMES"],
+                MatchMode::Partial,
             );
             (bound[1]?, bound[0], Some("simplify"))
         } else {
@@ -24240,7 +24240,8 @@ impl<'db, 'a> Checker<'db, 'a> {
                     Some("SIMPLIFY"),
                 )
             };
-            let function = match_hir_arguments(self.module, arguments, formals)[0]?;
+            let function =
+                match_hir_arguments(self.module, arguments, formals, MatchMode::Partial)[0]?;
             // The first argument `...` takes is the one whose names the result keeps.
             let items = arguments
                 .iter()
@@ -24345,6 +24346,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             self.module,
             arguments,
             &["X", "FUN", "FUN.VALUE", "...", "USE.NAMES"],
+            MatchMode::Partial,
         );
         let (Some(function), Some(template)) = (bound[1], bound[2]) else {
             return;
@@ -24419,7 +24421,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             return None;
         }
         let db = self.db;
-        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
         let fold = match self.infer_apply(id, callee, "Reduce", arguments) {
             Some(fold) => fold,
             None => self.infer_ordinary_call(id, range, callee, arguments),
@@ -24434,7 +24436,7 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// Whether a `Reduce` call passes `right = TRUE`, so its callback takes the element first.
     fn reduces_from_the_right(&self, arguments: &[Argument]) -> bool {
-        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS);
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
         self.literal_flag(bound[3], false) == Some(true)
     }
 
@@ -25000,21 +25002,6 @@ impl<'db, 'a> Checker<'db, 'a> {
         Ok(union_of(self.db, results))
     }
 
-    fn position_lookup<'t, T>(
-        items: &'t [T],
-        position: usize,
-        range: TextRange,
-        container: Ty<'db>,
-    ) -> Result<&'t T, TypeError<'db>> {
-        items.get(position).ok_or(TypeError {
-            range,
-            kind: TypeErrorKind::PositionDoesNotExist {
-                position: position + 1,
-                container,
-            },
-        })
-    }
-
     fn exact_field_lookup(
         &self,
         fields: impl Iterator<Item = (Name<'db>, Ty<'db>)> + Clone,
@@ -25138,9 +25125,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 *element
             }),
             TyKind::NativeTuple(items) => match literal_position {
-                Some(position) => {
-                    Self::position_lookup(items, position, key_range, subject).copied()
-                }
+                Some(position) => position_lookup(items, position, key_range, subject).copied(),
                 None => Ok(union_of(db, items.iter().copied())),
             },
             // A position counts fields in their sorted order, as the runtime stores them.
@@ -25156,9 +25141,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     subject,
                 ),
                 None => match literal_position {
-                    Some(position) => {
-                        Ok(Self::position_lookup(fields, position, key_range, subject)?.ty)
-                    }
+                    Some(position) => Ok(position_lookup(fields, position, key_range, subject)?.ty),
                     None => Ok(union_of(db, fields.iter().map(|field| field.ty))),
                 },
             },
@@ -25169,7 +25152,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 Ok(unknown(db))
             }
             TyKind::Tuple(items) => match literal_position {
-                Some(position) => Self::position_lookup(items, position, range, subject).copied(),
+                Some(position) => position_lookup(items, position, range, subject).copied(),
                 None => Ok(union_of(db, items.iter().copied())),
             },
             TyKind::Frame(_, None, _) => Ok(unknown(db)),
@@ -25185,7 +25168,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Frame(_, Some(columns), _) => match (literal_position, literal_name) {
                 (Some(position), _) => Ok(r_column_type(
                     db,
-                    Self::position_lookup(columns, position, key_range, subject)?.ty,
+                    position_lookup(columns, position, key_range, subject)?.ty,
                 )),
                 (None, Some(name)) => self.frame_column_lookup(columns, &name, key_range),
                 (None, None) => Ok(union_of(
@@ -25211,7 +25194,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::Record(fields) | TyKind::OpenRecord(fields) => {
                 // Record fields are declaration-ordered, so a positional `[[` works like a tuple's.
                 if let Some(position) = literal_position {
-                    return Ok(Self::position_lookup(fields, position, key_range, subject)?.ty);
+                    return Ok(position_lookup(fields, position, key_range, subject)?.ty);
                 }
                 match literal_name {
                     None => Ok(union_of(db, fields.iter().map(|field| field.ty))),
@@ -26473,6 +26456,21 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 }
 
+fn position_lookup<'t, 'db, T>(
+    items: &'t [T],
+    position: usize,
+    range: TextRange,
+    container: Ty<'db>,
+) -> Result<&'t T, TypeError<'db>> {
+    items.get(position).ok_or(TypeError {
+        range,
+        kind: TypeErrorKind::PositionDoesNotExist {
+            position: position + 1,
+            container,
+        },
+    })
+}
+
 /// The S3 method `generic.class`, spelled in a per-thread buffer: operator, subset and
 /// dispatch checks probe several of these per expression, and a fresh string for each probe
 /// was one of the checker's largest allocation sources.
@@ -26681,8 +26679,8 @@ fn variable_name(module: &Module, id: ExprId) -> Option<Symbol> {
 }
 
 /// The column `Expr.col("name")` reads, looking through parentheses.
-fn column_read(module: &Module, mut id: ExprId) -> Option<String> {
-    id = module.peel_parens(id);
+fn column_read(module: &Module, id: ExprId) -> Option<String> {
+    let id = module.peel_parens(id);
     let ExpressionKind::Call { callee, arguments } = module.kind(id) else {
         return None;
     };

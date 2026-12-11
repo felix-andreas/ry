@@ -2083,6 +2083,7 @@ fn active_parameter_for_formals(
         return None;
     }
     let dots = formal_names.iter().position(|formal| *formal == "...");
+    let before_dots = dots.unwrap_or(formal_names.len());
     let arg_count = arguments.len().max(cursor_index + 1);
     let arg_names: Vec<Option<Symbol>> = (0..arg_count)
         .map(|index| {
@@ -2094,7 +2095,9 @@ fn active_parameter_for_formals(
     let matched = semantics::match_r_arguments(
         formal_names,
         arg_names.iter().map(|name| name.map(Symbol::as_str)),
+        semantics::MatchMode::Partial,
     );
+    let first_open = || (0..before_dots).find(|&slot| matched.formals[slot].is_none());
     let target = match matched.targets.get(cursor_index).copied() {
         Some(semantics::MatchedTarget::Formal(slot)) => Some(slot),
         Some(semantics::MatchedTarget::Dots) => dots,
@@ -2106,6 +2109,7 @@ fn active_parameter_for_formals(
                     .iter()
                     .position(|formal| *formal == name.as_str() && *formal != "...")
             })
+            .or_else(first_open)
             .or(dots),
     };
     Some(target.unwrap_or(formal_names.len() - 1))
@@ -4070,10 +4074,11 @@ fn matched_call_argument<'a>(
     let matched = semantics::match_r_arguments(
         formals,
         arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
     );
     matched
         .formal_at(formals, name, arguments)
-        .map(|argument| &argument.value)
+        .and_then(|argument| argument.value.as_ref())
 }
 
 fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
@@ -4101,7 +4106,7 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
             )
             .into_iter()
             .flat_map(s4_signature_strings)
-            .filter_map(|class| semantics::s4::string_content(&class))
+            .filter_map(|class| semantics::s4::string_literal(&class))
             .map(|(name, _)| name)
             .collect();
             let signature = if classes.is_empty() {
@@ -4129,7 +4134,7 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
     Some(SymbolCall {
         kind,
         name: matched_call_argument(&call.arguments, formals, name_parameter)
-            .and_then(semantics::s4::string_content),
+            .and_then(semantics::s4::string_literal),
         detail,
         children,
     })
@@ -4141,6 +4146,7 @@ fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymb
     let matched = semantics::match_r_arguments(
         semantics::s4::SET_CLASS_FORMALS,
         arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
     );
     let is_named = |argument: &SyntaxNode| {
         argument
@@ -4153,14 +4159,14 @@ fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymb
             "representation",
             arguments,
         )
-        .map(|argument| &argument.value)
+        .and_then(|argument| argument.value.as_ref())
         .filter(|call| {
             semantics::metadata::call_parts(call)
                 .is_some_and(|parts| parts.callee == "representation")
         });
     let slots = matched
         .formal_at(semantics::s4::SET_CLASS_FORMALS, "slots", arguments)
-        .map(|argument| &argument.value)
+        .and_then(|argument| argument.value.as_ref())
         .filter(|call| call.kind() == CALL_EXPR);
     representation
         .into_iter()
@@ -4175,7 +4181,7 @@ fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymb
                 DocumentSymbolKind::S4Slot,
                 slot.children()
                     .find(|child| child.kind() != NAME)
-                    .and_then(|value| semantics::s4::string_content(&value))
+                    .and_then(|value| semantics::s4::string_literal(&value))
                     .map(|(class, _)| class),
                 slot.text_range(),
                 name.text_range(),
@@ -4188,12 +4194,13 @@ fn r6_members(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSy
     let matched = semantics::match_r_arguments(
         R6_CLASS_FORMALS,
         arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
     );
     let mut members = Vec::new();
     for field in ["public", "private", "active"] {
         let Some(list_arguments) = matched
             .formal_at(R6_CLASS_FORMALS, field, arguments)
-            .map(|argument| &argument.value)
+            .and_then(|argument| argument.value.as_ref())
             .filter(|list| list.kind() == CALL_EXPR)
             .and_then(|list| child_node(list, ARGUMENT_LIST))
         else {
@@ -4324,7 +4331,7 @@ pub fn code_lenses(db: &dyn Db, file: SourceFile) -> Vec<CodeLens> {
                     && call.callee == "test_that"
                     && let Some((name, _)) =
                         matched_call_argument(&call.arguments, TEST_THAT_FORMALS, "desc")
-                            .and_then(semantics::s4::string_content)
+                            .and_then(semantics::s4::string_literal)
                             .filter(|(name, _)| !name.contains('\\'))
                 {
                     lenses.push(CodeLens {
@@ -4461,7 +4468,7 @@ fn s4_occurrences_in(db: &dyn Db, file: SourceFile) -> Vec<S4Occurrence> {
     let root = semantics::parse(db, file).syntax_node();
     let mut occurrences = Vec::new();
     let mut push = |node: Option<&SyntaxNode>, kind: S4Kind, is_declaration: bool| {
-        if let Some((name, range)) = node.and_then(s4::string_content) {
+        if let Some((name, range)) = node.and_then(s4::string_literal) {
             occurrences.push(S4Occurrence {
                 name,
                 kind,
@@ -4488,11 +4495,12 @@ fn s4_occurrences_in(db: &dyn Db, file: SourceFile) -> Vec<S4Occurrence> {
                 let matched = semantics::match_r_arguments(
                     s4::SET_METHOD_FORMALS,
                     call.arguments.iter().map(|a| a.name.as_deref()),
+                    semantics::MatchMode::Partial,
                 );
                 let get = |name| {
                     matched
                         .formal_at(s4::SET_METHOD_FORMALS, name, &call.arguments)
-                        .map(|a| &a.value)
+                        .and_then(|a| a.value.as_ref())
                 };
                 push(get("f"), S4Kind::Generic, false);
                 for class in get("signature").into_iter().flat_map(s4_signature_strings) {
@@ -4514,7 +4522,7 @@ fn s4_signature_strings(signature: &SyntaxNode) -> Vec<SyntaxNode> {
         .map(|call| {
             call.arguments
                 .into_iter()
-                .map(|argument| argument.value)
+                .filter_map(|argument| argument.value)
                 .filter(is_string_literal)
                 .collect()
         })
@@ -7082,6 +7090,7 @@ fn argument_name_completions(
     let matched = semantics::match_r_arguments(
         &formal_names,
         supplied.iter().map(|name| name.map(Symbol::as_str)),
+        semantics::MatchMode::Partial,
     );
     parameters
         .into_iter()

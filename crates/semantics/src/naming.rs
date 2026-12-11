@@ -2592,7 +2592,7 @@ fn data_table_marker(module: &Module, id: ExprId) -> bool {
 
 /// Kept in step with the checker's divergence rule.
 fn diverges(module: &Module, id: ExprId) -> bool {
-    module.diverges(id, false, false, &|callee| {
+    module.diverges(id, crate::hir::DivergenceMode::Trailing, &|callee| {
         matches!(
             module.kind(callee),
             ExpressionKind::NameRef(name) if name == "return" || name == "stop"
