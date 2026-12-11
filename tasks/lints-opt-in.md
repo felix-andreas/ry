@@ -4,7 +4,7 @@ re: user request
 kind: task
 id: lints-opt-in
 owner: antigravity
-status: working
+status: done
 branch: main
 pr:
 
@@ -25,3 +25,6 @@ What to do:
 4. Verify with a throwaway project, `ry check` before and after, and report which lints changed default.
 
 Commit straight to main if it is under ~2,000 changed lines, otherwise open a PR. Report here.
+
+## Log
+- 2026-12-11T15:42Z: landed on `main` at `b3fafdb` (`assignment-operator`, `trailing-comma`, and `object-system` changed to opt-in; 8 bug lints on by default, 39 opt-in; verified on throwaway `ry.toml`/`roughly.toml` project and full test/docs suites).
