@@ -1874,6 +1874,20 @@ fn run_scenario(name: &str, text: &str) -> Result<Outcome, String> {
         })?;
     }
     if let Some(editor) = journey.editor.as_mut() {
+        if journey.options.pull_diagnostics {
+            for message in editor.outgoing() {
+                if let Outgoing::PublishDiagnostics(params) = message
+                    && !ry::config::CONFIG_FILE_NAMES
+                        .iter()
+                        .any(|name| params.uri.path().ends_with(&format!("/{name}")))
+                {
+                    return Err(format!(
+                        "pull-diagnostics client received push diagnostics for {}: {:?}",
+                        params.uri, params.diagnostics
+                    ));
+                }
+            }
+        }
         verify_against_fresh_start(editor, &journey.root, journey.options, &journey.open)
             .map_err(|problem| format!("at the end of the journey: {problem}"))?;
     }
@@ -2725,6 +2739,12 @@ impl Journey {
             ["replace", path, old, new] => {
                 let start = self.find(path, old)?;
                 self.change(path, start, start + old.len(), new);
+                self.settle();
+                Ok(())
+            }
+            ["rewrite", path] => {
+                let body = step.body.clone().ok_or("`rewrite` needs a `|` body")?;
+                self.rewrite(path, &body)?;
                 self.settle();
                 Ok(())
             }
@@ -3600,6 +3620,29 @@ impl Journey {
                 }],
             },
         ));
+    }
+
+    /// Replaces the entire text of an open buffer through a full-text `didChange` (`range: None`).
+    fn rewrite(&mut self, path: &str, text: &str) -> Result<(), String> {
+        let uri = self.uri(path);
+        let (version, buffer) = self
+            .open
+            .get_mut(uri.as_str())
+            .ok_or(format!("{path} is not open"))?;
+        *version += 1;
+        *buffer = text.to_owned();
+        let version = *version;
+        self.editor().notify(Notification::DidChange(
+            lsp_types::DidChangeTextDocumentParams {
+                text_document: lsp_types::VersionedTextDocumentIdentifier::new(uri, version),
+                content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: text.to_owned(),
+                }],
+            },
+        ));
+        Ok(())
     }
 
     /// One `didChange` per character with no settling in between, the way typing arrives.

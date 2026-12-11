@@ -323,6 +323,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A lookup that inherits past the namespace registry fails through a typed walk error (settled)
 - `Tailcall` and `Exec` replace the frame through a continuation its popper runs
 - An argument reference forces on the caller's slots without the general path (settled)
+- A tier-0 call takes, forces and gives back a slot reference inline (settled)
 
 ## Builtins and base R
 

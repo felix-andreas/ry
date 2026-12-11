@@ -2245,6 +2245,35 @@ impl Heap {
         promise.set_tag_unbarriered(self.known.nil);
     }
 
+    /// [`Heap::settle_promise`] for an unforced promise whose environment is already `nil`,
+    /// answering whether it stored: a store the write barrier would have to remember is left
+    /// to the full form. An interpreter fast path that makes no calls settles this way.
+    #[inline(always)]
+    pub unsafe fn try_settle_promise(&mut self, promise: Sexp, value: Sexp) -> bool {
+        debug_assert!(promise.car() == self.known.unbound && promise.tag() == self.known.nil);
+        if promise.gc_bits() & (gc_bits::OLD | gc_bits::REMEMBERED) == gc_bits::OLD {
+            return false;
+        }
+        if promise.flags() & flag_bits::UNTRACKED == 0 {
+            value.increment_refcount();
+        }
+        promise.set_car_unbarriered(value);
+        true
+    }
+
+    /// Makes a forced promise unforced again, giving up its value: what an argument reference
+    /// goes back to its pool as once its call has returned. The unbound marker is immortal, so
+    /// the store needs no barrier.
+    #[inline(always)]
+    pub unsafe fn unsettle_promise(&mut self, promise: Sexp) {
+        let unbound = self.known.unbound;
+        let old = promise.car();
+        promise.set_car_unbarriered(unbound);
+        if promise.flags() & flag_bits::UNTRACKED == 0 && old.release_reference() {
+            self.note_zero(old);
+        }
+    }
+
     pub unsafe fn set_car(&mut self, cell: Sexp, value: Sexp) {
         self.store(cell, cell.car(), value);
         cell.set_car_unbarriered(value);
@@ -3039,12 +3068,25 @@ impl Heap {
         }
     }
 
+    #[inline(always)]
     pub unsafe fn release_slots(&mut self, slots: &mut [Sexp]) {
         let nil = self.known.nil;
         for slot in slots {
-            self.release_binding_value(*slot, false);
+            let value = *slot;
+            // A promise or `...` list something else also counts outlives the frame as it is.
+            if value.refcount() == 1 && matches!(value.kind(), SexpType::Promise | SexpType::Dots) {
+                self.release_argument_slot(value);
+            } else if value.release_reference() {
+                self.note_zero(value);
+            }
             *slot = nil;
         }
+    }
+
+    /// [`Heap::release_slots`] for a slot that holds a promise or a `...` list.
+    #[inline(never)]
+    unsafe fn release_argument_slot(&mut self, value: Sexp) {
+        self.release_binding_value(value, false);
     }
 
     #[inline(always)]

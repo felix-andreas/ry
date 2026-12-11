@@ -13,6 +13,7 @@
 
 use {
     crate::{
+        arith,
         builtins::{Arg, BuiltinDef, Call, Generic, builtin, internal},
         coerce::coerce_vector,
         conditions,
@@ -37,122 +38,43 @@ use {
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    builtin("%*%", 2, |call| unsafe {
-        // R 4.3's `%*%` dispatches S4 methods, positionally, when either operand is an S4
-        // object, and never S3 ones.
-        if call
-            .args
-            .iter()
-            .take(2)
-            .any(|arg| arg.value.has_gp(gp::S4_OBJECT))
-        {
-            let positional: Vec<Arg> = call
-                .args
-                .iter()
-                .map(|arg| Arg {
-                    tag: nil(),
-                    value: arg.value,
-                })
-                .collect();
-            if let Some(value) =
-                crate::dispatch::s4_dispatch(call.op, call.call, &positional, call.env()?)?
-            {
-                return Ok(value);
-            }
-        }
-        matrix_product(call, Product::Matrix)
-    })
-    .generic(Generic::MatrixOps),
+    builtin("%*%", 2, matprod).generic(Generic::MatrixOps),
     // R 4.4 made `crossprod` and `tcrossprod` primitives in the `matrixOps` group; before that
     // base R defined them as closures over the internals. Both exist so that either base loads.
-    builtin("crossprod", -1, |call| unsafe {
-        matrix_product(call, Product::Cross)
-    })
-    .generic(Generic::MatrixOps),
-    builtin("tcrossprod", -1, |call| unsafe {
-        matrix_product(call, Product::TransposedCross)
-    })
-    .generic(Generic::MatrixOps),
-    internal("crossprod", 2, |call| unsafe {
-        matrix_product(call, Product::Cross)
-    }),
-    internal("tcrossprod", 2, |call| unsafe {
-        matrix_product(call, Product::TransposedCross)
-    }),
-    internal("La_solve", 3, |call| unsafe {
-        la_solve(call.arg(0), call.arg(1), call.arg(2))
-    }),
-    internal("La_solve_cmplx", 3, |call| unsafe {
-        la_solve_complex(call.arg(0), call.arg(1), call.arg(2))
-    }),
-    internal("La_chol", 3, |call| unsafe {
-        la_chol(call.arg(0), call.arg(1), call.arg(2))
-    }),
-    internal("La_chol2inv", 2, |call| unsafe {
-        la_chol2inv(call.arg(0), call.arg(1))
-    }),
-    internal("La_qr", 1, |call| unsafe { la_qr(call.arg(0)) }),
-    internal("La_qr_cmplx", 1, |call| unsafe {
-        la_qr_complex(call.arg(0))
-    }),
-    internal("qr_coef_real", 2, |call| unsafe {
-        qr_coef_real(call.arg(0), call.arg(1))
-    }),
-    internal("qr_coef_cmplx", 2, |call| unsafe {
-        qr_coef_complex(call.arg(0), call.arg(1))
-    }),
-    internal("qr_qy_real", 3, |call| unsafe {
-        qr_qy_real(call.arg(0), call.arg(1), call.arg(2))
-    }),
-    internal("qr_qy_cmplx", 3, |call| unsafe {
-        qr_qy_complex(call.arg(0), call.arg(1), call.arg(2))
-    }),
-    internal("La_svd", 5, |call| unsafe { la_svd(call) }),
-    internal("La_svd_cmplx", 5, |call| unsafe { la_svd_complex(call) }),
-    internal("La_rs", 2, |call| unsafe {
-        la_rs(call.arg(0), call.arg(1))
-    }),
-    internal("La_rs_cmplx", 2, |call| unsafe {
-        la_rs_complex(call.arg(0), call.arg(1))
-    }),
-    internal("La_rg", 2, |call| unsafe {
-        la_rg(call.arg(0), call.arg(1))
-    }),
-    internal("La_rg_cmplx", 2, |call| unsafe {
-        la_rg_complex(call.arg(0), call.arg(1))
-    }),
-    internal("det_ge_real", 2, |call| unsafe {
-        det_ge_real(call.arg(0), call.arg(1))
-    }),
-    internal("La_dgecon", 2, |call| unsafe {
-        la_dgecon(call.arg(0), call.arg(1))
-    }),
-    internal("La_dtrcon", 2, |call| unsafe {
-        la_dtrcon(call.arg(0), call.arg(1), c"U")
-    }),
+    builtin("crossprod", -1, crossprod).generic(Generic::MatrixOps),
+    builtin("tcrossprod", -1, tcrossprod).generic(Generic::MatrixOps),
+    internal("crossprod", 2, crossprod),
+    internal("tcrossprod", 2, tcrossprod),
+    internal("La_solve", 3, la_solve::<f64>),
+    internal("La_solve_cmplx", 3, la_solve::<Rcomplex>),
+    internal("La_chol", 3, la_chol),
+    internal("La_chol2inv", 2, la_chol2inv),
+    internal("La_qr", 1, la_qr::<f64>),
+    internal("La_qr_cmplx", 1, la_qr::<Rcomplex>),
+    internal("qr_coef_real", 2, qr_coef::<f64>),
+    internal("qr_coef_cmplx", 2, qr_coef::<Rcomplex>),
+    internal("qr_qy_real", 3, qr_qy::<f64>),
+    internal("qr_qy_cmplx", 3, qr_qy::<Rcomplex>),
+    internal("La_svd", 5, la_svd::<f64>),
+    internal("La_svd_cmplx", 5, la_svd::<Rcomplex>),
+    internal("La_rs", 2, la_rs::<f64>),
+    internal("La_rs_cmplx", 2, la_rs::<Rcomplex>),
+    internal("La_rg", 2, la_rg::<f64>),
+    internal("La_rg_cmplx", 2, la_rg::<Rcomplex>),
+    internal("det_ge_real", 2, det_ge_real),
+    internal("La_dgecon", 2, la_gecon::<f64>),
+    internal("La_dtrcon", 2, la_trcon::<f64, false>),
     // R 4.4's `rcond(triangular = TRUE, uplo = "L")` and `.kappa_tri(uplo =)`.
-    internal("La_dtrcon3", 3, |call| unsafe {
-        la_dtrcon(call.arg(0), call.arg(1), uplo(call.arg(2))?)
-    }),
-    internal("La_zgecon", 2, |call| unsafe {
-        la_zgecon(call.arg(0), call.arg(1))
-    }),
-    internal("La_ztrcon", 2, |call| unsafe {
-        la_ztrcon(call.arg(0), call.arg(1), c"U")
-    }),
-    internal("La_ztrcon3", 3, |call| unsafe {
-        la_ztrcon(call.arg(0), call.arg(1), uplo(call.arg(2))?)
-    }),
-    internal("La_dlange", 2, |call| unsafe {
-        la_dlange(call.arg(0), call.arg(1))
-    }),
+    internal("La_dtrcon3", 3, la_trcon::<f64, true>),
+    internal("La_zgecon", 2, la_gecon::<Rcomplex>),
+    internal("La_ztrcon", 2, la_trcon::<Rcomplex, false>),
+    internal("La_ztrcon3", 3, la_trcon::<Rcomplex, true>),
+    internal("La_dlange", 2, la_lange::<f64>),
     // R 4.4's `norm()` of a complex matrix.
-    internal("La_zlange", 2, |call| unsafe {
-        la_zlange(call.arg(0), call.arg(1))
-    }),
-    internal("backsolve", 5, |call| unsafe { backsolve(call) }),
-    internal("La_version", 0, |_| unsafe { la_version() }),
-    internal("La_library", 0, |_| unsafe { la_library() }),
+    internal("La_zlange", 2, la_lange::<Rcomplex>),
+    internal("backsolve", 5, backsolve),
+    internal("La_version", 0, la_version),
+    internal("La_library", 0, la_library),
 ];
 
 // The matrix products.
@@ -165,6 +87,40 @@ enum Product {
     Cross,
     /// `tcrossprod(x, y)`: `x %*% t(y)`
     TransposedCross,
+}
+
+unsafe fn matprod(call: &Call<'_>) -> R<Sexp> {
+    // R 4.3's `%*%` dispatches S4 methods, positionally, when either operand is an S4 object, and
+    // never S3 ones.
+    if call
+        .args
+        .iter()
+        .take(2)
+        .any(|arg| arg.value.has_gp(gp::S4_OBJECT))
+    {
+        let positional: Vec<Arg> = call
+            .args
+            .iter()
+            .map(|arg| Arg {
+                tag: nil(),
+                value: arg.value,
+            })
+            .collect();
+        if let Some(value) =
+            crate::dispatch::s4_dispatch(call.op, call.call, &positional, call.env()?)?
+        {
+            return Ok(value);
+        }
+    }
+    matrix_product(call, Product::Matrix)
+}
+
+unsafe fn crossprod(call: &Call<'_>) -> R<Sexp> {
+    matrix_product(call, Product::Cross)
+}
+
+unsafe fn tcrossprod(call: &Call<'_>) -> R<Sexp> {
+    matrix_product(call, Product::TransposedCross)
 }
 
 /// `%*%`, `crossprod` and `tcrossprod`, as GNU R computes them for `options(matprod=)`. The
@@ -272,13 +228,14 @@ unsafe fn matrix_product(call: &Call<'_>, product: Product) -> R<Sexp> {
     let result = alloc_matrix(mode, result_rows, result_cols)?;
     let options = crate::interp().product_options;
     let internal = options.matprod == Matprod::Internal;
+    let mut done = false;
     if !internal && host_blas_requested(options.host_blas) {
         let screen = match options.matprod {
             Matprod::Blas => Screen::None,
             Matprod::DefaultSimd => Screen::Sum,
             Matprod::Default | Matprod::Internal => Screen::Pairs,
         };
-        let done = if mode == SexpType::Complex {
+        done = if mode == SexpType::Complex {
             host_complex_product(
                 product,
                 screen,
@@ -298,38 +255,28 @@ unsafe fn matrix_product(call: &Call<'_>, product: Product) -> R<Sexp> {
                 reals_mut(result),
             )?
         };
-        if done {
-            product_dimnames(
-                product,
-                x,
-                y,
-                x_dims.is_some(),
-                y_dims.is_some(),
-                &shape,
-                result,
-            )?;
-            return Ok(result);
-        }
     }
-    if mode == SexpType::Complex {
-        complex_product(
-            product,
-            internal,
-            &shape,
-            complexes(x_values),
-            complexes(y_values),
-            complexes_mut(result),
-        );
-    } else {
-        real_product(
-            product,
-            internal,
-            symmetric,
-            &shape,
-            reals(x_values),
-            reals(y_values),
-            reals_mut(result),
-        );
+    if !done {
+        if mode == SexpType::Complex {
+            complex_product(
+                product,
+                internal,
+                &shape,
+                complexes(x_values),
+                complexes(y_values),
+                complexes_mut(result),
+            );
+        } else {
+            real_product(
+                product,
+                internal,
+                symmetric,
+                &shape,
+                reals(x_values),
+                reals(y_values),
+                reals_mut(result),
+            );
+        }
     }
     product_dimnames(
         product,
@@ -348,6 +295,16 @@ struct Shape {
     x_cols: usize,
     y_rows: usize,
     y_cols: usize,
+}
+
+impl Shape {
+    fn dimensions(&self, product: Product) -> (usize, usize, usize) {
+        match product {
+            Product::Matrix => (self.x_rows, self.y_cols, self.x_cols),
+            Product::Cross => (self.x_cols, self.y_cols, self.x_rows),
+            Product::TransposedCross => (self.x_rows, self.y_rows, self.x_cols),
+        }
+    }
 }
 
 /// The real products, summing each entry's terms in the order reference BLAS does (`dgemm`,
@@ -377,7 +334,17 @@ fn real_product(
         return;
     }
     if extended {
-        long_double_product(product, shape, x, y, z);
+        let terms = shape.dimensions(product).2;
+        long_double_product(
+            product,
+            shape,
+            x,
+            y,
+            z,
+            vec![0.0; terms],
+            |products, term, left, right| products[term] = left * right,
+            |products| long_double::add_all(LongDouble::ZERO, products).to_f64(),
+        );
         return;
     }
     match product {
@@ -477,34 +444,37 @@ fn real_product(
     }
 }
 
-/// GNU R's `internal` loops: every entry is a long double total of the double products of its
-/// terms, in index order, rounded once to double. Each product is rounded to double first, as
-/// the SSE multiplication GNU R compiles to does.
-fn long_double_product(product: Product, shape: &Shape, x: &[f64], y: &[f64], z: &mut [f64]) {
-    let Shape {
-        x_rows,
-        x_cols,
-        y_rows,
-        y_cols,
-    } = *shape;
-    // For entry (row, col): the terms are x[x_start + t * x_step] * y[y_start + t * y_step].
-    let (rows, cols, terms) = match product {
-        Product::Matrix => (x_rows, y_cols, x_cols),
-        Product::Cross => (x_cols, y_cols, x_rows),
-        Product::TransposedCross => (x_rows, y_rows, x_cols),
-    };
-    let mut products = vec![0.0; terms];
+/// GNU R's `internal` loops: every entry is a long double total of the double (or C99 complex)
+/// products of its terms, in index order, rounded once to double. Each product is rounded to
+/// double first, as the SSE multiplication GNU R compiles to does.
+#[allow(clippy::too_many_arguments)]
+fn long_double_product<T: Copy, S>(
+    product: Product,
+    shape: &Shape,
+    x: &[T],
+    y: &[T],
+    z: &mut [T],
+    mut scratch: S,
+    mut store: impl FnMut(&mut S, usize, T, T),
+    mut finish: impl FnMut(&S) -> T,
+) {
+    let (rows, cols, terms) = shape.dimensions(product);
     for col in 0..cols {
         for row in 0..rows {
             let (x_start, x_step, y_start, y_step) = match product {
-                Product::Matrix => (row, x_rows, col * y_rows, 1),
-                Product::Cross => (row * x_rows, 1, col * y_rows, 1),
-                Product::TransposedCross => (row, x_rows, col, y_rows),
+                Product::Matrix => (row, shape.x_rows, col * shape.y_rows, 1),
+                Product::Cross => (row * shape.x_rows, 1, col * shape.y_rows, 1),
+                Product::TransposedCross => (row, shape.x_rows, col, shape.y_rows),
             };
-            for (term, slot) in products.iter_mut().enumerate() {
-                *slot = x[x_start + term * x_step] * y[y_start + term * y_step];
+            for term in 0..terms {
+                store(
+                    &mut scratch,
+                    term,
+                    x[x_start + term * x_step],
+                    y[y_start + term * y_step],
+                );
             }
-            z[row + col * rows] = long_double::add_all(LongDouble::ZERO, &products).to_f64();
+            z[row + col * rows] = finish(&scratch);
         }
     }
 }
@@ -565,42 +535,22 @@ enum Screen {
     Sum,
 }
 
-/// `mayHaveNaNOrInf` and `mayHaveNaNOrInf_simd`, including the false alarm when two finite
-/// entries sum to infinity.
-fn may_have_non_finite(screen: Screen, values: &[f64]) -> bool {
+/// `mayHaveNaNOrInf`, `mayHaveNaNOrInf_simd`, and their complex counterparts, including the
+/// false alarm when two finite entries sum to infinity.
+fn may_have_non_finite<T: Element>(screen: Screen, values: &[T]) -> bool {
     match screen {
         Screen::None => false,
         Screen::Pairs => {
             let (head, pairs) = values.split_at(values.len() & 1);
-            head.iter().any(|value| !value.is_finite())
+            head.iter().any(|&value| !value.is_finite())
                 || pairs
                     .chunks_exact(2)
-                    .any(|pair| !(pair[0] + pair[1]).is_finite())
+                    .any(|pair| !pair[0].pair_sum_finite(pair[1]))
         }
-        Screen::Sum => !values.iter().sum::<f64>().is_finite(),
-    }
-}
-
-/// `cmayHaveNaNOrInf` and `cmayHaveNaNOrInf_simd`.
-fn may_have_non_finite_complex(screen: Screen, values: &[Rcomplex]) -> bool {
-    match screen {
-        Screen::None => false,
-        Screen::Pairs => {
-            let (head, pairs) = values.split_at(values.len() & 1);
-            head.iter()
-                .any(|value| !value.r.is_finite() || !value.i.is_finite())
-                || pairs
-                    .chunks_exact(2)
-                    .any(|pair| !(pair[0].r + pair[0].i + pair[1].r + pair[1].i).is_finite())
-        }
-        Screen::Sum => {
-            let mut sum = 0.0;
-            for value in values {
-                sum += value.r;
-                sum += value.i;
-            }
-            !sum.is_finite()
-        }
+        Screen::Sum => !values
+            .iter()
+            .fold(0.0, |sum, &value| value.add_to_sum(sum))
+            .is_finite(),
     }
 }
 
@@ -713,7 +663,7 @@ fn host_complex_product(
         z.fill(Rcomplex { r: 0.0, i: 0.0 });
         return Ok(true);
     }
-    if may_have_non_finite_complex(screen, x) || may_have_non_finite_complex(screen, y) {
+    if may_have_non_finite(screen, x) || may_have_non_finite(screen, y) {
         return Ok(false);
     }
     let blas = blas()?;
@@ -770,29 +720,49 @@ fn complex_product(
         return;
     }
     if extended {
-        long_double_complex_product(product, shape, x, y, z);
+        let terms = shape.dimensions(product).2;
+        long_double_product(
+            product,
+            shape,
+            x,
+            y,
+            z,
+            (vec![0.0; terms], vec![0.0; terms]),
+            |(real_terms, imag_terms), term, left, right| {
+                let term_product = arith::complex_multiply(left, right);
+                real_terms[term] = term_product.r;
+                imag_terms[term] = term_product.i;
+            },
+            |(real_terms, imag_terms)| Rcomplex {
+                r: long_double::add_all(LongDouble::ZERO, real_terms).to_f64(),
+                i: long_double::add_all(LongDouble::ZERO, imag_terms).to_f64(),
+            },
+        );
         return;
     }
-    let finite = |values: &[Rcomplex]| {
-        values
-            .iter()
-            .all(|value| value.r.is_finite() && value.i.is_finite())
-    };
+    let finite = |values: &[Rcomplex]| values.iter().all(|value| value.is_finite());
+    // C99 Annex G complex multiplication (`arith::complex_multiply`) recovers infinite products
+    // where Fortran's plain formula overflows to NaN and preserves `NA` payloads deterministically.
     let multiply = if finite(x) && finite(y) {
         fortran_multiply
     } else {
-        c99_multiply
+        arith::complex_multiply
     };
+    // Keep the accumulator's NaN payload on the left so `NA + NaN` stays `NA`, as GNU R's loops do.
     let add = |sum: &mut Rcomplex, term: Rcomplex| {
-        sum.r += term.r;
-        sum.i += term.i;
+        sum.r = arith::add(sum.r, term.r);
+        sum.i = arith::add(sum.i, term.i);
     };
     match product {
-        Product::Matrix => {
+        Product::Matrix | Product::TransposedCross => {
             for (col, z_col) in z.chunks_exact_mut(x_rows).enumerate() {
                 z_col.fill(zero);
                 for (inner, x_col) in x.chunks_exact(x_rows).enumerate() {
-                    let scale = y[inner + col * y_rows];
+                    let scale = if product == Product::Matrix {
+                        y[inner + col * y_rows]
+                    } else {
+                        y[col + inner * y_rows]
+                    };
                     for (entry, &value) in z_col.iter_mut().zip(x_col) {
                         add(entry, multiply(value, scale));
                     }
@@ -812,60 +782,6 @@ fn complex_product(
                 }
             }
         }
-        Product::TransposedCross => {
-            for (col, z_col) in z.chunks_exact_mut(x_rows).enumerate() {
-                z_col.fill(zero);
-                for (inner, x_col) in x.chunks_exact(x_rows).enumerate() {
-                    let scale = y[col + inner * y_rows];
-                    for (entry, &value) in z_col.iter_mut().zip(x_col) {
-                        add(entry, multiply(value, scale));
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// GNU R's `internal` complex loops: the real and imaginary totals are long doubles over the
-/// C99 products of the terms.
-fn long_double_complex_product(
-    product: Product,
-    shape: &Shape,
-    x: &[Rcomplex],
-    y: &[Rcomplex],
-    z: &mut [Rcomplex],
-) {
-    let Shape {
-        x_rows,
-        x_cols,
-        y_rows,
-        y_cols,
-    } = *shape;
-    let (rows, cols, terms) = match product {
-        Product::Matrix => (x_rows, y_cols, x_cols),
-        Product::Cross => (x_cols, y_cols, x_rows),
-        Product::TransposedCross => (x_rows, y_rows, x_cols),
-    };
-    let mut reals = vec![0.0; terms];
-    let mut imaginaries = vec![0.0; terms];
-    for col in 0..cols {
-        for row in 0..rows {
-            let (x_start, x_step, y_start, y_step) = match product {
-                Product::Matrix => (row, x_rows, col * y_rows, 1),
-                Product::Cross => (row * x_rows, 1, col * y_rows, 1),
-                Product::TransposedCross => (row, x_rows, col, y_rows),
-            };
-            for term in 0..terms {
-                let term_product =
-                    c99_multiply(x[x_start + term * x_step], y[y_start + term * y_step]);
-                reals[term] = term_product.r;
-                imaginaries[term] = term_product.i;
-            }
-            z[row + col * rows] = Rcomplex {
-                r: long_double::add_all(LongDouble::ZERO, &reals).to_f64(),
-                i: long_double::add_all(LongDouble::ZERO, &imaginaries).to_f64(),
-            };
-        }
     }
 }
 
@@ -874,64 +790,6 @@ fn fortran_multiply(left: Rcomplex, right: Rcomplex) -> Rcomplex {
     Rcomplex {
         r: left.r * right.r - left.i * right.i,
         i: left.r * right.i + left.i * right.r,
-    }
-}
-
-/// The product C99 defines for `double complex` (Annex G), which GNU R's NaN-safe complex
-/// products use: plain arithmetic, except that an infinite operand yields an infinite result
-/// where the plain formula gives NaN.
-fn c99_multiply(left: Rcomplex, right: Rcomplex) -> Rcomplex {
-    let (mut a, mut b, mut c, mut d) = (left.r, left.i, right.r, right.i);
-    let (ac, bd, ad, bc) = (a * c, b * d, a * d, b * c);
-    let (real, imaginary) = (ac - bd, ad + bc);
-    if !(real.is_nan() && imaginary.is_nan()) {
-        return Rcomplex {
-            r: real,
-            i: imaginary,
-        };
-    }
-    let box_infinite =
-        |value: f64| (if value.is_infinite() { 1.0f64 } else { 0.0 }).copysign(value);
-    let zero_nan = |value: f64| {
-        if value.is_nan() {
-            0.0f64.copysign(value)
-        } else {
-            value
-        }
-    };
-    let mut recalculate = false;
-    if a.is_infinite() || b.is_infinite() {
-        a = box_infinite(a);
-        b = box_infinite(b);
-        c = zero_nan(c);
-        d = zero_nan(d);
-        recalculate = true;
-    }
-    if c.is_infinite() || d.is_infinite() {
-        c = box_infinite(c);
-        d = box_infinite(d);
-        a = zero_nan(a);
-        b = zero_nan(b);
-        recalculate = true;
-    }
-    if !recalculate
-        && (ac.is_infinite() || bd.is_infinite() || ad.is_infinite() || bc.is_infinite())
-    {
-        a = zero_nan(a);
-        b = zero_nan(b);
-        c = zero_nan(c);
-        d = zero_nan(d);
-        recalculate = true;
-    }
-    if recalculate {
-        return Rcomplex {
-            r: f64::INFINITY * (a * c - b * d),
-            i: f64::INFINITY * (a * d + b * c),
-        };
-    }
-    Rcomplex {
-        r: real,
-        i: imaginary,
     }
 }
 
@@ -1002,138 +860,68 @@ unsafe fn product_dimnames(
 
 // Linear systems and decompositions.
 
-/// `solve(a, b)` through `dgesv`, with the condition check `tol` asks for.
-unsafe fn la_solve(a: Sexp, b: Sexp, tol: Sexp) -> R<Sexp> {
+/// `solve(a, b)` through `dgesv` or `zgesv`, with the condition check `tol` asks for.
+unsafe fn la_solve<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let tol = values::as_real_scalar(tol);
-    if !matches!(
-        a.kind(),
-        SexpType::Real | SexpType::Integer | SexpType::Logical
-    ) || matrix_dims(a).is_none()
+    let ops = T::ops(&lapack);
+    let (a, b, tol) = (
+        call.arg(0),
+        call.arg(1),
+        values::as_real_scalar(call.arg(2)),
+    );
+    if (T::KIND == SexpType::Real && !values::is_numeric_type(a.kind())) || matrix_dims(a).is_none()
     {
-        return Err(error("'a' must be a numeric matrix"));
+        return Err(error(format!("'a' must be a {} matrix", T::TYPE_NAME)));
     }
     let n = square_for_solve(a)?;
-    let (result, columns) = solve_right_hand_side(a, b, n, SexpType::Real)?;
-    let b_values = coerce_vector(b, SexpType::Real)?;
-    reals_mut(result).copy_from_slice(&reals(b_values)[..n * columns]);
-    // GNU R factors an `R_alloc` copy of a double `a`, and a coerced `a` in place.
-    let a_was_real = a.kind() == SexpType::Real;
-    let mut factors = if a_was_real {
-        Placed::copy_of(reals(a), Allocation::Scratch)
-    } else {
-        Placed::copy_of(reals(coerce_vector(a, SexpType::Real)?), Allocation::Vector)
-    };
+    let (result, columns) = solve_right_hand_side(a, b, n, T::KIND)?;
+    let b_values = coerce_vector(b, T::KIND)?;
+    T::slice_mut(result).copy_from_slice(&T::slice(b_values)[..n * columns]);
+    // GNU R factors an `R_alloc` copy of a native `a`, and a coerced `a` in place.
+    let a_native = a.kind() == T::KIND;
+    let mut factors = placed_copy::<T>(a, false)?;
     let mut pivots = vec![0i32; n];
     let (order, rhs) = (n as i32, columns as i32);
     let mut info = 0;
-    let mut solution = Placed::vector(reals_mut(result));
-    (lapack.dgesv)(
-        &order,
-        &rhs,
-        factors.as_mut_ptr(),
-        &order,
-        pivots.as_mut_ptr(),
-        solution.as_mut_ptr(),
-        &order,
-        &mut info,
-    );
-    drop(solution);
-    if info < 0 {
-        return Err(error(format!(
-            "argument {} of Lapack routine dgesv had invalid value",
-            -info
-        )));
-    }
-    if info > 0 {
-        return Err(error(format!(
-            "Lapack routine dgesv: system is exactly singular: U[{info},{info}] = 0"
-        )));
-    }
-    if tol > 0.0 {
-        // GNU R takes the norm of its working copy, which for an integer or logical `a` is the
-        // copy `dgesv` has just factored.
-        let original = a_was_real.then(|| PlacedInput::vector(reals(a)));
-        let anorm = (lapack.dlange)(
-            c"1".as_ptr(),
+    {
+        let mut solution = Placed::vector(T::slice_mut(result));
+        (ops.gesv)(
             &order,
+            &rhs,
+            factors.as_mut_ptr(),
             &order,
-            original.as_deref().unwrap_or(&factors).as_ptr(),
-            &order,
-            std::ptr::null_mut(),
-            1,
-        );
-        let mut work = Placed::zeroed(4 * n, Allocation::Scratch);
-        let mut rcond = 0.0;
-        (lapack.dgecon)(
-            c"1".as_ptr(),
-            &order,
-            factors.as_ptr(),
-            &order,
-            &anorm,
-            &mut rcond,
-            work.as_mut_ptr(),
             pivots.as_mut_ptr(),
+            solution.as_mut_ptr(),
+            &order,
             &mut info,
-            1,
         );
-        if rcond < tol {
-            return Err(error(format!(
-                "system is computationally singular: reciprocal condition number = {}",
-                format_g(rcond)
-            )));
-        }
     }
-    Ok(result)
-}
-
-unsafe fn la_solve_complex(a: Sexp, b: Sexp, tol: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let tol = values::as_real_scalar(tol);
-    if matrix_dims(a).is_none() {
-        return Err(error("'a' must be a complex matrix"));
-    }
-    let n = square_for_solve(a)?;
-    let (result, columns) = solve_right_hand_side(a, b, n, SexpType::Complex)?;
-    let b_values = coerce_vector(b, SexpType::Complex)?;
-    complexes_mut(result).copy_from_slice(&complexes(b_values)[..n * columns]);
-    let a_was_complex = a.kind() == SexpType::Complex;
-    let mut factors = if a_was_complex {
-        Placed::copy_of(complexes(a), Allocation::Scratch)
-    } else {
-        Placed::copy_of(
-            complexes(coerce_vector(a, SexpType::Complex)?),
-            Allocation::Vector,
-        )
-    };
-    let mut pivots = vec![0i32; n];
-    let (order, rhs) = (n as i32, columns as i32);
-    let mut info = 0;
-    let mut solution = Placed::vector(complexes_mut(result));
-    (lapack.zgesv)(
-        &order,
-        &rhs,
-        factors.as_mut_ptr(),
-        &order,
-        pivots.as_mut_ptr(),
-        solution.as_mut_ptr(),
-        &order,
-        &mut info,
-    );
-    drop(solution);
     if info < 0 {
         return Err(error(format!(
-            "argument {} of Lapack routine zgesv had invalid value",
-            -info
+            "argument {} of Lapack routine {}gesv had invalid value",
+            -info,
+            T::PREFIX
         )));
     }
     if info > 0 {
-        return Err(error("Lapack routine zgesv: system is exactly singular"));
+        return Err(error(if T::KIND == SexpType::Real {
+            format!(
+                "Lapack routine {}gesv: system is exactly singular: U[{info},{info}] = 0",
+                T::PREFIX
+            )
+        } else {
+            format!(
+                "Lapack routine {}gesv: system is exactly singular",
+                T::PREFIX
+            )
+        }));
     }
     if tol > 0.0 {
-        // As in `la_solve`, a coerced `a` is normed after factoring.
-        let original = a_was_complex.then(|| PlacedInput::vector(complexes(a)));
-        let anorm = (lapack.zlange)(
+        // GNU R takes the norm of its working copy, which for a coerced `a` (an integer or
+        // logical real `a`, or any coerced complex `a`) is the copy `dgesv`/`zgesv` has just
+        // factored: a coerced `a` is normed after factoring.
+        let original = a_native.then(|| PlacedInput::vector(T::slice(a)));
+        let anorm = (ops.lange)(
             c"1".as_ptr(),
             &order,
             &order,
@@ -1142,20 +930,21 @@ unsafe fn la_solve_complex(a: Sexp, b: Sexp, tol: Sexp) -> R<Sexp> {
             std::ptr::null_mut(),
             1,
         );
-        let mut work = Placed::<Rcomplex>::zeroed(2 * n, Allocation::Scratch);
-        let mut real_work = Placed::<f64>::zeroed(2 * n, Allocation::Scratch);
-        let mut rcond = 0.0;
-        (lapack.zgecon)(
+        let real_work_len = if T::KIND == SexpType::Real {
+            4 * n
+        } else {
+            2 * n
+        };
+        let mut real_work = Placed::<f64>::zeroed(real_work_len, Allocation::Scratch);
+        let (rcond, _) = T::gecon(
+            &lapack,
             c"1".as_ptr(),
-            &order,
-            factors.as_ptr(),
-            &order,
-            &anorm,
-            &mut rcond,
-            work.as_mut_ptr(),
-            real_work.as_mut_ptr(),
-            &mut info,
-            1,
+            n,
+            &factors,
+            anorm,
+            &mut real_work,
+            &mut pivots,
+            2 * n,
         );
         if rcond < tol {
             return Err(error(format!(
@@ -1202,12 +991,7 @@ unsafe fn solve_right_hand_side(a: Sexp, b: Sexp, n: usize, kind: SexpType) -> R
         }
         return Ok((result, columns));
     }
-    if kind == SexpType::Real
-        && !matches!(
-            b.kind(),
-            SexpType::Logical | SexpType::Integer | SexpType::Real
-        )
-    {
+    if kind == SexpType::Real && !values::is_numeric_type(b.kind()) {
         return Err(error("'b' must be a numeric matrix"));
     }
     if length(b) != n {
@@ -1225,8 +1009,9 @@ unsafe fn solve_right_hand_side(a: Sexp, b: Sexp, n: usize, kind: SexpType) -> R
 }
 
 /// `chol(x, pivot, tol)`: `dpotrf`, or `dpstrf` with pivoting.
-unsafe fn la_chol(a: Sexp, pivot: Sexp, tol: Sexp) -> R<Sexp> {
+unsafe fn la_chol(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let (a, pivot, tol) = (call.arg(0), call.arg(1), call.arg(2));
     let Some((rows, cols)) = matrix_dims(a) else {
         return Err(error("'a' must be a numeric matrix"));
     };
@@ -1307,9 +1092,9 @@ unsafe fn la_chol(a: Sexp, pivot: Sexp, tol: Sexp) -> R<Sexp> {
 }
 
 /// `chol2inv(x, size)`: the inverse from the Cholesky factor in `x`'s leading `size` columns.
-unsafe fn la_chol2inv(a: Sexp, size: Sexp) -> R<Sexp> {
+unsafe fn la_chol2inv(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let size = values::as_integer_scalar(size);
+    let (a, size) = (call.arg(0), values::as_integer_scalar(call.arg(1)));
     if values::is_na_int(size) || size < 1 {
         return Err(error("'size' argument must be a positive integer"));
     }
@@ -1355,106 +1140,45 @@ unsafe fn la_chol2inv(a: Sexp, size: Sexp) -> R<Sexp> {
             -info
         )));
     }
-    for col in 0..size {
-        for row in col + 1..size {
-            output[row + col * size] = output[col + row * size];
-        }
-    }
+    mirror_upper(&mut output, size);
     Ok(result)
 }
 
-/// `qr(x, LAPACK = TRUE)`: `dgeqp3`, whose pivoting is full column pivoting.
-unsafe fn la_qr(a: Sexp) -> R<Sexp> {
+/// `qr(x, LAPACK = TRUE)`: `dgeqp3` or `zgeqp3`, whose pivoting is full column pivoting.
+unsafe fn la_qr<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let Some((rows, cols)) = matrix_dims(a).filter(|_| values::is_numeric_type(a.kind())) else {
-        return Err(error("'a' must be a numeric matrix"));
+    let a = call.arg(0);
+    let Some((rows, cols)) = matrix_dims(a)
+        .filter(|_| T::KIND == SexpType::Complex || values::is_numeric_type(a.kind()))
+    else {
+        return Err(error(format!("'a' must be a {} matrix", T::TYPE_NAME)));
     };
-    let result = fresh_copy(a, SexpType::Real)?;
+    let result = fresh_copy(a, T::KIND)?;
     let pivots = alloc(SexpType::Integer, cols)?;
     ints_mut(pivots).fill(0);
-    let tau = alloc(SexpType::Real, rows.min(cols))?;
-    let (m, n) = (rows as i32, cols as i32);
-    let mut info = 0;
-    let mut query = 0.0;
-    let lwork = -1;
-    let mut factor = Placed::vector(reals_mut(result));
-    let mut scalars = Placed::vector(reals_mut(tau));
-    (lapack.dgeqp3)(
-        &m,
-        &n,
-        factor.as_mut_ptr(),
-        &m,
-        ints_mut(pivots).as_mut_ptr(),
-        scalars.as_mut_ptr(),
-        &mut query,
-        &lwork,
-        &mut info,
-    );
-    lapack_status(info < 0, info, "dgeqp3")?;
-    let lwork = query as i32;
-    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.dgeqp3)(
-        &m,
-        &n,
-        factor.as_mut_ptr(),
-        &m,
-        ints_mut(pivots).as_mut_ptr(),
-        scalars.as_mut_ptr(),
-        work.as_mut_ptr(),
-        &lwork,
-        &mut info,
-    );
-    drop((factor, scalars));
-    lapack_status(info < 0, info, "dgeqp3")?;
-    permute_column_names(result, ints(pivots))?;
-    qr_list(result, rows.min(cols), tau, pivots)
-}
-
-unsafe fn la_qr_complex(a: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let Some((rows, cols)) = matrix_dims(a) else {
-        return Err(error("'a' must be a complex matrix"));
-    };
-    let result = fresh_copy(a, SexpType::Complex)?;
-    let pivots = alloc(SexpType::Integer, cols)?;
-    ints_mut(pivots).fill(0);
-    let tau = alloc(SexpType::Complex, rows.min(cols))?;
-    let mut real_work = Placed::<f64>::zeroed(2 * cols, Allocation::Scratch);
-    let (m, n) = (rows as i32, cols as i32);
-    let mut info = 0;
-    let mut query = Rcomplex::default();
-    let lwork = -1;
-    let mut factor = Placed::vector(complexes_mut(result));
-    let mut scalars = Placed::vector(complexes_mut(tau));
-    (lapack.zgeqp3)(
-        &m,
-        &n,
-        factor.as_mut_ptr(),
-        &m,
-        ints_mut(pivots).as_mut_ptr(),
-        scalars.as_mut_ptr(),
-        &mut query,
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-    );
-    lapack_status(info < 0, info, "zgeqp3")?;
-    let lwork = query.r as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.zgeqp3)(
-        &m,
-        &n,
-        factor.as_mut_ptr(),
-        &m,
-        ints_mut(pivots).as_mut_ptr(),
-        scalars.as_mut_ptr(),
-        work.as_mut_ptr(),
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-    );
-    drop((factor, scalars));
-    lapack_status(info < 0, info, "zgeqp3")?;
+    let tau = alloc(T::KIND, rows.min(cols))?;
+    let mut real_work = (T::KIND == SexpType::Complex)
+        .then(|| Placed::<f64>::zeroed(2 * cols, Allocation::Scratch));
+    let shape = (rows as i32, cols as i32);
+    {
+        let mut factor = Placed::vector(T::slice_mut(result));
+        let mut scalars = Placed::vector(T::slice_mut(tau));
+        let pivots_out = ints_mut(pivots);
+        let real_work_slice = real_work.as_deref_mut().unwrap_or(&mut []);
+        let routine = format!("{}geqp3", T::PREFIX);
+        with_workspace::<T>(&routine, true, |work, lwork| {
+            T::geqp3(
+                &lapack,
+                shape,
+                &mut factor,
+                pivots_out,
+                &mut scalars,
+                work,
+                lwork,
+                real_work_slice,
+            )
+        })?;
+    }
     permute_column_names(result, ints(pivots))?;
     qr_list(result, rows.min(cols), tau, pivots)
 }
@@ -1497,108 +1221,58 @@ unsafe fn lapack_qr(qr_object: Sexp, kind: SexpType, right_rows: usize) -> R<Lap
     Ok(LapackQr { qr, rows, tau })
 }
 
-/// `qr.coef` for a LAPACK decomposition: `Q'y` by `dormqr`, then the triangular solve.
-unsafe fn qr_coef_real(qr_object: Sexp, b: Sexp) -> R<Sexp> {
+/// `qr.coef` for a LAPACK decomposition: `Q'y` by `dormqr`/`zunmqr`, then the triangular solve.
+unsafe fn qr_coef<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let (qr_object, b) = (call.arg(0), call.arg(1));
     let Some((rows, rhs_count)) = matrix_dims(b) else {
-        return Err(error("'b' must be a numeric matrix"));
+        return Err(error(format!("'b' must be a {} matrix", T::TYPE_NAME)));
     };
-    let result = fresh_copy(b, SexpType::Real)?;
-    let factor = lapack_qr(qr_object, SexpType::Real, rows)?;
+    let result = fresh_copy(b, T::KIND)?;
+    let factor = lapack_qr(qr_object, T::KIND, rows)?;
     let k = length(factor.tau) as i32;
     let (n, rhs) = (factor.rows as i32, rhs_count as i32);
-    multiply_by_q_real(&lapack, &factor, result, c"T", n, rhs, k)?;
+    multiply_by_q::<T>(&lapack, &factor, result, T::ADJOINT, n, rhs, k)?;
     let mut info = 0;
-    let factor_values = PlacedInput::vector(reals(factor.qr));
-    let mut solution = Placed::vector(reals_mut(result));
-    (lapack.dtrtrs)(
-        c"U".as_ptr(),
-        c"N".as_ptr(),
-        c"N".as_ptr(),
-        &k,
-        &rhs,
-        factor_values.as_ptr(),
-        &n,
-        solution.as_mut_ptr(),
-        &n,
-        &mut info,
-        1,
-        1,
-        1,
-    );
-    drop(solution);
-    lapack_status(info != 0, info, "dtrtrs")?;
-    Ok(result)
-}
-
-unsafe fn qr_coef_complex(qr_object: Sexp, b: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let Some((rows, rhs_count)) = matrix_dims(b) else {
-        return Err(error("'b' must be a complex matrix"));
-    };
-    let result = fresh_copy(b, SexpType::Complex)?;
-    let factor = lapack_qr(qr_object, SexpType::Complex, rows)?;
-    let k = length(factor.tau) as i32;
-    let (n, rhs) = (factor.rows as i32, rhs_count as i32);
-    multiply_by_q_complex(&lapack, &factor, result, c"C", n, rhs, k)?;
-    let mut info = 0;
-    let factor_values = PlacedInput::vector(complexes(factor.qr));
-    let mut solution = Placed::vector(complexes_mut(result));
-    (lapack.ztrtrs)(
-        c"U".as_ptr(),
-        c"N".as_ptr(),
-        c"N".as_ptr(),
-        &k,
-        &rhs,
-        factor_values.as_ptr(),
-        &n,
-        solution.as_mut_ptr(),
-        &n,
-        &mut info,
-        1,
-        1,
-        1,
-    );
-    drop(solution);
-    lapack_status(info != 0, info, "ztrtrs")?;
+    {
+        let factor_values = PlacedInput::vector(T::slice(factor.qr));
+        let mut solution = Placed::vector(T::slice_mut(result));
+        (T::ops(&lapack).trtrs)(
+            c"U".as_ptr(),
+            c"N".as_ptr(),
+            c"N".as_ptr(),
+            &k,
+            &rhs,
+            factor_values.as_ptr(),
+            &n,
+            solution.as_mut_ptr(),
+            &n,
+            &mut info,
+            1,
+            1,
+            1,
+        );
+    }
+    lapack_status(info != 0, info, &format!("{}trtrs", T::PREFIX))?;
     Ok(result)
 }
 
 /// `qr.qy` and `qr.qty` for a LAPACK decomposition.
-unsafe fn qr_qy_real(qr_object: Sexp, b: Sexp, transpose: Sexp) -> R<Sexp> {
+unsafe fn qr_qy<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let Some((rows, rhs_count)) = matrix_dims(b) else {
-        return Err(error("'b' must be a numeric matrix"));
-    };
-    let transpose = transpose_flag(transpose)?;
-    let result = fresh_copy(b, SexpType::Real)?;
-    let factor = lapack_qr(qr_object, SexpType::Real, rows)?;
-    let k = length(factor.tau) as i32;
-    let trans = if transpose { c"T" } else { c"N" };
-    multiply_by_q_real(
-        &lapack,
-        &factor,
-        result,
-        trans,
-        factor.rows as i32,
-        rhs_count as i32,
-        k,
-    )?;
-    Ok(result)
-}
-
-unsafe fn qr_qy_complex(qr_object: Sexp, b: Sexp, transpose: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
+    let (qr_object, b, transpose) = (call.arg(0), call.arg(1), call.arg(2));
     // Unlike `qr_coef_cmplx`, GNU R does not coerce a real `b` here.
-    let Some((rows, rhs_count)) = matrix_dims(b).filter(|_| b.kind() == SexpType::Complex) else {
-        return Err(error("'b' must be a complex matrix"));
+    let Some((rows, rhs_count)) =
+        matrix_dims(b).filter(|_| T::KIND == SexpType::Real || b.kind() == SexpType::Complex)
+    else {
+        return Err(error(format!("'b' must be a {} matrix", T::TYPE_NAME)));
     };
     let transpose = transpose_flag(transpose)?;
-    let result = values::duplicate(b)?;
-    let factor = lapack_qr(qr_object, SexpType::Complex, rows)?;
+    let result = fresh_copy(b, T::KIND)?;
+    let factor = lapack_qr(qr_object, T::KIND, rows)?;
     let k = length(factor.tau) as i32;
-    let trans = if transpose { c"C" } else { c"N" };
-    multiply_by_q_complex(
+    let trans = if transpose { T::ADJOINT } else { c"N" };
+    multiply_by_q::<T>(
         &lapack,
         &factor,
         result,
@@ -1618,7 +1292,7 @@ unsafe fn transpose_flag(transpose: Sexp) -> R<bool> {
     }
 }
 
-unsafe fn multiply_by_q_real(
+unsafe fn multiply_by_q<T: LapackScalar>(
     lapack: &Lapack,
     factor: &LapackQr,
     target: Sexp,
@@ -1627,109 +1301,38 @@ unsafe fn multiply_by_q_real(
     rhs: i32,
     k: i32,
 ) -> R<()> {
-    let mut info = 0;
-    let mut query = 0.0;
-    let lwork = -1;
-    let factor_values = PlacedInput::vector(reals(factor.qr));
-    let scalars = PlacedInput::vector(reals(factor.tau));
-    let mut product = Placed::vector(reals_mut(target));
-    (lapack.dormqr)(
-        c"L".as_ptr(),
-        trans.as_ptr(),
-        &n,
-        &rhs,
-        &k,
-        factor_values.as_ptr(),
-        &n,
-        scalars.as_ptr(),
-        product.as_mut_ptr(),
-        &n,
-        &mut query,
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "dormqr")?;
-    let lwork = query as i32;
-    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.dormqr)(
-        c"L".as_ptr(),
-        trans.as_ptr(),
-        &n,
-        &rhs,
-        &k,
-        factor_values.as_ptr(),
-        &n,
-        scalars.as_ptr(),
-        product.as_mut_ptr(),
-        &n,
-        work.as_mut_ptr(),
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "dormqr")
-}
-
-unsafe fn multiply_by_q_complex(
-    lapack: &Lapack,
-    factor: &LapackQr,
-    target: Sexp,
-    trans: &CStr,
-    n: i32,
-    rhs: i32,
-    k: i32,
-) -> R<()> {
-    let mut info = 0;
-    let mut query = Rcomplex::default();
-    let lwork = -1;
-    let factor_values = PlacedInput::vector(complexes(factor.qr));
-    let scalars = PlacedInput::vector(complexes(factor.tau));
-    let mut product = Placed::vector(complexes_mut(target));
-    (lapack.zunmqr)(
-        c"L".as_ptr(),
-        trans.as_ptr(),
-        &n,
-        &rhs,
-        &k,
-        factor_values.as_ptr(),
-        &n,
-        scalars.as_ptr(),
-        product.as_mut_ptr(),
-        &n,
-        &mut query,
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "zunmqr")?;
-    let lwork = query.r as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.zunmqr)(
-        c"L".as_ptr(),
-        trans.as_ptr(),
-        &n,
-        &rhs,
-        &k,
-        factor_values.as_ptr(),
-        &n,
-        scalars.as_ptr(),
-        product.as_mut_ptr(),
-        &n,
-        work.as_mut_ptr(),
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "zunmqr")
+    let factor_values = PlacedInput::vector(T::slice(factor.qr));
+    let scalars = PlacedInput::vector(T::slice(factor.tau));
+    let mut product = Placed::vector(T::slice_mut(target));
+    let ormqr = T::ops(lapack).ormqr;
+    with_workspace::<T>(T::ORMQR_NAME, false, |work, lwork| {
+        let mut info = 0;
+        // SAFETY: `factor_values`, `scalars`, `product` and `work` hold the LAPACK extents.
+        unsafe {
+            ormqr(
+                c"L".as_ptr(),
+                trans.as_ptr(),
+                &n,
+                &rhs,
+                &k,
+                factor_values.as_ptr(),
+                &n,
+                scalars.as_ptr(),
+                product.as_mut_ptr(),
+                &n,
+                work.as_mut_ptr(),
+                &lwork,
+                &mut info,
+                1,
+                1,
+            );
+        }
+        info
+    })
 }
 
 /// The arguments `La.svd` passes: `jobu`, `x`, and the `d`, `u` and `vt` it preallocated, whose
-/// shapes tell `dgesdd` how many singular vectors to compute.
+/// shapes tell `dgesdd`/`zgesdd` how many singular vectors to compute.
 struct SvdArgs {
     job: String,
     rows: i32,
@@ -1786,138 +1389,43 @@ unsafe fn svd_args(call: &Call<'_>, kind: SexpType) -> R<SvdArgs> {
     })
 }
 
-/// `La.svd(x)`: the divide-and-conquer SVD, `dgesdd`.
-unsafe fn la_svd(call: &Call<'_>) -> R<Sexp> {
+/// `La.svd(x)`: the divide-and-conquer SVD, `dgesdd` or `zgesdd`.
+unsafe fn la_svd<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let args = svd_args(call, SexpType::Real)?;
-    // GNU R decomposes an `R_alloc` copy of a double `x`, and a coerced `x` in place.
-    let source = call.arg(1);
-    let mut x = if source.kind() == SexpType::Real {
-        Placed::copy_of(reals(source), Allocation::Scratch)
-    } else {
-        Placed::copy_of(
-            reals(coerce_vector(source, SexpType::Real)?),
-            Allocation::Vector,
-        )
-    };
+    let args = svd_args(call, T::KIND)?;
+    // GNU R decomposes an `R_alloc` copy of a double `x` (and any complex `x`), and a coerced
+    // real `x` in place.
+    let mut x = placed_copy::<T>(call.arg(1), T::KIND == SexpType::Complex)?;
     let smaller = args.rows.min(args.cols) as usize;
+    let mut real_work = (T::KIND == SexpType::Complex).then(|| {
+        let larger = args.rows.max(args.cols) as usize;
+        // GNU R's size, with the 7 of LAPACK erratum 111, which sets where the buffer starts.
+        let size = if args.job == "N" {
+            7 * smaller
+        } else {
+            (5 * larger + 7).max(2 * larger + 2 * smaller + 1) * smaller
+        };
+        Placed::<f64>::zeroed(size, Allocation::Scratch)
+    });
     let mut integer_work = vec![0i32; 8 * smaller];
     let job =
         std::ffi::CString::new(args.job.as_str()).map_err(|_| error("invalid 'jobu' value"))?;
-    let mut info = 0;
-    let mut query = 0.0;
-    let lwork = -1;
-    let mut d = Placed::vector(reals_mut(args.d));
-    let mut u = Placed::vector(reals_mut(args.u));
-    let mut vt = Placed::vector(reals_mut(args.vt));
-    (lapack.dgesdd)(
-        job.as_ptr(),
-        &args.rows,
-        &args.cols,
-        x.as_mut_ptr(),
-        &args.rows,
-        d.as_mut_ptr(),
-        u.as_mut_ptr(),
-        &args.u_rows,
-        vt.as_mut_ptr(),
-        &args.vt_rows,
-        &mut query,
-        &lwork,
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-    );
-    lapack_status(info != 0, info, "dgesdd")?;
-    let lwork = query as i32;
-    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.dgesdd)(
-        job.as_ptr(),
-        &args.rows,
-        &args.cols,
-        x.as_mut_ptr(),
-        &args.rows,
-        d.as_mut_ptr(),
-        u.as_mut_ptr(),
-        &args.u_rows,
-        vt.as_mut_ptr(),
-        &args.vt_rows,
-        work.as_mut_ptr(),
-        &lwork,
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-    );
-    lapack_status(info != 0, info, "dgesdd")?;
-    drop((d, u, vt));
-    values::named_list(&[("d", args.d), ("u", args.u), ("vt", args.vt)])
-}
-
-unsafe fn la_svd_complex(call: &Call<'_>) -> R<Sexp> {
-    let lapack = lapack()?;
-    let args = svd_args(call, SexpType::Complex)?;
-    let mut x = Placed::copy_of(
-        complexes(coerce_vector(call.arg(1), SexpType::Complex)?),
-        Allocation::Scratch,
-    );
-    let smaller = args.rows.min(args.cols) as usize;
-    let larger = args.rows.max(args.cols) as usize;
-    // GNU R's size, with the 7 of LAPACK erratum 111, which sets where the buffer starts.
-    let real_work_size = if args.job == "N" {
-        7 * smaller
-    } else {
-        (5 * larger + 7).max(2 * larger + 2 * smaller + 1) * smaller
-    };
-    let mut real_work = Placed::<f64>::zeroed(real_work_size, Allocation::Scratch);
-    let mut integer_work = vec![0i32; 8 * smaller];
-    let job =
-        std::ffi::CString::new(args.job.as_str()).map_err(|_| error("invalid 'jobu' value"))?;
-    let mut info = 0;
-    let mut query = Rcomplex::default();
-    let lwork = -1;
-    let mut d = Placed::vector(reals_mut(args.d));
-    let mut u = Placed::vector(complexes_mut(args.u));
-    let mut vt = Placed::vector(complexes_mut(args.vt));
-    (lapack.zgesdd)(
-        job.as_ptr(),
-        &args.rows,
-        &args.cols,
-        x.as_mut_ptr(),
-        &args.rows,
-        d.as_mut_ptr(),
-        u.as_mut_ptr(),
-        &args.u_rows,
-        vt.as_mut_ptr(),
-        &args.vt_rows,
-        &mut query,
-        &lwork,
-        real_work.as_mut_ptr(),
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-    );
-    lapack_status(info != 0, info, "zgesdd")?;
-    let lwork = query.r as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.zgesdd)(
-        job.as_ptr(),
-        &args.rows,
-        &args.cols,
-        x.as_mut_ptr(),
-        &args.rows,
-        d.as_mut_ptr(),
-        u.as_mut_ptr(),
-        &args.u_rows,
-        vt.as_mut_ptr(),
-        &args.vt_rows,
-        work.as_mut_ptr(),
-        &lwork,
-        real_work.as_mut_ptr(),
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-    );
-    lapack_status(info != 0, info, "zgesdd")?;
-    drop((d, u, vt));
+    {
+        let mut d = Placed::vector(reals_mut(args.d));
+        let mut u = Placed::vector(T::slice_mut(args.u));
+        let mut vt = Placed::vector(T::slice_mut(args.vt));
+        let real_work_slice = real_work.as_deref_mut().unwrap_or(&mut []);
+        let routine = format!("{}gesdd", T::PREFIX);
+        with_workspace::<T>(&routine, false, |work, lwork| {
+            T::gesdd(
+                &lapack,
+                job.as_ptr(),
+                &args,
+                (&mut x, &mut d, &mut u, &mut vt),
+                (work, lwork, real_work_slice, &mut integer_work),
+            )
+        })?;
+    }
     values::named_list(&[("d", args.d), ("u", args.u), ("vt", args.vt)])
 }
 
@@ -1936,254 +1444,35 @@ unsafe fn only_values_flag(only_values: Sexp) -> R<bool> {
     }
 }
 
-/// `eigen(x, symmetric = TRUE)`: `dsyevr` on the lower triangle, eigenvalues ascending.
-unsafe fn la_rs(x: Sexp, only_values: Sexp) -> R<Sexp> {
+/// `eigen(x, symmetric = TRUE)`: `dsyevr` on the lower triangle (eigenvalues ascending) for real
+/// matrices, `zheev` on the lower triangle (eigenvalues ascending, overwriting the matrix with
+/// eigenvectors) for complex ones.
+unsafe fn la_rs<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let (x, only_values) = (call.arg(0), call.arg(1));
+    let n = square_order(x, &format!("'x' must be a square {} matrix", T::TYPE_NAME))?;
+    let only_values = only_values_flag(only_values)?;
+    let eigenvalues = alloc(SexpType::Real, n)?;
+    let vectors = T::symmetric_eigen(&lapack, x, n, only_values, eigenvalues)?;
+    eigen_result(eigenvalues, vectors)
+}
+
+/// `eigen(x, symmetric = FALSE)`: `dgeev` or `zgeev`, right eigenvectors only. For real `x`, the
+/// values are complex as soon as one has an imaginary part that is not negligible next to its
+/// real part.
+unsafe fn la_rg<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
+    let lapack = lapack()?;
+    let (x, only_values) = (call.arg(0), call.arg(1));
     let n = square_order(x, "'x' must be a square numeric matrix")?;
     let only_values = only_values_flag(only_values)?;
-    // GNU R works on an `R_alloc` copy of a double `x`, and on a coerced `x` in place.
-    let mut matrix = if x.kind() == SexpType::Real {
-        Placed::copy_of(reals(x), Allocation::Scratch)
-    } else {
-        Placed::copy_of(reals(coerce_vector(x, SexpType::Real)?), Allocation::Vector)
-    };
-    let eigenvalues = alloc(SexpType::Real, n)?;
-    let vectors = if only_values {
-        None
-    } else {
-        Some(alloc_matrix(SexpType::Real, n, n)?)
-    };
-    let mut values_out = Placed::vector(reals_mut(eigenvalues));
-    let mut vectors_out = vectors.map(|vectors| Placed::vector(reals_mut(vectors)));
-    let vectors_pointer = vectors_out
-        .as_deref_mut()
-        .map_or(std::ptr::null_mut(), <[f64]>::as_mut_ptr);
-    let job = if only_values { c"N" } else { c"V" };
-    let order = n as i32;
-    let (lower_bound, upper_bound, abstol) = (0.0f64, 0.0f64, 0.0f64);
-    let (lower_index, upper_index) = (0i32, 0i32);
-    let mut found = 0;
-    let mut support = vec![0i32; 2 * n.max(1)];
-    let mut info = 0;
-    let mut query = 0.0;
-    let mut integer_query = 0i32;
-    let (lwork, liwork) = (-1, -1);
-    (lapack.dsyevr)(
-        job.as_ptr(),
-        c"A".as_ptr(),
-        c"L".as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        &lower_bound,
-        &upper_bound,
-        &lower_index,
-        &upper_index,
-        &abstol,
-        &mut found,
-        values_out.as_mut_ptr(),
-        vectors_pointer,
-        &order,
-        support.as_mut_ptr(),
-        &mut query,
-        &lwork,
-        &mut integer_query,
-        &liwork,
-        &mut info,
-        1,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "dsyevr")?;
-    let (lwork, liwork) = (query as i32, integer_query);
-    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    let mut integer_work = vec![0i32; liwork.max(1) as usize];
-    (lapack.dsyevr)(
-        job.as_ptr(),
-        c"A".as_ptr(),
-        c"L".as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        &lower_bound,
-        &upper_bound,
-        &lower_index,
-        &upper_index,
-        &abstol,
-        &mut found,
-        values_out.as_mut_ptr(),
-        vectors_pointer,
-        &order,
-        support.as_mut_ptr(),
-        work.as_mut_ptr(),
-        &lwork,
-        integer_work.as_mut_ptr(),
-        &liwork,
-        &mut info,
-        1,
-        1,
-        1,
-    );
-    drop((values_out, vectors_out));
-    lapack_status(info != 0, info, "dsyevr")?;
+    T::general_eigen(&lapack, x, n, only_values)
+}
+
+unsafe fn eigen_result(eigenvalues: Sexp, vectors: Option<Sexp>) -> R<Sexp> {
     match vectors {
         Some(vectors) => values::named_list(&[("values", eigenvalues), ("vectors", vectors)]),
         None => values::named_list(&[("values", eigenvalues)]),
     }
-}
-
-/// `eigen(x, symmetric = TRUE)` for a complex `x`: `zheev`.
-unsafe fn la_rs_complex(x: Sexp, only_values: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let n = square_order(x, "'x' must be a square complex matrix")?;
-    let only_values = only_values_flag(only_values)?;
-    let matrix = alloc_matrix(SexpType::Complex, n, n)?;
-    complexes_mut(matrix).copy_from_slice(complexes(coerce_vector(x, SexpType::Complex)?));
-    let eigenvalues = alloc(SexpType::Real, n)?;
-    let job = if only_values { c"N" } else { c"V" };
-    let order = n as i32;
-    let mut real_work =
-        Placed::<f64>::zeroed((3 * n).saturating_sub(2).max(1), Allocation::Scratch);
-    let mut info = 0;
-    let mut query = Rcomplex::default();
-    let lwork = -1;
-    let mut matrix_out = Placed::vector(complexes_mut(matrix));
-    let mut values_out = Placed::vector(reals_mut(eigenvalues));
-    (lapack.zheev)(
-        job.as_ptr(),
-        c"L".as_ptr(),
-        &order,
-        matrix_out.as_mut_ptr(),
-        &order,
-        values_out.as_mut_ptr(),
-        &mut query,
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "zheev")?;
-    let lwork = query.r as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.zheev)(
-        job.as_ptr(),
-        c"L".as_ptr(),
-        &order,
-        matrix_out.as_mut_ptr(),
-        &order,
-        values_out.as_mut_ptr(),
-        work.as_mut_ptr(),
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-        1,
-        1,
-    );
-    drop((matrix_out, values_out));
-    lapack_status(info != 0, info, "zheev")?;
-    if only_values {
-        values::named_list(&[("values", eigenvalues)])
-    } else {
-        values::named_list(&[("values", eigenvalues), ("vectors", matrix)])
-    }
-}
-
-/// `eigen(x, symmetric = FALSE)`: `dgeev`, right eigenvectors only. The values are complex as
-/// soon as one has an imaginary part that is not negligible next to its real part.
-unsafe fn la_rg(x: Sexp, only_values: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let n = square_order(x, "'x' must be a square numeric matrix")?;
-    // GNU R works on an `R_alloc` copy of a double `x`, and on a coerced `x` in place.
-    let mut matrix = if x.kind() == SexpType::Real {
-        Placed::copy_of(reals(x), Allocation::Scratch)
-    } else {
-        Placed::copy_of(reals(coerce_vector(x, SexpType::Real)?), Allocation::Vector)
-    };
-    let only_values = only_values_flag(only_values)?;
-    let mut right = Placed::zeroed(if only_values { 0 } else { n * n }, Allocation::Scratch);
-    let right_pointer = if only_values {
-        std::ptr::null_mut()
-    } else {
-        right.as_mut_ptr()
-    };
-    let job_right = if only_values { c"N" } else { c"V" };
-    let mut real_parts = Placed::zeroed(n, Allocation::Scratch);
-    let mut imaginary_parts = Placed::zeroed(n, Allocation::Scratch);
-    let order = n as i32;
-    let mut info = 0;
-    let mut query = 0.0;
-    let lwork = -1;
-    (lapack.dgeev)(
-        c"N".as_ptr(),
-        job_right.as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        real_parts.as_mut_ptr(),
-        imaginary_parts.as_mut_ptr(),
-        std::ptr::null_mut(),
-        &order,
-        right_pointer,
-        &order,
-        &mut query,
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "dgeev")?;
-    let lwork = query as i32;
-    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.dgeev)(
-        c"N".as_ptr(),
-        job_right.as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        real_parts.as_mut_ptr(),
-        imaginary_parts.as_mut_ptr(),
-        std::ptr::null_mut(),
-        &order,
-        right_pointer,
-        &order,
-        work.as_mut_ptr(),
-        &lwork,
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "dgeev")?;
-    let complex_values = real_parts
-        .iter()
-        .zip(imaginary_parts.iter())
-        .any(|(real, imaginary)| imaginary.abs() > 10.0 * f64::EPSILON * real.abs());
-    let (eigenvalues, vectors) = if complex_values {
-        let eigenvalues = alloc(SexpType::Complex, n)?;
-        for (index, value) in complexes_mut(eigenvalues).iter_mut().enumerate() {
-            *value = Rcomplex {
-                r: real_parts[index],
-                i: imaginary_parts[index],
-            };
-        }
-        let vectors = if only_values {
-            nil()
-        } else {
-            unscramble(&imaginary_parts, n, &right)?
-        };
-        (eigenvalues, vectors)
-    } else {
-        let eigenvalues = values::real_vector(&real_parts)?;
-        let vectors = if only_values {
-            nil()
-        } else {
-            let vectors = alloc_matrix(SexpType::Real, n, n)?;
-            reals_mut(vectors).copy_from_slice(&right);
-            vectors
-        };
-        (eigenvalues, vectors)
-    };
-    values::named_list(&[("values", eigenvalues), ("vectors", vectors)])
 }
 
 /// `dgeev` stores a complex conjugate pair of eigenvectors as two real columns, the real and
@@ -2220,81 +1509,10 @@ unsafe fn unscramble(imaginary_parts: &[f64], n: usize, packed: &[f64]) -> R<Sex
     Ok(result)
 }
 
-unsafe fn la_rg_complex(x: Sexp, only_values: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let n = square_order(x, "'x' must be a square numeric matrix")?;
-    let mut matrix = Placed::copy_of(
-        complexes(coerce_vector(x, SexpType::Complex)?),
-        Allocation::Scratch,
-    );
-    let only_values = only_values_flag(only_values)?;
-    let vectors = if only_values {
-        None
-    } else {
-        Some(alloc_matrix(SexpType::Complex, n, n)?)
-    };
-    let job_right = if only_values { c"N" } else { c"V" };
-    let eigenvalues = alloc(SexpType::Complex, n)?;
-    let mut vectors_out = vectors.map(|vectors| Placed::vector(complexes_mut(vectors)));
-    let right_pointer = vectors_out
-        .as_deref_mut()
-        .map_or(std::ptr::null_mut(), <[Rcomplex]>::as_mut_ptr);
-    let mut values_out = Placed::vector(complexes_mut(eigenvalues));
-    let mut real_work = Placed::<f64>::zeroed(2 * n, Allocation::Scratch);
-    let order = n as i32;
-    let mut info = 0;
-    let mut query = Rcomplex::default();
-    let lwork = -1;
-    (lapack.zgeev)(
-        c"N".as_ptr(),
-        job_right.as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        values_out.as_mut_ptr(),
-        std::ptr::null_mut(),
-        &order,
-        right_pointer,
-        &order,
-        &mut query,
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-        1,
-        1,
-    );
-    lapack_status(info != 0, info, "zgeev")?;
-    let lwork = query.r as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
-    (lapack.zgeev)(
-        c"N".as_ptr(),
-        job_right.as_ptr(),
-        &order,
-        matrix.as_mut_ptr(),
-        &order,
-        values_out.as_mut_ptr(),
-        std::ptr::null_mut(),
-        &order,
-        right_pointer,
-        &order,
-        work.as_mut_ptr(),
-        &lwork,
-        real_work.as_mut_ptr(),
-        &mut info,
-        1,
-        1,
-    );
-    drop((values_out, vectors_out));
-    lapack_status(info != 0, info, "zgeev")?;
-    match vectors {
-        Some(vectors) => values::named_list(&[("values", eigenvalues), ("vectors", vectors)]),
-        None => values::named_list(&[("values", eigenvalues)]),
-    }
-}
-
 /// `determinant(x)`: the LU factorization's diagonal, as a modulus (or its log) and a sign.
-unsafe fn det_ge_real(a: Sexp, logarithm: Sexp) -> R<Sexp> {
+unsafe fn det_ge_real(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let (a, logarithm) = (call.arg(0), call.arg(1));
     let use_log = values::as_logical_scalar(logarithm);
     if matrix_dims(a).is_none() {
         return Err(error("'a' must be a numeric matrix"));
@@ -2367,30 +1585,29 @@ unsafe fn det_ge_real(a: Sexp, logarithm: Sexp) -> R<Sexp> {
 
 // Norms and condition numbers.
 
-/// `norm(x, type)`: `dlange`.
-unsafe fn la_dlange(a: Sexp, norm: Sexp) -> R<Sexp> {
+/// `norm(x, type)`: `dlange` or `zlange`.
+unsafe fn la_lange<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let (a, norm) = (call.arg(0), call.arg(1));
     let Some((rows, cols)) = matrix_dims(a) else {
-        return Err(error("'A' must be a numeric matrix"));
+        return Err(error(format!("'A' must be a {} matrix", T::TYPE_NAME)));
     };
     if norm.kind() != SexpType::String {
         return Err(error("'type' must be a character string"));
     }
-    let source = coerce_vector(a, SexpType::Real)?;
-    let kind = norm_type(&first_text(norm), true)?;
+    let source = coerce_vector(a, T::KIND)?;
+    let letter = norm_type(&first_text(norm), true)?;
     let (m, n) = (rows as i32, cols as i32);
-    let mut work = Placed::zeroed(
-        if kind == b'I' { rows.max(1) } else { 0 },
-        Allocation::Scratch,
-    );
-    let work_pointer = if kind == b'I' {
+    let work_len = T::lange_work_len(letter, rows);
+    let mut work = Placed::zeroed(work_len, Allocation::Scratch);
+    let work_pointer = if work_len > 0 {
         work.as_mut_ptr()
     } else {
         std::ptr::null_mut()
     };
-    let kind = [kind as c_char, 0];
-    let values_in = PlacedInput::vector(reals(source));
-    let value = (lapack.dlange)(
+    let kind = [letter as c_char, 0];
+    let values_in = PlacedInput::vector(T::slice(source));
+    let value = (T::ops(&lapack).lange)(
         kind.as_ptr(),
         &m,
         &n,
@@ -2402,190 +1619,109 @@ unsafe fn la_dlange(a: Sexp, norm: Sexp) -> R<Sexp> {
     values::scalar_real(value)
 }
 
-/// `rcond(x)`: the LU factorization's reciprocal condition estimate, `dgecon`.
-unsafe fn la_dgecon(a: Sexp, norm: Sexp) -> R<Sexp> {
+/// `rcond(x)`: the LU factorization's reciprocal condition estimate, `dgecon` or `zgecon`.
+unsafe fn la_gecon<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
+    let ops = T::ops(&lapack);
+    let (a, norm) = (call.arg(0), call.arg(1));
     let Some((rows, cols)) = matrix_dims(a) else {
-        return Err(error("'A' must be a numeric matrix"));
+        return Err(error(format!("'A' must be a {} matrix", T::TYPE_NAME)));
     };
     if norm.kind() != SexpType::String {
         return Err(error("'norm' must be a character string"));
     }
     // GNU R factors an m x n matrix but then estimates with n as the leading dimension, which
-    // reads past the matrix when m < n.
-    if rows < cols {
+    // reads past the matrix when m < n; `La_zgecon` requires a square matrix.
+    if (T::KIND == SexpType::Real && rows < cols) || (T::KIND == SexpType::Complex && rows != cols)
+    {
         return Err(error("'A' must be a square matrix"));
     }
-    let mut matrix = Placed::copy_of(reals(coerce_vector(a, SexpType::Real)?), Allocation::Vector);
-    let kind = norm_type(&first_text(norm), false)?;
+    let letter = norm_type(&first_text(norm), false)?;
+    let kind = [letter as c_char, 0];
+    let source = coerce_vector(a, T::KIND)?;
     let (m, n) = (rows as i32, cols as i32);
-    let work_size = if kind == b'I' && rows > 4 * cols {
+    // For complex matrices GNU R sizes this real workspace in complex elements (`4 * n`).
+    let real_work_size = if T::KIND == SexpType::Real && letter == b'I' && rows > 4 * cols {
         rows
     } else {
-        4 * cols
+        4 * cols.max(1)
     };
-    let mut work = Placed::zeroed(work_size.max(1), Allocation::Scratch);
-    let mut integer_work = vec![0i32; rows.max(1)];
-    let kind = [kind as c_char, 0];
-    let anorm = (lapack.dlange)(
+    let mut real_work = Placed::<f64>::zeroed(real_work_size.max(1), Allocation::Scratch);
+    let values_in = PlacedInput::vector(T::slice(source));
+    let anorm = (ops.lange)(
         kind.as_ptr(),
         &m,
         &n,
-        matrix.as_ptr(),
-        &m.max(1),
-        work.as_mut_ptr(),
-        1,
-    );
-    let mut info = 0;
-    (lapack.dgetrf)(
-        &m,
-        &n,
-        matrix.as_mut_ptr(),
-        &m.max(1),
-        integer_work.as_mut_ptr(),
-        &mut info,
-    );
-    if info < 0 {
-        return Err(error(format!("error [{info}] from Lapack 'dgetrf()'")));
-    }
-    if info > 0 {
-        return values::scalar_real(0.0);
-    }
-    let mut rcond = 0.0;
-    (lapack.dgecon)(
-        kind.as_ptr(),
-        &n,
-        matrix.as_ptr(),
-        &n.max(1),
-        &anorm,
-        &mut rcond,
-        work.as_mut_ptr(),
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-    );
-    if info != 0 {
-        return Err(error(format!("error [{info}] from Lapack 'dgecon()'")));
-    }
-    values::scalar_real(rcond)
-}
-
-/// `rcond(x, triangular = TRUE)`: `dtrcon` on the upper triangle.
-unsafe fn la_dtrcon(a: Sexp, norm: Sexp, triangle: &CStr) -> R<Sexp> {
-    let lapack = lapack()?;
-    if matrix_dims(a).is_none() {
-        return Err(error("'A' must be a numeric matrix"));
-    }
-    if norm.kind() != SexpType::String {
-        return Err(error("'norm' must be a character string"));
-    }
-    let n = square_order(a, "'A' must be a *square* matrix")?;
-    let values_in = PlacedInput::vector(reals(coerce_vector(a, SexpType::Real)?));
-    let kind = [norm_type(&first_text(norm), false)? as c_char, 0];
-    let order = n as i32;
-    let mut work = Placed::zeroed(3 * n.max(1), Allocation::Scratch);
-    let mut integer_work = vec![0i32; n.max(1)];
-    let mut rcond = 0.0;
-    let mut info = 0;
-    (lapack.dtrcon)(
-        kind.as_ptr(),
-        triangle.as_ptr(),
-        c"N".as_ptr(),
-        &order,
         values_in.as_ptr(),
-        &order.max(1),
-        &mut rcond,
-        work.as_mut_ptr(),
-        integer_work.as_mut_ptr(),
-        &mut info,
-        1,
-        1,
-        1,
-    );
-    if info != 0 {
-        return Err(error(format!("error [{info}] from Lapack 'dtrcon()'")));
-    }
-    values::scalar_real(rcond)
-}
-
-unsafe fn la_zgecon(a: Sexp, norm: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    if matrix_dims(a).is_none() {
-        return Err(error("'A' must be a complex matrix"));
-    }
-    if norm.kind() != SexpType::String {
-        return Err(error("'norm' must be a character string"));
-    }
-    let n = square_order(a, "'A' must be a square matrix")?;
-    let kind = [norm_type(&first_text(norm), false)? as c_char, 0];
-    let source = coerce_vector(a, SexpType::Complex)?;
-    let order = n as i32;
-    // GNU R sizes this real workspace in complex elements.
-    let mut real_work = Placed::<f64>::zeroed(4 * n.max(1), Allocation::Scratch);
-    let values_in = PlacedInput::vector(complexes(source));
-    let anorm = (lapack.zlange)(
-        kind.as_ptr(),
-        &order,
-        &order,
-        values_in.as_ptr(),
-        &order.max(1),
+        &m.max(1),
         real_work.as_mut_ptr(),
         1,
     );
-    let mut matrix = Placed::copy_of(complexes(source), Allocation::Scratch);
-    let mut pivots = vec![0i32; n.max(1)];
+    let matrix_alloc = if T::KIND == SexpType::Real {
+        Allocation::Vector
+    } else {
+        Allocation::Scratch
+    };
+    let mut matrix = Placed::copy_of(T::slice(source), matrix_alloc);
+    let mut pivots = vec![0i32; rows.max(1)];
     let mut info = 0;
-    (lapack.zgetrf)(
-        &order,
-        &order,
+    (ops.getrf)(
+        &m,
+        &n,
         matrix.as_mut_ptr(),
-        &order.max(1),
+        &m.max(1),
         pivots.as_mut_ptr(),
         &mut info,
     );
     if info < 0 {
-        return Err(error(format!("error [{info}] from Lapack 'zgetrf()'")));
+        return Err(error(format!(
+            "error [{info}] from Lapack '{}getrf()'",
+            T::PREFIX
+        )));
     }
     if info > 0 {
         return values::scalar_real(0.0);
     }
-    let mut work = Placed::<Rcomplex>::zeroed(4 * n.max(1), Allocation::Scratch);
-    let mut rcond = 0.0;
-    (lapack.zgecon)(
+    let (rcond, info) = T::gecon(
+        &lapack,
         kind.as_ptr(),
-        &order,
-        matrix.as_ptr(),
-        &order.max(1),
-        &anorm,
-        &mut rcond,
-        work.as_mut_ptr(),
-        real_work.as_mut_ptr(),
-        &mut info,
-        1,
+        cols,
+        &matrix,
+        anorm,
+        &mut real_work,
+        &mut pivots,
+        4 * cols.max(1),
     );
     if info != 0 {
-        return Err(error(format!("error [{info}] from Lapack 'zgecon()'")));
+        return Err(error(format!(
+            "error [{info}] from Lapack '{}gecon()'",
+            T::PREFIX
+        )));
     }
     values::scalar_real(rcond)
 }
 
-unsafe fn la_ztrcon(a: Sexp, norm: Sexp, triangle: &CStr) -> R<Sexp> {
+/// `rcond(x, triangular = TRUE)`: `dtrcon` or `ztrcon` on the upper triangle (or `uplo` when
+/// supplied).
+unsafe fn la_trcon<T: LapackScalar, const HAS_UPLO: bool>(call: &Call<'_>) -> R<Sexp> {
+    let triangle = if HAS_UPLO { uplo(call.arg(2))? } else { c"U" };
     let lapack = lapack()?;
+    let (a, norm) = (call.arg(0), call.arg(1));
     if matrix_dims(a).is_none() {
-        return Err(error("'A' must be a complex matrix"));
+        return Err(error(format!("'A' must be a {} matrix", T::TYPE_NAME)));
     }
     if norm.kind() != SexpType::String {
         return Err(error("'norm' must be a character string"));
     }
-    let n = square_order(a, "'A' must be a square matrix")?;
+    let n = square_order(a, T::TRCON_SQUARE_ERROR)?;
     let kind = [norm_type(&first_text(norm), false)? as c_char, 0];
-    let values_in = PlacedInput::vector(complexes(coerce_vector(a, SexpType::Complex)?));
+    let values_in = PlacedInput::vector(T::slice(coerce_vector(a, T::KIND)?));
     let order = n as i32;
-    let mut work = Placed::<Rcomplex>::zeroed(2 * n.max(1), Allocation::Scratch);
-    let mut real_work = Placed::<f64>::zeroed(n.max(1), Allocation::Scratch);
+    let mut work = Placed::<T>::zeroed(T::TRCON_WORK_SCALE * n.max(1), Allocation::Scratch);
+    let mut aux = T::alloc_aux(n.max(1));
     let mut rcond = 0.0;
     let mut info = 0;
-    (lapack.ztrcon)(
+    (T::ops(&lapack).trcon)(
         kind.as_ptr(),
         triangle.as_ptr(),
         c"N".as_ptr(),
@@ -2594,14 +1730,17 @@ unsafe fn la_ztrcon(a: Sexp, norm: Sexp, triangle: &CStr) -> R<Sexp> {
         &order.max(1),
         &mut rcond,
         work.as_mut_ptr(),
-        real_work.as_mut_ptr(),
+        aux.as_mut_ptr(),
         &mut info,
         1,
         1,
         1,
     );
     if info != 0 {
-        return Err(error(format!("error [{info}] from Lapack 'ztrcon()'")));
+        return Err(error(format!(
+            "error [{info}] from Lapack '{}trcon()'",
+            T::PREFIX
+        )));
     }
     values::scalar_real(rcond)
 }
@@ -2613,32 +1752,6 @@ unsafe fn uplo(value: Sexp) -> R<&'static CStr> {
         Some("L") => Ok(c"L"),
         _ => Err(error("'uplo' must be \"U\" or \"L\"")),
     }
-}
-
-/// `norm(x, type)` of a complex matrix, `zlange`.
-unsafe fn la_zlange(a: Sexp, norm: Sexp) -> R<Sexp> {
-    let lapack = lapack()?;
-    let Some((rows, cols)) = matrix_dims(a) else {
-        return Err(error("'A' must be a complex matrix"));
-    };
-    if norm.kind() != SexpType::String {
-        return Err(error("'type' must be a character string"));
-    }
-    let values_in = PlacedInput::vector(complexes(coerce_vector(a, SexpType::Complex)?));
-    let kind = norm_type(&first_text(norm), true)?;
-    let (m, n) = (rows as i32, cols as i32);
-    let mut work = Placed::<f64>::zeroed(2 * rows.max(1), Allocation::Scratch);
-    let kind = [kind as c_char, 0];
-    let value = (lapack.zlange)(
-        kind.as_ptr(),
-        &m,
-        &n,
-        values_in.as_ptr(),
-        &m.max(1),
-        work.as_mut_ptr(),
-        1,
-    );
-    values::scalar_real(value)
 }
 
 /// The LAPACK norm letter `type` names: `M`, `O` (or `1`), `I`, `F` (or `E`); condition
@@ -2736,7 +1849,7 @@ unsafe fn backsolve(call: &Call<'_>) -> R<Sexp> {
     Ok(result)
 }
 
-unsafe fn la_version() -> R<Sexp> {
+unsafe fn la_version(_: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
     let (mut major, mut minor, mut patch) = (0, 0, 0);
     (lapack.ilaver)(&mut major, &mut minor, &mut patch);
@@ -2744,7 +1857,7 @@ unsafe fn la_version() -> R<Sexp> {
 }
 
 /// The file the LAPACK routines came from, with symbolic links resolved, as GNU R reports it.
-unsafe fn la_library() -> R<Sexp> {
+unsafe fn la_library(_: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
     let Some(path) = platform::library_path(lapack.ilaver as *const c_void) else {
         return values::scalar_string("");
@@ -2838,31 +1951,26 @@ pub unsafe fn dqrdc2(args: &[Sexp]) -> R<()> {
 
 /// `dqrqty(qr, n, k, qraux, y, ny, qty)`: `Q'y` for each column of `y`.
 pub unsafe fn dqrqty(args: &[Sexp]) -> R<()> {
-    let mut problem = QrProblem::read(args)?;
-    let size = problem.n * problem.columns;
-    let (y, mut output) = (real_slice(args, 4, size)?, real_slice(args, 6, size)?);
-    for col in 0..problem.columns {
-        let column = problem.column(col);
-        let mut outputs = QrOutputs {
-            qty: Some(&mut output[column.clone()]),
-            ..QrOutputs::default()
-        };
-        problem.solve(&y[column], &mut outputs);
-    }
-    Ok(())
+    dqr_transform(args, true)
 }
 
 /// `dqrqy(qr, n, k, qraux, y, ny, qy)`: `Qy` for each column of `y`.
 pub unsafe fn dqrqy(args: &[Sexp]) -> R<()> {
+    dqr_transform(args, false)
+}
+
+unsafe fn dqr_transform(args: &[Sexp], transpose: bool) -> R<()> {
     let mut problem = QrProblem::read(args)?;
     let size = problem.n * problem.columns;
     let (y, mut output) = (real_slice(args, 4, size)?, real_slice(args, 6, size)?);
     for col in 0..problem.columns {
         let column = problem.column(col);
-        let mut outputs = QrOutputs {
-            qy: Some(&mut output[column.clone()]),
-            ..QrOutputs::default()
-        };
+        let mut outputs = QrOutputs::default();
+        if transpose {
+            outputs.qty = Some(&mut output[column.clone()]);
+        } else {
+            outputs.qy = Some(&mut output[column.clone()]);
+        }
         problem.solve(&y[column], &mut outputs);
     }
     Ok(())
@@ -2891,35 +1999,30 @@ pub unsafe fn dqrcf(args: &[Sexp]) -> R<()> {
 
 /// `dqrrsd(qr, n, k, qraux, y, ny, rsd)`: least-squares residuals; `y` becomes `Q'y`.
 pub unsafe fn dqrrsd(args: &[Sexp]) -> R<()> {
-    let mut problem = QrProblem::read(args)?;
-    let size = problem.n * problem.columns;
-    let (mut y, mut residuals) = (real_slice(args, 4, size)?, real_slice(args, 6, size)?);
-    for col in 0..problem.columns {
-        let column = problem.column(col);
-        let input = y[column.clone()].to_vec();
-        let mut outputs = QrOutputs {
-            qty: Some(&mut y[column.clone()]),
-            rsd: Some(&mut residuals[column]),
-            ..QrOutputs::default()
-        };
-        problem.solve(&input, &mut outputs);
-    }
-    Ok(())
+    dqr_projection(args, true)
 }
 
 /// `dqrxb(qr, n, k, qraux, y, ny, xb)`: fitted values; `y` becomes `Q'y`.
 pub unsafe fn dqrxb(args: &[Sexp]) -> R<()> {
+    dqr_projection(args, false)
+}
+
+unsafe fn dqr_projection(args: &[Sexp], residuals: bool) -> R<()> {
     let mut problem = QrProblem::read(args)?;
     let size = problem.n * problem.columns;
-    let (mut y, mut fitted) = (real_slice(args, 4, size)?, real_slice(args, 6, size)?);
+    let (mut y, mut target) = (real_slice(args, 4, size)?, real_slice(args, 6, size)?);
     for col in 0..problem.columns {
         let column = problem.column(col);
         let input = y[column.clone()].to_vec();
         let mut outputs = QrOutputs {
             qty: Some(&mut y[column.clone()]),
-            xb: Some(&mut fitted[column]),
             ..QrOutputs::default()
         };
+        if residuals {
+            outputs.rsd = Some(&mut target[column]);
+        } else {
+            outputs.xb = Some(&mut target[column]);
+        }
         problem.solve(&input, &mut outputs);
     }
     Ok(())
@@ -3313,6 +2416,694 @@ fn lapack_status(failed: bool, info: i32, routine: &str) -> R<()> {
     Ok(())
 }
 
+/// A copy of `x` as `T` at GNU R's address modulo 16: `R_alloc` scratch when `x` is already
+/// `T` (or when `always_scratch` is set), and a vector allocation when coerced in place.
+unsafe fn placed_copy<T: LapackScalar>(x: Sexp, always_scratch: bool) -> R<Placed<'static, T>> {
+    let allocation = if always_scratch || x.kind() == T::KIND {
+        Allocation::Scratch
+    } else {
+        Allocation::Vector
+    };
+    Ok(Placed::copy_of(
+        T::slice(coerce_vector(x, T::KIND)?),
+        allocation,
+    ))
+}
+
+/// Runs a LAPACK routine twice: first with `lwork = -1` to query the workspace size, then with a
+/// `Placed` scratch buffer of that size.
+fn with_workspace<T: LapackScalar>(
+    routine: &str,
+    accept_positive_info: bool,
+    mut run: impl FnMut(&mut [T], i32) -> i32,
+) -> R<()> {
+    let mut query = [T::ZERO];
+    let info = run(&mut query, -1);
+    let failed = |status: i32| {
+        if accept_positive_info {
+            status < 0
+        } else {
+            status != 0
+        }
+    };
+    lapack_status(failed(info), info, routine)?;
+    let lwork = query[0].work_len();
+    let mut work = Placed::<T>::zeroed(lwork.max(1) as usize, Allocation::Scratch);
+    let info = run(&mut work, lwork);
+    lapack_status(failed(info), info, routine)
+}
+
+/// Runs a LAPACK routine that queries both a real workspace (`lwork = -1`) and an integer
+/// workspace (`liwork = -1`).
+fn with_dual_workspace(
+    routine: &str,
+    mut run: impl FnMut(&mut [f64], i32, &mut [i32], i32) -> i32,
+) -> R<()> {
+    let mut query = [0.0];
+    let mut integer_query = [0i32];
+    let info = run(&mut query, -1, &mut integer_query, -1);
+    lapack_status(info != 0, info, routine)?;
+    let (lwork, liwork) = (query[0] as i32, integer_query[0]);
+    let mut work = Placed::zeroed(lwork.max(1) as usize, Allocation::Scratch);
+    let mut integer_work = vec![0i32; liwork.max(1) as usize];
+    let info = run(&mut work, lwork, &mut integer_work, liwork);
+    lapack_status(info != 0, info, routine)
+}
+
+/// The LAPACK routines whose signatures match across `f64` and `Rcomplex` modulo the scalar type
+/// `T` and auxiliary workspace element `Aux` (`i32` for real, `f64` for complex).
+struct LapackOps<T, Aux> {
+    gesv: unsafe extern "C" fn(
+        Integer,
+        Integer,
+        *mut T,
+        Integer,
+        IntegerOut,
+        *mut T,
+        Integer,
+        IntegerOut,
+    ),
+    getrf: unsafe extern "C" fn(Integer, Integer, *mut T, Integer, IntegerOut, IntegerOut),
+    gecon: unsafe extern "C" fn(
+        Text,
+        Integer,
+        *const T,
+        Integer,
+        Double,
+        DoubleOut,
+        *mut T,
+        *mut Aux,
+        IntegerOut,
+        TextLength,
+    ),
+    lange: unsafe extern "C" fn(
+        Text,
+        Integer,
+        Integer,
+        *const T,
+        Integer,
+        DoubleOut,
+        TextLength,
+    ) -> f64,
+    trcon: unsafe extern "C" fn(
+        Text,
+        Text,
+        Text,
+        Integer,
+        *const T,
+        Integer,
+        DoubleOut,
+        *mut T,
+        *mut Aux,
+        IntegerOut,
+        TextLength,
+        TextLength,
+        TextLength,
+    ),
+    ormqr: unsafe extern "C" fn(
+        Text,
+        Text,
+        Integer,
+        Integer,
+        Integer,
+        *const T,
+        Integer,
+        *const T,
+        *mut T,
+        Integer,
+        *mut T,
+        Integer,
+        IntegerOut,
+        TextLength,
+        TextLength,
+    ),
+    trtrs: unsafe extern "C" fn(
+        Text,
+        Text,
+        Text,
+        Integer,
+        Integer,
+        *const T,
+        Integer,
+        *mut T,
+        Integer,
+        IntegerOut,
+        TextLength,
+        TextLength,
+        TextLength,
+    ),
+}
+
+fn run_gecon<T: LapackScalar>(
+    lapack: &Lapack,
+    kind: Text,
+    order: usize,
+    matrix: &[T],
+    anorm: f64,
+    work: &mut [T],
+    aux: &mut [T::Aux],
+) -> (f64, i32) {
+    let (order, mut rcond, mut info) = (order as i32, 0.0, 0);
+    // SAFETY: `matrix`, `work` and `aux` hold `gecon`'s required extents.
+    unsafe {
+        (T::ops(lapack).gecon)(
+            kind,
+            &order,
+            matrix.as_ptr(),
+            &order.max(1),
+            &anorm,
+            &mut rcond,
+            work.as_mut_ptr(),
+            aux.as_mut_ptr(),
+            &mut info,
+            1,
+        );
+    }
+    (rcond, info)
+}
+
+/// The scalar types LAPACK operates on (`f64` for `d*` routines, `Rcomplex` for `z*` routines).
+trait LapackScalar: Element {
+    type Aux: Copy;
+    type AuxBuf: DerefMut<Target = [Self::Aux]>;
+    const KIND: SexpType;
+    const PREFIX: char;
+    const TYPE_NAME: &'static str;
+    const ZERO: Self;
+    const ADJOINT: &'static CStr;
+    const ORMQR_NAME: &'static str;
+    const TRCON_WORK_SCALE: usize;
+    const TRCON_SQUARE_ERROR: &'static str;
+
+    fn work_len(self) -> i32;
+    fn lange_work_len(letter: u8, rows: usize) -> usize;
+    fn alloc_aux(len: usize) -> Self::AuxBuf;
+    fn ops(lapack: &Lapack) -> LapackOps<Self, Self::Aux>;
+
+    unsafe fn slice<'a>(value: Sexp) -> &'a [Self];
+    unsafe fn slice_mut<'a>(value: Sexp) -> &'a mut [Self];
+
+    #[allow(clippy::too_many_arguments)]
+    fn gecon(
+        lapack: &Lapack,
+        kind: Text,
+        order: usize,
+        matrix: &[Self],
+        anorm: f64,
+        real_work: &mut [f64],
+        pivots: &mut [i32],
+        complex_work_len: usize,
+    ) -> (f64, i32);
+
+    #[allow(clippy::too_many_arguments)]
+    fn geqp3(
+        lapack: &Lapack,
+        shape: (i32, i32),
+        factor: &mut [Self],
+        pivots: &mut [i32],
+        tau: &mut [Self],
+        work: &mut [Self],
+        lwork: i32,
+        real_work: &mut [f64],
+    ) -> i32;
+
+    fn gesdd(
+        lapack: &Lapack,
+        job: Text,
+        args: &SvdArgs,
+        buffers: (&mut [Self], &mut [f64], &mut [Self], &mut [Self]),
+        work: (&mut [Self], i32, &mut [f64], &mut [i32]),
+    ) -> i32;
+
+    unsafe fn symmetric_eigen(
+        lapack: &Lapack,
+        x: Sexp,
+        order: usize,
+        only_values: bool,
+        eigenvalues: Sexp,
+    ) -> R<Option<Sexp>>;
+
+    unsafe fn general_eigen(lapack: &Lapack, x: Sexp, order: usize, only_values: bool) -> R<Sexp>;
+}
+
+impl LapackScalar for f64 {
+    type Aux = i32;
+    type AuxBuf = Vec<i32>;
+    const KIND: SexpType = SexpType::Real;
+    const PREFIX: char = 'd';
+    const TYPE_NAME: &'static str = "numeric";
+    const ZERO: Self = 0.0;
+    const ADJOINT: &'static CStr = c"T";
+    const ORMQR_NAME: &'static str = "dormqr";
+    const TRCON_WORK_SCALE: usize = 3;
+    const TRCON_SQUARE_ERROR: &'static str = "'A' must be a *square* matrix";
+
+    fn work_len(self) -> i32 {
+        self as i32
+    }
+
+    fn lange_work_len(letter: u8, rows: usize) -> usize {
+        if letter == b'I' { rows.max(1) } else { 0 }
+    }
+
+    fn alloc_aux(len: usize) -> Vec<i32> {
+        vec![0; len]
+    }
+
+    fn ops(lapack: &Lapack) -> LapackOps<Self, Self::Aux> {
+        LapackOps {
+            gesv: lapack.dgesv,
+            getrf: lapack.dgetrf,
+            gecon: lapack.dgecon,
+            lange: lapack.dlange,
+            trcon: lapack.dtrcon,
+            ormqr: lapack.dormqr,
+            trtrs: lapack.dtrtrs,
+        }
+    }
+
+    unsafe fn slice<'a>(value: Sexp) -> &'a [Self] {
+        reals(value)
+    }
+
+    unsafe fn slice_mut<'a>(value: Sexp) -> &'a mut [Self] {
+        reals_mut(value)
+    }
+
+    fn gecon(
+        lapack: &Lapack,
+        kind: Text,
+        order: usize,
+        matrix: &[Self],
+        anorm: f64,
+        real_work: &mut [f64],
+        pivots: &mut [i32],
+        _complex_work_len: usize,
+    ) -> (f64, i32) {
+        run_gecon(lapack, kind, order, matrix, anorm, real_work, pivots)
+    }
+
+    fn geqp3(
+        lapack: &Lapack,
+        (rows, cols): (i32, i32),
+        factor: &mut [Self],
+        pivots: &mut [i32],
+        tau: &mut [Self],
+        work: &mut [Self],
+        lwork: i32,
+        _real_work: &mut [f64],
+    ) -> i32 {
+        let mut info = 0;
+        // SAFETY: `factor`, `pivots`, `tau` and `work` hold `dgeqp3`'s required extents.
+        unsafe {
+            (lapack.dgeqp3)(
+                &rows,
+                &cols,
+                factor.as_mut_ptr(),
+                &rows,
+                pivots.as_mut_ptr(),
+                tau.as_mut_ptr(),
+                work.as_mut_ptr(),
+                &lwork,
+                &mut info,
+            );
+        }
+        info
+    }
+
+    fn gesdd(
+        lapack: &Lapack,
+        job: Text,
+        args: &SvdArgs,
+        (x, d, u, vt): (&mut [Self], &mut [f64], &mut [Self], &mut [Self]),
+        (work, lwork, _real_work, integer_work): (&mut [Self], i32, &mut [f64], &mut [i32]),
+    ) -> i32 {
+        let mut info = 0;
+        // SAFETY: all slices hold `dgesdd`'s required extents.
+        unsafe {
+            (lapack.dgesdd)(
+                job,
+                &args.rows,
+                &args.cols,
+                x.as_mut_ptr(),
+                &args.rows,
+                d.as_mut_ptr(),
+                u.as_mut_ptr(),
+                &args.u_rows,
+                vt.as_mut_ptr(),
+                &args.vt_rows,
+                work.as_mut_ptr(),
+                &lwork,
+                integer_work.as_mut_ptr(),
+                &mut info,
+                1,
+            );
+        }
+        info
+    }
+
+    unsafe fn symmetric_eigen(
+        lapack: &Lapack,
+        x: Sexp,
+        n: usize,
+        only_values: bool,
+        eigenvalues: Sexp,
+    ) -> R<Option<Sexp>> {
+        // GNU R works on an `R_alloc` copy of a double `x`, and on a coerced `x` in place.
+        let mut matrix = placed_copy::<f64>(x, false)?;
+        let vectors = if only_values {
+            None
+        } else {
+            Some(alloc_matrix(SexpType::Real, n, n)?)
+        };
+        let job = if only_values { c"N" } else { c"V" };
+        let order = n as i32;
+        let (lower_bound, upper_bound, abstol) = (0.0f64, 0.0f64, 0.0f64);
+        let (lower_index, upper_index) = (0i32, 0i32);
+        let mut found = 0;
+        let mut support = vec![0i32; 2 * n.max(1)];
+        {
+            let mut values_out = Placed::vector(reals_mut(eigenvalues));
+            let mut vectors_out = vectors.map(|vectors| Placed::vector(reals_mut(vectors)));
+            let vectors_pointer = vectors_out
+                .as_deref_mut()
+                .map_or(std::ptr::null_mut(), <[f64]>::as_mut_ptr);
+            with_dual_workspace("dsyevr", |work, lwork, integer_work, liwork| {
+                let mut info = 0;
+                // SAFETY: all buffers hold `dsyevr`'s required extents.
+                unsafe {
+                    (lapack.dsyevr)(
+                        job.as_ptr(),
+                        c"A".as_ptr(),
+                        c"L".as_ptr(),
+                        &order,
+                        matrix.as_mut_ptr(),
+                        &order,
+                        &lower_bound,
+                        &upper_bound,
+                        &lower_index,
+                        &upper_index,
+                        &abstol,
+                        &mut found,
+                        values_out.as_mut_ptr(),
+                        vectors_pointer,
+                        &order,
+                        support.as_mut_ptr(),
+                        work.as_mut_ptr(),
+                        &lwork,
+                        integer_work.as_mut_ptr(),
+                        &liwork,
+                        &mut info,
+                        1,
+                        1,
+                        1,
+                    );
+                }
+                info
+            })?;
+        }
+        Ok(vectors)
+    }
+
+    unsafe fn general_eigen(lapack: &Lapack, x: Sexp, n: usize, only_values: bool) -> R<Sexp> {
+        // GNU R works on an `R_alloc` copy of a double `x`, and on a coerced `x` in place.
+        let mut matrix = placed_copy::<f64>(x, false)?;
+        let mut right = Placed::zeroed(if only_values { 0 } else { n * n }, Allocation::Scratch);
+        let right_pointer = if only_values {
+            std::ptr::null_mut()
+        } else {
+            right.as_mut_ptr()
+        };
+        let job_right = if only_values { c"N" } else { c"V" };
+        let mut real_parts = Placed::zeroed(n, Allocation::Scratch);
+        let mut imaginary_parts = Placed::zeroed(n, Allocation::Scratch);
+        let order = n as i32;
+        with_workspace::<f64>("dgeev", false, |work, lwork| {
+            let mut info = 0;
+            // SAFETY: all buffers hold `dgeev`'s required extents.
+            unsafe {
+                (lapack.dgeev)(
+                    c"N".as_ptr(),
+                    job_right.as_ptr(),
+                    &order,
+                    matrix.as_mut_ptr(),
+                    &order,
+                    real_parts.as_mut_ptr(),
+                    imaginary_parts.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                    &order,
+                    right_pointer,
+                    &order,
+                    work.as_mut_ptr(),
+                    &lwork,
+                    &mut info,
+                    1,
+                    1,
+                );
+            }
+            info
+        })?;
+        // The values are complex as soon as one has a non-negligible imaginary part.
+        let complex_values = real_parts
+            .iter()
+            .zip(imaginary_parts.iter())
+            .any(|(real, imaginary)| imaginary.abs() > 10.0 * f64::EPSILON * real.abs());
+        let (eigenvalues, vectors) = if complex_values {
+            let eigenvalues = alloc(SexpType::Complex, n)?;
+            for (index, value) in complexes_mut(eigenvalues).iter_mut().enumerate() {
+                *value = Rcomplex {
+                    r: real_parts[index],
+                    i: imaginary_parts[index],
+                };
+            }
+            let vectors = if only_values {
+                nil()
+            } else {
+                unscramble(&imaginary_parts, n, &right)?
+            };
+            (eigenvalues, vectors)
+        } else {
+            let eigenvalues = values::real_vector(&real_parts)?;
+            let vectors = if only_values {
+                nil()
+            } else {
+                let vectors = alloc_matrix(SexpType::Real, n, n)?;
+                reals_mut(vectors).copy_from_slice(&right);
+                vectors
+            };
+            (eigenvalues, vectors)
+        };
+        values::named_list(&[("values", eigenvalues), ("vectors", vectors)])
+    }
+}
+
+impl LapackScalar for Rcomplex {
+    type Aux = f64;
+    type AuxBuf = Placed<'static, f64>;
+    const KIND: SexpType = SexpType::Complex;
+    const PREFIX: char = 'z';
+    const TYPE_NAME: &'static str = "complex";
+    const ZERO: Self = Rcomplex { r: 0.0, i: 0.0 };
+    const ADJOINT: &'static CStr = c"C";
+    const ORMQR_NAME: &'static str = "zunmqr";
+    const TRCON_WORK_SCALE: usize = 2;
+    const TRCON_SQUARE_ERROR: &'static str = "'A' must be a square matrix";
+
+    fn work_len(self) -> i32 {
+        self.r as i32
+    }
+
+    fn lange_work_len(_letter: u8, rows: usize) -> usize {
+        2 * rows.max(1)
+    }
+
+    fn alloc_aux(len: usize) -> Placed<'static, f64> {
+        Placed::zeroed(len, Allocation::Scratch)
+    }
+
+    fn ops(lapack: &Lapack) -> LapackOps<Self, Self::Aux> {
+        LapackOps {
+            gesv: lapack.zgesv,
+            getrf: lapack.zgetrf,
+            gecon: lapack.zgecon,
+            lange: lapack.zlange,
+            trcon: lapack.ztrcon,
+            ormqr: lapack.zunmqr,
+            trtrs: lapack.ztrtrs,
+        }
+    }
+
+    unsafe fn slice<'a>(value: Sexp) -> &'a [Self] {
+        complexes(value)
+    }
+
+    unsafe fn slice_mut<'a>(value: Sexp) -> &'a mut [Self] {
+        complexes_mut(value)
+    }
+
+    fn gecon(
+        lapack: &Lapack,
+        kind: Text,
+        order: usize,
+        matrix: &[Self],
+        anorm: f64,
+        real_work: &mut [f64],
+        _pivots: &mut [i32],
+        complex_work_len: usize,
+    ) -> (f64, i32) {
+        let mut work = Placed::<Rcomplex>::zeroed(complex_work_len, Allocation::Scratch);
+        run_gecon(lapack, kind, order, matrix, anorm, &mut work, real_work)
+    }
+
+    fn geqp3(
+        lapack: &Lapack,
+        (rows, cols): (i32, i32),
+        factor: &mut [Self],
+        pivots: &mut [i32],
+        tau: &mut [Self],
+        work: &mut [Self],
+        lwork: i32,
+        real_work: &mut [f64],
+    ) -> i32 {
+        let mut info = 0;
+        // SAFETY: `factor`, `pivots`, `tau`, `work` and `real_work` hold `zgeqp3`'s extents.
+        unsafe {
+            (lapack.zgeqp3)(
+                &rows,
+                &cols,
+                factor.as_mut_ptr(),
+                &rows,
+                pivots.as_mut_ptr(),
+                tau.as_mut_ptr(),
+                work.as_mut_ptr(),
+                &lwork,
+                real_work.as_mut_ptr(),
+                &mut info,
+            );
+        }
+        info
+    }
+
+    fn gesdd(
+        lapack: &Lapack,
+        job: Text,
+        args: &SvdArgs,
+        (x, d, u, vt): (&mut [Self], &mut [f64], &mut [Self], &mut [Self]),
+        (work, lwork, real_work, integer_work): (&mut [Self], i32, &mut [f64], &mut [i32]),
+    ) -> i32 {
+        let mut info = 0;
+        // SAFETY: all slices hold `zgesdd`'s required extents.
+        unsafe {
+            (lapack.zgesdd)(
+                job,
+                &args.rows,
+                &args.cols,
+                x.as_mut_ptr(),
+                &args.rows,
+                d.as_mut_ptr(),
+                u.as_mut_ptr(),
+                &args.u_rows,
+                vt.as_mut_ptr(),
+                &args.vt_rows,
+                work.as_mut_ptr(),
+                &lwork,
+                real_work.as_mut_ptr(),
+                integer_work.as_mut_ptr(),
+                &mut info,
+                1,
+            );
+        }
+        info
+    }
+
+    unsafe fn symmetric_eigen(
+        lapack: &Lapack,
+        x: Sexp,
+        n: usize,
+        only_values: bool,
+        eigenvalues: Sexp,
+    ) -> R<Option<Sexp>> {
+        let matrix = alloc_matrix(SexpType::Complex, n, n)?;
+        complexes_mut(matrix).copy_from_slice(complexes(coerce_vector(x, SexpType::Complex)?));
+        let job = if only_values { c"N" } else { c"V" };
+        let order = n as i32;
+        let mut real_work =
+            Placed::<f64>::zeroed((3 * n).saturating_sub(2).max(1), Allocation::Scratch);
+        {
+            let mut matrix_out = Placed::vector(complexes_mut(matrix));
+            let mut values_out = Placed::vector(reals_mut(eigenvalues));
+            with_workspace::<Rcomplex>("zheev", false, |work, lwork| {
+                let mut info = 0;
+                // SAFETY: all buffers hold `zheev`'s required extents.
+                unsafe {
+                    (lapack.zheev)(
+                        job.as_ptr(),
+                        c"L".as_ptr(),
+                        &order,
+                        matrix_out.as_mut_ptr(),
+                        &order,
+                        values_out.as_mut_ptr(),
+                        work.as_mut_ptr(),
+                        &lwork,
+                        real_work.as_mut_ptr(),
+                        &mut info,
+                        1,
+                        1,
+                    );
+                }
+                info
+            })?;
+        }
+        Ok((!only_values).then_some(matrix))
+    }
+
+    unsafe fn general_eigen(lapack: &Lapack, x: Sexp, n: usize, only_values: bool) -> R<Sexp> {
+        let mut matrix = placed_copy::<Rcomplex>(x, true)?;
+        let vectors = if only_values {
+            None
+        } else {
+            Some(alloc_matrix(SexpType::Complex, n, n)?)
+        };
+        let job_right = if only_values { c"N" } else { c"V" };
+        let eigenvalues = alloc(SexpType::Complex, n)?;
+        let mut real_work = Placed::<f64>::zeroed(2 * n, Allocation::Scratch);
+        let order = n as i32;
+        {
+            let mut vectors_out = vectors.map(|vectors| Placed::vector(complexes_mut(vectors)));
+            let right_pointer = vectors_out
+                .as_deref_mut()
+                .map_or(std::ptr::null_mut(), <[Rcomplex]>::as_mut_ptr);
+            let mut values_out = Placed::vector(complexes_mut(eigenvalues));
+            with_workspace::<Rcomplex>("zgeev", false, |work, lwork| {
+                let mut info = 0;
+                // SAFETY: all buffers hold `zgeev`'s required extents.
+                unsafe {
+                    (lapack.zgeev)(
+                        c"N".as_ptr(),
+                        job_right.as_ptr(),
+                        &order,
+                        matrix.as_mut_ptr(),
+                        &order,
+                        values_out.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                        &order,
+                        right_pointer,
+                        &order,
+                        work.as_mut_ptr(),
+                        &lwork,
+                        real_work.as_mut_ptr(),
+                        &mut info,
+                        1,
+                        1,
+                    );
+                }
+                info
+            })?;
+        }
+        eigen_result(eigenvalues, vectors)
+    }
+}
+
 // Buffer placement.
 //
 // A BLAS kernel's rounding can depend on where its buffer starts. OpenBLAS's SSE2 level-1
@@ -3347,11 +3138,39 @@ fn gnu_r_residue(allocation: Allocation, bytes: usize) -> usize {
 
 /// The element types of BLAS and LAPACK buffers. Each is a whole number of `f64` words with
 /// `f64`'s alignment, which lets `Placed` keep any of them in `f64` storage.
-trait Element: Copy + 'static {}
+trait Element: Copy + 'static {
+    fn is_finite(self) -> bool;
+    fn pair_sum_finite(self, other: Self) -> bool;
+    fn add_to_sum(self, sum: f64) -> f64;
+}
 
-impl Element for f64 {}
+impl Element for f64 {
+    fn is_finite(self) -> bool {
+        f64::is_finite(self)
+    }
 
-impl Element for Rcomplex {}
+    fn pair_sum_finite(self, other: Self) -> bool {
+        (self + other).is_finite()
+    }
+
+    fn add_to_sum(self, sum: f64) -> f64 {
+        sum + self
+    }
+}
+
+impl Element for Rcomplex {
+    fn is_finite(self) -> bool {
+        self.r.is_finite() && self.i.is_finite()
+    }
+
+    fn pair_sum_finite(self, other: Self) -> bool {
+        (self.r + self.i + other.r + other.i).is_finite()
+    }
+
+    fn add_to_sum(self, sum: f64) -> f64 {
+        sum + self.r + self.i
+    }
+}
 
 /// A mutable buffer at GNU R's address modulo 16 for the same call. It is either an R vector
 /// used in place, or a copy at the right address that writes itself back to the R vector it was
