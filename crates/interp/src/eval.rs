@@ -10462,22 +10462,11 @@ fn replacement_call_of<'s>(
     Ok(handles::language(context, setter, chain)?.value())
 }
 
-/// A profile summary's name for a complex assignment's target.
+/// A profile summary's name for a complex assignment's target: the replacement functions from
+/// the outside in, then the variable's type, as in `` `names<-` `[<-` on character ``, whether
+/// the variable's class has a method for its replacement, and whether the frame runs a body
+/// that is not compiled.
 fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<String> {
-    const PUBLIC_CLASSES: [&str; 12] = [
-        "data.frame",
-        "data.table",
-        "factor",
-        "Date",
-        "POSIXct",
-        "POSIXlt",
-        "difftime",
-        "xts",
-        "zoo",
-        "tbl_df",
-        "R6",
-        "formula",
-    ];
     let mut shape = String::new();
     for getter in assignment.getters {
         let head = getter
@@ -10485,6 +10474,7 @@ fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
             .head()
             .downcast::<Symbol>()
             .map(|head| handles::text(head.name()).into_owned());
+        // A summary is shared, so only a replacement function base R defines is named.
         let name = match &head {
             Some(head) => {
                 let setter = format!("{head}<-");
@@ -10512,6 +10502,21 @@ fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
     } else {
         "on "
     });
+    // Nor is a class a user's code defines.
+    const PUBLIC_CLASSES: [&str; 12] = [
+        "data.frame",
+        "data.table",
+        "factor",
+        "Date",
+        "POSIXct",
+        "POSIXlt",
+        "difftime",
+        "xts",
+        "zoo",
+        "tbl_df",
+        "R6",
+        "formula",
+    ];
     let base = assignment.base;
     shape.push_str(handles::type_name(base));
     if handles::is_object(base) {

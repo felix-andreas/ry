@@ -15074,6 +15074,7 @@ impl_atomic_stored!(Real, f64, |context, value, converts| {
 });
 
 impl_atomic_stored!(Integer, i32, |context, value, converts| {
+    // A logical's `NA` is the integer's.
     bare_scalar::<Integer>(context, value).or_else(|| {
         converts
             .then(|| bare_scalar::<Logical>(context, value))
@@ -15229,6 +15230,9 @@ fn store_element_of<'s, T: Stored + Growable>(
         return Ok(None);
     }
     let position = position as usize - 1;
+    // The conditions under which `complex_assign` updates the variable's value in place.
+    // Otherwise the replacement function would change a shallow copy and bind it, which this
+    // does without building the call.
     handles::modifying(context, vector.value())?;
     let owned = claim(context, vector.value());
     if appends {
