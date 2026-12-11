@@ -3477,6 +3477,8 @@ impl Heap {
     /// `R_PreserveObject`. Preserving twice needs two releases.
     pub fn preserve(&mut self, object: Sexp) {
         self.roots.precious.add(object, 1);
+        // An old object keeps its mark, so a minor collection would skip it anyway; the caller
+        // is preserving the object, so it is live.
         if unsafe { object.gc_bits() } & gc_bits::OLD == 0 {
             self.new_roots.push(object);
         }
@@ -4229,7 +4231,9 @@ impl Heap {
             Collection::Intermediate => {
                 // Tenured objects stay marked so tracing stops at them; remembered and escaped
                 // tenured objects are the only ones that may point at younger objects. Tracing
-                // remembers again any tenured parent still pointing at a younger child.
+                // remembers again any tenured parent still pointing at a younger child. A carded
+                // parent is rescanned only where its cards are dirty, and those cards are derived
+                // again from what the rescan finds still younger.
                 for parent in std::mem::take(&mut self.remembered) {
                     parent.set_gc_bit(gc_bits::REMEMBERED, false);
                     if parent.gc_bits() & gc_bits::TENURED == 0 {
@@ -4254,6 +4258,7 @@ impl Heap {
                 }
             }
             Collection::Minor => {
+                // Old objects are already marked, so their young children are pushed directly.
                 for index in 0..self.remembered.len() {
                     let parent = self.remembered[index];
                     if parent.is_carded() {
@@ -4533,15 +4538,12 @@ impl Heap {
     }
 
     unsafe fn drain(&mut self) {
-        if self.policy.verify {
-            while let Some(object) = self.mark_stack.pop() {
+        // Keep one loop so `trace` instantiates `trace_children` once and LLVM inlines it here.
+        while let Some(object) = self.mark_stack.pop() {
+            if self.policy.verify {
                 self.verify_children(object);
-                self.trace(object);
             }
-        } else {
-            while let Some(object) = self.mark_stack.pop() {
-                self.trace(object);
-            }
+            self.trace(object);
         }
     }
 

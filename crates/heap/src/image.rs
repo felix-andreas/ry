@@ -217,7 +217,7 @@ impl Heap {
         self.retire_escaped();
         let nil = self.known.nil;
         for object in self.live_objects() {
-            object.for_each_handle_field(&mut |field| {
+            object.for_each_handle_field(|field| {
                 if let Some(replacement) = replace(*field) {
                     *field = replacement;
                 }
@@ -513,7 +513,7 @@ impl Heap {
                 }
                 numbered.push(object);
                 children.clear();
-                object.for_each_handle_field(&mut |field| children.push(*field));
+                object.for_each_handle_field(|field| children.push(*field));
                 if object.kind().shape() == Shape::Environment && !object.is_altrep() {
                     children.extend((*object.frame_ptr()).symbols_and_cells());
                 }
@@ -566,7 +566,7 @@ impl Heap {
     ) {
         let forward = |object| index.of(object).and_then(|number| moves[number]);
         for object in self.live_objects() {
-            object.for_each_handle_field(&mut |field| {
+            object.for_each_handle_field(|field| {
                 if let Some(moved) = forward(*field) {
                     *field = moved;
                 }
@@ -719,7 +719,7 @@ impl Heap {
             }
         }
         for &object in live {
-            object.for_each_handle_field(&mut |field| {
+            object.for_each_handle_field(|field| {
                 if let Some(number) = index.of(*field)
                     && let Some(position) = positions[number].checked_sub(1)
                 {

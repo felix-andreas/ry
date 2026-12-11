@@ -1129,7 +1129,7 @@ impl Space {
         }
         // Image pages replace every frame currently held in these pages.
         self.drop_frames();
-        // Fill non-empty runs back-to-back; clear only empty pages previously touched by this heap.
+        // Fill non-empty runs back-to-back; clear only empty pages already touched by this heap.
         let used = self.page_count;
         let mut stored = 0;
         let mut page = 0;

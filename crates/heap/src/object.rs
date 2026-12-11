@@ -475,6 +475,7 @@ pub mod header_layout {
     use super::Header;
     pub const KIND: usize = std::mem::offset_of!(Header, kind);
     pub const GP: usize = std::mem::offset_of!(Header, gp);
+    /// A triple's first field (`CAR`, a promise's value) and second (`CDR`, a binding's value).
     pub const FIRST: usize = 16;
     pub const SECOND: usize = 24;
 }
@@ -1008,8 +1009,8 @@ impl Sexp {
         (bits, raw)
     }
 
-    pub(crate) unsafe fn for_each_handle_field(self, visit: &mut dyn FnMut(*mut Sexp)) {
-        let flow = self.visit_fields(true, &mut |field| {
+    pub(crate) unsafe fn for_each_handle_field(self, mut visit: impl FnMut(*mut Sexp)) {
+        let flow = self.visit_fields::<true>(|field| {
             visit(field);
             ControlFlow::Continue(())
         });
@@ -1025,12 +1026,13 @@ impl Sexp {
     }
 
     /// Visits every traced child of `self` until `visit` returns [`ControlFlow::Break`].
+    #[inline(always)]
     pub(crate) unsafe fn try_for_each_child(
         self,
         mut visit: impl FnMut(Sexp) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
-        self.visit_fields(false, &mut |field| visit(*field))?;
-        if !self.is_altrep() && self.kind().shape() == Shape::Environment {
+        self.visit_fields::<false>(|field| visit(*field))?;
+        if !self.is_altrep() && self.kind() == SexpType::Environment {
             let frame = self.frame_ptr();
             if !frame.is_null() {
                 for cell in (*frame).cells() {
@@ -1041,17 +1043,17 @@ impl Sexp {
         ControlFlow::Continue(())
     }
 
-    unsafe fn visit_fields(
+    #[inline(always)]
+    unsafe fn visit_fields<const INCLUDE_WEAK: bool>(
         self,
-        include_weak: bool,
-        visit: &mut dyn FnMut(*mut Sexp) -> ControlFlow<()>,
+        mut visit: impl FnMut(*mut Sexp) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         visit(self.header().attrib.as_ptr())?;
         if self.is_altrep() {
             let triple = self.payload::<TripleObject>();
-            for field in [&triple.first, &triple.second, &triple.third] {
-                visit(field.as_ptr())?;
-            }
+            visit(triple.first.as_ptr())?;
+            visit(triple.second.as_ptr())?;
+            visit(triple.third.as_ptr())?;
             return ControlFlow::Continue(());
         }
         match self.kind().shape() {
@@ -1063,9 +1065,9 @@ impl Sexp {
             }
             Shape::Triple => {
                 let triple = self.payload::<TripleObject>();
-                for field in [&triple.first, &triple.second, &triple.third] {
-                    visit(field.as_ptr())?;
-                }
+                visit(triple.first.as_ptr())?;
+                visit(triple.second.as_ptr())?;
+                visit(triple.third.as_ptr())?;
             }
             Shape::Environment => {
                 visit(self.payload::<EnvironmentObject>().enclosure.as_ptr())?;
@@ -1075,16 +1077,17 @@ impl Sexp {
                 visit(pointer.tag.as_ptr())?;
                 visit(pointer.protected.as_ptr())?;
             }
-            Shape::WeakRef if include_weak => {
+            Shape::WeakRef if INCLUDE_WEAK => {
                 let weak = self.payload::<WeakRefObject>();
-                for field in [&weak.key, &weak.value, &weak.finalizer] {
-                    visit(field.as_ptr())?;
-                }
+                visit(weak.key.as_ptr())?;
+                visit(weak.value.as_ptr())?;
+                visit(weak.finalizer.as_ptr())?;
             }
             Shape::Record => {
                 let slots = self.record_slots() as *mut Sexp;
+                let unboxed = self.record_unboxed();
                 for index in 0..self.record_slot_count() {
-                    if !self.record_slot_bits(index).1 {
+                    if index >= UNBOXED_SLOTS || unboxed & (1 << index) == 0 {
                         visit(slots.add(index))?;
                     }
                 }

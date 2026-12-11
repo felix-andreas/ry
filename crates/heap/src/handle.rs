@@ -28,7 +28,8 @@ pub struct Cx<'s> {
 }
 
 macro_rules! cx_forwards {
-    ($($name:ident(& $self_:ident $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)? => $heap_fn:ident($($pass:expr),*);)*) => {$(
+    ($($(#[$doc:meta])* $name:ident(& $self_:ident $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)? => $heap_fn:ident($($pass:expr),*);)*) => {$(
+        $(#[$doc])*
         #[inline]
         pub fn $name(& $self_ $(, $arg: $ty)*) $(-> $ret)? {
             // SAFETY: the heap and argument handles are live; this call neither collects nor frees.
@@ -56,6 +57,9 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// Keeps `value` alive until this scope ends. Takes `&self` because pushing onto the handle
+    /// stack frees nothing, so `value` may still borrow the context. Re-rooting a `Local` from an
+    /// enclosing scope promotes it into this scope's result.
     #[inline]
     pub fn root<T: Kind>(&self, value: impl Pointer<T>) -> Local<'s, T> {
         let raw = value.raw();
@@ -64,6 +68,8 @@ impl<'s> Cx<'s> {
         Local::new(raw)
     }
 
+    /// The cell `environment`'s own frame holds for `symbol` as it stands. A slot frame answers
+    /// for its cells alone ([`Heap::own_cell`]), so no variable moves.
     #[inline]
     pub fn own_binding<'a>(
         &'a self,
@@ -75,6 +81,8 @@ impl<'s> Cx<'s> {
         Some(Gc::new(cell))
     }
 
+    /// Collects if allocating `bytes` would pass the trigger, so the `_uncollected` calls of at
+    /// most `bytes` that follow need no check of their own. Every object still used must be rooted.
     #[inline]
     pub fn reserve(&mut self, bytes: usize) {
         // SAFETY: `&mut self` ensures no unrooted `Gc` borrows this context across collection.
@@ -103,10 +111,16 @@ impl<'s> Cx<'s> {
     cx_forwards! {
         slot_owner(&self, environment: impl Pointer<Environment>) -> Option<usize>
             => slot_owner(environment.raw());
+        /// Stores `value` as the unforced `promise`'s value and drops its environment. Takes
+        /// `&self` because it frees nothing: a zero-count object waits for the next collection.
         settle_promise(&self, promise: impl Pointer<Promise>, value: impl Pointer<Value>)
             => settle_promise(promise.raw(), value.raw());
+        /// Releases what a returning slot frame's environment holds once nothing escapes through
+        /// it. Frees nothing immediately, so the returned `value` stays valid.
         discard_frame(&self, environment: impl Pointer<Environment>, value: impl Pointer<Value>)
             => discard_frame(environment.raw(), value.raw());
+        /// Stores `value` as the promise's value (`&self`: counts and runs the write barrier
+        /// without freeing).
         set_promise_value(&self, promise: impl Pointer<Promise>, value: impl Pointer<Value>)
             => set_car(promise.raw(), value.raw());
         set_promise_code(&self, promise: impl Pointer<Promise>, code: impl Pointer<Value>)
@@ -133,6 +147,8 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// Pending slot-frame environment made without a collection check after a covering
+    /// [`Cx::reserve`]. Takes `&self` because an uncollected allocation frees and moves nothing.
     #[inline]
     pub fn new_pending_frame_uncollected<'a>(
         &'a self,
@@ -145,6 +161,8 @@ impl<'s> Cx<'s> {
         )
     }
 
+    /// Function frame with room for `bindings` cells, made without a collection check after a
+    /// covering [`Cx::reserve`].
     #[inline]
     pub fn new_function_frame_uncollected<'a>(
         &'a self,
@@ -154,6 +172,7 @@ impl<'s> Cx<'s> {
         self.new_frame_uncollected(enclosure, bindings, gp::FUNCTION_FRAME)
     }
 
+    /// Unforced promise made without a collection check after a covering [`Cx::reserve`].
     #[inline]
     pub fn new_promise_uncollected<'a>(
         &'a self,
@@ -174,6 +193,8 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// Binds `bindings` into an empty function frame without a collection check and marks them as
+    /// its formals, which listing puts last.
     pub fn define_formals_uncollected(
         &self,
         environment: impl Pointer<Environment>,
@@ -188,6 +209,8 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// Binds `bindings` (none already bound in `environment`) without a collection check; caller
+    /// has reserved room or inhibited collection.
     pub fn define_locals_uncollected(
         &self,
         environment: impl Pointer<Environment>,
@@ -257,6 +280,8 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// Returns what `read` finds without allocating, or falls back to `make`, which may allocate.
+    /// Use [`Cx::read_or`] when the answer is optional.
     #[inline]
     pub fn read_or_make<'a, T: Kind, E>(
         &'a mut self,
@@ -273,6 +298,8 @@ impl<'s> Cx<'s> {
         make(unsafe { &mut *this })
     }
 
+    /// Returns what `read` finds without allocating, or falls back to `rest`, which may allocate.
+    /// The returned [`Gc`] borrows the context so callers that return immediately need no root.
     #[inline]
     pub fn read_or<'a, T: Kind, E>(
         &'a mut self,
@@ -289,6 +316,7 @@ impl<'s> Cx<'s> {
         rest(unsafe { &mut *this })
     }
 
+    /// Roots the borrowed [`Gc`] returned by `read` in this scope so it survives later safepoints.
     #[inline]
     pub fn root_answer<T: Kind, E>(
         &mut self,
@@ -300,6 +328,7 @@ impl<'s> Cx<'s> {
         Ok(Local::new(raw))
     }
 
+    /// Allocates a vector initialized with zeros, `NULL`s, or empty strings.
     #[inline]
     pub fn alloc<T: Vector>(&mut self, length: usize) -> HeapResult<Fresh<'s, T>> {
         // SAFETY: `&mut self` prevents live borrows; `T::TYPE` is a vector type, and a length
@@ -308,6 +337,7 @@ impl<'s> Cx<'s> {
         Ok(Fresh::new(raw))
     }
 
+    /// Allocates a vector for a single initializing pass: atomic vectors skip zeroing.
     #[inline]
     pub fn alloc_unfilled<T: Vector>(&mut self, length: usize) -> HeapResult<Unfilled<'s, T>> {
         // SAFETY: the heap is live, and `&mut self` means no slice or unrooted value is alive.
@@ -363,6 +393,8 @@ impl<'s> Cx<'s> {
         Ok(Fresh::new(raw))
     }
 
+    /// Runs `body` in a nested handle scope, releasing its roots on return and re-rooting the
+    /// result in this scope.
     #[inline]
     pub fn scope<T: Kind, E: Reroot>(
         &mut self,
@@ -371,6 +403,8 @@ impl<'s> Cx<'s> {
         self.scope_enclosed(|inner, _| body(inner))
     }
 
+    /// Like [`Cx::scope`], but passes an [`Enclosing`] witness so `body` can read handles from
+    /// this scope.
     #[inline]
     pub fn scope_enclosed<T: Kind, E: Reroot>(
         &mut self,
@@ -390,6 +424,8 @@ impl<'s> Cx<'s> {
         })
     }
 
+    /// Nested scope brand without a handle mark: roots stay on the stack until this scope or the
+    /// caller's own mark releases them (used by interpreter frames).
     #[inline(always)]
     pub fn branded<V>(
         &mut self,
@@ -399,6 +435,8 @@ impl<'s> Cx<'s> {
         body(&mut inner, Enclosing::new())
     }
 
+    /// Nested handle scope that reads handles from this scope and returns plain data `V`. Because
+    /// `'inner` is higher-ranked, no inner handle can escape in `V`.
     #[inline]
     pub fn scope_reading<V, E: Reroot>(
         &mut self,
@@ -418,6 +456,8 @@ impl<'s> Cx<'s> {
         result
     }
 
+    /// Runs `step` in a fresh nested scope per iteration, releasing each iteration's roots before
+    /// the next and re-rooting only the carried value so long trampolines hold O(1) handles.
     #[inline]
     pub fn scope_loop<T: Kind, U: Kind, E: Reroot>(
         &mut self,
@@ -547,12 +587,16 @@ macro_rules! impl_copy_handle {
                 unsafe { self.raw.kind() }
             }
 
+            /// Whether more than one object refers to this one. An element of a shared list is
+            /// still reachable through that list's other owners even when this is false.
             #[inline]
             pub fn is_shared(self) -> bool {
                 // SAFETY: the handle guarantees its object is live.
                 unsafe { self.raw.refcount() > 1 }
             }
 
+            /// Pointer identity. Excluded for [`Chars`] because one text can be interned as
+            /// several objects with distinct encoding marks.
             #[inline]
             pub fn is<U: Identity>(self, other: impl Pointer<U>) -> bool
             where
@@ -566,6 +610,9 @@ macro_rules! impl_copy_handle {
                 admits::<U>(self.raw).then_some($name::new(self.raw))
             }
 
+            /// Narrows to a standard vector of `U`, returning `None` for ALTREP vectors (which
+            /// have no element storage). Only paths that fall back to expanding ALTREP may treat
+            /// `None` as "not a `U`".
             #[inline]
             pub fn standard<U: Vector>(self) -> Option<$name<$lt, U>> {
                 admits::<U>(self.raw).then_some($name::new(self.raw))
@@ -917,7 +964,7 @@ macro_rules! impl_ref_len {
     )*};
 }
 
-/// Freshly allocated vector nothing else can observe yet.
+/// Freshly allocated vector nothing else can observe yet, so filling it needs no ownership check.
 pub struct Fresh<'s, T: Vector> {
     raw: Sexp,
     scope: Brand<'s>,
@@ -949,11 +996,13 @@ impl<'s, T: Vector> Fresh<'s, T> {
         self.raw
     }
 
+    /// Exposes the vector as a shared handle in this scope.
     #[inline]
     pub fn finish(self) -> Local<'s, T> {
         Local::new(self.raw)
     }
 
+    /// Keeps exclusive write ownership after other code may read the handle via [`Owned::get`].
     #[inline]
     pub fn owned(self) -> Owned<'s, T> {
         Owned::new(self.raw)
@@ -967,6 +1016,7 @@ impl<T: Atomic> Fresh<'_, T> {
         unsafe { self.raw.slice() }
     }
 
+    /// Mutable elements to fill; needs no context because atomic vectors hold no GC pointers.
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T::Element] {
         // SAFETY: standard vector owned exclusively by `&mut self`.
@@ -992,7 +1042,8 @@ impl<T: Elements> Fresh<'_, T> {
     }
 }
 
-/// Unfilled vector from [`Cx::alloc_unfilled`], ready for a single initializing pass.
+/// Unfilled vector from [`Cx::alloc_unfilled`]. Holds no borrow of `Cx` so elements may come from
+/// slices borrowed after allocation and be written in one pass.
 pub struct Unfilled<'s, T: Vector> {
     raw: Sexp,
     scope: Brand<'s>,
@@ -1050,6 +1101,8 @@ impl<'s, T: Elements> Unfilled<'s, T> {
         Fresh::new(self.raw)
     }
 
+    /// Lets `write` copy opaque [`Item`]s from `source` into `self` like plain data (for
+    /// permutations or recycling), then counts references once afterwards.
     #[inline(always)]
     pub fn fill_from(
         self,
@@ -1082,7 +1135,8 @@ impl<'s, T: Elements> Unfilled<'s, T> {
 #[repr(transparent)]
 pub struct Item<'call>(Sexp, Brand<'call>);
 
-/// Exclusive in-place write guard borrowing `&mut Cx`.
+/// Exclusive in-place write guard borrowing `&mut Cx`, preventing R calls, allocation, or live
+/// slices while mutating.
 pub struct Write<'a, 's, T: Vector> {
     cx: &'a mut Cx<'s>,
     raw: Sexp,
@@ -1148,12 +1202,16 @@ pub struct Reader<'r> {
 }
 
 impl<'r> Reader<'r> {
+    /// Returns `None` when `source` is the vector being written, so the caller reads from its
+    /// existing mutable slice instead of aliasing it.
     #[inline]
     pub fn slice<'s: 'r, T: Atomic>(&self, source: Local<'s, T>) -> Option<&'r [T::Element]> {
         // SAFETY: `source` is rooted, distinct from `target`, and no allocation runs during write.
         (source.raw != self.target).then(|| unsafe { source.raw.slice() })
     }
 
+    /// Reads one element of `source`, which may be the vector being written because a single load
+    /// never overlaps a store.
     #[inline]
     pub fn element<'s: 'r, T: Elements>(
         &self,
@@ -1165,7 +1223,8 @@ impl<'r> Reader<'r> {
     }
 }
 
-/// Unshared rooted object that may be mutated in place through [`Owned::write`].
+/// Unshared rooted object that may be mutated in place through [`Owned::write`]. Obtained from
+/// [`Fresh::owned`] or [`Owned::assume`] after checking exclusive ownership.
 #[repr(transparent)]
 pub struct Owned<'s, T: Kind = Value> {
     raw: Sexp,
@@ -1205,6 +1264,7 @@ impl<'s, T: Kind> Owned<'s, T> {
         Owned::new(self.raw)
     }
 
+    /// Narrows to a standard vector of `U`, returning `Err(self)` for other types or ALTREP.
     #[inline]
     pub fn standard<U: Vector>(self) -> Result<Owned<'s, U>, Owned<'s, T>> {
         if admits::<U>(self.raw) {
@@ -1214,6 +1274,7 @@ impl<'s, T: Kind> Owned<'s, T> {
         }
     }
 
+    /// Temporarily narrows to kind `U` while borrowed, for callers whose vector kind is dynamic.
     #[inline]
     pub fn narrow<U: Kind>(&mut self) -> Option<&mut Owned<'s, U>> {
         // SAFETY: `Owned` is `repr(transparent)` over `Sexp` and `admits::<U>` checked the kind.
@@ -1223,6 +1284,7 @@ impl<'s, T: Kind> Owned<'s, T> {
 }
 
 impl<'s, T: Vector> Owned<'s, T> {
+    /// Whether this vector can grow in place to `length` elements without reallocating.
     #[inline]
     pub fn has_room(&self, length: usize) -> bool {
         // SAFETY: object is rooted.
@@ -1243,10 +1305,13 @@ impl<'s, T: Vector> Owned<'s, T> {
     }
 }
 
+/// Sealed trait for live handles of kind `T` (rooted or borrowing `Cx`).
 pub trait Pointer<T: Kind>: Copy + sealed::Sealed {
     fn raw(self) -> Sexp;
 }
 
+/// Object kind marker. A [`Vector`] kind means a standard vector with element storage; ALTREP
+/// objects are [`Alt`] regardless of R type so element access cannot reach non-standard storage.
 pub trait Kind: sealed::Sealed + 'static {
     #[doc(hidden)]
     fn admits(kind: SexpType, altrep: bool) -> bool;
