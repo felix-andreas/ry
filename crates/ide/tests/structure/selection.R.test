@@ -78,13 +78,12 @@ lens references "report"
 #==== fixes
 #---- lint_fixes
 flag = T
-c(1, 2,)
+if (flag == NA) c(1, 2,)
 #++++
 symbol flag (Value) at "flag"
 token "c" LibraryFunction
-fix Change to `<-`: "=" -> "<-"
 fix Change to `TRUE`: "T" -> "TRUE"
-fix Remove the trailing comma: "," -> ""
+fix Change to `is.na()` (unsafe): "flag == NA" -> "is.na(flag)"
 lens run file at line 1
 
 #---- misspelled_name

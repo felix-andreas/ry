@@ -224,6 +224,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - An item's syntax has a stamp, so an edit lowers only the items it changed
 - The analysis core's per-item and per-file tables after the type store
 - `item_links` resolves every name an item spells (settled)
+- One R argument matcher serves semantics, loading, lints, and editor features
 
 ## Editor and language server
 
@@ -241,7 +242,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Parameter hints and call hierarchy follow R's own call rules
 - The debugger lives inside the interpreter (built, with exceptions)
 - Range formatting is a cut of the whole-file format
-- Bug lints are on by default, style lints are opt-in
+- Bug lints are on by default, style lints are opt-in (built, with exceptions)
 - `ry check` keeps an on-disk record of its findings
 - The data-table lint is opt-in and marks only constructors
 - The language server reads the check record
@@ -265,6 +266,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A local typed by a signature's type parameter reads as that parameter
 - `# ry: expect(code)` reports when its finding is gone
 - A foreach iterator and a global-creating `<<-` are declarations
+- Style and object-system lints are opt-in
 
 ## Interpreter
 
@@ -323,6 +325,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A lookup that inherits past the namespace registry fails through a typed walk error (settled)
 - `Tailcall` and `Exec` replace the frame through a continuation its popper runs
 - An argument reference forces on the caller's slots without the general path (settled)
+- A tier-0 call takes, forces and gives back a slot reference inline (settled)
 
 ## Builtins and base R
 

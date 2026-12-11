@@ -4,6 +4,10 @@ file DESCRIPTION
 | Package: ledger
 | Version: 0.1.0
 | Imports: R6
+file ry.toml
+| [lint]
+| assignment-operator = "warn"
+| trailing-comma = "warn"
 file NAMESPACE
 | export(balance)
 file tests/testthat/test-ledger.R

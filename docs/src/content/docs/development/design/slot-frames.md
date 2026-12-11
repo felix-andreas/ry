@@ -485,7 +485,10 @@ code.
   While nothing observes promises, a reference to a caller's slot that holds a value, and a code
   reference from a slot frame, force without the general path's handle scope and its dispatch on
   the promise's kind (`force_unforced_raw`), which saves about 120 of a call's 1,800 instructions
-  under a calling handler.
+  under a calling handler. Tier 0 does the whole round trip of a slot reference inside its
+  handlers: the call takes the pool's next reference when it names the same variable, `GetVar`
+  settles it from a caller slot that holds a value, and the return gives it back by clearing
+  its value. A reference of any other kind takes the general paths.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is
   false for a code reference, `substitute`, `match.call` and `sys.call` read the name or source
   from the expression, and

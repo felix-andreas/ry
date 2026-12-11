@@ -1423,23 +1423,11 @@ impl<'a, 'db> Judge<'a, 'db> {
 
     /// Whether control never leaves `id` by its end.
     fn diverges(&self, id: ExprId) -> bool {
-        let module = self.judged.module;
-        match *module.kind(id) {
-            ExpressionKind::Break | ExpressionKind::Next => true,
-            ExpressionKind::Paren(inner) => self.diverges(inner),
-            ExpressionKind::Block { statements } => module[statements]
-                .last()
-                .is_some_and(|&last| self.diverges(last)),
-            ExpressionKind::If {
-                then_branch,
-                else_branch: Some(else_branch),
-                ..
-            } => self.diverges(then_branch) && self.diverges(else_branch),
-            ExpressionKind::Call { callee, .. } => {
+        self.judged
+            .module
+            .diverges(id, crate::hir::DivergenceMode::Trailing, &|callee| {
                 matches!(self.callee(callee), Callee::Return | Callee::Stop)
-            }
-            _ => false,
-        }
+            })
     }
 
     fn walk(&mut self, id: ExprId, usage: Use) {
@@ -1922,10 +1910,7 @@ impl<'a, 'db> Judge<'a, 'db> {
             return;
         }
         let module = self.judged.module;
-        let mut inner = operand;
-        while let ExpressionKind::Paren(next) = *module.kind(inner) {
-            inner = next;
-        }
+        let inner = module.peel_parens(operand);
         let called = match *module.kind(inner) {
             ExpressionKind::Binary {
                 operator: BinaryOperator::Pipe,
@@ -3177,42 +3162,27 @@ fn matched_formals(
     if parameters.len() > 64 {
         return None;
     }
-    let bit = |index: usize| 1u64 << index;
-    let mut supplied = 0u64;
-    let mut partial: SmallVec<[Symbol; 4]> = SmallVec::new();
-    for (name, _) in arguments {
-        let Some(name) = name else { continue };
-        match parameters
-            .iter()
-            .position(|parameter| parameter.name == *name)
-        {
-            Some(index) if supplied & bit(index) == 0 => supplied |= bit(index),
-            Some(_) => return None,
-            None => partial.push(*name),
-        }
-    }
-    let exact = supplied;
-    for name in partial {
-        let mut fits = (0..parameters.len()).filter(|&index| {
-            exact & bit(index) == 0 && parameters[index].name.as_str().starts_with(name.as_str())
-        });
-        match (fits.next(), fits.next()) {
-            (Some(index), None) if supplied & bit(index) == 0 => supplied |= bit(index),
-            _ => return None,
-        }
-    }
-    let mut open = (0..parameters.len()).filter(|&index| supplied & bit(index) == 0);
-    let mut filled = supplied;
-    for (name, _) in arguments {
-        if name.is_none() {
-            filled |= bit(open.next()?);
-        }
-    }
-    parameters
+    let formal_names: SmallVec<[&str; 16]> = parameters
         .iter()
-        .enumerate()
-        .all(|(index, parameter)| filled & bit(index) != 0 || parameter.default.is_some())
-        .then_some(filled)
+        .map(|parameter| parameter.name.as_str())
+        .collect();
+    let matched = crate::match_r_arguments(
+        &formal_names,
+        arguments.iter().map(|(name, _)| name.map(Symbol::as_str)),
+        crate::MatchMode::Partial,
+    );
+    if matched.error.is_some() {
+        return None;
+    }
+    let mut filled = 0u64;
+    for (index, (slot, parameter)) in matched.formals.iter().zip(parameters).enumerate() {
+        if slot.is_some() {
+            filled |= 1u64 << index;
+        } else if parameter.default.is_none() {
+            return None;
+        }
+    }
+    Some(filled)
 }
 
 /// What a name of R, of a package or of ry's own library calls.

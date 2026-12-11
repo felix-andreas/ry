@@ -991,7 +991,7 @@ impl Constraint {
             .map(|(spelling, _)| *spelling)
     }
 
-    pub fn from_spelling(text: &str) -> Option<Constraint> {
+    pub(crate) fn from_spelling(text: &str) -> Option<Constraint> {
         Constraint::SPELLINGS
             .iter()
             .find(|(spelling, _)| *spelling == text)

@@ -112,36 +112,6 @@ impl Tree {
         }
     }
 
-    /// This window copied into columns of its own, so that keeping it does not keep the rest of
-    /// its file's tree alive. It compares equal to the window it was copied from.
-    pub fn detach(&self) -> Tree {
-        let window = self.column(0)..self.column(self.len);
-        let text_start = usize::from(self.base);
-        let first = self.first;
-        let base = self.base;
-        let columns = &self.columns;
-        Tree::from_columns(Columns {
-            text: columns.text[text_start..text_start + usize::from(self.end_offset(0))].into(),
-            kinds: columns.kinds[window.clone()].into(),
-            starts: columns.starts[window.clone()]
-                .iter()
-                .map(|&start| start - base)
-                .collect(),
-            ends: columns.ends[window.clone()]
-                .iter()
-                .map(|&end| end - first)
-                .collect(),
-            parents: iter::once(NO_PARENT)
-                .chain(
-                    columns.parents[window]
-                        .iter()
-                        .skip(1)
-                        .map(|&parent| parent - first),
-                )
-                .collect(),
-        })
-    }
-
     #[inline]
     fn column(&self, index: u32) -> usize {
         (self.first + index) as usize
@@ -752,13 +722,87 @@ fn token(tree: &Arc<Tree>, index: u32) -> SyntaxToken {
     }
 }
 
+macro_rules! impl_syntax_cursor {
+    ($($ty:ident),+ $(,)?) => {
+        $(
+            impl $ty {
+                pub fn tree(&self) -> &Arc<Tree> {
+                    &self.tree
+                }
+
+                pub fn kind(&self) -> SyntaxKind {
+                    self.tree.kind(self.index)
+                }
+
+                pub fn text_range(&self) -> TextRange {
+                    self.tree.range(self.index)
+                }
+
+                pub fn text(&self) -> &str {
+                    self.tree.slice(self.text_range())
+                }
+
+                pub fn parent(&self) -> Option<SyntaxNode> {
+                    Some(node(&self.tree, self.tree.parent(self.index)?))
+                }
+
+                pub fn next_sibling_or_token(&self) -> Option<SyntaxElement> {
+                    Some(element(
+                        &self.tree,
+                        self.tree.next_sibling_or_token(self.index)?,
+                    ))
+                }
+
+                pub fn prev_sibling_or_token(&self) -> Option<SyntaxElement> {
+                    Some(element(
+                        &self.tree,
+                        self.tree.prev_sibling_or_token(self.index)?,
+                    ))
+                }
+
+                /// This element and then its siblings in `direction`, nodes and tokens included.
+                pub fn siblings_with_tokens(
+                    &self,
+                    direction: Direction,
+                ) -> impl Iterator<Item = SyntaxElement> + use<> {
+                    siblings_with_tokens(&self.tree, self.index, direction)
+                }
+
+                /// The element's position among its parent's children, nodes and tokens included.
+                pub fn index(&self) -> usize {
+                    self.tree.index_in_parent(self.index)
+                }
+            }
+
+            impl PartialEq for $ty {
+                fn eq(&self, other: &$ty) -> bool {
+                    self.index == other.index && Arc::ptr_eq(&self.tree, &other.tree)
+                }
+            }
+
+            impl Eq for $ty {}
+
+            impl Hash for $ty {
+                fn hash<H: Hasher>(&self, state: &mut H) {
+                    Arc::as_ptr(&self.tree).hash(state);
+                    self.index.hash(state);
+                }
+            }
+
+            impl fmt::Display for $ty {
+                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str(self.text())
+                }
+            }
+        )+
+    };
+}
+
+impl_syntax_cursor!(SyntaxNode, SyntaxToken);
+
 impl SyntaxNode {
     pub fn new_root(tree: Arc<Tree>) -> SyntaxNode {
         SyntaxNode { tree, index: 0 }
-    }
-
-    pub fn tree(&self) -> &Arc<Tree> {
-        &self.tree
     }
 
     /// This node as a borrowed cursor, for walks that should not touch the reference count.
@@ -785,27 +829,6 @@ impl SyntaxNode {
     /// The node as a tree of its own, with offsets counted from its start.
     pub fn subtree(&self) -> Tree {
         self.tree.subtree(self.node_ref())
-    }
-
-    /// The node as a tree with columns of its own; see [`Tree::detach`].
-    pub fn detached_subtree(&self) -> Tree {
-        self.subtree().detach()
-    }
-
-    pub fn kind(&self) -> SyntaxKind {
-        self.tree.kind(self.index)
-    }
-
-    pub fn text_range(&self) -> TextRange {
-        self.tree.range(self.index)
-    }
-
-    pub fn text(&self) -> &str {
-        self.tree.slice(self.text_range())
-    }
-
-    pub fn parent(&self) -> Option<SyntaxNode> {
-        Some(node(&self.tree, self.tree.parent(self.index)?))
     }
 
     /// This node and then its ancestors, innermost first.
@@ -855,20 +878,6 @@ impl SyntaxNode {
         self.siblings(Direction::Prev).nth(1)
     }
 
-    pub fn next_sibling_or_token(&self) -> Option<SyntaxElement> {
-        Some(element(
-            &self.tree,
-            self.tree.next_sibling_or_token(self.index)?,
-        ))
-    }
-
-    pub fn prev_sibling_or_token(&self) -> Option<SyntaxElement> {
-        Some(element(
-            &self.tree,
-            self.tree.prev_sibling_or_token(self.index)?,
-        ))
-    }
-
     /// This node and then its sibling nodes in `direction`.
     pub fn siblings(&self, direction: Direction) -> impl Iterator<Item = SyntaxNode> + use<> {
         let tree = self.tree.clone();
@@ -883,14 +892,6 @@ impl SyntaxNode {
                 let tree = self.tree.clone();
                 move |index| node(&tree, index)
             })
-    }
-
-    /// This node and then its siblings in `direction`, tokens included.
-    pub fn siblings_with_tokens(
-        &self,
-        direction: Direction,
-    ) -> impl Iterator<Item = SyntaxElement> + use<> {
-        siblings_with_tokens(&self.tree, self.index, direction)
     }
 
     /// This node and every node under it, in preorder.
@@ -959,26 +960,6 @@ impl SyntaxNode {
             self.tree.child_or_token_at_range(self.index, range)?,
         ))
     }
-
-    /// The node's position among its parent's children, tokens included.
-    pub fn index(&self) -> usize {
-        self.tree.index_in_parent(self.index)
-    }
-}
-
-impl PartialEq for SyntaxNode {
-    fn eq(&self, other: &SyntaxNode) -> bool {
-        self.index == other.index && Arc::ptr_eq(&self.tree, &other.tree)
-    }
-}
-
-impl Eq for SyntaxNode {}
-
-impl Hash for SyntaxNode {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.tree).hash(state);
-        self.index.hash(state);
-    }
 }
 
 impl fmt::Debug for SyntaxNode {
@@ -1004,63 +985,15 @@ impl fmt::Debug for SyntaxNode {
     }
 }
 
-impl fmt::Display for SyntaxNode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.text())
-    }
-}
-
 impl SyntaxToken {
-    pub fn tree(&self) -> &Arc<Tree> {
-        &self.tree
-    }
-
-    pub fn kind(&self) -> SyntaxKind {
-        self.tree.kind(self.index)
-    }
-
-    pub fn text_range(&self) -> TextRange {
-        self.tree.range(self.index)
-    }
-
-    pub fn text(&self) -> &str {
-        self.tree.slice(self.text_range())
-    }
-
     /// The token as a borrowed value, for code that reads it without keeping it.
     pub fn token_ref(&self) -> TokenRef<'_> {
         token_ref(&self.tree, self.index)
     }
 
-    pub fn parent(&self) -> Option<SyntaxNode> {
-        Some(node(&self.tree, self.tree.parent(self.index)?))
-    }
-
     /// The token's ancestors, innermost first.
     pub fn parent_ancestors(&self) -> impl Iterator<Item = SyntaxNode> + use<> {
         iter::successors(self.parent(), SyntaxNode::parent)
-    }
-
-    pub fn next_sibling_or_token(&self) -> Option<SyntaxElement> {
-        Some(element(
-            &self.tree,
-            self.tree.next_sibling_or_token(self.index)?,
-        ))
-    }
-
-    pub fn prev_sibling_or_token(&self) -> Option<SyntaxElement> {
-        Some(element(
-            &self.tree,
-            self.tree.prev_sibling_or_token(self.index)?,
-        ))
-    }
-
-    /// This token and then its siblings in `direction`, nodes included.
-    pub fn siblings_with_tokens(
-        &self,
-        direction: Direction,
-    ) -> impl Iterator<Item = SyntaxElement> + use<> {
-        siblings_with_tokens(&self.tree, self.index, direction)
     }
 
     pub fn next_token(&self) -> Option<SyntaxToken> {
@@ -1069,26 +1002,6 @@ impl SyntaxToken {
 
     pub fn prev_token(&self) -> Option<SyntaxToken> {
         Some(token(&self.tree, self.tree.prev_token(self.index)?))
-    }
-
-    /// The token's position among its parent's children, nodes included.
-    pub fn index(&self) -> usize {
-        self.tree.index_in_parent(self.index)
-    }
-}
-
-impl PartialEq for SyntaxToken {
-    fn eq(&self, other: &SyntaxToken) -> bool {
-        self.index == other.index && Arc::ptr_eq(&self.tree, &other.tree)
-    }
-}
-
-impl Eq for SyntaxToken {}
-
-impl Hash for SyntaxToken {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.tree).hash(state);
-        self.index.hash(state);
     }
 }
 
@@ -1106,32 +1019,27 @@ impl fmt::Debug for SyntaxToken {
     }
 }
 
-impl fmt::Display for SyntaxToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.text())
-    }
+macro_rules! forward_element {
+    ($(pub fn $name:ident(&self) -> $ret:ty;)+) => {
+        $(
+            pub fn $name(&self) -> $ret {
+                match self {
+                    NodeOrToken::Node(node) => node.$name(),
+                    NodeOrToken::Token(token) => token.$name(),
+                }
+            }
+        )+
+    };
 }
 
 impl SyntaxElement {
-    pub fn kind(&self) -> SyntaxKind {
-        match self {
-            NodeOrToken::Node(node) => node.kind(),
-            NodeOrToken::Token(token) => token.kind(),
-        }
-    }
-
-    pub fn text_range(&self) -> TextRange {
-        match self {
-            NodeOrToken::Node(node) => node.text_range(),
-            NodeOrToken::Token(token) => token.text_range(),
-        }
-    }
-
-    pub fn parent(&self) -> Option<SyntaxNode> {
-        match self {
-            NodeOrToken::Node(node) => node.parent(),
-            NodeOrToken::Token(token) => token.parent(),
-        }
+    forward_element! {
+        pub fn kind(&self) -> SyntaxKind;
+        pub fn text_range(&self) -> TextRange;
+        pub fn parent(&self) -> Option<SyntaxNode>;
+        pub fn next_sibling_or_token(&self) -> Option<SyntaxElement>;
+        pub fn prev_sibling_or_token(&self) -> Option<SyntaxElement>;
+        pub fn index(&self) -> usize;
     }
 
     /// The element's ancestors, starting at the element itself for a node and at the parent
@@ -1142,27 +1050,6 @@ impl SyntaxElement {
             NodeOrToken::Token(token) => token.parent(),
         };
         iter::successors(first, SyntaxNode::parent)
-    }
-
-    pub fn next_sibling_or_token(&self) -> Option<SyntaxElement> {
-        match self {
-            NodeOrToken::Node(node) => node.next_sibling_or_token(),
-            NodeOrToken::Token(token) => token.next_sibling_or_token(),
-        }
-    }
-
-    pub fn prev_sibling_or_token(&self) -> Option<SyntaxElement> {
-        match self {
-            NodeOrToken::Node(node) => node.prev_sibling_or_token(),
-            NodeOrToken::Token(token) => token.prev_sibling_or_token(),
-        }
-    }
-
-    pub fn index(&self) -> usize {
-        match self {
-            NodeOrToken::Node(node) => node.index(),
-            NodeOrToken::Token(token) => token.index(),
-        }
     }
 }
 
@@ -1291,39 +1178,29 @@ impl Walk {
     }
 }
 
-pub struct Preorder(Walk);
+macro_rules! impl_preorder {
+    ($name:ident, $item:ty, $make:ident) => {
+        pub struct $name(Walk);
 
-impl Preorder {
-    pub fn skip_subtree(&mut self) {
-        self.0.skip_subtree();
-    }
+        impl $name {
+            pub fn skip_subtree(&mut self) {
+                self.0.skip_subtree();
+            }
+        }
+
+        impl Iterator for $name {
+            type Item = WalkEvent<$item>;
+
+            fn next(&mut self) -> Option<WalkEvent<$item>> {
+                let tree = self.0.tree.clone();
+                Some(self.0.next()?.map(|index| $make(&tree, index)))
+            }
+        }
+    };
 }
 
-impl Iterator for Preorder {
-    type Item = WalkEvent<SyntaxNode>;
-
-    fn next(&mut self) -> Option<WalkEvent<SyntaxNode>> {
-        let tree = self.0.tree.clone();
-        Some(self.0.next()?.map(|index| node(&tree, index)))
-    }
-}
-
-pub struct PreorderWithTokens(Walk);
-
-impl PreorderWithTokens {
-    pub fn skip_subtree(&mut self) {
-        self.0.skip_subtree();
-    }
-}
-
-impl Iterator for PreorderWithTokens {
-    type Item = WalkEvent<SyntaxElement>;
-
-    fn next(&mut self) -> Option<WalkEvent<SyntaxElement>> {
-        let tree = self.0.tree.clone();
-        Some(self.0.next()?.map(|index| element(&tree, index)))
-    }
-}
+impl_preorder!(Preorder, SyntaxNode, node);
+impl_preorder!(PreorderWithTokens, SyntaxElement, element);
 
 /// A node borrowed from a tree: navigating one copies two words and touches no reference count.
 #[derive(Clone, Copy)]

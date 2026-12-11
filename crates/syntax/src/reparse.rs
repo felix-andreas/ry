@@ -16,7 +16,7 @@ use {
     text_size::{TextRange, TextSize},
 };
 
-pub fn try_splice(
+pub(crate) fn try_splice(
     old: &Parse,
     new_text: &str,
     deleted: TextRange,

@@ -160,19 +160,10 @@ neither is `setGeneric("f")` after `f <- function(...)`, because it builds the g
 existing function. A read inside a function body does not count, since the body runs after both
 bindings.
 
-**`assignment-operator`** (warning): `=` used for assignment, where `<-` says unambiguously that the
-line assigns rather than passes an argument.
-
 **`boolean-shorthand`** (warning): `T` or `F`, which are ordinary variables that any code can
 reassign, unlike `TRUE` and `FALSE`. A file that binds `T` or `F` itself, even as a parameter, gets
 no finding for that name, because there it may mean the binding, and neither does the symbol in
 `quote(F)`.
-
-**`trailing-comma`** (warning): a comma after a call's last argument. R reads it as an empty
-argument, which fails only when the callee evaluates it: `c(1, 2, )` stops with "argument 3 is
-empty", while `ngettext(2, "a", "b", )` runs, because the empty argument leaves `domain` at its
-default. Empty arguments are allowed in `alist()`, where `alist(x = )` declares a formal with no
-default, and in a call whose arguments are all empty, such as `xts(,)`.
 
 **`equals-na`** (warning): a comparison with `NA`, such as `x == NA`, which gives `NA` whatever `x`
 holds, so it never tests whether a value is missing. The fix to `is.na(x)` is unsafe because the
@@ -215,22 +206,6 @@ was meant for the length. The fix moves it outside, and is unsafe because it cha
 
 ```text
 ! `length(x == 0)` is the length of the comparison, not a test of the length. Did you mean `length(x) == 0`?
-```
-
-**`object-system`** (warning): a definition from S4, Reference Classes or R6, which is a call to
-`setClass`, `setGeneric`, `setMethod`, `setValidity`, `setRefClass` or `R6Class`. That code still
-runs, but ry checks [records and tagged unions](/guide#records-tags-and-match) statically and
-cannot see inside these classes, so it recommends those instead:
-
-```text
-! `setClass` defines an S4 class. ry recommends a record or a tagged union instead
-```
-
-With `[check] object-systems = false`, each definition is an error instead, whatever the `[lint]`
-level says:
-
-```text
-x S4 classes are turned off in this project (`[check] object-systems = false`), so `setClass` cannot define an S4 class. Use a record or a tagged union instead
 ```
 
 **`s3-method-signature`** (warning): an S3 method whose parameters do not fit its generic, by the
@@ -341,8 +316,34 @@ of the same name instead (`if (flag) t <- 5; t + 1` reads base `t`). It is off b
 conditions that always agree as independent, so `if (ok) v <- 1` followed by `if (ok) print(v)` is
 reported although it is safe.
 
-**`naming-style`** (warning), with `[lint] naming-style = "snake_case"` or `"camelCase"`: a variable
+**`naming-style`** (off by default), with `[lint] naming-style = "snake_case"` or `"camelCase"`: a variable
 or parameter in the other style. `SCREAMING_SNAKE_CASE` always conforms.
+
+**`assignment-operator`** (off by default): `=` used for assignment, where `<-` says unambiguously
+that the line assigns rather than passes an argument.
+
+**`trailing-comma`** (off by default): a comma after a call's last argument. R reads it as an empty
+argument, which fails only when the callee evaluates it: `c(1, 2, )` stops with "argument 3 is
+empty", while `ngettext(2, "a", "b", )` and calls using rlang's dynamic dots run fine. Empty
+arguments are allowed in `alist()`, where `alist(x = )` declares a formal with no default, and in a
+call whose arguments are all empty, such as `xts(,)`.
+
+**`object-system`** (off by default): a definition from S4, Reference Classes or R6, which is a call
+to `setClass`, `setClassUnion`, `setGeneric`, `setMethod`, `setValidity`, `setRefClass` or
+`R6Class`. That code runs unchanged; enable `[lint] object-system = "warn"` (or `"error"`) when you
+want ry to flag these definitions in favor of
+[records and tagged unions](/guide#records-tags-and-match):
+
+```text
+! `setClass` defines an S4 class. ry recommends a record or a tagged union instead
+```
+
+With `[check] object-systems = false`, each definition is an error instead, whatever the `[lint]`
+level says:
+
+```text
+x S4 classes are turned off in this project (`[check] object-systems = false`), so `setClass` cannot define an S4 class. Use a record or a tagged union instead
+```
 
 **`unused-parameter`** (off by default): a parameter the body never reads. S3 generics and methods
 are exempt, because the generic dictates their parameters.

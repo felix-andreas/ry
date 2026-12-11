@@ -65,6 +65,9 @@ fn lint_fixtures() {
 fn lint_style_fixtures() {
     let config = LintConfig {
         naming_style: Some(NameStyle::Snake),
+        assignment_operator: LintLevel::Warn,
+        trailing_comma: LintLevel::Warn,
+        object_system: LintLevel::Warn,
         unused_parameter: LintLevel::Warn,
         shadows_builtin: LintLevel::Warn,
         shadows_namespace: LintLevel::Warn,

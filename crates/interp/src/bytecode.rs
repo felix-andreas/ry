@@ -44,7 +44,7 @@
 
 use {
     crate::{
-        Frame, Interp, Signalling,
+        Frame, Interp, PooledReference, Signalling,
         arith::{self, MATHS, math_index},
         builtins::{Arg, BuiltinDef, Call, DirectNames, Generic, Replacement, internal},
         conditions, deparse,
@@ -9226,7 +9226,28 @@ unsafe fn call_fast<
                         } else {
                             eval::NO_REFERENCE_SLOT
                         };
-                        eval::argument_reference(owner, slot, expression)
+                        // The pool's next reference, given back unforced by the last call that
+                        // used it and naming the same variable, needs only its target aimed.
+                        let index = interp.references_used as usize;
+                        match interp.references.get(index) {
+                            Some(&PooledReference { promise, target })
+                                if promise.refcount() == 1
+                                    && promise.cdr() == expression
+                                    && promise.tag() == nil
+                                    && promise.attrib() == target
+                                    && !promise.has_gp(eval::PROMISE_INTERRUPTED) =>
+                            {
+                                debug_assert!(promise.car() == unbound);
+                                let aim = target.data().cast::<i32>();
+                                aim.write(owner as i32);
+                                aim.add(1).write(slot as i32);
+                                aim.add(2).write(interp.frames[owner].slots as i32);
+                                interp.references_used += 1;
+                                activity::count(Counter::ArgumentReferences);
+                                Ok(promise)
+                            }
+                            _ => eval::argument_reference(owner, slot, expression),
+                        }
                     };
                     match reference {
                         Ok(reference) => reference,
@@ -9532,7 +9553,25 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     machine.mark = resume.mark;
     machine.loops = &mut *resume.loops;
     reload(state);
-    if interp.references_used != resume.references {
+    // A slot reference goes back to the pool by giving up its value; whatever else a reference
+    // changed (its code, its environment, its target) the general release restores.
+    let mark = resume.references as usize;
+    let mut used = interp.references_used as usize;
+    while used > mark {
+        let PooledReference { promise, target } = *interp.references.get_unchecked(used - 1);
+        if promise.cdr().kind() != SexpType::Symbol
+            || promise.tag() != nil
+            || promise.attrib() != target
+        {
+            break;
+        }
+        if promise.car() != heap.known().unbound {
+            heap.unsettle_promise(promise);
+        }
+        used -= 1;
+    }
+    interp.references_used = used as u32;
+    if used != mark {
         eval::release_references(resume.references);
     }
     let call_at = resume.call_at;
@@ -9600,9 +9639,48 @@ unsafe fn get_var_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usiz
     };
     match value.kind() {
         SexpType::Promise => {
-            value = value.car();
+            let promise = value;
+            value = promise.car();
             if value == known.unbound {
-                return None;
+                // An argument reference to a caller's slot that holds a value settles here, as
+                // `force_unforced_raw`'s quick path would settle it, without leaving the
+                // handler: the general forcing path is most of what an argument costs.
+                const UNSETTLED: u16 = eval::PROMISE_SEEN
+                    | eval::PROMISE_INTERRUPTED
+                    | gp::CHECKED_PROMISE
+                    | gp::ARGUMENT_REFERENCE;
+                if promise.gp() & UNSETTLED != gp::ARGUMENT_REFERENCE
+                    || promise.tag() != known.nil
+                    || activity::observers() != 0
+                {
+                    return None;
+                }
+                let target = promise.attrib().data().cast::<i32>();
+                let (slot, header) = (*target.add(1) as u32, *target.add(2) as usize);
+                if slot == eval::NO_REFERENCE_SLOT || *register_address(header) != known.nil {
+                    return None;
+                }
+                debug_assert!(
+                    interp()
+                        .frames
+                        .get(*target as usize)
+                        .is_some_and(|frame| frame.slots as usize == header),
+                    "an argument reference outlived the frame it names"
+                );
+                let held = *register_address(header + 1 + slot as usize);
+                value = match held.kind() {
+                    SexpType::Promise => held.car(),
+                    _ => held,
+                };
+                if value == known.unbound
+                    || value == known.missing_arg
+                    || !(*state.heap).try_settle_promise(promise, value)
+                {
+                    return None;
+                }
+                if activity::enabled() {
+                    activity::record(Counter::PromisesForced);
+                }
             }
         }
         SexpType::Symbol if value == known.missing_arg || value == known.unbound => return None,
@@ -11328,11 +11406,29 @@ unsafe fn after_call(
 /// as `CallGeneric` does, so the pc after a call is read from the code.
 #[inline(always)]
 unsafe fn after_instruction(code: *const i32, at: usize) -> usize {
-    let Some(op) = op_of(*code.add(at) as u32) else {
-        unreachable!("a call instruction has an opcode");
-    };
-    at + 1 + operand_count(op)
+    let word = *code.add(at) as u32;
+    debug_assert!(op_of(word).is_some(), "a call instruction has an opcode");
+    at + *INSTRUCTION_LENGTHS.as_ptr().add((word & OP_MASK) as usize) as usize
 }
+
+/// The length in words of an instruction by its handler table position, quickened forms
+/// included, so the pc after a call is one load rather than a decode of its word.
+static INSTRUCTION_LENGTHS: [u8; HANDLER_COUNT] = {
+    let mut lengths = [0u8; HANDLER_COUNT];
+    let mut index = 0;
+    while index < HANDLER_COUNT {
+        let op = if index < OPS.len() {
+            OPS[index]
+        } else if index == POSITIONAL_CALL_BUILTIN || index == STANDARD_GENERIC_CALL {
+            Op::CallBuiltin
+        } else {
+            Op::Arithmetic
+        };
+        lengths[index] = (1 + operand_count(op)) as u8;
+        index += 1;
+    }
+    lengths
+};
 
 /// The arguments of the closure call `call` at `instruction`, each compiled to run as a promise
 /// on the frame's slots where the compiler can, which the site compiles on its first call.

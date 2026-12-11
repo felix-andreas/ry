@@ -532,7 +532,10 @@ pub fn store(root: &Path, record: &Record) -> io::Result<()> {
 }
 
 /// A finding as the record stores it, so two runs' findings compare without sharing a database.
-pub fn recorded_form(diagnostic: &Diagnostic, files: &[SourceFile]) -> Option<RecordedDiagnostic> {
+pub(crate) fn recorded_form(
+    diagnostic: &Diagnostic,
+    files: &[SourceFile],
+) -> Option<RecordedDiagnostic> {
     let positions: FxHashMap<SourceFile, u32> = files
         .iter()
         .enumerate()

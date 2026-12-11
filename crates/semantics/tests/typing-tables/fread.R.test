@@ -189,3 +189,16 @@ sorted: Unknown
 0..6 warning[unused] `sorted` is assigned but never used
 83..87 error[type-mismatch] expected a numeric value (`integer` or `double`), found `NULL`
 19..25 error[strict] strict mode: parameter `values` has no type. How the function uses it does not determine one, so any value is accepted unchecked. Annotate it, as in `values: TYPE`
+
+#---- ambiguous_partial_name_does_not_bind_file
+#~~~~ data/prices.csv
+id,price
+1,10.5
+#~~~~ main.R
+library(data.table)
+prices <- fread(fi = "data/prices.csv")
+#++++
+Any
+prices: data.table
+20..26 warning[unused] `prices` is assigned but never used
+

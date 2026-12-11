@@ -135,9 +135,8 @@ pub mod layout {
     use super::{Binding, Bindings, Frame};
     /// The `u64` symbol filter ([`super::filter_bit`]).
     pub const FILTER: usize = std::mem::offset_of!(Frame, filter);
-    /// The `u32` formal count, whose top bit ([`SHADOWED`]) turns hints off.
+    /// The `u32` formal count, whose top bit turns hints off.
     pub const FORMALS: usize = std::mem::offset_of!(Frame, formals);
-    pub const SHADOWED: u32 = super::SHADOWED;
     /// The `u32` slot count.
     pub const LENGTH: usize =
         std::mem::offset_of!(Frame, bindings) + std::mem::offset_of!(Bindings, length);
