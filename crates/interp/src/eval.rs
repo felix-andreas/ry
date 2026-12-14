@@ -20,7 +20,10 @@ use {
             Pairlist, Pointer, Promise, Real, Step, Str, StringFill, Symbol, Tagged, Value, safe,
         },
         interp, moves, scope,
-        unwind::{ArgumentReader, Jump, R, Rooted, Unwind, error, error_in, missing_argument},
+        unwind::{
+            ArgumentReader, ErrorClass, Jump, R, RError, Rooted, Unwind, error, error_in,
+            missing_argument,
+        },
         utils::record_profile_sample,
         values::{self, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
     },
@@ -48,6 +51,12 @@ pub const PROMISE_SEEN: u16 = 1 << 0;
 /// warns as GNU R does for a `PRSEEN` of 2. A read that settles a promise without forcing it
 /// leaves such a promise to forcing, which gives the warning.
 pub const PROMISE_INTERRUPTED: u16 = 1 << 1;
+
+/// The bit of a pooled argument reference to a slot frame's compiled argument code
+/// ([`code_reference`]). Such a reference keeps the code in its environment field and the
+/// code's source as its expression, forced or not, until it is placed for another argument,
+/// so the next call from the same site takes it with only its target aimed.
+pub const CODE_REFERENCE: u16 = 1 << 2;
 
 /// Evaluates `expression` in `env`. An error raised below is signalled here, so handlers run
 /// close to where it happened.
@@ -1057,10 +1066,40 @@ unsafe fn force_unforced_raw(promise: Sexp) -> R<Sexp> {
             promise.set_gp_bits(PROMISE_SEEN, false);
             promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
             let value = result?;
-            heap.settle_promise(promise, value);
+            heap.settle_promise_value(promise, value);
             heap.root(value);
             return Ok(value);
         }
+    }
+    // A builtin's argument, or a reference detached as its call returned, is an ordinary
+    // promise over a running slot frame's environment, whose code runs on the frame's slots
+    // as `slot_promise_value` would run it.
+    let environment = promise.tag();
+    let code = promise.attrib();
+    if !promise
+        .has_gp(gp::ARGUMENT_REFERENCE | PROMISE_SEEN | PROMISE_INTERRUPTED | gp::CHECKED_PROMISE)
+        && environment.kind() == SexpType::Environment
+        && environment.has_gp(gp::SLOT_FRAME)
+        && activity::observers() == 0
+        && bytecode::has_slot_table(code)
+        && let Some(owner) = crate::heap().slot_owner(environment)
+        && let Some(frame) = interp().frames.get(owner)
+        && frame.pending.raw() == environment
+        && !crate::moves::tracking()
+    {
+        let (function, header) = (frame.function.raw(), frame.slots as usize);
+        let heap = crate::heap();
+        // The code can remove the last binding that holds the promise.
+        heap.root(promise);
+        activity::count(Counter::PromisesForced);
+        promise.set_gp_bits(PROMISE_SEEN, true);
+        let result = bytecode::run_promise_on_slots(code, function, owner, header);
+        promise.set_gp_bits(PROMISE_SEEN, false);
+        promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
+        let value = result?;
+        heap.settle_promise(promise, value);
+        heap.root(value);
+        return Ok(value);
     }
     // The caller holds the promise, and `force_unforced` roots it before anything can collect.
     handles::in_caller_scope(|context| {
@@ -1074,7 +1113,12 @@ pub fn promise_value<'s>(context: &mut Cx<'s>, promise: Local<'_, Promise>) -> R
     if !handles::is_unbound(result) {
         return Ok(context.root(result));
     }
-    force_unforced(context, promise)
+    // SAFETY: the caller's handle roots the promise, forcing runs R code, which `&mut Cx`
+    // permits, and the value is rooted before anything else allocates.
+    unsafe {
+        let value = force_unforced_raw(promise.raw())?;
+        Ok(context.root(Gc::adopt(value)))
+    }
 }
 
 /// The value a promise or plain value stands for ([`promise_value`]).
@@ -1093,9 +1137,14 @@ fn force_unforced<'s>(context: &mut Cx<'s>, promise: Local<'_, Promise>) -> R<Lo
     context.scope(|context| {
         let promise = context.root(promise);
         if promise.read(context).has_flag(PROMISE_SEEN) {
-            return Err(error(
-                "promise already under evaluation: recursive default argument reference or earlier problems?",
-            ));
+            // Signalled here, as GNU R's `errorcall` does, because a forcing that tier 0 or a
+            // prologue runs reaches no builtin boundary before it leaves the handlers in force.
+            let failure = RError {
+                message: "promise already under evaluation: recursive default argument reference or earlier problems?".into(),
+                call: unbound(),
+                class: ErrorClass::Simple,
+            };
+            return Err(conditions::signal_failure(context, failure));
         }
         handles::forcing(context, promise)?;
         activity::count(Counter::PromisesForced);
@@ -1824,6 +1873,7 @@ pub fn compiled_reference<'c, 's>(
 fn place_code_reference<'c>(context: &'c Cx<'_>, owner: usize, code: Gc<'_>) -> Gc<'c, Promise> {
     let reference = place_reference(context, source_of(code), Some((owner, NO_REFERENCE_SLOT)));
     context.set_promise_environment(reference, code);
+    reference.set_flags(CODE_REFERENCE, true);
     reference
 }
 
@@ -1884,9 +1934,14 @@ fn place_reference<'c>(
     if !reference.code().is(symbol) {
         context.set_promise_code(reference, symbol);
     }
-    // A call that failed while forcing the reference left it marked, and the mark belongs to
-    // that call's argument, not to the one that takes the reference next.
-    reference.set_flags(PROMISE_INTERRUPTED, false);
+    // A call that failed while forcing the reference left it marked as interrupted, or as
+    // under evaluation when a handler jumped out of the restart warning, and the mark belongs
+    // to that call's argument, not to the one that takes the reference next. A code reference
+    // kept its code for the next call from its site.
+    if reference.has_flag(CODE_REFERENCE) {
+        context.set_promise_environment(reference, handles::null());
+    }
+    reference.set_flags(PROMISE_SEEN | PROMISE_INTERRUPTED | CODE_REFERENCE, false);
     if let Some((owner, slot)) = aim {
         handles::aim_target(context, target, owner, slot);
     }
@@ -1933,6 +1988,10 @@ pub fn return_references(context: &Cx<'_>, mark: u32) {
         };
         if !handles::is_unbound(reference.result()) {
             context.set_promise_value(reference, handles::unbound());
+        }
+        // The code a code reference keeps is its caller's, which holds it anyway.
+        if reference.has_flag(CODE_REFERENCE) && reference.compiled().is(target) {
+            continue;
         }
         // A symbol is never freed, and the next call from the same site names it again.
         let code = reference.code();
@@ -2269,7 +2328,7 @@ pub fn detach<'s>(context: &mut Cx<'s>, reference: Local<'s, Promise>) -> R<()> 
     context.set_promise_compiled(reference, compiled);
     reference
         .read(context)
-        .set_flags(gp::ARGUMENT_REFERENCE, false);
+        .set_flags(gp::ARGUMENT_REFERENCE | CODE_REFERENCE, false);
     Ok(())
 }
 
@@ -7948,7 +8007,8 @@ pub(crate) unsafe fn reachable_loop(env: Sexp) -> R<()> {
     let in_closure_body = state.frames.iter().enumerate().any(|(index, frame)| {
         frame.owns(env)
             && frame.function.raw().kind() == SexpType::Closure
-            && (index + 1 == depth || has_loop_context(bytecode::source_body(frame.function.raw())))
+            && (index + 1 == depth
+                || has_loop_context(bytecode::closure_body(frame.function.raw())))
     });
     if in_loop || in_closure_body {
         return Ok(());
@@ -8194,7 +8254,7 @@ pub(crate) enum SwitchSelector {
 /// The error GNU R's AST `switch` raises when no name matches and the default is empty, from
 /// evaluating the empty argument. Its byte compiler returns an invisible `NULL` instead; code
 /// that relies on that already fails on a closure's first, uncompiled call.
-pub(crate) unsafe fn switch_empty_default() -> Unwind {
+pub(crate) fn switch_empty_default() -> Unwind {
     missing_argument(unbound(), "", ArgumentReader::Eval)
 }
 

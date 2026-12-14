@@ -130,6 +130,9 @@ pub struct State {
     /// What the dispatch loop resumes as each callee it entered in place returns, innermost
     /// last ([`Resume`]).
     resumes: Vec<Resume>,
+    /// The argument references whose code the dispatch loop runs in place, innermost last,
+    /// one per [`Resume`] marked [`FORCING`].
+    forces: Vec<Forcing>,
     /// The `for` loop states of the bodies entered in place. Allocated once at
     /// [`LOOP_STATE_CAPACITY`] and never grown past it, so a running body's states stay where
     /// they are while deeper calls take and return theirs.
@@ -151,6 +154,7 @@ impl Default for State {
             tier: None,
             call_plans: CallPlans::default(),
             resumes: Vec::new(),
+            forces: Vec::new(),
             loop_states: Vec::with_capacity(LOOP_STATE_CAPACITY),
             jit_level: 3,
         }
@@ -161,6 +165,10 @@ impl State {
     pub(crate) unsafe fn trace(&self, marker: &mut Marker<'_>) {
         for &register in &self.registers {
             marker.mark(register);
+        }
+        for forcing in &self.forces {
+            marker.mark(forcing.promise);
+            marker.mark(forcing.srcref);
         }
     }
 
@@ -604,7 +612,7 @@ unsafe fn count_code_entry(code: Sexp) {
 /// Lists `code` as holding a count of entries, at its first one.
 #[cold]
 #[inline(never)]
-unsafe fn track_body_entries(code: Sexp) {
+fn track_body_entries(code: Sexp) {
     interp().bytecode.entries.codes.push(code);
 }
 
@@ -1616,15 +1624,6 @@ pub mod profile {
     pub const LENGTH: usize = 8;
     /// The counters a code image keeps. The next event is derived from them when it is read.
     pub const SERIALIZED: usize = 4;
-}
-
-/// The body `function` was defined with, which a compiled closure keeps beside its code.
-pub unsafe fn source_body(function: Sexp) -> Sexp {
-    if is_compiled(function) {
-        source_of(function.cdr())
-    } else {
-        function.cdr()
-    }
 }
 
 /// The source of a closure body, compiled or not.
@@ -4062,7 +4061,7 @@ impl Compiler {
     /// `dst`, after which execution continues here. The fallback goes out of line, so the inline
     /// path runs straight on instead of jumping over it: after the body's `Return`, or inside a
     /// loop after the loop's back edge (see [`Compiler::back_edge`]).
-    unsafe fn cold_fallback(&mut self, guards: &[usize], call: Sexp, dst: u32) -> R<()> {
+    fn cold_fallback(&mut self, guards: &[usize], call: Sexp, dst: u32) -> R<()> {
         // Code that binds its base functions has no guard to fail, so nothing reaches a fallback.
         if guards.is_empty() {
             return Ok(());
@@ -8103,6 +8102,9 @@ enum Flow {
     Goto(usize),
     /// Nowhere: the activation returns this value.
     Done(Sexp),
+    /// Nowhere: a prologue answered the call, and the activation returns this value without
+    /// running the rest of the body.
+    Answered(Sexp),
 }
 
 /// An op handler. Every instruction ends by tail-calling the handler of the next one, so the
@@ -8240,6 +8242,14 @@ unsafe fn reload(state: &mut Activation<'_, '_>) {
 /// Forgets the callers of bodies entered in place, for an unwind to top level that skipped
 /// their returns.
 pub fn forget_resumes(state: &mut State) {
+    // As a forcing that failed leaves it: the next force restarts the code with a warning.
+    for forcing in state.forces.drain(..) {
+        // SAFETY: the trace kept the promise alive.
+        unsafe {
+            forcing.promise.set_gp_bits(eval::PROMISE_SEEN, false);
+            forcing.promise.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
+        }
+    }
     state.resumes.clear();
     state.loop_states.clear();
 }
@@ -8264,6 +8274,19 @@ struct Resume {
     references: u32,
     /// How many [`State::loop_states`] were in use before the callee took its own.
     loop_mark: u32,
+}
+
+/// The [`Resume::depth`] of an argument reference's code that the dispatch loop runs in place
+/// ([`force_code_reference`]), which enters no frame; the instruction at [`Resume::call_at`] runs
+/// again once the reference holds its value.
+const FORCING: u32 = u32::MAX;
+
+/// An argument reference whose code the dispatch loop runs in place, with what forcing it on a
+/// nested loop ([`run_promise_on_slots`]) would restore once the code returns.
+struct Forcing {
+    promise: Sexp,
+    srcref: Sexp,
+    previous_owner: u32,
 }
 
 /// Continues the dispatch loop in the body of the call [`eval::enter`] set up as `entered`,
@@ -8424,6 +8447,19 @@ unsafe fn resume_caller(state: &mut Activation<'_, '_>, mut result: R<Sexp>) -> 
             state.exit = result;
             return STOP;
         }
+        if bytecode
+            .resumes
+            .last()
+            .is_some_and(|resume| resume.depth == FORCING)
+        {
+            match forced(state, result) {
+                Ok(pc) => return pc,
+                Err(unwind) => {
+                    result = Err(unwind);
+                    continue;
+                }
+            }
+        }
         let Some(resume) = bytecode.resumes.pop() else {
             unreachable!("the dispatch loop's resume records are above its base");
         };
@@ -8483,6 +8519,68 @@ unsafe fn resume_caller(state: &mut Activation<'_, '_>, mut result: R<Sexp>) -> 
                 Ok(pc) => return pc,
                 Err(unwind) => result = Err(unwind),
             },
+        }
+    }
+}
+
+/// Ends the in-place run of an argument reference's code ([`force_code_reference`]) with `result`,
+/// as [`run_promise_on_slots`] ends it: back in the activation that read the reference, whose
+/// reading instruction gets the value. A failure is where that activation's loop takes it, or
+/// an unwind further out.
+#[inline(never)]
+unsafe fn forced(state: &mut Activation<'_, '_>, result: R<Sexp>) -> R<usize> {
+    let interp = &mut *state.interp;
+    let bytecode = &mut interp.bytecode;
+    let (
+        Some(forcing),
+        Some(&Resume {
+            call_at: at,
+            references,
+            ..
+        }),
+    ) = (bytecode.forces.pop(), bytecode.resumes.last())
+    else {
+        unreachable!("a forcing resume record has its forcing");
+    };
+    bytecode.registers.truncate(state.machine.base);
+    interp.srcref = forcing.srcref;
+    interp.slot_owner = forcing.previous_owner;
+    let result = match result {
+        Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
+        other => other,
+    };
+    let interp = &mut *state.interp;
+    let resumes = &mut interp.bytecode.resumes;
+    let resume = resumes.as_ptr().add(resumes.len() - 1);
+    let machine = &mut *state.machine;
+    machine.function = (*resume).function;
+    machine.code = (*resume).code;
+    machine.header = (*resume).header;
+    machine.base = (*resume).base;
+    machine.mark = (*resume).mark;
+    machine.loops = &mut *(*resume).loops;
+    resumes.set_len(resumes.len() - 1);
+    reload(state);
+    if interp.references_used != references {
+        eval::release_references(references);
+    }
+    let promise = forcing.promise;
+    promise.set_gp_bits(eval::PROMISE_SEEN, false);
+    match result {
+        Ok(value) => {
+            (*state.heap).settle_promise_value(promise, value);
+            release(state);
+            // `Argument` passes on an empty argument, which `GetVar` reports.
+            if value == (*state.heap).known().missing_arg {
+                return Ok(at);
+            }
+            state.record(at, value);
+            *state.registers.add(*state.code.add(at + 1) as usize) = value;
+            Ok(at + 1 + operand_count(Op::GetVar))
+        }
+        Err(unwind) => {
+            promise.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
+            continue_after(state.machine, at, unwind)
         }
     }
 }
@@ -8576,6 +8674,11 @@ unsafe fn advance<const SINGLE: bool>(
         Ok(Flow::Next) => next,
         Ok(Flow::Goto(pc)) => pc,
         Ok(Flow::Done(value)) => finished(state, Ok(value)),
+        // The frame ends as `Return` ends one with nothing to run or keep on the way out,
+        // which `finished` would leave to the generic path.
+        Ok(Flow::Answered(value)) => leave_fast::<false, false, GUARDING>(state, value)
+            .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
+            .unwrap_or_else(|| finished(state, Ok(value))),
         Err(unwind) => failed::<SINGLE>(state, at, unwind),
     }
 }
@@ -8718,21 +8821,40 @@ macro_rules! dispatch {
 /// The generic handlers, which the fast paths fall back to.
 const GENERIC_HANDLERS: [Handler; HANDLER_COUNT] = handler_table::<false>();
 
+/// Where a fast handler goes when its fast path declines: the op's generic handler, or the
+/// handler an entry of [`fast_paths`] names.
+macro_rules! declined {
+    ($state:ident, $at:ident, $op:ident) => {
+        become GENERIC_HANDLERS[Op::$op as usize]($state, $at)
+    };
+    ($state:ident, $at:ident, $op:ident, $declined:ident) => {
+        become $declined($state, $at)
+    };
+}
+
+/// The state bits of an argument reference that [`force_code_reference`] leaves to the generic
+/// handler, with `ARGUMENT_REFERENCE` itself, which it requires.
+const UNFORCEABLE: u16 =
+    eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED | gp::CHECKED_PROMISE | gp::ARGUMENT_REFERENCE;
+
 /// Defines a fast handler per op around a fast path, which answers the next pc or `None` to
-/// run the generic handler, and the table that puts them in place of the generic ones.
+/// run the generic handler (or the entry's own declined handler), and the table that puts them
+/// in place of the generic ones.
 macro_rules! fast_paths {
-    ($($name:ident: $op:ident, $fast:ident;)*) => {
+    ($($name:ident: $op:ident, $fast:ident $(, $declined:ident)?;)*) => {
         $(
             unsafe fn $name(state: &mut Activation<'_, '_>, at: usize) {
                 if let Some(next) = $fast(state, at) {
                     dispatch!(state, next);
                 }
-                become GENERIC_HANDLERS[Op::$op as usize](state, at)
+                declined!(state, at, $op $(, $declined)?)
             }
         )*
 
         const fn fast_path_table(mut table: [Handler; HANDLER_COUNT]) -> [Handler; HANDLER_COUNT] {
             $(table[Op::$op as usize] = $name;)*
+            table[Op::Argument as usize] = fast_get_var;
+            table[Op::Subscript as usize] = fast_get_var;
             table[Op::CallGeneric as usize] = fast_call_generic;
             table[Op::CallRebinding as usize] = fast_call_rebinding;
             table[Op::Return as usize] = fast_return;
@@ -8742,9 +8864,7 @@ macro_rules! fast_paths {
 }
 
 fast_paths! {
-    fast_get_var: GetVar, get_var_fast;
-    fast_argument: Argument, get_var_fast;
-    fast_subscript: Subscript, get_var_fast;
+    fast_get_var: GetVar, get_var_fast, get_var_declined;
     fast_get_fun: GetFun, get_fun_fast;
     fast_set_var: SetVar, set_var_fast;
     fast_guard: Guard, guard_fast;
@@ -8759,6 +8879,103 @@ fast_paths! {
     fast_sub_assign: SubAssign, sub_assign_fast;
     fast_field: Field, field_fast;
     fast_at_slot: At, at_fast;
+}
+
+/// `GetVar`, `Argument` or `Subscript` when [`get_var_fast`] declined. An unforced argument
+/// reference in a slot of the running frame, to its caller's compiled argument code
+/// ([`eval::code_reference`]), goes to [`force_code_reference`], and every other read to the
+/// generic handler. The test makes no call, so a declined read of a variable outside the slots
+/// saves no register.
+#[inline(never)]
+unsafe fn get_var_declined(state: &mut Activation<'_, '_>, at: usize) {
+    let slot = match state.slot_map.is_null() {
+        true => -1,
+        false => *state.slot_map.add(*state.code.add(at + 3) as usize),
+    };
+    if slot >= 0 && *state.header == (*state.heap).known().nil {
+        let promise = *state.header.add(1 + slot as usize);
+        if promise.kind() == SexpType::Promise
+            && promise.gp() & UNFORCEABLE == gp::ARGUMENT_REFERENCE
+            && promise.car() == (*state.heap).known().unbound
+            && promise.tag().kind() == SexpType::Bytecode
+        {
+            become force_code_reference(state, at);
+        }
+    }
+    become GENERIC_HANDLERS[op_index(state.code, at)](state, at)
+}
+
+/// Forces the code reference [`get_var_declined`] found in a slot of the running frame as the
+/// next activation of the dispatch loop: on the slots of the frame that made the reference, as
+/// [`run_promise_on_slots`] runs it on a nested loop, and the activation's `Return` ends it
+/// ([`forced`]). The generic handler takes a read while stepping or observed, below a nested
+/// loop that keeps no resume records, under a tracked move, or with no room for the code's
+/// registers.
+#[inline(never)]
+unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
+    let interp = &mut *state.interp;
+    let known = (*state.heap).known();
+    if state.stepping
+        || state.resume_base == NO_RESUMES
+        || activity::observers() != 0
+        || crate::moves::tracking()
+    {
+        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+    }
+    let slot = *state.slot_map.add(*state.code.add(at + 3) as usize);
+    let promise = *state.header.add(1 + slot as usize);
+    let code = promise.tag();
+    let target = promise.attrib().data().cast::<i32>();
+    let (owner, header) = (*target as usize, *target.add(2) as usize);
+    let function = match interp.frames.get(owner) {
+        Some(frame) if frame.slots as usize == header => frame.function.raw(),
+        _ => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
+    };
+    let bytecode = &mut interp.bytecode;
+    let base = bytecode.registers.len();
+    let end = base + *pool_ints(code.cdr(), REGISTERS) as usize;
+    if end > bytecode.registers.capacity() {
+        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+    }
+    if activity::enabled() {
+        activity::record(Counter::PromisesForced);
+    }
+    promise.set_gp_bits(eval::PROMISE_SEEN, true);
+    // Visible before the code runs, as `op_get_var` is before it forces, so code that ends
+    // in an assignment leaves its value invisible (`withVisible(x)`).
+    interp.visible = true;
+    bytecode.forces.push(Forcing {
+        promise,
+        srcref: interp.srcref,
+        previous_owner: interp.slot_owner,
+    });
+    interp.slot_owner = owner as u32;
+    // The code's registers start as `NULL`, as a callee's do ([`call_fast`]).
+    let registers = bytecode.registers.as_mut_ptr();
+    for index in base..end {
+        registers.add(index).write(known.nil);
+    }
+    bytecode.registers.set_len(end);
+    let machine = &mut *state.machine;
+    bytecode.resumes.push(Resume {
+        function: machine.function,
+        code: machine.code,
+        header: machine.header,
+        base: machine.base,
+        mark: machine.mark,
+        loops: std::ptr::from_mut(std::mem::take(&mut machine.loops)),
+        call_at: at,
+        depth: FORCING,
+        references: interp.references_used,
+        loop_mark: bytecode.loop_states.len() as u32,
+    });
+    machine.function = function;
+    machine.code = code;
+    machine.header = header;
+    machine.base = base;
+    machine.mark = (*state.heap).handle_mark();
+    reload(state);
+    dispatch!(state, 0);
 }
 
 /// The fast handler of `CallGeneric`. Unlike the other fast paths, [`call_fast`] can end the
@@ -9219,7 +9436,31 @@ unsafe fn call_fast<
                             eval::env_reference(caller_env, expression)
                         }
                     } else if kind == ARGUMENT_CODE {
-                        eval::code_reference(owner, expression)
+                        // The pool's next reference, given back by the last call from this
+                        // site with the same code, needs only its target aimed.
+                        let index = interp.references_used as usize;
+                        match interp.references.get(index) {
+                            Some(&PooledReference { promise, target })
+                                if promise.refcount() == 1
+                                    && promise.tag() == expression
+                                    && promise.attrib() == target
+                                    && promise.gp()
+                                        & (eval::CODE_REFERENCE
+                                            | eval::PROMISE_SEEN
+                                            | eval::PROMISE_INTERRUPTED)
+                                        == eval::CODE_REFERENCE =>
+                            {
+                                debug_assert!(promise.car() == unbound);
+                                let aim = target.data().cast::<i32>();
+                                aim.write(owner as i32);
+                                aim.add(1).write(eval::NO_REFERENCE_SLOT as i32);
+                                aim.add(2).write(interp.frames[owner].slots as i32);
+                                interp.references_used += 1;
+                                activity::count(Counter::ArgumentReferences);
+                                Ok(promise)
+                            }
+                            _ => eval::code_reference(owner, expression),
+                        }
                     } else {
                         let slot = if kind >= 0 {
                             kind as u32
@@ -9235,7 +9476,8 @@ unsafe fn call_fast<
                                     && promise.cdr() == expression
                                     && promise.tag() == nil
                                     && promise.attrib() == target
-                                    && !promise.has_gp(eval::PROMISE_INTERRUPTED) =>
+                                    && !promise
+                                        .has_gp(eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED) =>
                             {
                                 debug_assert!(promise.car() == unbound);
                                 let aim = target.data().cast::<i32>();
@@ -9474,10 +9716,14 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     {
         return None;
     }
-    let depth = interp.bytecode.resumes.get_unchecked(count - 1).depth as usize;
-    if depth != interp.frames.len() || crate::annotations::checks_pending() {
+    let depth = interp.bytecode.resumes.get_unchecked(count - 1).depth;
+    if depth as usize != interp.frames.len() || crate::annotations::checks_pending() {
+        if depth == FORCING {
+            return forced(state, Ok(value)).ok();
+        }
         return None;
     }
+    let depth = depth as usize;
     let frame = &interp.frames[depth - 1];
     let pending = frame.pending.raw();
     if !frame.on_exit.is_empty() || DISCARD == (pending == nil) {
@@ -9559,9 +9805,9 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     let mut used = interp.references_used as usize;
     while used > mark {
         let PooledReference { promise, target } = *interp.references.get_unchecked(used - 1);
-        if promise.cdr().kind() != SexpType::Symbol
-            || promise.tag() != nil
-            || promise.attrib() != target
+        if promise.attrib() != target
+            || !promise.has_gp(eval::CODE_REFERENCE)
+                && (promise.cdr().kind() != SexpType::Symbol || promise.tag() != nil)
         {
             break;
         }
@@ -9660,6 +9906,9 @@ unsafe fn get_var_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usiz
                 if slot == eval::NO_REFERENCE_SLOT || *register_address(header) != known.nil {
                     return None;
                 }
+                // A reference is aimed at its caller's frame when its call starts, and reused or
+                // detached only once that call has returned, so the caller is still running
+                // here. A release-mode test would cost every argument read.
                 debug_assert!(
                     interp()
                         .frames
@@ -10944,7 +11193,7 @@ unsafe fn op_prologue(state: &mut Activation<'_, '_>, instruction: Instruction) 
     let value = result?;
     instruction.output(0, value);
     Ok(if finished {
-        Flow::Done(value)
+        Flow::Answered(value)
     } else {
         Flow::Next
     })
@@ -11408,13 +11657,14 @@ unsafe fn after_call(
 unsafe fn after_instruction(code: *const i32, at: usize) -> usize {
     let word = *code.add(at) as u32;
     debug_assert!(op_of(word).is_some(), "a call instruction has an opcode");
-    at + *INSTRUCTION_LENGTHS.as_ptr().add((word & OP_MASK) as usize) as usize
+    at + INSTRUCTION_LENGTHS[(word & OP_MASK) as usize] as usize
 }
 
 /// The length in words of an instruction by its handler table position, quickened forms
-/// included, so the pc after a call is one load rather than a decode of its word.
-static INSTRUCTION_LENGTHS: [u8; HANDLER_COUNT] = {
-    let mut lengths = [0u8; HANDLER_COUNT];
+/// included, so the pc after a call is one load rather than a decode of its word. It covers
+/// every masked word, so even a word that is no instruction reads inside it.
+static INSTRUCTION_LENGTHS: [u8; 1 << OP_BITS] = {
+    let mut lengths = [0u8; 1 << OP_BITS];
     let mut index = 0;
     while index < HANDLER_COUNT {
         let op = if index < OPS.len() {
@@ -13793,7 +14043,7 @@ unsafe fn op_fused(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
 }
 
 #[inline(always)]
-unsafe fn op_unfused(_state: &mut Activation<'_, '_>, _instruction: Instruction) -> R<Flow> {
+fn op_unfused(_state: &mut Activation<'_, '_>, _instruction: Instruction) -> R<Flow> {
     Ok(Flow::Next)
 }
 

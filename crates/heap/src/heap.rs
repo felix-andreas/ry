@@ -2245,6 +2245,22 @@ impl Heap {
         promise.set_tag_unbarriered(self.known.nil);
     }
 
+    /// [`Heap::settle_promise`] that leaves the promise's other fields as they are: the
+    /// interpreter's pooled reference to compiled argument code keeps its code in the
+    /// environment field from call to call.
+    #[inline(always)]
+    pub unsafe fn settle_promise_value(&mut self, promise: Sexp, value: Sexp) {
+        if promise.flags() & flag_bits::UNTRACKED == 0 {
+            value.increment_refcount();
+            let old = promise.car();
+            if old.release_reference() {
+                self.note_zero(old);
+            }
+        }
+        self.write_barrier(promise, value);
+        promise.set_car_unbarriered(value);
+    }
+
     /// [`Heap::settle_promise`] for an unforced promise whose environment is already `nil`,
     /// answering whether it stored: a store the write barrier would have to remember is left
     /// to the full form. An interpreter fast path that makes no calls settles this way.

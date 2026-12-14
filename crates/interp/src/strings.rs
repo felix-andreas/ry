@@ -173,10 +173,19 @@ fn paste<'s>(
     }
     let Some(collapse) = collapse else {
         let mut result = context.alloc::<Str>(count)?;
+        let marked_separator =
+            separator.is_some_and(|separator| separator.read(context).has_mark(gp::ENCODING));
         with_byte_buffer(|bytes| {
             for row in 0..count {
                 bytes.clear();
-                let encoding = join_row(context, bytes, &columns, separator, row);
+                let encoding = if !marked_separator
+                    && join_unmarked_row(context, bytes, &columns, separator, row)
+                {
+                    Encoding::Native
+                } else {
+                    bytes.clear();
+                    join_row(context, bytes, &columns, separator, row)
+                };
                 handles::set_bytes(context, &mut result, row, bytes, encoding)?;
             }
             Ok(())
@@ -264,6 +273,38 @@ fn join_row<'s>(
         }
     });
     encoding
+}
+
+/// Appends one row of `paste` in one pass when no piece carries an encoding mark, which makes
+/// the row native text, and answers false at the first piece that does, for [`join_row`] to
+/// join the row again. Most rows are pieces of ASCII text, for which [`join_row`]'s pass to
+/// decide the encoding would cost as much as the join.
+#[inline(always)]
+fn join_unmarked_row<'s>(
+    context: &Cx<'s>,
+    bytes: &mut Vec<u8>,
+    columns: &[Local<'s, Str>],
+    separator: Option<Local<'s, Chars>>,
+    row: usize,
+) -> bool {
+    for (position, column) in columns.iter().enumerate() {
+        if position > 0
+            && let Some(separator) = separator
+        {
+            bytes.extend_from_slice(separator.read(context).bytes());
+        }
+        let column = column.read(context);
+        let length = column.len();
+        if length == 0 {
+            continue;
+        }
+        let chars = column.get(if row < length { row } else { row % length });
+        if chars.has_mark(gp::ENCODING) {
+            return false;
+        }
+        bytes.extend_from_slice(chars.bytes());
+    }
+    true
 }
 
 /// Visits one row's pieces in order, with the separator between columns, without collecting them.

@@ -57,10 +57,18 @@ pub(crate) unsafe fn element_position<const STRING: bool>(
     };
     // A ry list's `[[` reads the item exactly as R's does, and the positions it takes are the
     // ones in bounds, which is all `arrays::subset2` adds; its `[` gives a list, not a scalar.
+    // That bound applies before truncation, so `x[[3.5]]` of three items is out of bounds where
+    // R reads the third (`arrays::positions`).
     if subject.is_object()
-        || (subject.is_array() && !double)
         || subject.is_altrep()
         || (!double && subject.attrib() != heap.known().nil)
+    {
+        return None;
+    }
+    if subject.is_array()
+        && (!double
+            || index.kind() == SexpType::Real
+                && *index.data().cast::<f64>() > subject.length() as f64)
     {
         return None;
     }

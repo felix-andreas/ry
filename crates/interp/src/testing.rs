@@ -1174,7 +1174,7 @@ fn code_image_round_trip(body: &str, a: &str, b: &str, mutations: &[(usize, u8)]
                 let Ok(code) = bytecode::compiled_body(function)? else {
                     return Ok(None);
                 };
-                Ok(Some((function, code, bytecode::source_body(function))))
+                Ok(Some((function, code, bytecode::closure_body(function))))
             })();
             let Ok(Some((function, code, source))) = compiled else {
                 crate::heap().release_handles(mark);
@@ -1381,7 +1381,7 @@ pub fn check_code_image_load(entropy: &mut impl Entropy) {
             for word in [3 | 1 << 10, 253] {
                 stream.extend_from_slice(&i32::to_be_bytes(word));
             }
-            let source = bytecode::source_body(function);
+            let source = bytecode::closure_body(function);
             if !(xdr_item(&mut stream, function.car()) && xdr_item(&mut stream, source)) {
                 crate::heap().release_handles(mark);
                 return;
@@ -1408,7 +1408,7 @@ pub fn check_code_image_load(entropy: &mut impl Entropy) {
             }
             let pairs: Vec<(Sexp, Sexp)> = closures
                 .iter()
-                .map(|&closure| (closure, bytecode::source_body(closure)))
+                .map(|&closure| (closure, bytecode::closure_body(closure)))
                 .collect();
             let mut summary = code_image::Summary::default();
             let mut payload = code_image::record_payload(&pairs, trained, &mut summary);

@@ -485,10 +485,17 @@ code.
   While nothing observes promises, a reference to a caller's slot that holds a value, and a code
   reference from a slot frame, force without the general path's handle scope and its dispatch on
   the promise's kind (`force_unforced_raw`), which saves about 120 of a call's 1,800 instructions
-  under a calling handler. Tier 0 does the whole round trip of a slot reference inside its
+  under a calling handler. An ordinary promise over a running slot frame's environment (a
+  builtin's argument, or a reference detached as its call returned) runs its slot-compiled code
+  on that frame's slots the same way. Tier 0 does the whole round trip of a slot reference inside its
   handlers: the call takes the pool's next reference when it names the same variable, `GetVar`
   settles it from a caller slot that holds a value, and the return gives it back by clearing
-  its value. A reference of any other kind takes the general paths.
+  its value. Tier 0 also forces a code reference in place: the `GetVar` that reads it pushes a
+  resume record marked `FORCING` and runs the argument code as the next activation of the
+  dispatch loop, on its caller's slots, and the code's `Return` settles the reference and runs
+  the `GetVar` again (`force_code_reference` and `forced` in `bytecode.rs`). A pooled code reference
+  stays warm: the next call from the same site finds its code in place and writes nothing but
+  the value it clears. A reference of any other kind takes the general paths.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is
   false for a code reference, `substitute`, `match.call` and `sys.call` read the name or source
   from the expression, and
