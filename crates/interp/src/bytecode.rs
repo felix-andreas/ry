@@ -9445,7 +9445,9 @@ unsafe fn call_fast<
                                     && promise.tag() == expression
                                     && promise.attrib() == target
                                     && promise.gp()
-                                        & (eval::CODE_REFERENCE | eval::PROMISE_INTERRUPTED)
+                                        & (eval::CODE_REFERENCE
+                                            | eval::PROMISE_SEEN
+                                            | eval::PROMISE_INTERRUPTED)
                                         == eval::CODE_REFERENCE =>
                             {
                                 debug_assert!(promise.car() == unbound);
@@ -9474,7 +9476,8 @@ unsafe fn call_fast<
                                     && promise.cdr() == expression
                                     && promise.tag() == nil
                                     && promise.attrib() == target
-                                    && !promise.has_gp(eval::PROMISE_INTERRUPTED) =>
+                                    && !promise
+                                        .has_gp(eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED) =>
                             {
                                 debug_assert!(promise.car() == unbound);
                                 let aim = target.data().cast::<i32>();
@@ -9903,6 +9906,9 @@ unsafe fn get_var_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usiz
                 if slot == eval::NO_REFERENCE_SLOT || *register_address(header) != known.nil {
                     return None;
                 }
+                // A reference is aimed at its caller's frame when its call starts, and reused or
+                // detached only once that call has returned, so the caller is still running
+                // here. A release-mode test would cost every argument read.
                 debug_assert!(
                     interp()
                         .frames
@@ -11651,13 +11657,14 @@ unsafe fn after_call(
 unsafe fn after_instruction(code: *const i32, at: usize) -> usize {
     let word = *code.add(at) as u32;
     debug_assert!(op_of(word).is_some(), "a call instruction has an opcode");
-    at + *INSTRUCTION_LENGTHS.as_ptr().add((word & OP_MASK) as usize) as usize
+    at + INSTRUCTION_LENGTHS[(word & OP_MASK) as usize] as usize
 }
 
 /// The length in words of an instruction by its handler table position, quickened forms
-/// included, so the pc after a call is one load rather than a decode of its word.
-static INSTRUCTION_LENGTHS: [u8; HANDLER_COUNT] = {
-    let mut lengths = [0u8; HANDLER_COUNT];
+/// included, so the pc after a call is one load rather than a decode of its word. It covers
+/// every masked word, so even a word that is no instruction reads inside it.
+static INSTRUCTION_LENGTHS: [u8; 1 << OP_BITS] = {
+    let mut lengths = [0u8; 1 << OP_BITS];
     let mut index = 0;
     while index < HANDLER_COUNT {
         let op = if index < OPS.len() {

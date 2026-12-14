@@ -20,7 +20,10 @@ use {
             Pairlist, Pointer, Promise, Real, Step, Str, StringFill, Symbol, Tagged, Value, safe,
         },
         interp, moves, scope,
-        unwind::{ArgumentReader, Jump, R, Rooted, Unwind, error, error_in, missing_argument},
+        unwind::{
+            ArgumentReader, ErrorClass, Jump, R, RError, Rooted, Unwind, error, error_in,
+            missing_argument,
+        },
         utils::record_profile_sample,
         values::{self, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
     },
@@ -1134,9 +1137,14 @@ fn force_unforced<'s>(context: &mut Cx<'s>, promise: Local<'_, Promise>) -> R<Lo
     context.scope(|context| {
         let promise = context.root(promise);
         if promise.read(context).has_flag(PROMISE_SEEN) {
-            return Err(error(
-                "promise already under evaluation: recursive default argument reference or earlier problems?",
-            ));
+            // Signalled here, as GNU R's `errorcall` does, because a forcing that tier 0 or a
+            // prologue runs reaches no builtin boundary before it leaves the handlers in force.
+            let failure = RError {
+                message: "promise already under evaluation: recursive default argument reference or earlier problems?".into(),
+                call: unbound(),
+                class: ErrorClass::Simple,
+            };
+            return Err(conditions::signal_failure(context, failure));
         }
         handles::forcing(context, promise)?;
         activity::count(Counter::PromisesForced);
@@ -1926,13 +1934,14 @@ fn place_reference<'c>(
     if !reference.code().is(symbol) {
         context.set_promise_code(reference, symbol);
     }
-    // A call that failed while forcing the reference left it marked, and the mark belongs to
-    // that call's argument, not to the one that takes the reference next. A code reference
+    // A call that failed while forcing the reference left it marked as interrupted, or as
+    // under evaluation when a handler jumped out of the restart warning, and the mark belongs
+    // to that call's argument, not to the one that takes the reference next. A code reference
     // kept its code for the next call from its site.
     if reference.has_flag(CODE_REFERENCE) {
         context.set_promise_environment(reference, handles::null());
     }
-    reference.set_flags(PROMISE_INTERRUPTED | CODE_REFERENCE, false);
+    reference.set_flags(PROMISE_SEEN | PROMISE_INTERRUPTED | CODE_REFERENCE, false);
     if let Some((owner, slot)) = aim {
         handles::aim_target(context, target, owner, slot);
     }
