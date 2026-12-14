@@ -1998,9 +1998,13 @@ pub fn return_references(context: &Cx<'_>, mark: u32) {
         if reference.has_flag(CODE_REFERENCE) && reference.compiled().is(target) {
             continue;
         }
-        // A symbol is never freed, and the next call from the same site names it again.
+        // A symbol is never freed, and the next call from the same site names it again. So it
+        // goes for `lapply`'s `X[[i]]`, which the session keeps and every element names.
         let code = reference.code();
-        if !code.is(null) && code.r_type() != SexpType::Symbol {
+        if !code.is(null)
+            && code.r_type() != SexpType::Symbol
+            && code.raw() != interp().globals.element_argument
+        {
             context.set_promise_code(reference, null);
         }
         // Only an environment or code reference changes the other fields, and forcing one
@@ -3277,7 +3281,7 @@ unsafe fn collect_evaluated_args(
                         tag: cell.tag(),
                         value: evaluated,
                     });
-                    counted_push(args);
+                    evaluated.increment_refcount();
                     cell = cell.cdr();
                 }
             } else if value != missing && value != nil() {
@@ -3294,7 +3298,7 @@ unsafe fn collect_evaluated_args(
                 tag: arguments.tag(),
                 value: missing,
             });
-            counted_push(args);
+            missing.increment_refcount();
         } else {
             let value = if keep_missing && argument_is_missing(expression, env)? {
                 missing
@@ -3309,18 +3313,11 @@ unsafe fn collect_evaluated_args(
                 tag: arguments.tag(),
                 value,
             });
-            counted_push(args);
+            value.increment_refcount();
         }
         arguments = arguments.cdr();
     }
     Ok(())
-}
-
-/// Counts the newest evaluated argument as referenced.
-unsafe fn counted_push(args: &[Arg]) {
-    if let Some(arg) = args.last() {
-        arg.value.increment_refcount();
-    }
 }
 
 /// A closure call's arguments on the handle types ([`Args`]).
@@ -3605,6 +3602,11 @@ pub unsafe fn apply_closure(
     sys_parent: Sexp,
     supplied: Option<&[(Sexp, Sexp)]>,
 ) -> R<Sexp> {
+    if let Some(result) =
+        call_by_position(call, function, sys_parent, args, supplied.unwrap_or(&[]))
+    {
+        return result;
+    }
     match prepare_raw_call(call, function, args, sys_parent, supplied)? {
         Prepared::Done(value) => Ok(value),
         Prepared::Slots(frame) => run_frame(
@@ -4392,32 +4394,29 @@ fn bind_formals<'s>(
     function: Local<'_, Closure>,
     args: &[Tagged<'s>],
 ) -> R<Option<SlotFrame>> {
-    let closure = function.read(context);
-    let Some((names, registers)) = handles::slot_layout(closure) else {
-        return Ok(None);
-    };
-    let slot_count = names.len();
-    let _activity = activity::enter(Activity::CallSetup, 0);
-    let missing_value = handles::missing_argument();
-    // One walk settles what binding by position needs: every formal has the slot the body's
-    // code reads it from, none is `...`, and there is a formal for each argument. A closure
-    // whose formals were replaced keeps the body's code, whose table names the formals it was
-    // compiled with.
-    let dots = handles::symbol(|symbols| symbols.dots);
-    let mut formal_count = 0;
-    let mut by_position = true;
-    let mut formal = closure.formals();
-    while let Some(cell) = formal.downcast::<Pairlist>() {
-        let name = cell.tag();
-        if formal_count >= bytecode::MAX_SLOT_FORMALS
-            || !names.get(formal_count).is_some_and(|slot| slot.is(name))
-        {
+    // The first call of a closure with these formals makes their entry record, which allocates,
+    // so the layout is read again after it.
+    let mut made = false;
+    let (shape, slot_count, registers) = loop {
+        let closure = function.read(context);
+        let Some((names, registers, record)) = handles::slot_entry(closure) else {
+            return Ok(None);
+        };
+        if let Some(shape) = kept_shape(record, closure.formals()) {
+            break (shape, names.len(), registers);
+        }
+        if made {
             return Ok(None);
         }
-        by_position &= !name.is(dots);
-        formal_count += 1;
-        formal = cell.rest();
-    }
+        handles::build_entry_record(context, function, false)?;
+        made = true;
+    };
+    let Some(formal_count) = shape.formals else {
+        return Ok(None);
+    };
+    let _activity = activity::enter(Activity::CallSetup, 0);
+    let missing_value = handles::missing_argument();
+    let by_position = shape.dots.is_none();
     let actuals = if by_position
         && args.len() <= formal_count
         && args.iter().all(|arg| arg.tag.is(handles::null()))
@@ -4459,9 +4458,42 @@ fn bind_formals<'s>(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
         compiled = true;
     }
+}
+
+/// What binding a call's arguments needs to know about a closure's formals, which the entry
+/// record of its body's slot table keeps for them ([`bytecode::entry_record`]).
+#[derive(Clone, Copy)]
+struct EntryShape {
+    /// How many formals there are, or `None` when they do not bind into slots.
+    formals: Option<usize>,
+    /// Which formal is `...`.
+    dots: Option<usize>,
+    /// The formals whose default is a literal, and those with any default.
+    literal: u64,
+    defaulted: u64,
+}
+
+/// The entry shape that the slot table's entry `record` keeps for `formals`, when it keeps one
+/// for them.
+#[inline(always)]
+fn kept_shape(record: Gc<'_>, formals: Gc<'_>) -> Option<EntryShape> {
+    let (described, shape, _) = handles::cell_fields(record)?;
+    if !described.is(formals) {
+        return None;
+    }
+    let words = shape.standard::<Integer>()?.as_slice();
+    let word = |index: usize| words.get(index).copied().unwrap_or(-1);
+    let mask =
+        |index: usize| u64::from(word(index) as u32) | u64::from(word(index + 1) as u32) << 32;
+    Some(EntryShape {
+        formals: usize::try_from(word(bytecode::ENTRY_FORMALS)).ok(),
+        dots: usize::try_from(word(bytecode::ENTRY_DOTS)).ok(),
+        literal: mask(bytecode::ENTRY_LITERAL),
+        defaulted: mask(bytecode::ENTRY_DEFAULTED),
+    })
 }
 
 /// How [`store_formals`] ends: every formal stored, a default that fits no slot, or a default
@@ -4519,7 +4551,7 @@ fn is_literal(default: Gc<'_>) -> bool {
 }
 
 /// The defaults of `function`'s formals that run on its slot frame, as
-/// [`handles::build_slot_defaults`] keeps them in its slot table, when they are kept for its
+/// [`handles::build_entry_record`] keeps them in its slot table, when they are kept for its
 /// formals.
 fn slot_defaults<'a>(context: &'a Cx<'_>, function: Gc<'a, Closure>) -> Option<Gc<'a, List>> {
     let table = handles::slot_table(context, function)?;
@@ -4702,7 +4734,7 @@ fn bind_method_formals(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, method)?;
+        handles::build_entry_record(context, method, true)?;
         compiled = true;
     }
 }
@@ -4896,7 +4928,7 @@ fn plan_sources(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
         compiled = true;
     }
 }
@@ -5507,6 +5539,138 @@ pub unsafe fn run_frame(
     let slots = bytecode::slot_count(function.cdr());
     let result = on_large_stack(|| bytecode::run_slots(function, header as usize, slots));
     leave(entered.depth as usize, result)
+}
+
+/// Runs the call `call` of the closure `function`, made by Rust code from `sys_parent` (as
+/// [`run_frame`] takes it) with `args` and the method variables `method_vars`, when the
+/// arguments bind by position: the slot window is filled straight from `args` by the entry
+/// shape the body keeps for the closure's formals ([`bytecode::entry_record`]), with no
+/// matching and no walk over the formals, and the frame is pushed, run and left in one step.
+/// `None`, with nothing done, when the call needs the general path ([`apply_closure`]): an
+/// argument is named, there are more arguments than formals or a formal is `...`, the body
+/// keeps no entry record for these formals yet (the general path makes it), a formal left out
+/// has a default that is code not compiled to run on the slots, the closure has a native entry
+/// or a type signature, or a debugger, a move or the recorder watches calls.
+pub unsafe fn call_by_position(
+    call: Sexp,
+    function: Sexp,
+    sys_parent: Sexp,
+    args: &[Arg],
+    method_vars: &[(Sexp, Sexp)],
+) -> Option<R<Sexp>> {
+    let state = interp();
+    let hooks = activity::hooks();
+    let formals = function.car();
+    let code = function.cdr();
+    if hooks & (activity::CAPTURE | activity::DEBUGGER | activity::MOVES) != 0
+        || (hooks != 0 && !state.object_systems)
+        || function == state.namespace_loader
+        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::NATIVE_ENTRY)
+        // A closure without formals keys its type signature on its body.
+        || formals == nil()
+        || formals.has_gp(gp::TYPED_DEFINITION)
+        || code.kind() != SexpType::Bytecode
+    {
+        return None;
+    }
+    let pool = code.cdr();
+    let table = pool.element(bytecode::SLOTS);
+    if table == nil() {
+        return None;
+    }
+    let record = table.element(2);
+    let shape = kept_shape(Gc::adopt(record), Gc::adopt(formals))?;
+    let count = shape.formals?;
+    if shape.dots.is_some() || args.len() > count {
+        return None;
+    }
+    let missing_value = missing_arg();
+    let first = |count: usize| u64::MAX.checked_shr(64 - count as u32).unwrap_or(0);
+    let mut left_out = first(count) & !first(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        if arg.tag != nil() {
+            return None;
+        }
+        if arg.value == missing_value {
+            left_out |= 1 << index;
+        }
+    }
+    let missing = left_out & shape.defaulted;
+    let promised = missing & !shape.literal;
+    if promised != 0 {
+        let defaults = record.cdr();
+        if defaults == nil() {
+            return None;
+        }
+        let mut pending = promised;
+        while pending != 0 {
+            let index = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            if index >= length(defaults) || defaults.element(index) == nil() {
+                return None;
+            }
+        }
+    }
+    let slots = length(table.element(1));
+    let registers = *(pool.element(bytecode::REGISTERS).data() as *const i32) as usize;
+    let header = state.bytecode.registers.len();
+    let end = header + 1 + slots + registers;
+    if end > state.bytecode.registers.capacity()
+        && let Err(unwind) = bytecode::reserve_registers(end)
+    {
+        return Some(Err(unwind));
+    }
+    // Every register of the window is written before anything can read it. The body's own
+    // registers start as `NULL` so that a collection frees what a returned call left in them.
+    let file = &mut interp().bytecode.registers;
+    file.set_len(end);
+    let window = file.as_mut_ptr().add(header);
+    window.write(nil());
+    let (mut formal, mut formal_index) = (formals, 0);
+    for index in 0..count {
+        let value = if missing & 1 << index == 0 {
+            args.get(index).map_or(missing_value, |arg| arg.value)
+        } else {
+            while formal_index < index {
+                formal = formal.cdr();
+                formal_index += 1;
+            }
+            formal.car()
+        };
+        value.increment_refcount();
+        window.add(1 + index).write(value);
+    }
+    for index in count..slots {
+        window.add(1 + index).write(unbound());
+    }
+    for index in 1 + slots..end - header {
+        window.add(index).write(nil());
+    }
+    let caller = if sys_parent == nil() {
+        state.slot_owner
+    } else {
+        crate::NO_SLOTS
+    };
+    let entered = match push_slot_frame(
+        call,
+        function,
+        sys_parent,
+        caller,
+        args,
+        method_vars,
+        header as u32,
+        missing,
+        promised,
+        true,
+    ) {
+        Ok(entered) => entered,
+        Err(unwind) => return Some(Err(unwind)),
+    };
+    if entered.header == crate::NO_SLOTS {
+        return Some(Ok(entered.value));
+    }
+    let result = on_large_stack(|| bytecode::run_slots(function, header, slots));
+    Some(leave(entered.depth as usize, result))
 }
 
 /// Whether [`enter`] pushes a frame for every call [`bind_slots`] takes. A caller that pushes
@@ -6399,7 +6563,7 @@ pub(crate) fn promise_defaults(context: &mut Cx<'_>, owner: usize, promised: u64
     }
     if slot_defaults(context, handles::live_frame(context, owner).function()).is_none() {
         let function = context.root(handles::live_frame(context, owner).function());
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
     }
     // Readying the pool is all that allocates, so the frame, which holds its function and so
     // the defaults, keeps everything the loop reads.
@@ -8986,7 +9150,12 @@ pub unsafe fn force_and_call_from_slots(
             cell = cell.cdr();
         }
     }
-    let result = call_seeded(call, function, nil(), &args, 1, true, known);
+    // The seeded argument is forced already, so the call needs nothing of `call_seeded` but its
+    // general path.
+    let result = match call_by_position(call, function, nil(), &args, &[]) {
+        Some(result) => result,
+        None => call_seeded(call, function, nil(), &args, 1, true, known),
+    };
     release_references(mark);
     result
 }

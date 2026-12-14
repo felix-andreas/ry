@@ -4214,7 +4214,7 @@ impl<'c, 's> LiveFrame<'c, 's> {
     pub fn make_pending(self) -> R<Gc<'c, Environment>> {
         let index = self.index;
         let function = self.function();
-        let Some((names, _)) = compiled_slots(function) else {
+        let Some((names, _, _)) = compiled_slots(function) else {
             panic!("slot frame {index} runs code without a slot table");
         };
         let environment = self
@@ -5650,16 +5650,21 @@ pub fn unused_arguments(context: &mut Cx<'_>, arguments: &[(Option<&str>, Local<
     unsafe { crate::deparse::unused_arguments(&arguments) }
 }
 
-/// Builds and keeps the defaults of `function`'s formals that run on its slot frame
-/// (`bytecode::slot_defaults`), which `function`'s slot table then holds with its formals.
-/// A closure whose body is not compiled with a slot table has none to keep.
-pub fn build_slot_defaults(context: &mut Cx<'_>, function: Local<'_, Closure>) -> R<()> {
+/// Makes the entry record of `function`'s formals in its slot table when the table keeps none
+/// for them, with the defaults that run on its slot frame when `with_defaults` asks for them
+/// (`bytecode::entry_record`). A closure whose body is not compiled with a slot table has no
+/// record to keep.
+pub fn build_entry_record(
+    context: &mut Cx<'_>,
+    function: Local<'_, Closure>,
+    with_defaults: bool,
+) -> R<()> {
     if slot_table(context, function.read(context)).is_none() {
         return Ok(());
     }
     // SAFETY: the closure is rooted and its body is compiled with a slot table, and building
-    // the list allocates, which `&mut Cx` permits.
-    unsafe { bytecode::slot_defaults(function.raw()).map(drop) }
+    // the record allocates, which `&mut Cx` permits.
+    unsafe { bytecode::entry_record(function.raw(), with_defaults).map(drop) }
 }
 
 /// The slot names of `function`'s compiled body, the formals first, and how many registers its
@@ -5667,20 +5672,28 @@ pub fn build_slot_defaults(context: &mut Cx<'_>, function: Local<'_, Closure>) -
 /// bind, so it trusts the constant pool's layout instead of checking each entry.
 #[inline(always)]
 pub fn slot_layout<'a>(function: Gc<'a, Closure>) -> Option<(&'a [Gc<'a>], usize)> {
-    let (names, registers) = compiled_slots(function)?;
+    let (names, registers, _) = compiled_slots(function)?;
     Some((names.elements(), registers))
 }
 
-/// The list of slot names of `function`'s compiled body and the number of registers its code
-/// uses beyond them ([`slot_layout`]).
+/// [`slot_layout`] with the entry record the slot table keeps, `NULL` until a call makes one
+/// (`bytecode::entry_record`).
+#[inline(always)]
+pub fn slot_entry<'a>(function: Gc<'a, Closure>) -> Option<(&'a [Gc<'a>], usize, Gc<'a>)> {
+    let (names, registers, record) = compiled_slots(function)?;
+    Some((names.elements(), registers, record))
+}
+
+/// The list of slot names of `function`'s compiled body, the number of registers its code uses
+/// beyond them, and the table's entry record ([`slot_entry`]).
 #[inline]
-fn compiled_slots<'a>(function: Gc<'a, Closure>) -> Option<(Gc<'a, List>, usize)> {
+fn compiled_slots<'a>(function: Gc<'a, Closure>) -> Option<(Gc<'a, List>, usize, Gc<'a>)> {
     let code = function.body().downcast::<Bytecode>()?;
     // SAFETY: only the compiler and the code image's reader, which restores what the compiler
     // wrote, make a `BCODESXP` (GNU R's byte code loads as its source). Both lay the constant
-    // pool out as `bytecode` says: a list whose `SLOTS` entry is `NULL` or a list with the slot
-    // names at entry 1, and whose `REGISTERS` entry is a one-element integer vector. The
-    // closure holds its body for `'a`.
+    // pool out as `bytecode` says: a list whose `SLOTS` entry is `NULL` or a list of four with
+    // the slot names at entry 1 and the entry record at entry 2, and whose `REGISTERS` entry is
+    // a one-element integer vector. The closure holds its body for `'a`.
     // Reading the storage directly skips the ALTREP test of each element read, which none of
     // these vectors can be.
     unsafe {
@@ -5689,9 +5702,11 @@ fn compiled_slots<'a>(function: Gc<'a, Closure>) -> Option<(Gc<'a, List>, usize)
         if table == values::nil() {
             return None;
         }
-        let names = Gc::<'a, List>::adopt(*(table.data() as *const Sexp).add(1));
+        let entries = table.data() as *const Sexp;
+        let names = Gc::<'a, List>::adopt(*entries.add(1));
+        let record = Gc::<'a>::adopt(*entries.add(2));
         let registers = *((*pool.add(bytecode::REGISTERS)).data() as *const i32);
-        Some((names, registers as usize))
+        Some((names, registers as usize, record))
     }
 }
 

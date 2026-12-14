@@ -2723,6 +2723,7 @@ unsafe fn element_call() -> R<Sexp> {
         }
     }
     interp().globals.element_call = call;
+    interp().globals.element_argument = element;
     Ok(call)
 }
 

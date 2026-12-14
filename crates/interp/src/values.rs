@@ -323,6 +323,9 @@ pub struct Globals {
     /// The call `FUN(X[[i]], ...)` that `lapply` and `vapply` run for each element, built by the
     /// first of them ([`crate::envir::element_call`]); nil before.
     pub element_call: Sexp,
+    /// The call's argument `X[[i]]`, which every element's argument reference names, so a
+    /// released reference keeps it ([`crate::eval::return_references`]); nil before.
+    pub element_argument: Sexp,
 }
 
 impl Globals {
@@ -341,6 +344,7 @@ impl Globals {
             deferred_definitions: Vec::new(),
             host_environment: Sexp::dangling(),
             element_call: Sexp::dangling(),
+            element_argument: Sexp::dangling(),
         }
     }
 
@@ -353,6 +357,7 @@ impl Globals {
         globals.answered_slot_check = nil;
         globals.host_environment = nil;
         globals.element_call = nil;
+        globals.element_argument = nil;
     }
 
     pub(crate) unsafe fn trace(&self, marker: &mut Marker<'_>) {
@@ -362,6 +367,7 @@ impl Globals {
         marker.mark(self.answered_slot_check);
         marker.mark(self.host_environment);
         marker.mark(self.element_call);
+        marker.mark(self.element_argument);
         for methods in self.primitive_methods.values() {
             marker.mark(methods.generic);
             marker.mark(methods.methods);
