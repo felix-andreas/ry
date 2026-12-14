@@ -74,10 +74,9 @@ it.
   replaces the expression with an argument reference of the frame to itself (see "Argument
   references"): a code reference that runs the default's code on the frame's slots, compiled
   once per closure and kept in the closure's entry record (see "Calls from Rust"), or a
-  reference to the variable a
-  default names. The reference comes from the pool and goes back when the frame returns
-  (`Frame.references`, `release_frame_references`), so a default costs the call no promise and no
-  environment.
+  reference to the variable a default names. The reference comes from the pool and goes back
+  when the frame returns (`Frame.references`, `release_frame_references`), so a default costs the
+  call no promise and no environment.
 - **S3 methods.** A method called by `UseMethod` or `NextMethod` gets a slot frame too, and
   `UseMethod` from a slot frame (`dispatch::use_method_in_slots`) hands the method the argument
   references the generic was called with, unchanged. The method's dispatch variables live beside
@@ -522,7 +521,7 @@ code.
 - **Scope.** Every argument to a planned callee becomes a reference except a `..N` symbol and a
   value that is already a promise, and compiled code passes constants as they are. A frame's own
   defaults are references of the frame to itself (see "Defaults" above). The element call that
-  `lapply`, `vapply` and `Map` make, `FUN(X[[i]])`, passes its first argument as a reference
+  `lapply` and `vapply` make, `FUN(X[[i]])`, passes its first argument as a reference
   whose value is already the element (see "Element calls from slots" above), so the callee
   allocates no promise for it. A call that passes `..N` gets no plan, so its other arguments
   become promises.
@@ -623,8 +622,9 @@ facts a plan would hold live with the closure's code instead:
   more arguments than formals, `eval::call_by_position` fills the frame's register window
   straight from the arguments: a value for each supplied formal, the default for a missing one,
   and the promise of a code default once the frame is pushed. It pushes the frame, runs the body
-  and leaves in one step. `lapply`, `vapply` and `Map` reach it with the element's argument
-  reference (`force_and_call_from_slots`), and S3 methods and `do.call` through `apply_closure`.
+  and leaves in one step. `lapply` and `vapply` reach it with the element's argument reference
+  (`force_and_call_from_slots`); S3 methods, `do.call` and `Map` (whose `mapply` applies `FUN` to
+  each element's values through `handles::apply`) reach it through `apply_closure`.
   A call it declines (a named argument, `...`, a closure under the debugger or with a type
   signature, a default not compiled to run on the slots, a hook that watches calls) takes the
   general path, which matches by name through `bind_slots`.

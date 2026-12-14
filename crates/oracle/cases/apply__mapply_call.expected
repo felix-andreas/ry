@@ -1,0 +1,63 @@
+[stdout]
+| [[1]]
+| (function (a, b) 
+| sys.call())(dots[[1L]][[2L]], dots[[2L]][[2L]])
+| 
+| [[2]]
+| (function (a, b) 
+| sys.call())(dots[[1L]][[2L]], dots[[2L]][[2L]])
+| 
+| [[1]]
+| (function (a) 
+| sys.call())(dots[[1L]][[3L]])
+| 
+| [[2]]
+| (function (a) 
+| sys.call())(dots[[1L]][[3L]])
+| 
+| [[3]]
+| (function (a) 
+| sys.call())(dots[[1L]][[3L]])
+| 
+| [[1]]
+| (function (x, y, scale) 
+| sys.call())(x = dots[[1L]][[2L]], y = dots[[2L]][[2L]], scale = 10)
+| 
+| [[2]]
+| (function (x, y, scale) 
+| sys.call())(x = dots[[1L]][[2L]], y = dots[[2L]][[2L]], scale = 10)
+| 
+| [[1]]
+| (function (x, ...) 
+| match.call())(x = dots[[1L]][[2L]], k = "a")
+| 
+| [[2]]
+| (function (x, ...) 
+| match.call())(x = dots[[1L]][[2L]], k = "a")
+| 
+| [1] "dots[[1L]][[1L]]" "dots[[1L]][[2L]]" "dots[[1L]][[3L]]"
+| [1] 2 4 4 6
+| [[1]]
+| [1] 1 1 1
+| 
+| [[2]]
+| [1] 2 2
+| 
+| [[3]]
+| [1] 3
+| 
+| [[1]]
+| [1] 4
+| 
+| [[2]]
+| [1] 6
+| 
+| (function (a) 
+| stop("bad ", a))(dots[[1L]][[1L]])
+[messages]
+[warnings]
+[errors]
+[value]
+language
+| (function (a) 
+| stop("bad ", a))(dots[[1L]][[1L]])

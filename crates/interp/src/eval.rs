@@ -4402,7 +4402,7 @@ fn bind_formals<'s>(
         let Some((names, registers, record)) = handles::slot_entry(closure) else {
             return Ok(None);
         };
-        if let Some(shape) = kept_shape(record, closure.formals()) {
+        if let Some(shape) = kept_shape(record, closure.formals(), || names) {
             break (shape, names.len(), registers);
         }
         if made {
@@ -4465,7 +4465,7 @@ fn bind_formals<'s>(
 
 /// What binding a call's arguments needs to know about a closure's formals, which the entry
 /// record of its body's slot table keeps for them ([`bytecode::entry_record`]).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct EntryShape {
     /// How many formals there are, or `None` when they do not bind into slots.
     formals: Option<usize>,
@@ -4477,9 +4477,21 @@ struct EntryShape {
 }
 
 /// The entry shape that the slot table's entry `record` keeps for `formals`, when it keeps one
-/// for them.
+/// for them. `names` gives the table's slot names, which only the cross-check reads.
 #[inline(always)]
-fn kept_shape(record: Gc<'_>, formals: Gc<'_>) -> Option<EntryShape> {
+fn kept_shape<'a>(
+    record: Gc<'_>,
+    formals: Gc<'_>,
+    names: impl FnOnce() -> &'a [Gc<'a>],
+) -> Option<EntryShape> {
+    if syntax::testing::invariants_enabled() {
+        check_kept_shape(record, formals, names());
+    }
+    read_kept_shape(record, formals)
+}
+
+#[inline(always)]
+fn read_kept_shape(record: Gc<'_>, formals: Gc<'_>) -> Option<EntryShape> {
     let (described, shape, _) = handles::cell_fields(record)?;
     if !described.is(formals) {
         return None;
@@ -4494,6 +4506,60 @@ fn kept_shape(record: Gc<'_>, formals: Gc<'_>) -> Option<EntryShape> {
         literal: mask(bytecode::ENTRY_LITERAL),
         defaulted: mask(bytecode::ENTRY_DEFAULTED),
     })
+}
+
+/// The cross-check behind `syntax::testing::enable_invariants()` for [`kept_shape`]: the shape a
+/// record keeps for `formals` is the one the formals give. It reads the record itself, so the
+/// call path decodes only the fields it uses.
+#[cold]
+#[inline(never)]
+fn check_kept_shape(record: Gc<'_>, formals: Gc<'_>, names: &[Gc<'_>]) {
+    if let Some(kept) = read_kept_shape(record, formals) {
+        assert_eq!(
+            kept,
+            rebuilt_shape(names, formals),
+            "an entry record disagrees with the formals it is keyed on"
+        );
+    }
+}
+
+/// The entry shape of `formals` over a slot table named `names`, rebuilt from the formals alone:
+/// the cross-check behind `syntax::testing::enable_invariants()` for [`kept_shape`].
+fn rebuilt_shape(names: &[Gc<'_>], formals: Gc<'_>) -> EntryShape {
+    let dots_symbol = handles::symbol(|symbols| symbols.dots);
+    let missing_value = handles::missing_argument();
+    let mut shape = EntryShape {
+        formals: None,
+        dots: None,
+        literal: 0,
+        defaulted: 0,
+    };
+    let mut count = 0;
+    let mut formal = formals;
+    while let Some((default, name, rest)) = handles::cell_fields(formal) {
+        if count >= bytecode::MAX_SLOT_FORMALS || names.get(count).is_none_or(|slot| !slot.is(name))
+        {
+            return EntryShape {
+                formals: None,
+                ..shape
+            };
+        }
+        if name.is(dots_symbol) {
+            shape.dots = Some(count);
+        }
+        if !default.is(missing_value) {
+            shape.defaulted |= 1 << count;
+            if default.r_type().is_atomic() || default.r_type() == SexpType::Nil {
+                shape.literal |= 1 << count;
+            }
+        }
+        count += 1;
+        formal = rest;
+    }
+    EntryShape {
+        formals: Some(count),
+        ..shape
+    }
 }
 
 /// How [`store_formals`] ends: every formal stored, a default that fits no slot, or a default
@@ -5558,6 +5624,9 @@ pub unsafe fn call_by_position(
     args: &[Arg],
     method_vars: &[(Sexp, Sexp)],
 ) -> Option<R<Sexp>> {
+    if function.kind() != SexpType::Closure {
+        return None;
+    }
     let state = interp();
     let hooks = activity::hooks();
     let formals = function.car();
@@ -5579,7 +5648,9 @@ pub unsafe fn call_by_position(
         return None;
     }
     let record = table.element(2);
-    let shape = kept_shape(Gc::adopt(record), Gc::adopt(formals))?;
+    let shape = kept_shape(Gc::adopt(record), Gc::adopt(formals), || {
+        Gc::<List>::adopt(table.element(1)).elements()
+    })?;
     let count = shape.formals?;
     if shape.dots.is_some() || args.len() > count {
         return None;
