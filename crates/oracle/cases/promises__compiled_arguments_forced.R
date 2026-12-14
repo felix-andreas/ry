@@ -34,6 +34,8 @@ run <- function() {
   print(tryCatch(self_force(get("a", envir = here)), error = function(e) conditionMessage(e)))
   print(tryCatch(cleanup(stop("inside")), error = function(e) conditionMessage(e)))
   print(withVisible(kid(invisible(5))))
+  visible <- function(a) .Internal(withVisible(a))$visible
+  print(c(visible(i + 1L), visible(y <- 2.5), visible(if (i > 0L) y <- 3 else i)))
   seen <- integer()
   for (k in 1:4) {
     kid(if (k == 3L) break else seen <- c(seen, k))

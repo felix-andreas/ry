@@ -619,7 +619,7 @@ unsafe fn movable(call: Sexp, function: Sexp, target: Sexp, heads: Heads) -> Opt
 }
 
 unsafe fn function_body(function: Sexp) -> Sexp {
-    crate::bytecode::source_body(function)
+    crate::bytecode::closure_body(function)
 }
 
 /// Where the checked code runs: the environment its function names resolve from, the variables
