@@ -40,10 +40,13 @@ pub enum NameStyle {
 #[serde(default, rename_all = "kebab-case")]
 pub struct LintConfig {
     pub naming_style: Option<NameStyle>,
+    /// Off by default: `=` used for assignment, which is a style choice.
     pub assignment_operator: LintLevel,
+    /// `T` or `F`, which are ordinary variables that any code can reassign.
     pub boolean_shorthand: LintLevel,
     /// Accepted so existing configs keep loading; never read (a missing comma is a parse error).
     pub missing_comma: LintLevel,
+    /// Off by default: a comma after a call's last argument.
     pub trailing_comma: LintLevel,
     /// Off by default: an S3 method's formals must match its generic, so some go unused.
     pub unused_parameter: LintLevel,
@@ -51,9 +54,10 @@ pub struct LintConfig {
     pub unused_import: LintLevel,
     /// Off by default: rebinding a `base` name is often deliberate (an S3 method, script masking).
     pub shadows_builtin: LintLevel,
+    /// Off by default: rebinding another package's export is often deliberate.
     pub shadows_namespace: LintLevel,
-    /// Warns by default: S4, R6 and Reference Classes still run, but ry recommends
-    /// records and tagged unions, which it checks statically.
+    /// Off by default: S4, R6 and Reference Classes keep working, and enabling this flags
+    /// definitions in favor of records and tagged unions.
     pub object_system: LintLevel,
     /// `x == NA`, which is always `NA`.
     pub equals_na: LintLevel,
@@ -484,8 +488,8 @@ fn syntax_lints(root: &SyntaxNode, config: &LintConfig, lints: &mut SyntaxLints)
                     SyntaxKind::STRING => single_quotes_lint(text, range, config, diagnostics),
                     _ if text.starts_with('.') => push_lint(
                         diagnostics,
-                        opt_in(config.numeric_leading_zero),
-                        Severity::Warning,
+                        config.numeric_leading_zero,
+                        None,
                         "numeric-leading-zero",
                         range,
                         format!("write `0{text}` with a leading zero, which is easier to read"),
@@ -505,7 +509,7 @@ fn syntax_lints(root: &SyntaxNode, config: &LintConfig, lints: &mut SyntaxLints)
 /// Counts characters, not bytes, so a line of accented text is measured as it reads. The range
 /// starts at the first character past the limit, which is where an editor's ruler sits.
 fn line_length_lint(root: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diagnostic>) {
-    let Some(severity) = lint_severity(opt_in(config.line_length), None) else {
+    let Some(severity) = lint_severity(config.line_length, None) else {
         return;
     };
     let limit = config.max_line_length.unwrap_or(80);
@@ -597,7 +601,7 @@ fn boolean_shorthand_lint(
     push_lint(
         &mut diagnostics,
         config.boolean_shorthand,
-        Severity::Warning,
+        Some(Severity::Warning),
         "boolean-shorthand",
         token.text_range(),
         message,
@@ -617,9 +621,13 @@ fn may_lint(node: NodeRef<'_>, parent: Option<NodeRef<'_>>, config: &LintConfig)
         SyntaxKind::BINARY_EXPR => node.child_kinds().any(|kind| {
             matches!(
                 kind,
-                SyntaxKind::EQ | SyntaxKind::EQ2 | SyntaxKind::BANG_EQ | SyntaxKind::COLON
-            ) || ((config.naming_style.is_some() || is_enabled(config.empty_assignment, None))
-                && kind == SyntaxKind::LESS_MINUS)
+                SyntaxKind::EQ2 | SyntaxKind::BANG_EQ | SyntaxKind::COLON
+            ) || ((is_enabled(config.assignment_operator, None)
+                || config.naming_style.is_some()
+                || is_enabled(config.empty_assignment, None))
+                && kind == SyntaxKind::EQ)
+                || ((config.naming_style.is_some() || is_enabled(config.empty_assignment, None))
+                    && kind == SyntaxKind::LESS_MINUS)
                 || (is_enabled(config.empty_assignment, None) && kind == SyntaxKind::LESS2_MINUS)
                 || (is_enabled(config.scalar_in, None) && kind == SyntaxKind::SPECIAL)
                 || (is_enabled(config.nzchar, None) && kind == SyntaxKind::GREATER)
@@ -641,7 +649,8 @@ fn may_lint(node: NodeRef<'_>, parent: Option<NodeRef<'_>>, config: &LintConfig)
         SyntaxKind::SUBSET_EXPR => is_enabled(config.order_subset, None),
         SyntaxKind::FUNCTION_DEF => is_enabled(config.redundant_return, None),
         SyntaxKind::ARGUMENT_LIST => {
-            parent.is_some_and(|parent| parent.kind() == SyntaxKind::CALL_EXPR)
+            is_enabled(config.trailing_comma, None)
+                && parent.is_some_and(|parent| parent.kind() == SyntaxKind::CALL_EXPR)
                 && node
                     .child_kinds()
                     .fold(false, |comma_last, kind| match kind {
@@ -651,7 +660,10 @@ fn may_lint(node: NodeRef<'_>, parent: Option<NodeRef<'_>>, config: &LintConfig)
                     })
         }
         SyntaxKind::PARAMETER => config.naming_style.is_some(),
-        SyntaxKind::NAME => matches!(node.single_token_text(), Some("T" | "F")),
+        SyntaxKind::NAME => {
+            is_enabled(config.boolean_shorthand, Some(Severity::Warning))
+                && matches!(node.single_token_text(), Some("T" | "F"))
+        }
         SyntaxKind::UNARY_EXPR => {
             is_enabled(config.comparison_negation, None)
                 && node.child_kinds().any(|kind| kind == SyntaxKind::BANG)
@@ -665,7 +677,12 @@ fn may_lint(node: NodeRef<'_>, parent: Option<NodeRef<'_>>, config: &LintConfig)
                 Some(callee) if callee.kind() == SyntaxKind::NAME => callee
                     .single_token_text()
                     .is_none_or(|name| callee_may_lint(name, config)),
-                Some(callee) => callee.kind() == SyntaxKind::NAMESPACE_EXPR,
+                Some(callee) => {
+                    callee.kind() == SyntaxKind::NAMESPACE_EXPR
+                        && (config.object_systems_disabled
+                            || is_enabled(config.object_system, None)
+                            || is_enabled(config.data_table, None))
+                }
                 None => false,
             };
             callee_lints
@@ -711,7 +728,7 @@ fn binary_lints(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Di
         push_lint(
             diagnostics,
             config.assignment_operator,
-            Severity::Warning,
+            None,
             "assignment-operator",
             operator.text_range(),
             "use <-, not =, for assignment",
@@ -749,8 +766,8 @@ fn binary_lints(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Di
     {
         push_lint(
             diagnostics,
-            opt_in(config.scalar_in),
-            Severity::Warning,
+            config.scalar_in,
+            None,
             "scalar-in",
             significant_range(node),
             "use `==` to compare with one value: `x %in% y` with a single value on the right is `x == y`, apart from NA",
@@ -776,8 +793,8 @@ fn binary_lints(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Di
     {
         push_lint(
             diagnostics,
-            opt_in(config.empty_assignment),
-            Severity::Warning,
+            config.empty_assignment,
+            None,
             "empty-assignment",
             significant_range(&value),
             "assign NULL instead of an empty `{}`, which evaluates to NULL",
@@ -846,7 +863,7 @@ fn object_system_lint(
         push_lint(
             &mut found,
             config.object_system,
-            Severity::Warning,
+            None,
             "object-system",
             range,
             format!(
@@ -903,7 +920,7 @@ fn data_table_lint(
     push_lint(
         &mut found,
         config.data_table,
-        Severity::Warning,
+        None,
         "data-table",
         name.text_range(),
         format!(
@@ -971,9 +988,9 @@ fn trailing_comma_lint(
         return;
     }
     // R reads the comma as an empty argument, which only fails when the callee evaluates it
-    // (`c(1, )`); a closure that leaves it unforced runs fine, so the comma is a style finding,
-    // not a certain run-time error.
-    if let Some(severity) = lint_severity(config.trailing_comma, Some(Severity::Warning)) {
+    // (`c(1, )`); a closure that leaves it unforced or uses dynamic dots runs fine, so the
+    // comma is an opt-in style finding.
+    if let Some(severity) = lint_severity(config.trailing_comma, None) {
         diagnostics.push(
             Diagnostic::new(
                 comma,
@@ -1043,7 +1060,7 @@ fn comparison_lints(
         push_lint(
             diagnostics,
             config.equals_na,
-            Severity::Warning,
+            Some(Severity::Warning),
             "equals-na",
             range,
             "comparing with NA always gives NA, whatever the other side holds. Use is.na() to test for missing values",
@@ -1067,7 +1084,7 @@ fn comparison_lints(
         push_lint(
             diagnostics,
             config.class_equals,
-            Severity::Warning,
+            Some(Severity::Warning),
             "class-equals",
             range,
             "comparing class() with a string misses objects that have several classes. Use inherits()",
@@ -1159,7 +1176,7 @@ fn length_sequence_lint(
     push_lint(
         diagnostics,
         config.length_sequence,
-        Severity::Warning,
+        Some(Severity::Warning),
         "length-sequence",
         significant_range(sequence),
         message,
@@ -1200,7 +1217,8 @@ fn callee_may_lint(name: &str, config: &LintConfig) -> bool {
         }
         "browser" => opted(config.browser_call),
         name => {
-            object_system_function(name).is_some()
+            ((config.object_systems_disabled || opted(config.object_system))
+                && object_system_function(name).is_some())
                 || (opted(config.data_table) && data_table_equivalent(name).is_some())
         }
     }
@@ -1295,8 +1313,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             if let Some(("is.na", value)) = single_argument_of(positional[0], &["is.na"]) {
                 push_lint(
                     diagnostics,
-                    opt_in(config.any_is_na),
-                    Severity::Warning,
+                    config.any_is_na,
+                    None,
                     "any-is-na",
                     significant_range(call),
                     "use anyNA(x), which stops at the first NA instead of building a vector for any()",
@@ -1323,8 +1341,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             if counts_lengths {
                 push_lint(
                     diagnostics,
-                    opt_in(config.lengths),
-                    Severity::Warning,
+                    config.lengths,
+                    None,
                     "lengths",
                     significant_range(call),
                     format!(
@@ -1353,8 +1371,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             {
                 push_lint(
                     diagnostics,
-                    opt_in(config.yoda_test),
-                    Severity::Warning,
+                    config.yoda_test,
+                    None,
                     "yoda-test",
                     significant_range(call),
                     format!(
@@ -1392,8 +1410,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             if let Some(constant) = constant {
                 push_lint(
                     diagnostics,
-                    opt_in(config.unnecessary_concatenation),
-                    Severity::Warning,
+                    config.unnecessary_concatenation,
+                    None,
                     "unnecessary-concatenation",
                     significant_range(call),
                     format!("write `{constant}` directly: c() has nothing to combine here"),
@@ -1434,8 +1452,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             };
             push_lint(
                 diagnostics,
-                opt_in(config.which_grepl),
-                Severity::Warning,
+                config.which_grepl,
+                None,
                 "which-grepl",
                 significant_range(call),
                 "use grep(...), which returns the matching positions directly, instead of which(grepl(...))",
@@ -1451,8 +1469,8 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
             if let Some(("levels", value)) = single_argument_of(positional[0], &["levels"]) {
                 push_lint(
                     diagnostics,
-                    opt_in(config.length_levels),
-                    Severity::Warning,
+                    config.length_levels,
+                    None,
                     "length-levels",
                     significant_range(call),
                     "use nlevels(x) instead of length(levels(x))",
@@ -1466,22 +1484,14 @@ fn call_lints(call: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec<Diag
         }
         "browser" if !is_quoted(call) => push_lint(
             diagnostics,
-            opt_in(config.browser_call),
-            Severity::Warning,
+            config.browser_call,
+            None,
             "browser-call",
             significant_range(call),
             "remove this browser() call, which pauses the code whenever it runs in an interactive session",
             None,
         ),
         _ => {}
-    }
-}
-
-/// An opt-in lint has no default severity, so `Default` leaves it off.
-fn opt_in(level: LintLevel) -> LintLevel {
-    match level {
-        LintLevel::Default => LintLevel::Off,
-        level => level,
     }
 }
 
@@ -1543,8 +1553,8 @@ fn duplicate_argument_lint(
         if seen.contains(&name.as_str()) {
             push_lint(
                 diagnostics,
-                opt_in(config.duplicate_argument),
-                Severity::Warning,
+                config.duplicate_argument,
+                None,
                 "duplicate-argument",
                 *range,
                 format!(
@@ -1601,7 +1611,7 @@ fn unreachable_code_lint(
     push_lint(
         &mut diagnostics,
         config.unreachable_code,
-        Severity::Warning,
+        Some(Severity::Warning),
         "unreachable-code",
         range,
         format!("this code never runs, because {written} above it leaves the block first"),
@@ -1687,7 +1697,7 @@ fn sprintf_arguments_lint(
     push_lint(
         diagnostics,
         config.sprintf_arguments,
-        Severity::Warning,
+        Some(Severity::Warning),
         "sprintf-arguments",
         significant_range(literal),
         format!(
@@ -1788,8 +1798,8 @@ fn paste_sep_lint(
     });
     push_lint(
         diagnostics,
-        opt_in(config.paste_sep),
-        Severity::Warning,
+        config.paste_sep,
+        None,
         "paste-sep",
         significant_range(call),
         "use paste0(...) instead of paste(..., sep = \"\")",
@@ -1831,8 +1841,8 @@ fn literal_coercion_lint(
     };
     push_lint(
         diagnostics,
-        opt_in(config.literal_coercion),
-        Severity::Warning,
+        config.literal_coercion,
+        None,
         "literal-coercion",
         significant_range(call),
         format!("write the literal `{replacement}` instead of coercing it with {callee}()"),
@@ -1861,8 +1871,8 @@ fn redundant_equals_lint(
     let literal = if value { "TRUE" } else { "FALSE" };
     push_lint(
         diagnostics,
-        opt_in(config.redundant_equals),
-        Severity::Warning,
+        config.redundant_equals,
+        None,
         "redundant-equals",
         significant_range(comparison),
         format!("comparing with {literal} is redundant for a logical value. Write `{replacement}`"),
@@ -1901,7 +1911,7 @@ fn single_quotes_lint(
     push_lint(
         diagnostics,
         config.single_quotes,
-        Severity::Warning,
+        None,
         "single-quotes",
         range,
         "use double quotes for strings",
@@ -1948,7 +1958,7 @@ fn vector_logic_lint(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut V
                 push_lint(
                     diagnostics,
                     config.vector_logic,
-                    Severity::Warning,
+                    Some(Severity::Warning),
                     "vector-logic",
                     operator.text_range(),
                     format!(
@@ -2005,8 +2015,8 @@ fn implicit_assignment_lint(
         if assigns {
             push_lint(
                 diagnostics,
-                opt_in(config.implicit_assignment),
-                Severity::Warning,
+                config.implicit_assignment,
+                None,
                 "implicit-assignment",
                 significant_range(&expression),
                 format!(
@@ -2045,8 +2055,8 @@ fn while_true_lint(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut Vec
     let replacement = if spaced { "repeat" } else { "repeat " };
     push_lint(
         diagnostics,
-        opt_in(config.while_true),
-        Severity::Warning,
+        config.while_true,
+        None,
         "while-true",
         range,
         "use `repeat` for a loop that only ends with `break`, instead of `while (TRUE)`",
@@ -2097,8 +2107,8 @@ fn order_subset_lint(node: &SyntaxNode, config: &LintConfig, diagnostics: &mut V
         .unwrap_or_default();
     push_lint(
         diagnostics,
-        opt_in(config.order_subset),
-        Severity::Warning,
+        config.order_subset,
+        None,
         "order-subset",
         significant_range(node),
         "use sort(x) instead of x[order(x)], which builds an index only to subset with it",
@@ -2162,8 +2172,8 @@ fn matrix_apply_lint(
     let title = format!("Change to `{prefix}{suffix}()`");
     push_lint(
         diagnostics,
-        opt_in(config.matrix_apply),
-        Severity::Warning,
+        config.matrix_apply,
+        None,
         "matrix-apply",
         significant_range(call),
         format!(
@@ -2251,8 +2261,8 @@ fn unnecessary_lambda_lint(
         let callee = significant_text(&callee);
         push_lint(
             diagnostics,
-            opt_in(config.unnecessary_lambda),
-            Severity::Warning,
+            config.unnecessary_lambda,
+            None,
             "unnecessary-lambda",
             significant_range(function),
             format!("pass `{callee}` itself instead of a function that only calls it"),
@@ -2285,8 +2295,8 @@ fn nzchar_lint(
     let replacement = format!("{negation}nzchar({})", significant_text(&value));
     push_lint(
         diagnostics,
-        opt_in(config.nzchar),
-        Severity::Warning,
+        config.nzchar,
+        None,
         "nzchar",
         significant_range(comparison),
         format!("use `{replacement}`, which tests for an empty string without counting characters"),
@@ -2342,8 +2352,8 @@ fn sample_int_lint(
     let count = significant_text(&count);
     push_lint(
         diagnostics,
-        opt_in(config.sample_int),
-        Severity::Warning,
+        config.sample_int,
+        None,
         "sample-int",
         significant_range(call),
         format!(
@@ -2390,7 +2400,7 @@ fn length_test_lint(
     push_lint(
         diagnostics,
         config.length_test,
-        Severity::Warning,
+        Some(Severity::Warning),
         "length-test",
         significant_range(call),
         format!(
@@ -2435,7 +2445,7 @@ fn redundant_return_lint(
                     push_lint(
                         &mut diagnostics,
                         config.redundant_return,
-                        Severity::Warning,
+                        None,
                         "redundant-return",
                         significant_range(&tail),
                         "this return() is redundant: a function returns the value of its last expression",
@@ -2521,7 +2531,7 @@ fn commented_code_lint(
         push_lint(
             diagnostics,
             config.commented_code,
-            Severity::Warning,
+            None,
             "commented-code",
             range,
             "this comment is code. Delete it, since version control keeps the history",
@@ -2547,8 +2557,8 @@ fn outer_negation_lint(
     let other = if callee == "all" { "any" } else { "all" };
     push_lint(
         diagnostics,
-        opt_in(config.outer_negation),
-        Severity::Warning,
+        config.outer_negation,
+        None,
         "outer-negation",
         significant_range(call),
         format!("use `!{other}(x)` instead of `{callee}(!x)`, which negates every element first"),
@@ -2611,8 +2621,8 @@ fn comparison_negation_lint(
     });
     push_lint(
         diagnostics,
-        opt_in(config.comparison_negation),
-        Severity::Warning,
+        config.comparison_negation,
+        None,
         "comparison-negation",
         significant_range(node),
         format!("use `{negated}` instead of negating `{}`", operator.text()),
@@ -2691,8 +2701,8 @@ fn testthat_expectation_lint(
     };
     push_lint(
         diagnostics,
-        opt_in(config.testthat_expectation),
-        Severity::Warning,
+        config.testthat_expectation,
+        None,
         "testthat-expectation",
         significant_range(call),
         format!(
@@ -2762,8 +2772,8 @@ fn condition_message_lint(
         });
         push_lint(
             diagnostics,
-            opt_in(config.condition_message),
-            Severity::Warning,
+            config.condition_message,
+            None,
             "condition-message",
             significant_range(value),
             format!("{callee}() joins its arguments itself, so {paste}() is not needed"),
@@ -2877,7 +2887,7 @@ fn fixed_regex_lint(
     {
         return;
     }
-    let Some(severity) = lint_severity(opt_in(config.fixed_regex), None) else {
+    let Some(severity) = lint_severity(config.fixed_regex, None) else {
         return;
     };
     let closing = call
@@ -2911,34 +2921,38 @@ fn fixed_regex_lint(
     });
 }
 
-/// R's argument matching for exact names and positions: each named argument takes its formal,
-/// and the positional ones fill the remaining formals in order. `None` when an argument is
-/// `...`, its name is not exactly a formal (R would try a partial match), or there are more
-/// arguments than formals.
+/// Matches `arguments` to `formals` by R's rules, returning `None` when any argument is empty
+/// or forwards `...` (which may supply `fixed`/`perl`/`ignore.case`), or when R would signal a
+/// matching error.
 fn match_formals<'a>(
     arguments: &'a [CallArgument],
     formals: &[&str],
 ) -> Option<Vec<Option<&'a SyntaxNode>>> {
-    let mut matched: Vec<Option<&SyntaxNode>> = vec![None; formals.len()];
-    for argument in arguments {
-        let value = argument.value.as_ref()?;
-        if value.kind() == SyntaxKind::NAME && value.text() == "..." {
-            return None;
-        }
-        if let Some((name, _)) = &argument.name {
-            let index = formals.iter().position(|formal| formal == name)?;
-            *matched.get_mut(index)? = Some(value);
-        }
+    if arguments.iter().any(|argument| {
+        argument
+            .value
+            .as_ref()
+            .is_none_or(|value| value.kind() == SyntaxKind::NAME && value.text() == "...")
+    }) {
+        return None;
     }
-    let mut free = (0..formals.len())
-        .filter(|index| matched[*index].is_none())
-        .collect::<Vec<_>>()
-        .into_iter();
-    for argument in arguments.iter().filter(|argument| argument.name.is_none()) {
-        let index = free.next()?;
-        *matched.get_mut(index)? = argument.value.as_ref();
+    let matched = crate::match_r_arguments(
+        formals,
+        arguments
+            .iter()
+            .map(|argument| argument.name.as_ref().map(|(name, _)| name.as_str())),
+        crate::MatchMode::Partial,
+    );
+    if matched.error.is_some() {
+        return None;
     }
-    Some(matched)
+    Some(
+        matched
+            .formals
+            .into_iter()
+            .map(|slot| slot.and_then(|index| arguments[index].value.as_ref()))
+            .collect(),
+    )
 }
 
 /// Whether `node` sits inside `quote()`, `bquote()`, `substitute()` or `expression()`, which
@@ -3147,17 +3161,17 @@ fn naming_style_message(actual: &str, style: NameStyle, subject: &str) -> Option
 }
 
 /// `fix` is the fix's applicability, its title, and the text that replaces the whole reported
-/// range.
+/// range. `default_severity` is `None` for opt-in lints.
 fn push_lint(
     diagnostics: &mut Vec<Diagnostic>,
     level: LintLevel,
-    default_severity: Severity,
+    default_severity: Option<Severity>,
     code: &'static str,
     range: TextRange,
     message: impl Into<String>,
     fix: Option<(Applicability, &str, String)>,
 ) {
-    if let Some(severity) = lint_severity(level, Some(default_severity)) {
+    if let Some(severity) = lint_severity(level, default_severity) {
         let diagnostic = Diagnostic::new(range, severity, code, message.into());
         diagnostics.push(match fix {
             Some((applicability, title, replacement)) => {

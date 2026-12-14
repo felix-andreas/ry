@@ -367,6 +367,14 @@ circle: Any
 wrong: Any
 241..247 error[type-mismatch] class `Circle` has no slot `colour`. Its slots are `name`, `radius`
 
+#---- partial_argument_names_in_set_class_and_new
+setClass(Cl = "Box", sl = c(width = "numeric"))
+box <- new(Cl = "Box", widt = 1)
+#++++
+fn(...: Any) -> Any
+box: Any
+71..75 error[type-mismatch] class `Box` has no slot `widt`. Did you mean `width`?
+
 #---- a_bare_slot_name_and_an_unnamed_argument_are_accepted
 setClass("Pair", slots = c("first", "second"))
 setClass("Labelled", contains = "Pair", slots = c(label = "character"))

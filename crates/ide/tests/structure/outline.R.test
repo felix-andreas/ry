@@ -552,3 +552,20 @@ token "square" Function
 token "x" Parameter
 token "x" Parameter
 lens references "square"
+
+#---- empty_positional_argument_keeps_its_slot
+Foo <- setClass(, representation(owner = "character"))
+Bar <- R6::R6Class(, list(name = NULL))
+#++++
+symbol Foo (S4Class) at "Foo"
+symbol   owner (S4Slot character) at "owner"
+symbol Bar (R6Class) at "Bar"
+symbol   name (R6Field) at "name"
+token "setClass" LibraryFunction
+token "representation" LibraryFunction
+token "owner" Property
+token "R6" Namespace
+token "R6Class" LibraryFunction
+token "list" LibraryFunction
+token "name" Property
+

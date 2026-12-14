@@ -424,3 +424,13 @@ Reading an item's range from `item_spans` made every edit re-lower every item of
 - The cyclic-group walk (`item_interface_edges`) needs every bound edge before any check runs, and only resolving a name says whether it is bound, so a lazy `item_links` would still resolve every name before checking. It would defer the work, not skip it.
 - Measured on the finance bench (1006 files, 50,815 items): `item_links` resolves 303,616 (item, name) pairs, 77,186 of them bound, and checks ask `SalsaGlobals::bindings` for 201,974 distinct pairs. The most laziness could skip is the third the checks never ask about, which the edge walk asks about anyway.
 - Fewer memos or fewer recorded edges would shrink its 10.5 MB, not a different resolution order.
+
+## One R argument matcher serves semantics, loading, lints, and editor features
+
+**Status:** built.
+
+- `match_r_arguments` (`crates/semantics/src/semantics.rs`) is the single implementation of R's call-argument matching (exact names across all formals, optional unique prefix matching before `...`, then positionals into open slots before `...`, with leftovers routed to `...` or reported as a `MatchError`). Thin wrappers `match_hir_arguments` and `match_syntax_arguments` adapt HIR and syntax call arguments to it.
+- This replaces separate ad-hoc matchers across the checker (`bind_formals`, `match_formals`), the load index (`match_arguments`), native-call analysis (`matched_formals`), `lints`, `s4`, `diagnostics`, and `ide` (signature help, argument completion, S4/R6 outline, test lenses), which disagreed on partial matching and `...` handling.
+- Callers choose `MatchMode::Partial` or `MatchMode::Exact` explicitly. Complete R formal lists (base functions, `source`/`sys.source`, `apply`/`Reduce`, S4/R6/`test_that`, regex lints, signature help, argument completion) pass `MatchMode::Partial`; truncated formal lists and non-R signatures (such as `fread`'s subset of formals, `rbindlist`, and `DataFrame`/`Expr` verbs in `check.rs`) pass `MatchMode::Exact` so an ambiguous or unmodeled prefix like `fread(fi = ...)` cannot bind the wrong formal.
+- `metadata::CallArgument.value` is `Option<SyntaxNode>` so empty positional arguments (such as `setClass(, representation(...))`) keep their slot instead of shifting later arguments left.
+

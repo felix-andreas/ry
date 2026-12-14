@@ -8,7 +8,7 @@
 //! navigates to the function, whose documentation lists what it returns.
 
 use {
-    crate::{NavigationTarget, Occurrence, declaring_item, position_in_item},
+    crate::{NavigationTarget, Occurrence, callee_name, declaring_item, position_in_item},
     bumpalo::Bump,
     semantics::{
         Db, Item, ItemKind, ProjectFiles, SourceFile,
@@ -749,14 +749,6 @@ const CONSTRUCTOR_PARAMETERS: &[(&str, &[&str])] = &[
 
 fn is_constructor(hir: &Module, callee: ExprId) -> bool {
     callee_name(hir, callee).is_some_and(|name| CONSTRUCTORS.contains(&name.as_str()))
-}
-
-fn callee_name(hir: &Module, callee: ExprId) -> Option<Symbol> {
-    match hir.kind(callee) {
-        ExpressionKind::NameRef(name) => Some(*name),
-        ExpressionKind::Namespace { name, .. } => *name,
-        _ => None,
-    }
 }
 
 /// A declaration of a field, item-relative, with the value it holds when there is one.

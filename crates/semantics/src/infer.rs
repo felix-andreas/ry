@@ -289,7 +289,7 @@ impl<'db> InferenceTable<'db> {
     }
 
     /// Where the accumulators folded from here on start, for [`Self::forget_folded`].
-    pub fn folded_mark(&self) -> usize {
+    pub(crate) fn folded_mark(&self) -> usize {
         self.folded.len()
     }
 
@@ -310,7 +310,7 @@ impl<'db> InferenceTable<'db> {
 
     /// Whether `var` is a variable of this table that nothing has bound or merged, which is
     /// the only kind a resolved type may still hold.
-    pub fn is_unbound_root(&self, var: InferenceVar) -> bool {
+    pub(crate) fn is_unbound_root(&self, var: InferenceVar) -> bool {
         matches!(
             self.entries.get(var.0 as usize),
             Some(Entry::Unbound { .. })
@@ -1597,7 +1597,12 @@ impl<'db> InferenceTable<'db> {
     /// it (`integer` gives `double`), so the callback reads its accumulator as the later
     /// iterations see it. A generic or class type keeps its binding, and so does a target
     /// that shares its binding with another variable of the callee, which never folded.
-    pub fn settle_folded(&mut self, db: &'db dyn Db, target: InferenceVar, result: FamilyResult) {
+    pub(crate) fn settle_folded(
+        &mut self,
+        db: &'db dyn Db,
+        target: InferenceVar,
+        result: FamilyResult,
+    ) {
         let var = self.find(target);
         let Entry::Bound { ty, widening } = *self.entry(var) else {
             return;
@@ -2730,7 +2735,7 @@ impl<'db> InferenceTable<'db> {
     /// Names the failing position: a parameter's constraint does not survive into
     /// the rendered type, so whole signatures can print identically. `None` when
     /// the shapes (arity, optionality, rest parameter) disagree.
-    pub fn explain_function_mismatch(
+    pub(crate) fn explain_function_mismatch(
         &mut self,
         db: &'db dyn Db,
         actual: &FunctionType<'db>,
@@ -2778,7 +2783,7 @@ impl<'db> InferenceTable<'db> {
     /// Pairs fields by name like [`Self::compatible`], so the explanation cannot
     /// disagree with the verdict. Rolls back before returning: `compatible` keeps a
     /// `true` verdict's bindings, which must not leak out of a reporting path.
-    pub fn explain_record_mismatch(
+    pub(crate) fn explain_record_mismatch(
         &mut self,
         db: &'db dyn Db,
         actual: Ty<'db>,

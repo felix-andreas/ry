@@ -501,6 +501,14 @@ grepl("abc", ...)
 #++++
 clean
 
+#---- partial_argument_names_match_by_r_rules
+grepl(pat = "abc", x)
+grepl("abc", x, f = TRUE)
+grepl(p = "abc", x)
+#++++
+12..17 warning[fixed-regex] this pattern has no regular expression syntax, so grepl() matches it faster with `fixed = TRUE`
+  unsafe fix 20..20 ", fixed = TRUE"
+
 #==== which-grepl
 #---- which_of_grepl_warns
 which(grepl("a", x, fixed = TRUE))
@@ -829,3 +837,99 @@ c(name = 1)
 quote(c())
 #++++
 clean
+
+#==== assignment-operator
+#---- equals_assignment_warns
+x = 1
+#++++
+2..3 warning[assignment-operator] use <-, not =, for assignment
+  safe fix 2..3 "<-"
+
+#---- arrow_assignment_clean
+x <- 1
+#++++
+clean
+
+#---- named_argument_not_linted
+f <- function(x = 1) x
+y <- list(a = 1)
+#++++
+clean
+
+#---- equals_binding_with_an_annotation_still_lints
+count: integer = 1L
+#++++
+15..16 warning[assignment-operator] use <-, not =, for assignment
+  safe fix 15..16 "<-"
+
+#==== trailing-comma
+#---- alist_empty_arguments_are_allowed
+f <- function() alist(x = , )
+g <- function() alist(,)
+#++++
+clean
+
+#---- an_all_empty_argument_list_is_allowed
+x <- matrix(1)
+y <- xts(,)
+#++++
+clean
+
+#---- call_trailing_comma_warns
+f <- function(a, b) a + b
+f(1, 2,)
+#++++
+32..33 warning[trailing-comma] unexpected comma after last argument
+  safe fix 32..33 ""
+
+#---- subset_trailing_comma_allowed
+m <- matrix(1)
+m[1,]
+#++++
+clean
+
+#---- nested_call_trailing_comma
+g <- function(x) x
+h <- function(x) x
+g(h(1,))
+#++++
+43..44 warning[trailing-comma] unexpected comma after last argument
+  safe fix 43..44 ""
+
+#==== object-system
+#---- definitions_warn
+setClass("Person", representation(name = "character"))
+setGeneric("greet", function(.x) standardGeneric("greet"))
+setMethod("greet", "Person", function(x) x@name)
+setValidity("Person", function(object) { object; TRUE })
+account <- setRefClass("Account", fields = list(total = "numeric"))
+queue <- R6::R6Class("Queue")
+#++++
+0..8 warning[object-system] `setClass` defines an S4 class. ry recommends a record or a tagged union instead
+55..65 warning[object-system] `setGeneric` defines an S4 generic. ry recommends a record or a tagged union instead
+114..123 warning[object-system] `setMethod` defines an S4 method. ry recommends a record or a tagged union instead
+163..174 warning[object-system] `setValidity` defines an S4 validity check. ry recommends a record or a tagged union instead
+231..242 warning[object-system] `setRefClass` defines a Reference Class. ry recommends a record or a tagged union instead
+301..308 warning[object-system] `R6Class` defines an R6 class. ry recommends a record or a tagged union instead
+
+#---- other_packages_and_uses_are_clean
+mypkg::setClass("Person")
+p <- new("Person")
+item <- queue$new()
+#++++
+clean
+
+#---- class_union_warns
+setClassUnion("NumberOrNull", c("numeric", "NULL"))
+#++++
+0..13 warning[object-system] `setClassUnion` defines an S4 class union. ry recommends a record or a tagged union instead
+
+#---- a_file_defining_its_own_set_class_is_clean
+setClass <- function(name) name
+setClass("Mine")
+methods::setClass("Theirs")
+#++++
+0..8 warning[naming-style] variable `setClass` should have a snake_case name, such as `set_class`
+0..8 warning[shadows-namespace] top-level binding `setClass` shadows `methods::setClass`
+58..66 warning[object-system] `setClass` defines an S4 class. ry recommends a record or a tagged union instead
+

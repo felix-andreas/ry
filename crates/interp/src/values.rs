@@ -653,10 +653,6 @@ pub unsafe fn scalar_complex(value: Rcomplex) -> R<Sexp> {
     scalar(SexpType::Complex, [value.r.to_bits(), value.i.to_bits()])
 }
 
-pub unsafe fn scalar_raw(value: u8) -> R<Sexp> {
-    scalar(SexpType::Raw, [value as u64, 0])
-}
-
 #[inline]
 unsafe fn scalar(kind: SexpType, payload: [u64; 2]) -> R<Sexp> {
     let heap = crate::heap();
@@ -1586,23 +1582,11 @@ pub unsafe fn shallow_duplicate(object: Sexp) -> R<Sexp> {
     })
 }
 
-/// GNU R's `R_shallow_duplicate_attr`: a copy of `object` for a caller that changes only its
-/// attributes, which for a long vector (atomic, character or list) is a wrapper that shares the
-/// data until something writes to it through the ALTREP interface. Its storage must never be
-/// written directly (`slice_mut`, `reals_mut`). Like [`shallow_duplicate`], it drops the Array
-/// bit.
-pub unsafe fn shallow_duplicate_attr(object: Sexp) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let object = handles::held(context, object);
-        Ok(handles::attribute_copy(context, object)?.finish().raw())
-    })
-}
-
 /// The copy a replacement function such as `attr<-` or `[<-` works on when its target is shared:
-/// [`shallow_duplicate_attr`], except that an ALTREP instance only a variable holds becomes a new
-/// instance of its class over the same data ([`handles::replacement_copy`] says why). A caller that writes elements into the copy itself must use
-/// [`shallow_duplicate`], because the wrapper `shallow_duplicate_attr` makes of a long vector
-/// has no storage to write into.
+/// [`handles::attribute_copy`], except that an ALTREP instance only a variable holds becomes a new
+/// instance of its class over the same data ([`handles::replacement_copy`] says why). A caller
+/// that writes elements into the copy itself must use [`shallow_duplicate`], because the wrapper
+/// `handles::attribute_copy` makes of a long vector has no storage to write into.
 pub unsafe fn replacement_copy(object: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let object = handles::held(context, object);
@@ -1630,7 +1614,7 @@ pub unsafe fn compact_sequence(object: Sexp) -> Option<(usize, f64, f64)> {
 }
 
 /// Whether a complex assignment binds the data under `value` instead of `value`: a wrapper
-/// [`shallow_duplicate_attr`] introduced is dropped for its data once the replacement has copied
+/// [`handles::attribute_copy`] introduced is dropped for its data once the replacement has copied
 /// that data, as GNU R's `try_assign_unwrap` does. `bound` says whether the variable's binding
 /// is the one reference the value has.
 #[inline]

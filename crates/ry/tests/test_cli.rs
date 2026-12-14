@@ -314,14 +314,21 @@ fn check_flags_unused_imports_when_opted_in() {
 
 #[test]
 fn check_min_severity_error_ignores_warnings() {
-    let directory = project(&[("warn.R", "x = 1\n")]);
+    let directory = project(&[("warn.R", "x <- T\nprint(x)\n")]);
+    let unfiltered = ry(directory.path(), &["check", "warn.R"]);
+    assert_eq!(unfiltered.code, 1, "stderr: {}", unfiltered.stderr);
+    assert!(
+        unfiltered.stderr.contains("boolean-shorthand"),
+        "expected a default-on warning: {}",
+        unfiltered.stderr
+    );
     let filtered = ry(
         directory.path(),
         &["check", "--min-severity", "error", "warn.R"],
     );
     assert_eq!(filtered.code, 0, "stderr: {}", filtered.stderr);
     assert!(
-        !filtered.stderr.contains("assignment-operator"),
+        !filtered.stderr.contains("boolean-shorthand"),
         "warnings must not render under --min-severity error: {}",
         filtered.stderr
     );
@@ -762,10 +769,13 @@ fn check_accepts_exports_made_at_run_time_or_found_on_the_search_path() {
 // The caret pads by terminal cells, not characters, so it sits beneath the glyph.
 #[test]
 fn check_reports_character_columns_and_aligns_the_caret() {
-    let directory = project(&[(
-        "accents.R",
-        "x <- \"résumé — café\" ; y = 2L\nprint(x)\nprint(y)\n",
-    )]);
+    let directory = project(&[
+        ("ry.toml", "[lint]\nassignment-operator = \"warn\"\n"),
+        (
+            "accents.R",
+            "x <- \"résumé — café\" ; y = 2L\nprint(x)\nprint(y)\n",
+        ),
+    ]);
     let output = ry(directory.path(), &["check", "accents.R"]);
     let rendered = &output.stderr;
     assert!(
@@ -1001,7 +1011,7 @@ fn fmt_check_lists_dirty_files_and_writes_nothing() {
 fn check_suppression_comments_drop_findings() {
     let directory = project(&[(
         "warn.R",
-        "x = 1 # ry: allow(assignment-operator, unused)\n\ny = 2\n",
+        "x <- T # ry: allow(boolean-shorthand, unused)\n\ny <- F\n",
     )]);
     let output = ry(directory.path(), &["check", "warn.R"]);
     let rendered = &output.stderr;
@@ -1014,6 +1024,74 @@ fn check_suppression_comments_drop_findings() {
         !rendered.contains("warn.R:1:1"),
         "the suppressed finding must not render: {rendered}"
     );
+}
+
+#[test]
+fn check_style_and_object_system_lints_are_opt_in_in_ry_and_roughly_toml() {
+    let source = concat!(
+        "f <- function(x) {\n",
+        "  y = 1\n",
+        "  if (is.na(x) | is.infinite(x)) {\n",
+        "    return(c(y, 2, ))\n",
+        "  }\n",
+        "  long_text <- \"",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "\"\n",
+        "  setMethod(\"show\", \"Foo\", function(object) print(object))\n",
+        "  return(paste(y, long_text))\n",
+        "}\n",
+        "print(f)\n",
+    );
+    let default_project = project(&[("app.R", source)]);
+    let default_output = ry(default_project.path(), &["check", "app.R"]);
+    assert_eq!(default_output.code, 1, "stderr: {}", default_output.stderr);
+    assert!(
+        default_output.stderr.contains("vector-logic"),
+        "bug lint stays on by default: {}",
+        default_output.stderr
+    );
+    for code in [
+        "assignment-operator",
+        "trailing-comma",
+        "line-length",
+        "object-system",
+        "redundant-return",
+    ] {
+        assert!(
+            !default_output.stderr.contains(code),
+            "opt-in lint `{code}` must be silent by default: {}",
+            default_output.stderr
+        );
+    }
+
+    let enabled_config = concat!(
+        "[lint]\n",
+        "assignment-operator = \"warn\"\n",
+        "trailing-comma = \"warn\"\n",
+        "line-length = \"warn\"\n",
+        "max-line-length = 120\n",
+        "object-system = \"warn\"\n",
+        "redundant-return = \"warn\"\n",
+    );
+    for config_name in ["ry.toml", "roughly.toml"] {
+        let configured = project(&[("app.R", source), (config_name, enabled_config)]);
+        let output = ry(configured.path(), &["check", "app.R"]);
+        assert_eq!(output.code, 1, "{config_name} stderr: {}", output.stderr);
+        for code in [
+            "vector-logic",
+            "assignment-operator",
+            "trailing-comma",
+            "line-length",
+            "object-system",
+            "redundant-return",
+        ] {
+            assert!(
+                output.stderr.contains(code),
+                "{config_name} must enable `{code}`: {}",
+                output.stderr
+            );
+        }
+    }
 }
 
 #[test]

@@ -2064,7 +2064,7 @@ unsafe fn complex_arithmetic(op: Op, left: Sexp, right: Sexp, count: usize) -> R
             values::complexes_mut(result),
         )
     {
-        return Err(error("invalid operation on complex numbers"));
+        return Err(error("unimplemented complex operation"));
     }
     Ok(result)
 }

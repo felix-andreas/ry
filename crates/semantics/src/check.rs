@@ -3,23 +3,24 @@
 
 use {
     crate::{
-        DataPath, Db, TypeDefinitions,
+        DataPath, Db, MatchMode, TypeDefinitions,
         annotations::{Annotation, Opaque},
         canonical_spelling, data_file_layout,
         dense::{Bitset, Column},
         diagnostics::{STANDARD_MODULES, annotation_misuses_vocabulary, nearest_name},
         exhaustiveness::{MatchFinding, match_findings},
         hir::{
-            Argument, AssignSpelling, BinaryOperator, ExprId, ExpressionKind, LiteralKind,
-            MatchArm, Module, NaAtom, NameSite, Parameter as Formal, PatId, PatternKind,
-            RecordField as HirRecordField, Rest, Symbol, UnaryOperator, integer_literal_position,
-            is_whole_number_double,
+            Argument, AssignSpelling, BinaryOperator, DivergenceMode, ExprId, ExpressionKind,
+            LiteralKind, MatchArm, Module, NaAtom, NameSite, Parameter as Formal, PatId,
+            PatternKind, RecordField as HirRecordField, Rest, Symbol, UnaryOperator,
+            integer_literal_position, is_whole_number_double,
         },
         infer::{
             Entry, FoldTargets, FunctionMismatch, InferenceTable, PendingComparison,
             RecordMismatch, Snapshot, UNCHECKED_WITNESS, UnifyError, apply_definition,
             constraint_rejects, numeric_join,
         },
+        match_hir_arguments,
         metadata::{
             imported_by_name, imports_every_name, is_own_package, own_package_reaches,
             registered_methods,
@@ -955,7 +956,7 @@ pub trait GlobalEnv<'db> {
 pub static CHECK_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[allow(clippy::too_many_arguments)]
-pub fn check_item_with_annotation<'db>(
+pub(crate) fn check_item_with_annotation<'db>(
     db: &'db dyn Db,
     module: &Module,
     naming: &ItemNaming,
@@ -3770,24 +3771,15 @@ fn literal_meets(literal: &NumberLiteral, constraint: Constraint) -> bool {
     }
 }
 
-/// The expression inside any number of parentheses.
-fn strip_parens(module: &Module, id: ExprId) -> ExprId {
-    let mut id = id;
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
-    id
-}
-
 /// The number literal an operand is, through parentheses.
 fn literal_operand(module: &Module, id: ExprId) -> Option<NumberLiteral> {
-    number_literal(module, strip_parens(module, id))
+    number_literal(module, module.peel_parens(id))
 }
 
 /// Whether `id` is a string literal, in parentheses or not.
 fn string_operand(module: &Module, id: ExprId) -> bool {
     matches!(
-        module.kind(strip_parens(module, id)),
+        module.kind(module.peel_parens(id)),
         ExpressionKind::Literal(LiteralKind::String(_))
     )
 }
@@ -3812,7 +3804,7 @@ fn number_literal(module: &Module, id: ExprId) -> Option<NumberLiteral> {
 /// which adapts to a ry number type as a lone literal does. An operand may be an `if` of number
 /// literals too.
 fn is_literal_arithmetic(module: &Module, id: ExprId) -> bool {
-    let id = strip_parens(module, id);
+    let id = module.peel_parens(id);
     matches!(module.kind(id), ExpressionKind::Binary { operator, .. } if is_arithmetic(*operator))
         && is_number_value(module, id)
 }
@@ -4055,6 +4047,10 @@ impl<'db, 'a> Checker<'db, 'a> {
         };
         self.recorded.insert(id, ty);
         ty
+    }
+
+    fn error(&mut self, range: TextRange, kind: TypeErrorKind<'db>) {
+        self.errors.push(TypeError { range, kind });
     }
 
     /// Idempotent: loop re-walks and re-passes must not duplicate an origin.
@@ -4352,10 +4348,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !fits {
             return false;
         }
-        let mut current = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(current) {
-            current = *inner;
-        }
+        let current = self.module.peel_parens(value);
         match self.module.kind(current) {
             ExpressionKind::Field { target, .. } => {
                 !matches!(self.module.kind(*target), ExpressionKind::NameRef(_))
@@ -4374,10 +4367,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let [field] = fields else {
             return None;
         };
-        let mut current = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(current) {
-            current = *inner;
-        }
+        let current = self.module.peel_parens(value);
         let ExpressionKind::Assign { target, .. } = self.module.kind(current) else {
             return None;
         };
@@ -4425,10 +4415,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             return;
         }
         let module = self.module;
-        let mut inner = value;
-        while let ExpressionKind::Paren(next) = module.kind(inner) {
-            inner = *next;
-        }
+        let inner = module.peel_parens(value);
         let is_literal = matches!(
             module.kind(inner),
             ExpressionKind::Record(_) | ExpressionKind::Tuple(_) | ExpressionKind::Tag { .. }
@@ -4456,10 +4443,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         found: Ty<'db>,
     ) -> Option<(ExprId, Ty<'db>, Ty<'db>)> {
         let module = self.module;
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = module.kind(value) {
-            value = *inner;
-        }
+        let value = module.peel_parens(value);
         let found = self.table.resolve(self.db, found);
         let expected = self.structural(expected);
         // Of a union such as `Record{...} | NULL`, only a member of the literal's own shape can
@@ -4606,7 +4590,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
             }
         };
-        self.errors.push(TypeError { range, kind });
+        self.error(range, kind);
     }
 
     /// The type of `id` where only R's values fit, so a family result (`Promoted<T>`) takes its
@@ -4638,10 +4622,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     && !suffix_scalar(*ty).holds(&value)
                 {
                     let expected = native_scalar(self.db, suffix_scalar(*ty));
-                    self.errors.push(TypeError {
-                        range,
-                        kind: TypeErrorKind::LiteralOutOfRange { expected },
-                    });
+                    self.error(range, TypeErrorKind::LiteralOutOfRange { expected });
                 }
                 self.literal_ty(literal)
             }
@@ -4781,11 +4762,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     if binds_name
                                         && !value_annotated
                                         && matches!(
-                                            self.module.kind(strip_parens(self.module, value)),
+                                            self.module.kind(self.module.peel_parens(value)),
                                             ExpressionKind::NameRef(_)
                                         ) =>
                                 {
-                                    let copied = strip_parens(self.module, value);
+                                    let copied = self.module.peel_parens(value);
                                     let fresh = self.literal_reads.insert(copied);
                                     let ty = self.infer_open(value);
                                     if fresh {
@@ -5483,13 +5464,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                         index += 1;
                     }
                 }
-                self.errors.push(TypeError {
-                    range: blamed,
-                    kind: TypeErrorKind::NativeValueToR {
+                self.error(
+                    blamed,
+                    TypeErrorKind::NativeValueToR {
                         function: function.to_owned(),
                         kind,
                     },
-                });
+                );
             }
         }
     }
@@ -5678,12 +5659,12 @@ impl<'db, 'a> Checker<'db, 'a> {
             if matches!(resolved_value.kind(self.db), TyKind::Unknown) {
                 return declared.body;
             }
-            self.errors.push(TypeError {
-                range: self.blame_range(value),
-                kind: TypeErrorKind::KnownTypeUnderIfUnknown {
+            self.error(
+                self.blame_range(value),
+                TypeErrorKind::KnownTypeUnderIfUnknown {
                     found: resolved_value,
                 },
-            });
+            );
             return resolved_value;
         }
         if matches!(declared.body.kind(self.db), TyKind::Unknown | TyKind::Any) {
@@ -6074,10 +6055,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     .map(|info| info.name.to_string())
                     .unwrap_or_default();
                 let range = self.module.range(id);
-                self.errors.push(TypeError {
-                    range,
-                    kind: TypeErrorKind::MissingFormalRead { name },
-                });
+                self.error(range, TypeErrorKind::MissingFormalRead { name });
                 unknown(self.db)
             }
             // A read before any write: a captured slot reads the running join of the frame's
@@ -6368,13 +6346,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             && rest_at.is_none()
             && items.len() != elements.len()
         {
-            self.errors.push(TypeError {
-                range: self.module.range(pattern),
-                kind: TypeErrorKind::DestructureCount {
+            self.error(
+                self.module.range(pattern),
+                TypeErrorKind::DestructureCount {
                     names: elements.len(),
                     items: items.len(),
                 },
-            });
+            );
         }
         for (position, &element) in elements.iter().enumerate() {
             let past_rest = rest_at.is_some_and(|rest| position >= rest);
@@ -6723,12 +6701,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                     && !self.table.compatible(self.db, value, field.ty)
                 {
                     let kind = self.type_mismatch(range, field.ty, value, None).kind;
-                    self.errors.push(TypeError { range, kind });
+                    self.error(range, kind);
                 }
             }
-            None => self.errors.push(TypeError {
+            None => self.error(
                 range,
-                kind: TypeErrorKind::FieldDoesNotExist {
+                TypeErrorKind::FieldDoesNotExist {
                     suggestion: nearest_name(
                         field_name,
                         fields.iter().map(|field| field.name.text(self.db)),
@@ -6736,7 +6714,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     field: field_name.to_owned(),
                     container: nominal,
                 },
-            }),
+            ),
         }
     }
 
@@ -6904,7 +6882,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let range = self.blame_range(value_expression);
                     let kind = self.type_mismatch(range, field_ty, value, None).kind;
                     self.contained_errors.push(self.errors.len());
-                    self.errors.push(TypeError { range, kind });
+                    self.error(range, kind);
                 }
             }
             None => {
@@ -6915,13 +6893,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                     _ => module.range(lhs),
                 };
                 self.contained_errors.push(self.errors.len());
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::FieldCannotBeAdded {
+                    TypeErrorKind::FieldCannotBeAdded {
                         field: field_name,
                         container: prior,
                     },
-                });
+                );
             }
         }
     }
@@ -7712,10 +7690,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             if members.is_empty() {
                 let (hint, blamed) = self.pattern_mismatch_hint(pattern, subject).unzip();
                 let found = self.reported(subject);
-                self.errors.push(TypeError {
-                    range: blamed.flatten().unwrap_or(node.range),
-                    kind: TypeErrorKind::PatternNeverMatches { found, hint },
-                });
+                self.error(
+                    blamed.flatten().unwrap_or(node.range),
+                    TypeErrorKind::PatternNeverMatches { found, hint },
+                );
                 self.bind_unknown(pattern, bindings);
                 return;
             }
@@ -7730,10 +7708,10 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !self.pattern_admits(pattern, subject) {
             let (hint, blamed) = self.pattern_mismatch_hint(pattern, subject).unzip();
             let found = self.reported(subject);
-            self.errors.push(TypeError {
-                range: blamed.flatten().unwrap_or(node.range),
-                kind: TypeErrorKind::PatternNeverMatches { found, hint },
-            });
+            self.error(
+                blamed.flatten().unwrap_or(node.range),
+                TypeErrorKind::PatternNeverMatches { found, hint },
+            );
             self.bind_unknown(pattern, bindings);
             return;
         }
@@ -8067,18 +8045,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                 self.module.kind(item),
                 ExpressionKind::Literal(LiteralKind::Na(_))
             ) {
-                self.errors.push(TypeError {
-                    range,
-                    kind: TypeErrorKind::ArrayMissingValue,
-                });
+                self.error(range, TypeErrorKind::ArrayMissingValue);
                 continue;
             }
             if !self.array_item_allowed(found) {
                 let found = self.table.resolve(self.db, found);
-                self.errors.push(TypeError {
-                    range,
-                    kind: TypeErrorKind::ArrayItemType { found },
-                });
+                self.error(range, TypeErrorKind::ArrayItemType { found });
                 continue;
             }
             let Some(first) = element else {
@@ -8097,10 +8069,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 element = Some(self.report_conflicting_tags(range, joined));
                 continue;
             }
-            self.errors.push(TypeError {
-                range,
-                kind: TypeErrorKind::ArrayItemsDiffer { first, found },
-            });
+            self.error(range, TypeErrorKind::ArrayItemsDiffer { first, found });
         }
         let element = match element {
             // An item read from a variable written with a literal kept it open beside the
@@ -8125,10 +8094,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `if (c) 0.1 else 3.0` or `1 + 2`, is a ry value like a lone literal item, taking the ry
     /// scalar its literals are written as.
     fn infer_list_item(&mut self, item: ExprId) -> Ty<'db> {
-        let mut inner = item;
-        while let ExpressionKind::Paren(paren) = self.module.kind(inner) {
-            inner = *paren;
-        }
+        let inner = self.module.peel_parens(item);
         if let ExpressionKind::NameRef(_) = self.module.kind(inner) {
             let fresh = self.literal_reads.insert(inner);
             let ty = self.infer_open(item);
@@ -8156,10 +8122,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// decides (`I64` or `F64` when nothing does), a string `Str` and `TRUE` or `FALSE` `Bool`.
     fn list_item_literal(&mut self, item: ExprId) -> Option<Ty<'db>> {
         let module = self.module;
-        let mut inner = item;
-        while let ExpressionKind::Paren(paren) = module.kind(inner) {
-            inner = *paren;
-        }
+        let inner = module.peel_parens(item);
         let ty = if let Some(literal) = number_literal(module, inner) {
             let constraint = if literal.integer {
                 Constraint::Int
@@ -8309,10 +8272,8 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn mark_ry_components(&mut self, value: ExprId) {
         let module = self.module;
         let mut pending: SmallVec<[ExprId; 8]> = smallvec![value];
-        while let Some(mut id) = pending.pop() {
-            while let ExpressionKind::Paren(paren) = module.kind(id) {
-                id = *paren;
-            }
+        while let Some(id) = pending.pop() {
+            let id = module.peel_parens(id);
             match module.kind(id) {
                 ExpressionKind::Tuple(items) => {
                     for &item in &module[*items] {
@@ -8345,10 +8306,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// literal bound to a name where `binds_ry_value` holds (`ry_components`).
     fn component(&mut self, value: ExprId) -> Ty<'db> {
         let module = self.module;
-        let mut inner = value;
-        while let ExpressionKind::Paren(paren) = module.kind(inner) {
-            inner = *paren;
-        }
+        let inner = module.peel_parens(value);
         // A variable written with a literal is as open here as the literal would be, so
         // `(e, o)` in a function declared `-> Tuple{I64, I64}` decides both.
         if let ExpressionKind::NameRef(_) = module.kind(inner) {
@@ -8413,10 +8371,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         };
         match conflicting_tags(self.db, resolved) {
             Some((first, second)) => {
-                self.errors.push(TypeError {
-                    range,
-                    kind: TypeErrorKind::ConflictingTags { first, second },
-                });
+                self.error(range, TypeErrorKind::ConflictingTags { first, second });
                 unknown(self.db)
             }
             None => joined,
@@ -8447,19 +8402,19 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 TyKind::Tag(name, Some(_)) if name.text(self.db) == "Err" => errs.push(member),
                 _ => {
-                    self.errors.push(TypeError {
-                        range: operand_range,
-                        kind: TypeErrorKind::TryNotResult { found: resolved },
-                    });
+                    self.error(
+                        operand_range,
+                        TypeErrorKind::TryNotResult { found: resolved },
+                    );
                     return unknown(self.db);
                 }
             }
         }
         if oks.is_empty() {
-            self.errors.push(TypeError {
-                range: operand_range,
-                kind: TypeErrorKind::TryNotResult { found: resolved },
-            });
+            self.error(
+                operand_range,
+                TypeErrorKind::TryNotResult { found: resolved },
+            );
             return unknown(self.db);
         }
         match self.return_frames.last_mut() {
@@ -8472,10 +8427,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     });
                 }
             }
-            None => self.errors.push(TypeError {
-                range,
-                kind: TypeErrorKind::TryOutsideFunction,
-            }),
+            None => self.error(range, TypeErrorKind::TryOutsideFunction),
         }
         union_of(self.db, oks)
     }
@@ -8501,10 +8453,10 @@ impl<'db, 'a> Checker<'db, 'a> {
                 for field in fields {
                     self.infer_open(field.value);
                 }
-                self.errors.push(TypeError {
-                    range: base_range,
-                    kind: TypeErrorKind::RecordUpdateBase { found: resolved },
-                });
+                self.error(
+                    base_range,
+                    TypeErrorKind::RecordUpdateBase { found: resolved },
+                );
                 return unknown(self.db);
             }
         };
@@ -8531,9 +8483,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                         self.errors.push(error);
                     }
                 }
-                None => self.errors.push(TypeError {
-                    range: field.name_range,
-                    kind: TypeErrorKind::FieldDoesNotExist {
+                None => self.error(
+                    field.name_range,
+                    TypeErrorKind::FieldDoesNotExist {
                         suggestion: nearest_name(
                             name,
                             native.iter().map(|native| native.name.text(self.db)),
@@ -8541,7 +8493,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         field: name.to_owned(),
                         container: resolved,
                     },
-                }),
+                ),
             }
         }
         resolved
@@ -8557,7 +8509,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let sequence_range = self.blame_range(sequence);
         let inferred = self.infer(sequence);
         let resolved = self.structural(inferred);
-        let range = strip_parens(self.module, sequence);
+        let range = self.module.peel_parens(sequence);
         let i64 = native_scalar(self.db, NativeScalar::I64);
         // `from:to` with an `I64` endpoint is a type error (`infer_colon`) that asks for
         // `List.range`, so the loop counts in `I64` as it would over that call.
@@ -8581,10 +8533,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             match self.iteration_element(resolved) {
                 Ok(element) => element,
                 Err(found) => {
-                    self.errors.push(TypeError {
-                        range: sequence_range,
-                        kind: TypeErrorKind::NotIterable { found },
-                    });
+                    self.error(sequence_range, TypeErrorKind::NotIterable { found });
                     unknown(self.db)
                 }
             }
@@ -9116,10 +9065,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         return;
                     }
                 }
-                let mut called = *callee;
-                while let ExpressionKind::Paren(inner) = self.module.kind(called) {
-                    called = *inner;
-                }
+                let called = self.module.peel_parens(*callee);
                 let runs = match self.module.kind(called) {
                     ExpressionKind::Function { .. } => Some(self.closure_forced(called, uses)),
                     ExpressionKind::NameRef(name) => uses.closures.get(name).cloned(),
@@ -9452,10 +9398,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Adds to `uses.forced` what the right operands of a condition's `&&` chain read, which
     /// only the true edge has evaluated.
     fn collect_true_edge_reads(&self, condition: ExprId, uses: &mut FormalUses) {
-        let mut condition = condition;
-        while let ExpressionKind::Paren(inner) = self.module.kind(condition) {
-            condition = *inner;
-        }
+        let condition = self.module.peel_parens(condition);
         if let ExpressionKind::Binary {
             operator: BinaryOperator::And2,
             lhs,
@@ -9501,35 +9444,14 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     // `return`/`stop` are recognized by bare name; rebinding them is not modeled.
     fn diverges(&self, id: ExprId) -> bool {
-        match self.module.kind(id) {
-            ExpressionKind::Break | ExpressionKind::Next => true,
-            ExpressionKind::Call { callee, .. } => matches!(
-                self.module.kind(*callee),
+        // Code after a `stop()` never runs, as psych's placeholder definitions after
+        // `stop("needs Rgraphviz")` never bind.
+        self.module.diverges(id, DivergenceMode::Full, &|callee| {
+            matches!(
+                self.module.kind(callee),
                 ExpressionKind::NameRef(name) if name == "return" || name == "stop"
-            ),
-            // Code after a `stop()` never runs, as psych's placeholder definitions after
-            // `stop("needs Rgraphviz")` never bind.
-            ExpressionKind::Block { statements, .. } => self.module[statements]
-                .iter()
-                .any(|&statement| self.diverges(statement)),
-            ExpressionKind::If {
-                then_branch,
-                else_branch: Some(else_branch),
-                ..
-            } => self.diverges(*then_branch) && self.diverges(*else_branch),
-            ExpressionKind::Paren(inner) => self.diverges(*inner),
-            ExpressionKind::Match { arms, .. } => {
-                !arms.is_empty() && self.module[arms].iter().all(|arm| self.diverges(arm.body))
-            }
-            ExpressionKind::Repeat { body } => !self.breaks_out(*body),
-            ExpressionKind::While { condition, body } => {
-                matches!(
-                    self.module.kind(*condition),
-                    ExpressionKind::Literal(LiteralKind::Logical(true))
-                ) && !self.breaks_out(*body)
-            }
-            _ => false,
-        }
+            )
+        })
     }
 
     /// The facts an `if` leaves about the slots its then branch wrote, when its condition tests
@@ -9701,19 +9623,6 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
         }
         any(self.db)
-    }
-
-    /// Whether a `break` in `id` leaves the loop enclosing it; an inner loop or function
-    /// owns its own `break`s.
-    fn breaks_out(&self, id: ExprId) -> bool {
-        match self.module.kind(id) {
-            ExpressionKind::Break => true,
-            ExpressionKind::For { .. }
-            | ExpressionKind::While { .. }
-            | ExpressionKind::Repeat { .. }
-            | ExpressionKind::Function { .. } => false,
-            _ => self.module.any_child(id, |child| self.breaks_out(child)),
-        }
     }
 
     fn reads_slot(&self, id: ExprId, slot: BindingId) -> bool {
@@ -10099,12 +10008,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// differ.
     fn null_states_compared(&self, condition: ExprId) -> Option<((BindingId, BindingId), bool)> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(id) {
-                id = *inner;
-            }
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let null_test = |id: ExprId| -> Option<(BindingId, bool)> {
             let mut id = strip(id);
             let mut holds = true;
@@ -10664,10 +10568,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         .is_some_and(|value| !scalar.holds(&value))
                 {
                     let expected = native_scalar(self.db, scalar);
-                    self.errors.push(TypeError {
-                        range: operand_range,
-                        kind: TypeErrorKind::LiteralOutOfRange { expected },
-                    });
+                    self.error(operand_range, TypeErrorKind::LiteralOutOfRange { expected });
                 }
                 let literal_ty = self.literal_ty(literal);
                 self.record(operand, literal_ty)
@@ -10677,15 +10578,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         let resolved = self.structural(inferred);
         if let TyKind::Native(native) = resolved.kind(self.db) {
             if !native.is_number() {
-                self.errors.push(TypeError {
-                    range: operand_range,
-                    kind: TypeErrorKind::NumberOperands {
+                self.error(
+                    operand_range,
+                    TypeErrorKind::NumberOperands {
                         operator: "-",
                         left: resolved,
                         right: None,
                         r_side: None,
                     },
-                });
+                );
                 return unknown(self.db);
             }
             return resolved;
@@ -10767,13 +10668,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             NumericOperand::Invalid => {
                 let resolved = self.reported(resolved);
-                self.errors.push(TypeError {
-                    range: operand_range,
-                    kind: TypeErrorKind::InvalidOperand {
+                self.error(
+                    operand_range,
+                    TypeErrorKind::InvalidOperand {
                         expected: OperandExpectation::Numeric,
                         found: resolved,
                     },
-                });
+                );
                 unknown(self.db)
             }
         }
@@ -10899,13 +10800,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 TyKind::Any | TyKind::Unknown => return unknown(self.db),
                 _ => {
                     let resolved = self.reported(resolved);
-                    self.errors.push(TypeError {
-                        range: operand_range,
-                        kind: TypeErrorKind::InvalidOperand {
+                    self.error(
+                        operand_range,
+                        TypeErrorKind::InvalidOperand {
                             expected: OperandExpectation::Logical,
                             found: resolved,
                         },
-                    });
+                    );
                     return unknown(self.db);
                 }
             }
@@ -10938,13 +10839,13 @@ impl<'db, 'a> Checker<'db, 'a> {
         };
         if !fits {
             let array = self.reported(array);
-            self.errors.push(TypeError {
-                range: operand_range,
-                kind: TypeErrorKind::InvalidOperand {
+            self.error(
+                operand_range,
+                TypeErrorKind::InvalidOperand {
                     expected,
                     found: array,
                 },
-            });
+            );
             return unknown(self.db);
         }
         array
@@ -11223,15 +11124,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             Add | Subtract | Multiply | Divide | Modulo | IntegerDivide | Power
         );
         if arithmetic && !known.is_number() {
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::NumberOperands {
+                TypeErrorKind::NumberOperands {
                     operator: spelling,
                     left: known_side,
                     right: None,
                     r_side: None,
                 },
-            });
+            );
             return Some(unknown(self.db));
         }
         // The other operand takes the known type when it is a literal or an open variable.
@@ -11258,25 +11159,22 @@ impl<'db, 'a> Checker<'db, 'a> {
             let left = self.settle_literals(left);
             let right = self.settle_literals(right);
             let r_side = r_operand(self.db, left, right);
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::NumberOperands {
+                TypeErrorKind::NumberOperands {
                     operator: spelling,
                     left,
                     right: Some(right),
                     r_side,
                 },
-            });
+            );
             return Some(unknown(self.db));
         }
         let boolean = native_scalar(self.db, NativeScalar::Bool);
         match (operator, known) {
             (Add | Subtract | Multiply | Modulo | IntegerDivide | Power, _) => Some(known_side),
             (Divide, RyClass::Scalar(native)) if native.is_integer() => {
-                self.errors.push(TypeError {
-                    range,
-                    kind: TypeErrorKind::IntegerDivision { ty: known_side },
-                });
+                self.error(range, TypeErrorKind::IntegerDivision { ty: known_side });
                 Some(unknown(self.db))
             }
             (Divide, RyClass::Scalar(_) | RyClass::Open(Constraint::Frac)) => Some(known_side),
@@ -11291,10 +11189,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     Some(known_side)
                 }
                 _ => {
-                    self.errors.push(TypeError {
-                        range,
-                        kind: TypeErrorKind::IntegerDivision { ty: known_side },
-                    });
+                    self.error(range, TypeErrorKind::IntegerDivision { ty: known_side });
                     Some(unknown(self.db))
                 }
             },
@@ -11306,15 +11201,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             (Equal | NotEqual, _) => Some(boolean),
             (And | Or, RyClass::Scalar(NativeScalar::Bool)) => Some(boolean),
             _ => {
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::NumberOperands {
+                    TypeErrorKind::NumberOperands {
                         operator: spelling,
                         left,
                         right: Some(right),
                         r_side: None,
                     },
-                });
+                );
                 Some(unknown(self.db))
             }
         }
@@ -11366,15 +11261,15 @@ impl<'db, 'a> Checker<'db, 'a> {
             let left = self.settle_literals(left);
             let right = self.settle_literals(right);
             let r_side = r_operand(self.db, left_shape, right_shape);
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::NumberOperands {
+                TypeErrorKind::NumberOperands {
                     operator: operator_spelling(operator)?,
                     left,
                     right: Some(right),
                     r_side,
                 },
-            });
+            );
             return Some(unknown(self.db));
         }
         Some(boolean)
@@ -11403,10 +11298,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// recorded for the literal, so the editor shows the type the literal took.
     fn adapt_literal(&mut self, value: ExprId, expected: Ty<'db>) -> LiteralFit {
         let module = self.module;
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = module.kind(value) {
-            value = *inner;
-        }
+        let value = module.peel_parens(value);
         let expected = self.structural(expected);
         let target = match expected.kind(self.db) {
             TyKind::Native(native) => Some(*native),
@@ -11618,10 +11510,10 @@ impl<'db, 'a> Checker<'db, 'a> {
                 if !target.holds(&literal)
                     || (open && self.table.unify(self.db, previous, expected).is_err())
                 {
-                    self.errors.push(TypeError {
-                        range: self.blame_range(value),
-                        kind: TypeErrorKind::LiteralOutOfRange { expected },
-                    });
+                    self.error(
+                        self.blame_range(value),
+                        TypeErrorKind::LiteralOutOfRange { expected },
+                    );
                     return LiteralFit::OutOfRange;
                 }
                 self.record_literal(value, expected);
@@ -11882,10 +11774,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     return reject(self);
                 }
                 if operator == Divide && item_kind.is_some_and(NativeScalar::is_integer) {
-                    self.errors.push(TypeError {
-                        range,
-                        kind: TypeErrorKind::IntegerDivision { ty: item },
-                    });
+                    self.error(range, TypeErrorKind::IntegerDivision { ty: item });
                     return Some(unknown(self.db));
                 }
                 item
@@ -12365,24 +12254,21 @@ impl<'db, 'a> Checker<'db, 'a> {
         if declared_any {
             let left = self.table.resolve(self.db, left);
             let right = self.table.resolve(self.db, right);
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::UnsupportedOperandPair {
+                TypeErrorKind::UnsupportedOperandPair {
                     operator: spelling,
                     left,
                     right,
                 },
-            });
+            );
             return Some(unknown(self.db));
         }
         None
     }
 
-    fn blame_range(&self, mut id: ExprId) -> TextRange {
-        while let ExpressionKind::Paren(inner) = self.module.kind(id) {
-            id = *inner;
-        }
-        self.module.range(id)
+    fn blame_range(&self, id: ExprId) -> TextRange {
+        self.module.range(self.module.peel_parens(id))
     }
 
     fn expect_scalar_logical(&mut self, condition: ExprId, site: ConditionSite) {
@@ -12446,10 +12332,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Whether a string value may read as a logical through `as.logical`: only a literal shows
     /// its text, and then only R's logical spellings do.
     fn reads_as_logical_text(&self, value: ExprId) -> bool {
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-            value = *inner;
-        }
+        let value = self.module.peel_parens(value);
         match self.module.kind(value) {
             ExpressionKind::Literal(LiteralKind::String(text)) => matches!(
                 &self.module[text],
@@ -12481,10 +12364,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `1` or `0` as often as with a logical, and R's condition coerces them, so testing a
     /// defaulted formal leaves its type to its other uses rather than pinning `logical`.
     fn reads_open_defaulted_formal(&self, operand: ExprId, resolved: Ty<'db>) -> bool {
-        let mut operand = operand;
-        while let ExpressionKind::Paren(inner) = self.module.kind(operand) {
-            operand = *inner;
-        }
+        let operand = self.module.peel_parens(operand);
         self.is_open_parameter(resolved)
             && self
                 .naming
@@ -12753,13 +12633,13 @@ impl<'db, 'a> Checker<'db, 'a> {
         ] {
             if matches!(operand, NumericOperand::Invalid) {
                 let resolved = self.reported(resolved);
-                self.errors.push(TypeError {
-                    range: operand_range,
-                    kind: TypeErrorKind::InvalidOperand {
+                self.error(
+                    operand_range,
+                    TypeErrorKind::InvalidOperand {
                         expected: OperandExpectation::Numeric,
                         found: resolved,
                     },
-                });
+                );
                 return unknown(self.db);
             }
         }
@@ -12993,10 +12873,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     self.table.rollback(snapshot);
                 }
             }
-            self.errors.push(TypeError {
-                range: self.blame_range(operand),
-                kind: TypeErrorKind::RangeOfI64,
-            });
+            self.error(self.blame_range(operand), TypeErrorKind::RangeOfI64);
             return unknown(self.db);
         }
         for (operand, inferred) in operands {
@@ -13106,13 +12983,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 _ => {
                     let resolved = self.reported(resolved);
-                    self.errors.push(TypeError {
-                        range: operand_range,
-                        kind: TypeErrorKind::InvalidOperand {
+                    self.error(
+                        operand_range,
+                        TypeErrorKind::InvalidOperand {
                             expected: OperandExpectation::ScalarNumeric,
                             found: resolved,
                         },
-                    });
+                    );
                     return unknown(self.db);
                 }
             }
@@ -13266,13 +13143,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 comparison_operand_shapes(self.db, resolved, equality).filter(|_| !both_lists);
             let Some(shapes) = shapes else {
                 let resolved = self.reported(resolved);
-                self.errors.push(TypeError {
-                    range: operand_range,
-                    kind: TypeErrorKind::InvalidOperand {
+                self.error(
+                    operand_range,
+                    TypeErrorKind::InvalidOperand {
                         expected: OperandExpectation::Comparable,
                         found: resolved,
                     },
-                });
+                );
                 return unknown(self.db);
             };
             operand_shapes.push(shapes);
@@ -13350,13 +13227,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
             }
             TyKind::Rigid(name) if !self.table.rigid_satisfies(self.db, *name, constraint) => {
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::ConstraintViolation {
+                    TypeErrorKind::ConstraintViolation {
                         constraint,
                         found: ty,
                     },
-                });
+                );
             }
             _ => {}
         }
@@ -13589,9 +13466,9 @@ impl<'db, 'a> Checker<'db, 'a> {
         });
         let surplus_positional = positional_index < declared.positional.len();
         if variadic_mismatch || optional_mismatch || surplus_positional {
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::Mismatch {
+                TypeErrorKind::Mismatch {
                     expected: Ty::new(self.db, TyKind::Function(&declared.clone())),
                     found: Ty::new(
                         self.db,
@@ -13603,7 +13480,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         )),
                     ),
                 },
-            });
+            );
         }
         // A defaulted formal is optional whatever the annotation says; reporting it once
         // here keeps it from resurfacing at every caller.
@@ -13618,22 +13495,22 @@ impl<'db, 'a> Checker<'db, 'a> {
                     .iter()
                     .any(|parameter| parameter.name == name && is_declared_optional(parameter))
             {
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::AnnotationRequiredButDefaulted {
+                    TypeErrorKind::AnnotationRequiredButDefaulted {
                         name: name.to_owned(),
                     },
-                });
+                );
             }
         }
         for (index, field) in declared.named.iter().enumerate() {
             if !used_named.contains(index) {
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::AnnotationParameterMismatch {
+                    TypeErrorKind::AnnotationParameterMismatch {
                         name: field.name.text(self.db).to_owned(),
                     },
-                });
+                );
             }
         }
 
@@ -13699,13 +13576,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                     if matches!(resolved_default.kind(self.db), TyKind::Null)
                         && !self.table.compatible(self.db, resolved_default, admissible)
                     {
-                        self.errors.push(TypeError {
-                            range: default_range,
-                            kind: TypeErrorKind::NullDefaultNotAdmitted {
+                        self.error(
+                            default_range,
+                            TypeErrorKind::NullDefaultNotAdmitted {
                                 name: parameter.name.to_string(),
                                 declared: parameter_ty,
                             },
-                        });
+                        );
                     } else if !matches!(resolved_default.kind(self.db), TyKind::Null) {
                         let whole_double = self.is_whole_double(default);
                         if let Err(error) = self.check_argument(
@@ -13796,10 +13673,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let kind = self
                         .type_mismatch(return_range, declared.ret, returned, None)
                         .kind;
-                    self.errors.push(TypeError {
-                        range: return_range,
-                        kind,
-                    });
+                    self.error(return_range, kind);
                 }
             }
             // Blame the value-producing expression (a block's tail, an `if`/`else` arm).
@@ -13855,15 +13729,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let kind = self
                         .type_mismatch(body_range, declared.ret, resolved_body, None)
                         .kind;
-                    self.errors.push(TypeError {
-                        range: body_range,
-                        kind,
-                    });
+                    self.error(body_range, kind);
                 } else {
                     for (leaf, found) in culprits {
                         let range = self.blame_range(leaf);
                         let kind = self.type_mismatch(range, declared.ret, found, None).kind;
-                        self.errors.push(TypeError { range, kind });
+                        self.error(range, kind);
                     }
                 }
             }
@@ -13900,12 +13771,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         early_returns: &[EarlyReturn<'db>],
     ) -> Option<FlagReturn<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(id) {
-                id = *inner;
-            }
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let flag = |condition: ExprId| match module.kind(strip(condition)) {
             ExpressionKind::NameRef(name) => Some((*name, false)),
             ExpressionKind::Unary {
@@ -14047,12 +13913,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// a formal or a local `function(a, b) formal(a, b, ...)`.
     fn reduce_forward(&self, parameters: &[Formal], body: ExprId) -> Option<ReduceForward<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(id) {
-                id = *inner;
-            }
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         let mut statements: &[ExprId] = &[];
         let mut tail = strip(body);
         while let ExpressionKind::Block { statements: inner } = module.kind(tail) {
@@ -14172,12 +14033,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         trailing: Ty<'db>,
     ) -> Option<NullUnless<'db>> {
         let module = self.module;
-        let strip = |mut id: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(id) {
-                id = *inner;
-            }
-            id
-        };
+        let strip = |id: ExprId| module.peel_parens(id);
         // An open or unchecked member may be instantiated as `NULL` at the call, so it counts.
         let may_be_null = |member: Ty<'db>| {
             matches!(
@@ -14429,14 +14285,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// with such a value), the formal's own shape, or a plain number.
     fn elementwise_shape(
         &self,
-        mut id: ExprId,
+        id: ExprId,
         name: Symbol,
         formals: &[Formal],
     ) -> Option<ElementwiseShape> {
         let module = self.module;
-        while let ExpressionKind::Paren(inner) = module.kind(id) {
-            id = *inner;
-        }
+        let id = module.peel_parens(id);
         match module.kind(id) {
             ExpressionKind::NameRef(read) if *read == name => Some(ElementwiseShape::Formal),
             ExpressionKind::Literal(LiteralKind::Integer(_) | LiteralKind::Double(_)) => {
@@ -14712,15 +14566,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         };
         // The operator's own finding names both operands.
         match comparison.operator {
-            Some(operator) if !admitted => self.errors.push(TypeError {
-                range: comparison.range,
-                kind: TypeErrorKind::NumberOperands {
+            Some(operator) if !admitted => self.error(
+                comparison.range,
+                TypeErrorKind::NumberOperands {
                     operator,
                     left,
                     right: Some(right),
                     r_side: Some(settled),
                 },
-            }),
+            ),
             _ => self.constrain_operand(comparison.range, open, r_side),
         }
         None
@@ -14770,10 +14624,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
             }
         };
-        self.errors.push(TypeError {
-            range: comparison.range,
-            kind,
-        });
+        self.error(comparison.range, kind);
     }
 
     /// The parameters whose every read under `body` is the whole condition of an `if` or a
@@ -14801,10 +14652,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         // A condition that is a tracked name, through any parentheses, is a condition read
         // of it, and holds no other read.
-        let condition_name = |mut condition: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(condition) {
-                condition = *inner;
-            }
+        let condition_name = |condition: ExprId| {
+            let condition = module.peel_parens(condition);
             match module.kind(condition) {
                 ExpressionKind::NameRef(name) => reads.iter().position(|read| read.0 == *name),
                 _ => None,
@@ -15606,10 +15455,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// R never uses an always-`NULL` value where `NULL` fails, so such a read is not reported
     /// there. A parameter's `NULL` is what the caller passed, and stays checked.
     fn reads_null_placeholder(&self, value: ExprId, ty: Ty<'db>) -> bool {
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-            value = *inner;
-        }
+        let value = self.module.peel_parens(value);
         if !matches!(self.module.kind(value), ExpressionKind::NameRef(_))
             || self.binds_parameter(value)
         {
@@ -15660,10 +15506,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !stored_in_field {
             return false;
         }
-        let mut condition = condition;
-        while let ExpressionKind::Paren(inner) = self.module.kind(condition) {
-            condition = *inner;
-        }
+        let condition = self.module.peel_parens(condition);
         let Some(name) = self.naming.non_locals.get(&condition) else {
             return false;
         };
@@ -16330,10 +16173,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         },
                         Shape::PerGroup | Shape::Head => continue,
                     };
-                    self.errors.push(TypeError {
-                        range: self.blame_range(argument),
-                        kind,
-                    });
+                    self.error(self.blame_range(argument), kind);
                 }
                 let mut result = existing(columns.get(..usize::try_from(keys).ok()?)?);
                 result.extend(fields(computed));
@@ -16356,10 +16196,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         if columns.iter().any(|column| column.name.text(db) == name) {
                             dropped.push(name);
                         } else {
-                            self.errors.push(TypeError {
-                                range,
-                                kind: column_does_not_exist(db, &name, frame, columns),
-                            });
+                            self.error(range, column_does_not_exist(db, &name, frame, columns));
                         }
                     }
                 }
@@ -16390,10 +16227,10 @@ impl<'db, 'a> Checker<'db, 'a> {
                         .find(|(_, column)| column.name.text(db) == old)
                     {
                         Some((slot, _)) => slot.0 = new.to_string(),
-                        None => self.errors.push(TypeError {
-                            range: module.range(value),
-                            kind: column_does_not_exist(db, old, frame, columns),
-                        }),
+                        None => self.error(
+                            module.range(value),
+                            column_does_not_exist(db, old, frame, columns),
+                        ),
                     }
                 }
                 let mut seen = FxHashSet::default();
@@ -16401,21 +16238,21 @@ impl<'db, 'a> Checker<'db, 'a> {
                     let renamed = rest.iter().rev().find(|argument| {
                         module.argument_name(argument).as_deref() == Some(column.as_str())
                     });
-                    self.errors.push(TypeError {
-                        range: renamed
+                    self.error(
+                        renamed
                             .and_then(|argument| argument.value)
                             .map_or_else(|| module.range(subject), |value| module.range(value)),
-                        kind: TypeErrorKind::DuplicateColumn {
+                        TypeErrorKind::DuplicateColumn {
                             column: column.clone(),
                             verb: "rename",
                         },
-                    });
+                    );
                     return None;
                 }
                 known.then(|| frame_with_columns_and_row(db, frame_kind(lazy), result, row))
             }
             DataFrameVerb::WithRowIndex { lazy } => {
-                let given = match_formals(module, rest, &["name"])
+                let given = match_hir_arguments(module, rest, &["name"], MatchMode::Exact)
                     .first()
                     .copied()
                     .flatten();
@@ -16429,13 +16266,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                     },
                 };
                 if columns.iter().any(|column| column.name.text(db) == name) {
-                    self.errors.push(TypeError {
-                        range: module.range(given.unwrap_or(subject)),
-                        kind: TypeErrorKind::DuplicateColumn {
+                    self.error(
+                        module.range(given.unwrap_or(subject)),
+                        TypeErrorKind::DuplicateColumn {
                             column: name,
                             verb: "with_row_index",
                         },
-                    });
+                    );
                     return None;
                 }
                 let mut result = vec![(
@@ -16451,10 +16288,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ))
             }
             DataFrameVerb::Unpivot { lazy } => {
-                let matched = match_formals(
+                let matched = match_hir_arguments(
                     module,
                     rest,
                     &["on", "index", "variable_name", "value_name"],
+                    MatchMode::Exact,
                 );
                 let listed = |position: usize| {
                     matched.get(position).copied().flatten().filter(|&value| {
@@ -16588,14 +16426,14 @@ impl<'db, 'a> Checker<'db, 'a> {
                 continue;
             }
             let &(second_ty, value) = pieces.iter().find(|&&(ty, _)| ty != first_ty)?;
-            self.errors.push(TypeError {
-                range: module.range(value),
-                kind: TypeErrorKind::StackedColumnTypesDiffer {
+            self.error(
+                module.range(value),
+                TypeErrorKind::StackedColumnTypesDiffer {
                     column: name,
                     first_ty,
                     second_ty,
                 },
-            });
+            );
             return Some(unknown(db));
         }
         Some(frame_of(db, FrameKind::DataFrame, columns))
@@ -16613,9 +16451,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         // reported nothing, so the walk looks through them for an earlier step that did.
         let mut inner = subject;
         loop {
-            while let ExpressionKind::Paren(expression) = module.kind(inner) {
-                inner = *expression;
-            }
+            inner = module.peel_parens(inner);
             let ExpressionKind::Call { callee, arguments } = module.kind(inner) else {
                 break;
             };
@@ -16681,9 +16517,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         let mut inner = value;
         let source = loop {
-            while let ExpressionKind::Paren(expression) = module.kind(inner) {
-                inner = *expression;
-            }
+            inner = module.peel_parens(inner);
             match module.kind(inner) {
                 ExpressionKind::NameRef(name) => {
                     let ty = self.recorded.get(&inner).copied().unwrap_or(unknown(db));
@@ -16740,7 +16574,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         } else {
             &["other", "on", "how", "left_on", "right_on", "suffix"]
         };
-        let matched = match_formals(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals, MatchMode::Exact);
         let other = matched[0]?;
         let other_ty = *self.recorded.get(&other)?;
         let (right, right_row) = match *self.structural(other_ty).kind(db) {
@@ -16803,10 +16637,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     && !reported.contains(range)
                 {
                     reported.push(*range);
-                    self.errors.push(TypeError {
-                        range: *range,
-                        kind: column_does_not_exist(db, key, name, columns),
-                    });
+                    self.error(*range, column_does_not_exist(db, key, name, columns));
                 }
             }
         }
@@ -16902,10 +16733,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ty = match columns.iter().find(|column| column.name.text(db) == name) {
             Some(column) => column.ty,
             None => {
-                self.errors.push(TypeError {
-                    range,
-                    kind: column_does_not_exist(db, name, frame, columns),
-                });
+                self.error(range, column_does_not_exist(db, name, frame, columns));
                 unknown(db)
             }
         };
@@ -16946,6 +16774,15 @@ impl<'db, 'a> Checker<'db, 'a> {
                     shape: Shape::PerGroup,
                     ..column
                 };
+                if let Some(op) = frame_expr_op(name.as_str()) {
+                    return self.apply_frame_op(
+                        name.as_str(),
+                        &module[arguments],
+                        op,
+                        columns,
+                        frame,
+                    );
+                }
                 match name.as_str() {
                     "Expr.col" => {
                         let first = first?;
@@ -16960,15 +16797,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                             frame,
                         ))
                     }
-                    "Expr.lit" => {
-                        let ty = column_type(db, *self.recorded.get(&first?)?);
-                        Some(ComputedColumn {
-                            name: "literal".to_owned(),
-                            ty,
-                            reads_column: false,
-                            shape: Shape::PerRow,
-                        })
-                    }
+                    "Expr.lit" => Some(ComputedColumn {
+                        name: "literal".to_owned(),
+                        ty: column_type(db, *self.recorded.get(&first?)?),
+                        reads_column: false,
+                        shape: Shape::PerRow,
+                    }),
                     "Expr.len" => Some(ComputedColumn {
                         name: "len".to_owned(),
                         ty: vector(Atomic::Integer),
@@ -16988,54 +16822,6 @@ impl<'db, 'a> Checker<'db, 'a> {
                             ..column
                         })
                     }
-                    "Expr.sum" => {
-                        let column = argument(self)?;
-                        self.check_expression_operand(
-                            name.as_str(),
-                            first?,
-                            &column,
-                            ExpressionNeeds::Numbers,
-                        );
-                        let ty = match element_atomic(db, column.ty) {
-                            Some(Atomic::Logical | Atomic::Integer) => vector(Atomic::Integer),
-                            _ => vector(Atomic::Double),
-                        };
-                        Some(aggregate(column, ty))
-                    }
-                    "Expr.mean" | "Expr.median" | "Expr.std" | "Expr.var" => {
-                        let column = argument(self)?;
-                        self.check_expression_operand(
-                            name.as_str(),
-                            first?,
-                            &column,
-                            ExpressionNeeds::Numbers,
-                        );
-                        Some(aggregate(column, vector(Atomic::Double)))
-                    }
-                    "Expr.min" | "Expr.max" | "Expr.first" | "Expr.last" => {
-                        let column = argument(self)?;
-                        // R's `min` and `max` of logicals are integers, and the engine agrees.
-                        let ty = match element_atomic(db, column.ty) {
-                            Some(Atomic::Logical)
-                                if matches!(name.as_str(), "Expr.min" | "Expr.max") =>
-                            {
-                                vector(Atomic::Integer)
-                            }
-                            _ => column.ty,
-                        };
-                        Some(aggregate(column, ty))
-                    }
-                    "Expr.count" => {
-                        let column = argument(self)?;
-                        Some(aggregate(column, vector(Atomic::Integer)))
-                    }
-                    "Expr.head" => {
-                        let column = argument(self)?;
-                        Some(ComputedColumn {
-                            shape: Shape::Head,
-                            ..column
-                        })
-                    }
                     "Expr.over" => {
                         let column = argument(self)?;
                         for key in module[arguments].iter().skip(1) {
@@ -17049,20 +16835,6 @@ impl<'db, 'a> Checker<'db, 'a> {
                         }
                         Some(ComputedColumn {
                             shape: Shape::PerRow,
-                            ..column
-                        })
-                    }
-                    "Expr.rank" => {
-                        let column = argument(self)?;
-                        Some(ComputedColumn {
-                            ty: vector(Atomic::Integer),
-                            ..column
-                        })
-                    }
-                    "Expr.is_null" | "Expr.is_in" => {
-                        let column = argument(self)?;
-                        Some(ComputedColumn {
-                            ty: vector(Atomic::Logical),
                             ..column
                         })
                     }
@@ -17121,65 +16893,31 @@ impl<'db, 'a> Checker<'db, 'a> {
                             shape: yes.shape.combine(no.shape),
                         })
                     }
-                    "Expr.str_contains"
-                    | "Expr.str_starts_with"
-                    | "Expr.str_ends_with"
-                    | "Expr.str_replace"
-                    | "Expr.str_replace_all"
-                    | "Expr.str_slice"
-                    | "Expr.str_to_uppercase"
-                    | "Expr.str_to_lowercase"
-                    | "Expr.str_to_date" => {
-                        let (formals, count): (&[&str], usize) = match name.as_str() {
-                            "Expr.str_contains" => (&["expr", "pattern"], 2),
-                            "Expr.str_starts_with" => (&["expr", "prefix"], 2),
-                            "Expr.str_ends_with" => (&["expr", "suffix"], 2),
-                            "Expr.str_replace" | "Expr.str_replace_all" => {
-                                (&["expr", "pattern", "replacement"], 3)
-                            }
-                            _ => (&["expr"], 1),
-                        };
-                        let operands = self.function_operands(
+                    "Expr.str_slice" => {
+                        let operands =
+                            self.function_operands(&module[arguments], &["expr"], columns, frame)?;
+                        self.check_expression_operand(
+                            name.as_str(),
+                            operands[0].0,
+                            &operands[0].1,
+                            ExpressionNeeds::Text,
+                        );
+                        if let Some(Some(length)) = match_hir_arguments(
+                            module,
                             &module[arguments],
-                            &formals[..count],
-                            columns,
-                            frame,
-                        )?;
-                        for (value, operand) in &operands {
-                            self.check_expression_operand(
-                                name.as_str(),
-                                *value,
-                                operand,
-                                ExpressionNeeds::Text,
-                            );
-                        }
-                        if name.as_str() == "Expr.str_slice"
-                            && let Some(Some(length)) = match_formals(
-                                module,
-                                &module[arguments],
-                                &["expr", "start", "length"],
-                            )
-                            .get(2)
+                            &["expr", "start", "length"],
+                            MatchMode::Exact,
+                        )
+                        .get(2)
                             && let Some(literal) = number_literal(module, *length)
                             && literal.negative
                             && literal.value != 0.0
                         {
-                            self.errors.push(TypeError {
-                                range: module.range(*length),
-                                kind: TypeErrorKind::NegativeSliceLength,
-                            });
+                            self.error(module.range(*length), TypeErrorKind::NegativeSliceLength);
                         }
-                        let ty = match name.as_str() {
-                            "Expr.str_contains" | "Expr.str_starts_with" | "Expr.str_ends_with" => {
-                                vector(Atomic::Logical)
-                            }
-                            "Expr.str_to_date" => date_type(db),
-                            _ => vector(Atomic::Character),
-                        };
-                        Some(joined_column(operands, ty))
+                        Some(joined_column(operands, vector(Atomic::Character)))
                     }
-                    "Expr.dt_year" | "Expr.dt_month" | "Expr.dt_day" | "Expr.dt_offset_by"
-                    | "Expr.dt_to_string" => {
+                    "Expr.dt_offset_by" => {
                         let column = argument(self)?;
                         let fits = self.check_expression_operand(
                             name.as_str(),
@@ -17187,11 +16925,16 @@ impl<'db, 'a> Checker<'db, 'a> {
                             &column,
                             ExpressionNeeds::Temporal,
                         );
-                        let by = match_formals(module, &module[arguments], &["expr", "by"])
-                            .get(1)
-                            .copied()
-                            .flatten();
-                        if let (true, "Expr.dt_offset_by", Some(by)) = (fits, name.as_str(), by)
+                        let by = match_hir_arguments(
+                            module,
+                            &module[arguments],
+                            &["expr", "by"],
+                            MatchMode::Exact,
+                        )
+                        .get(1)
+                        .copied()
+                        .flatten();
+                        if let (true, Some(by)) = (fits, by)
                             && let ExpressionKind::Literal(LiteralKind::String(text)) =
                                 module.kind(by)
                         {
@@ -17203,21 +16946,16 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 None => Some(false),
                             };
                             if let Some(part_of_day) = part_of_day {
-                                self.errors.push(TypeError {
-                                    range: module.range(by),
-                                    kind: TypeErrorKind::InvalidDuration {
+                                self.error(
+                                    module.range(by),
+                                    TypeErrorKind::InvalidDuration {
                                         text: text.to_owned(),
                                         part_of_day,
                                     },
-                                });
+                                );
                             }
                         }
-                        let ty = match name.as_str() {
-                            "Expr.dt_offset_by" => column.ty,
-                            "Expr.dt_to_string" => vector(Atomic::Character),
-                            _ => vector(Atomic::Integer),
-                        };
-                        Some(ComputedColumn { ty, ..column })
+                        Some(column)
                     }
                     "Expr.concat_str" | "Expr.coalesce" | "Expr.fill_null" => {
                         let operands = if name == "Expr.fill_null" {
@@ -17266,14 +17004,14 @@ impl<'db, 'a> Checker<'db, 'a> {
                                         let other = std::iter::once(&first)
                                             .chain(rest)
                                             .find(|ty| **ty != temporal)?;
-                                        self.errors.push(TypeError {
-                                            range: self.blame_range(value),
-                                            kind: TypeErrorKind::FilledTypesDiffer {
+                                        self.error(
+                                            self.blame_range(value),
+                                            TypeErrorKind::FilledTypesDiffer {
                                                 function: name.to_string(),
                                                 first: temporal,
                                                 second: *other,
                                             },
-                                        });
+                                        );
                                         return None;
                                     }
                                     widest_column(db, &types, false)?
@@ -17287,8 +17025,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                     }
                     "Expr.cast" => {
                         let column = argument(self)?;
-                        let target =
-                            *match_formals(module, &module[arguments], &["expr", "type"]).get(1)?;
+                        let target = *match_hir_arguments(
+                            module,
+                            &module[arguments],
+                            &["expr", "type"],
+                            MatchMode::Exact,
+                        )
+                        .get(1)?;
                         let target = target?;
                         let ExpressionKind::Literal(LiteralKind::String(text)) =
                             module.kind(target)
@@ -17314,36 +17057,16 @@ impl<'db, 'a> Checker<'db, 'a> {
                         };
                         if refused {
                             let from = self.shown_operand_type(first?, &column);
-                            self.errors.push(TypeError {
-                                range: module.range(target),
-                                kind: TypeErrorKind::UnsupportedCast {
+                            self.error(
+                                module.range(target),
+                                TypeErrorKind::UnsupportedCast {
                                     from,
                                     to: to.to_owned(),
                                 },
-                            });
+                            );
                             return None;
                         }
                         Some(ComputedColumn { ty, ..column })
-                    }
-                    "Expr.shift" => argument(self),
-                    "Expr.cum_sum" => {
-                        let column = argument(self)?;
-                        self.check_expression_operand(
-                            name.as_str(),
-                            first?,
-                            &column,
-                            ExpressionNeeds::Summable,
-                        )
-                        .then_some(())?;
-                        let ty = match element_atomic(db, column.ty) {
-                            Some(Atomic::Logical | Atomic::Integer) => vector(Atomic::Integer),
-                            _ => vector(Atomic::Double),
-                        };
-                        Some(ComputedColumn { ty, ..column })
-                    }
-                    "Expr.n_unique" => {
-                        let column = argument(self)?;
-                        Some(aggregate(column, vector(Atomic::Integer)))
                     }
                     _ => None,
                 }
@@ -17454,6 +17177,54 @@ impl<'db, 'a> Checker<'db, 'a> {
         }
     }
 
+    fn apply_frame_op(
+        &mut self,
+        name: &str,
+        arguments: &[Argument],
+        op: FrameOp,
+        columns: &[RecordField<'db>],
+        frame: Option<Symbol>,
+    ) -> Option<ComputedColumn<'db>> {
+        let db = self.db;
+        let operands = if op.formals.is_empty() {
+            let first = arguments.first()?.value?;
+            vec![(first, self.frame_expression(first, columns, frame)?)]
+        } else {
+            self.function_operands(arguments, op.formals, columns, frame)?
+        };
+        if let Some(needs) = op.needs {
+            for (value, operand) in &operands {
+                let ok = self.check_expression_operand(name, *value, operand, needs);
+                if !ok && op.abort_on_invalid {
+                    return None;
+                }
+            }
+        }
+        let first_ty = operands[0].1.ty;
+        let vector = |atomic: Atomic| Ty::new(db, TyKind::Vector(scalar(db, atomic)));
+        let ty = match op.result {
+            FrameResultType::Same => first_ty,
+            FrameResultType::Vector(atomic) => vector(atomic),
+            FrameResultType::Date => date_type(db),
+            FrameResultType::SumIntOrDouble => match element_atomic(db, first_ty) {
+                Some(Atomic::Logical | Atomic::Integer) => vector(Atomic::Integer),
+                _ => vector(Atomic::Double),
+            },
+            // R's `min` and `max` of logicals are integers, and the engine agrees.
+            FrameResultType::MinMaxPromoteLogical => match element_atomic(db, first_ty) {
+                Some(Atomic::Logical) => vector(Atomic::Integer),
+                _ => first_ty,
+            },
+        };
+        let mut column = joined_column(operands, ty);
+        match op.shape {
+            FrameShapeRule::Keep => {}
+            FrameShapeRule::PerGroup => column.shape = Shape::PerGroup,
+            FrameShapeRule::Head => column.shape = Shape::Head,
+        }
+        Some(column)
+    }
+
     /// The per-row operands of an expression function, matched to its formals: the receiver,
     /// which must be an expression, and the plain values or expressions after it. `None` when
     /// one is missing or is not an expression ry can read.
@@ -17464,7 +17235,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         columns: &[RecordField<'db>],
         frame: Option<Symbol>,
     ) -> Option<Vec<(ExprId, ComputedColumn<'db>)>> {
-        let matched = match_formals(self.module, arguments, formals);
+        let matched = match_hir_arguments(self.module, arguments, formals, MatchMode::Exact);
         let mut operands = Vec::with_capacity(matched.len());
         for (position, value) in matched.into_iter().enumerate() {
             let value = value?;
@@ -17533,10 +17304,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 left: self.shown_operand_type(lhs, left),
                 right: self.shown_operand_type(rhs, right),
             };
-            self.errors.push(TypeError {
-                range: self.blame_range(value),
-                kind,
-            });
+            self.error(self.blame_range(value), kind);
         }
         result
     }
@@ -17579,10 +17347,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         left: self.shown_operand_type(lhs, left),
                         right: self.shown_operand_type(rhs, right),
                     };
-                    self.errors.push(TypeError {
-                        range: self.blame_range(value),
-                        kind,
-                    });
+                    self.error(self.blame_range(value), kind);
                 }
                 return;
             }
@@ -17637,10 +17402,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             needs,
             found: self.shown_operand_type(value, operand),
         };
-        self.errors.push(TypeError {
-            range: self.blame_range(value),
-            kind,
-        });
+        self.error(self.blame_range(value), kind);
         false
     }
 
@@ -17874,7 +17636,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fread_type(&mut self, arguments: &[Argument]) -> Ty<'db> {
         let unknown_columns = Ty::new(self.db, TyKind::Frame(FrameKind::DataTable, None, None));
         let module = self.module;
-        let matched = match_formals(self.module, arguments, &["input", "file", "text", "cmd"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["input", "file", "text", "cmd"],
+            MatchMode::Exact,
+        );
         let literal = |position: usize| {
             matched[position].and_then(|value| match module.kind(value) {
                 ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text]),
@@ -17961,7 +17728,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             FrameKind::LazyFrame => &["path"],
             _ => &["path", "strings_as_factors"],
         };
-        let matched = match_formals(module, arguments, formals);
+        let matched = match_hir_arguments(module, arguments, formals, MatchMode::Exact);
         let path = match module.kind(matched[0]?) {
             ExpressionKind::Literal(LiteralKind::String(text)) => decode_escapes(&module[text])?,
             _ => return None,
@@ -17994,7 +17761,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn set_names(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["x", "old", "new", "skip_absent"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["x", "old", "new", "skip_absent"],
+            MatchMode::Exact,
+        );
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let kind = self.frame_kind_of(subject);
@@ -18008,13 +17780,13 @@ impl<'db, 'a> Checker<'db, 'a> {
         match matched[2] {
             None => {
                 if old.len() != names.len() {
-                    self.errors.push(TypeError {
-                        range: module.range(old_value),
-                        kind: TypeErrorKind::ColumnNameCount {
+                    self.error(
+                        module.range(old_value),
+                        TypeErrorKind::ColumnNameCount {
                             names: old.len(),
                             columns: names.len(),
                         },
-                    });
+                    );
                     return Some(Ty::new(db, TyKind::Frame(kind, None, None)));
                 }
                 for ((column, _), (name, _)) in names.iter_mut().zip(old) {
@@ -18036,10 +17808,9 @@ impl<'db, 'a> Checker<'db, 'a> {
                     match names.iter_mut().find(|(column, _)| *column == from) {
                         Some((column, _)) => *column = to,
                         None if skip_absent => {}
-                        None => self.errors.push(TypeError {
-                            range,
-                            kind: column_does_not_exist(db, &from, frame, &columns),
-                        }),
+                        None => {
+                            self.error(range, column_does_not_exist(db, &from, frame, &columns))
+                        }
                     }
                 }
             }
@@ -18051,10 +17822,11 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn set_column_order(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(
+        let matched = match_hir_arguments(
             self.module,
             arguments,
             &["x", "neworder", "before", "after"],
+            MatchMode::Exact,
         );
         if matched[2].is_some() || matched[3].is_some() {
             return None;
@@ -18071,10 +17843,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     moved.push((name, column.ty));
                 }
                 Some(_) => return None,
-                None => self.errors.push(TypeError {
-                    range,
-                    kind: column_does_not_exist(db, &name, frame, &columns),
-                }),
+                None => self.error(range, column_does_not_exist(db, &name, frame, &columns)),
             }
         }
         for column in &columns {
@@ -18124,10 +17893,10 @@ impl<'db, 'a> Checker<'db, 'a> {
                 _ => continue,
             };
             if !columns.iter().any(|column| column.name.text(db) == name) {
-                self.errors.push(TypeError {
-                    range: module.range(expression),
-                    kind: column_does_not_exist(db, &name, frame, &columns),
-                });
+                self.error(
+                    module.range(expression),
+                    column_does_not_exist(db, &name, frame, &columns),
+                );
             }
         }
         self.recorded.get(&subject).copied()
@@ -18137,16 +17906,13 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn check_column_vector(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["x", "cols"]);
+        let matched = match_hir_arguments(self.module, arguments, &["x", "cols"], MatchMode::Exact);
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
         let frame = variable_name(module, subject);
         for (name, range) in literal_strings(module, matched[1]?)? {
             if !columns.iter().any(|column| column.name.text(db) == name) {
-                self.errors.push(TypeError {
-                    range,
-                    kind: column_does_not_exist(db, &name, frame, &columns),
-                });
+                self.error(range, column_does_not_exist(db, &name, frame, &columns));
             }
         }
         self.recorded.get(&subject).copied()
@@ -18160,7 +17926,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         let module = self.module;
         let db = self.db;
         let unknown_columns = Ty::new(db, TyKind::Frame(FrameKind::DataTable, None, None));
-        let matched = match_formals(self.module, arguments, &["l", "use.names", "fill", "idcol"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["l", "use.names", "fill", "idcol"],
+            MatchMode::Exact,
+        );
         let Some(list) = matched[0] else {
             return unknown_columns;
         };
@@ -18244,7 +18015,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn fifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["test", "yes", "no", "na"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["test", "yes", "no", "na"],
+            MatchMode::Exact,
+        );
         let mut shared: Option<(Atomic, &'static str, Ty<'db>)> = None;
         for (position, formal) in [(1, "yes"), (2, "no"), (3, "na")] {
             let Some(value) = matched[position] else {
@@ -18270,16 +18046,16 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 Some((Atomic::Double, _, _)) if atomic == Atomic::Integer => shared,
                 Some((_, first, first_ty)) => {
-                    self.errors.push(TypeError {
-                        range: module.range(value),
-                        kind: TypeErrorKind::BranchTypesDiffer {
+                    self.error(
+                        module.range(value),
+                        TypeErrorKind::BranchTypesDiffer {
                             function: "fifelse",
                             first: first.to_owned(),
                             first_ty,
                             second: formal.to_owned(),
                             second_ty: ty,
                         },
-                    });
+                    );
                     return Some(unknown(db));
                 }
             };
@@ -18295,7 +18071,12 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn ifelse_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(self.module, arguments, &["test", "yes", "no"]);
+        let matched = match_hir_arguments(
+            self.module,
+            arguments,
+            &["test", "yes", "no"],
+            MatchMode::Exact,
+        );
         let test = matched[0]?;
         let scalar_test = match self.structural(*self.recorded.get(&test)?).kind(db) {
             // A comparison on a matrix, and `is.na` of one, type as a scalar (`Compare.matrix`),
@@ -18352,7 +18133,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn melt_type(&mut self, arguments: &[Argument]) -> Option<Ty<'db>> {
         let module = self.module;
         let db = self.db;
-        let matched = match_formals(
+        let matched = match_hir_arguments(
             self.module,
             arguments,
             &[
@@ -18362,6 +18143,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 "variable.name",
                 "value.name",
             ],
+            MatchMode::Exact,
         );
         let subject = matched[0]?;
         let columns = self.frame_columns_of(subject)?;
@@ -18435,10 +18217,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     .position(|column| column.name.text(db) == name)
                 {
                     Some(position) => positions.push(position),
-                    None => self.errors.push(TypeError {
-                        range,
-                        kind: column_does_not_exist(db, &name, frame, columns),
-                    }),
+                    None => self.error(range, column_does_not_exist(db, &name, frame, columns)),
                 }
             }
             Some(Some(positions))
@@ -18777,13 +18556,13 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// invisible `NULL` when nothing matches, so `NULL` joins unless a default exists.
     fn infer_switch(&mut self, range: TextRange, arguments: &[Argument]) -> Ty<'db> {
         let Some((subject, branches)) = arguments.split_first() else {
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::ArityMismatch {
+                TypeErrorKind::ArityMismatch {
                     expected: 1,
                     found: 0,
                 },
-            });
+            );
             return unknown(self.db);
         };
         if let Some(value) = subject.value {
@@ -20025,16 +19804,16 @@ impl<'db, 'a> Checker<'db, 'a> {
         if name.as_str() != "Reduce" || !self.calls_base(callee) {
             return None;
         }
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
-        if bound.value(2).is_some() {
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
+        if bound[2].is_some() {
             return None;
         }
-        let x = bound.value(1)?;
+        let x = bound[1]?;
         Some(FoldStart {
             argument: arguments
                 .iter()
                 .position(|argument| argument.value == Some(x))?,
-            from_right: self.literal_flag(bound.value(3), false) == Some(true),
+            from_right: self.literal_flag(bound[3], false) == Some(true),
         })
     }
 
@@ -20435,10 +20214,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// Whether `value` is a literal that checking will adapt to `expected`, a ry scalar or an
     /// undecided `List` item, so a probe that only asks about compatibility does not refuse it.
     fn literal_may_adapt(&self, value: ExprId, expected: Ty<'db>) -> bool {
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-            value = *inner;
-        }
+        let value = self.module.peel_parens(value);
         let expected = self.table.resolve(self.db, expected);
         let target = match expected.kind(self.db) {
             TyKind::Native(native) => Some(*native),
@@ -21020,12 +20796,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                         )
                     }) =>
             {
-                self.errors.push(TypeError {
-                    range: callee_range,
-                    kind: TypeErrorKind::MaybeNullCallee {
+                self.error(
+                    callee_range,
+                    TypeErrorKind::MaybeNullCallee {
                         found: self.table.resolve(self.db, resolved),
                     },
-                });
+                );
                 let callable: Vec<Ty<'db>> = members
                     .iter()
                     .copied()
@@ -21187,12 +20963,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                 unknown(self.db)
             }
             _ => {
-                self.errors.push(TypeError {
-                    range: callee_range,
-                    kind: TypeErrorKind::NotAFunction {
+                self.error(
+                    callee_range,
+                    TypeErrorKind::NotAFunction {
                         found: self.table.resolve(self.db, resolved),
                     },
-                });
+                );
                 unknown(self.db)
             }
         }
@@ -21252,10 +21028,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let value = match passed {
             None => flag.default,
             Some((argument, _)) => {
-                let mut value = argument.value?;
-                while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-                    value = *inner;
-                }
+                let value = self.module.peel_parens(argument.value?);
                 match self.module.kind(value) {
                     ExpressionKind::Literal(LiteralKind::Logical(value)) => *value,
                     _ => return None,
@@ -21359,10 +21132,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let (argument, _) = arguments.iter().zip(targets).find(
             |(_, target)| matches!(target, Some(ArgumentTarget::Named(index)) if *index == formal),
         )?;
-        let mut value = argument.value?;
-        while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-            value = *inner;
-        }
+        let value = self.module.peel_parens(argument.value?);
         // A class dispatch answers `NULL` for an object of no class it handles, and only a
         // plain atomic vector, `NULL` or a function is known to carry no class.
         let may_carry_class = guard.class_fallback
@@ -22281,10 +22051,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// `matrix` when that value is one (`Arith.matrix`), so `solve.QP(Dmat = 2 * sigma)`
     /// on a parameter `sigma` passes. Any class with arithmetic methods takes such a value.
     fn arithmetic_on_open_operand_fits(&self, expected: Ty<'db>, value: ExprId) -> bool {
-        let mut value = value;
-        while let ExpressionKind::Paren(inner) = self.module.kind(value) {
-            value = *inner;
-        }
+        let value = self.module.peel_parens(value);
         let ExpressionKind::Binary {
             operator, lhs, rhs, ..
         } = self.module.kind(value)
@@ -22967,14 +22734,14 @@ impl<'db, 'a> Checker<'db, 'a> {
             return self.generalize(value_ty);
         }
         if let Some(opaque) = definition.opaque.filter(|opaque| opaque.hidden) {
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::OpaqueOutsideHome {
+                TypeErrorKind::OpaqueOutsideHome {
                     name,
                     opaque,
                     creating: true,
                 },
-            });
+            );
             let arguments: Vec<Ty<'db>> = definition
                 .parameters
                 .iter()
@@ -23035,14 +22802,14 @@ impl<'db, 'a> Checker<'db, 'a> {
         }) else {
             return false;
         };
-        self.errors.push(TypeError {
-            range: self.blame_range(subject),
-            kind: TypeErrorKind::OpaqueOutsideHome {
+        self.error(
+            self.blame_range(subject),
+            TypeErrorKind::OpaqueOutsideHome {
                 name,
                 opaque,
                 creating: false,
             },
-        });
+        );
         true
     }
 
@@ -23435,13 +23202,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ] => self.blame_range(*value),
                 _ => range,
             };
-            self.errors.push(TypeError {
+            self.error(
                 range,
-                kind: TypeErrorKind::ArrayIndex {
+                TypeErrorKind::ArrayIndex {
                     double,
                     found: index,
                 },
-            });
+            );
         }
         result
     }
@@ -23538,13 +23305,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                                     ExpressionKind::NameRef(name) if name == "F"
                                 ) && !self.naming.resolutions.contains_key(&roll_value))
                             {
-                                self.errors.push(TypeError {
-                                    range: module.argument_name_range(roll).map_or_else(
+                                self.error(
+                                    module.argument_name_range(roll).map_or_else(
                                         || module.range(roll_value),
                                         |name| name.cover(module.range(roll_value)),
                                     ),
-                                    kind: TypeErrorKind::RollingNonEquiJoin,
-                                });
+                                    TypeErrorKind::RollingNonEquiJoin,
+                                );
                             }
                             layout = self.join_columns(
                                 &keys,
@@ -23614,10 +23381,10 @@ impl<'db, 'a> Checker<'db, 'a> {
             let ty = self.infer(value);
             let resolved = self.table.resolve(db, ty);
             if !is_row_index(db, resolved) {
-                self.errors.push(TypeError {
-                    range: self.blame_range(value),
-                    kind: TypeErrorKind::BadRowIndex { found: resolved },
-                });
+                self.error(
+                    self.blame_range(value),
+                    TypeErrorKind::BadRowIndex { found: resolved },
+                );
             }
         }
         let groups = match by.and_then(|argument| argument.value) {
@@ -23749,10 +23516,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     .any(|candidate| candidate.name.text(db) == column)
                 {
                     complete = false;
-                    self.errors.push(TypeError {
-                        range,
-                        kind: column_does_not_exist(db, column, *frame, columns),
-                    });
+                    self.error(range, column_does_not_exist(db, column, *frame, columns));
                 }
             }
         }
@@ -23781,25 +23545,25 @@ impl<'db, 'a> Checker<'db, 'a> {
             if key.operator != JoinOperator::Equal
                 && let Some((_, column, range, found)) = text_side
             {
-                self.errors.push(TypeError {
+                self.error(
                     range,
-                    kind: TypeErrorKind::OrderedJoinOnText {
+                    TypeErrorKind::OrderedJoinOnText {
                         condition: key.text(),
                         column: column.clone(),
                         found,
                     },
-                });
+                );
             } else if let (Some(x_class), Some(y_class)) = (x_class, y_class)
                 && x_class != y_class
             {
-                self.errors.push(TypeError {
-                    range: key.x_range.cover(key.y_range),
-                    kind: TypeErrorKind::IncompatibleJoinColumns {
+                self.error(
+                    key.x_range.cover(key.y_range),
+                    TypeErrorKind::IncompatibleJoinColumns {
                         condition: key.text(),
                         x: x_ty,
                         i: y_ty,
                     },
-                });
+                );
             }
         }
         let mut layout: Vec<JoinedColumn<'db>> =
@@ -23957,10 +23721,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                     }
                     None => {
                         groups = None;
-                        self.errors.push(TypeError {
-                            range,
-                            kind: column_does_not_exist(db, name, frame, &columns),
-                        });
+                        self.error(range, column_does_not_exist(db, name, frame, &columns));
                     }
                 }
             }
@@ -23979,12 +23740,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     ) -> Option<Vec<RecordField<'db>>> {
         let module = self.module;
         let db = self.db;
-        let unparenthesized = |mut id: ExprId| {
-            while let ExpressionKind::Paren(inner) = module.kind(id) {
-                id = *inner;
-            }
-            id
-        };
+        let unparenthesized = |id: ExprId| module.peel_parens(id);
         let (negated, selection) = match module.kind(unparenthesized(value)) {
             ExpressionKind::Unary {
                 operator: UnaryOperator::Not | UnaryOperator::Minus,
@@ -24057,10 +23813,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         }
                         None => {
                             complete = false;
-                            self.errors.push(TypeError {
-                                range: *range,
-                                kind: column_does_not_exist(db, name, frame, columns),
-                            });
+                            self.error(*range, column_does_not_exist(db, name, frame, columns));
                         }
                     }
                 }
@@ -24141,8 +23894,13 @@ impl<'db, 'a> Checker<'db, 'a> {
         let ExpressionKind::Call { callee, arguments } = module.kind(value) else {
             return None;
         };
-        let bound = bind_formals(module, &module[arguments], &["X", "FUN"]);
-        let subset = bound.value(0)?;
+        let bound = match_hir_arguments(
+            module,
+            &module[arguments],
+            &["X", "FUN", "..."],
+            MatchMode::Partial,
+        );
+        let subset = bound[0]?;
         if variable_name(module, *callee).as_deref() != Some("lapply")
             || self.naming.resolutions.contains_key(callee)
             || !matches!(module.kind(subset), ExpressionKind::NameRef(name) if name == ".SD")
@@ -24161,7 +23919,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let mut applied = Some(Vec::with_capacity(columns.len()));
         // An overloaded `f` passed by name is a set of functions, not one function type, so
         // `lapply` cannot pick its result per element; calling it on each column directly can.
-        let callback = bound.value(1).and_then(|function| self.callback(function));
+        let callback = bound[1].and_then(|function| self.callback(function));
         let overloads_used = callback.is_some();
         if let Some(callback) = callback {
             let rows: Vec<Vec<Ty<'db>>> = columns.iter().map(|column| vec![column.ty]).collect();
@@ -24230,13 +23988,13 @@ impl<'db, 'a> Checker<'db, 'a> {
                 if shared.contains(&finding) {
                     continue;
                 }
-                self.errors.push(TypeError {
-                    range: finding.range,
-                    kind: TypeErrorKind::InSubsetColumn {
+                self.error(
+                    finding.range,
+                    TypeErrorKind::InSubsetColumn {
                         column: column.name.text(db).to_owned(),
                         inner: Box::new(finding.kind),
                     },
-                });
+                );
             }
         }
         self.errors.extend(shared);
@@ -24309,17 +24067,17 @@ impl<'db, 'a> Checker<'db, 'a> {
             return None;
         }
         let (formals, named_only): (&[&str], &[&str]) = match family {
-            "lapply" => (&["X", "FUN"], &[]),
-            "sapply" => (&["X", "FUN"], &["simplify", "USE.NAMES"]),
-            "vapply" => (&["X", "FUN", "FUN.VALUE"], &["USE.NAMES"]),
+            "lapply" => (&["X", "FUN", "..."], &[]),
+            "sapply" => (&["X", "FUN", "..."], &["simplify", "USE.NAMES"]),
+            "vapply" => (&["X", "FUN", "FUN.VALUE", "..."], &["USE.NAMES"]),
             "Reduce" => (REDUCE_FORMALS, &[]),
             _ => return None,
         };
-        let bound = bind_formals(self.module, arguments, formals);
+        let bound = match_hir_arguments(self.module, arguments, formals, MatchMode::Partial);
         let (x, function) = if family == "Reduce" {
-            (bound.value(1)?, bound.value(0)?)
+            (bound[1]?, bound[0]?)
         } else {
-            (bound.value(0)?, bound.value(1)?)
+            (bound[0]?, bound[1]?)
         };
         let callback = match self.callback(function) {
             Some(callback) => callback,
@@ -24332,15 +24090,15 @@ impl<'db, 'a> Checker<'db, 'a> {
         let (elements, named) = element_types(db, x_ty);
 
         if family == "Reduce" {
-            if let Some(init) = bound.value(2) {
+            if let Some(init) = bound[2] {
                 self.infer(init);
             }
             self.check_reduce_flags(&bound);
-            let Some(right) = self.literal_flag(bound.value(3), false) else {
+            let Some(right) = self.literal_flag(bound[3], false) else {
                 return Some(unknown(db));
             };
             let element = self.join_all(&elements);
-            let start = match bound.value(2) {
+            let start = match bound[2] {
                 Some(init) => self
                     .recorded
                     .get(&init)
@@ -24373,7 +24131,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 if next == accumulator {
                     break;
                 }
-                accumulator = if bound.value(2).is_some() {
+                accumulator = if bound[2].is_some() {
                     next
                 } else {
                     self.join_types(start, next)
@@ -24382,7 +24140,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             return Some(accumulator);
         }
 
-        let consumed = [Some(x), Some(function), bound.value(2)];
+        let consumed = [Some(x), Some(function), bound.get(2).copied().flatten()];
         let forwarded: Vec<Argument> = arguments
             .iter()
             .filter(|argument| {
@@ -24436,7 +24194,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             // `FUN.VALUE` is a length-one template such as `integer(1)`, and the result is a
             // vector of its type whatever the callback returns, because `vapply` errors otherwise.
             "vapply" => {
-                let template = bound.value(2)?;
+                let template = bound[2]?;
                 let template = self.infer(template);
                 let template = self.structural(template);
                 match template.kind(db) {
@@ -24465,15 +24223,25 @@ impl<'db, 'a> Checker<'db, 'a> {
     fn simplified_apply(&mut self, family: &str, arguments: &[Argument]) -> Option<Ty<'db>> {
         let db = self.db;
         let (function, items, flag) = if family == "sapply" {
-            let bound = bind_formals(self.module, arguments, &["X", "FUN"]);
-            (bound.value(1)?, bound.value(0), Some("simplify"))
+            let bound = match_hir_arguments(
+                self.module,
+                arguments,
+                &["X", "FUN", "...", "simplify", "USE.NAMES"],
+                MatchMode::Partial,
+            );
+            (bound[1]?, bound[0], Some("simplify"))
         } else {
-            let (formal, flag) = if family == "Map" {
-                ("f", None)
+            let (formals, formal, flag): (&[&str], &str, Option<&str>) = if family == "Map" {
+                (&["f", "..."], "f", None)
             } else {
-                ("FUN", Some("SIMPLIFY"))
+                (
+                    &["FUN", "...", "MoreArgs", "SIMPLIFY", "USE.NAMES"],
+                    "FUN",
+                    Some("SIMPLIFY"),
+                )
             };
-            let function = bind_formals(self.module, arguments, &[formal]).value(0)?;
+            let function =
+                match_hir_arguments(self.module, arguments, formals, MatchMode::Partial)[0]?;
             // The first argument `...` takes is the one whose names the result keeps.
             let items = arguments
                 .iter()
@@ -24574,8 +24342,13 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// disagrees is reported against `V[] | V`; this names the callback and its return instead.
     fn name_vapply_callback(&mut self, errors_before: usize, arguments: &[Argument]) {
         let db = self.db;
-        let bound = bind_formals(self.module, arguments, &["X", "FUN", "FUN.VALUE"]);
-        let (Some(function), Some(template)) = (bound.value(1), bound.value(2)) else {
+        let bound = match_hir_arguments(
+            self.module,
+            arguments,
+            &["X", "FUN", "FUN.VALUE", "...", "USE.NAMES"],
+            MatchMode::Partial,
+        );
+        let (Some(function), Some(template)) = (bound[1], bound[2]) else {
             return;
         };
         let template_range = self.module.range(template);
@@ -24648,13 +24421,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             return None;
         }
         let db = self.db;
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
         let fold = match self.infer_apply(id, callee, "Reduce", arguments) {
             Some(fold) => fold,
             None => self.infer_ordinary_call(id, range, callee, arguments),
         };
-        let simplify = self.literal_flag(bound.value(5), true);
-        Some(match self.literal_flag(bound.value(4), false) {
+        let simplify = self.literal_flag(bound[5], true);
+        Some(match self.literal_flag(bound[4], false) {
             Some(false) => fold,
             Some(true) => self.accumulated(fold, simplify),
             None => union_of(db, [fold, self.accumulated(fold, simplify)]),
@@ -24663,8 +24436,8 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// Whether a `Reduce` call passes `right = TRUE`, so its callback takes the element first.
     fn reduces_from_the_right(&self, arguments: &[Argument]) -> bool {
-        let bound = bind_formals(self.module, arguments, REDUCE_FORMALS);
-        self.literal_flag(bound.value(3), false) == Some(true)
+        let bound = match_hir_arguments(self.module, arguments, REDUCE_FORMALS, MatchMode::Partial);
+        self.literal_flag(bound[3], false) == Some(true)
     }
 
     /// A logical argument's value: `default` when it is left out, the literal when it is `TRUE`,
@@ -24685,9 +24458,9 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// Checks `Reduce`'s `right`, `accumulate` and `simplify` as the logical flags R reads them as.
-    fn check_reduce_flags(&mut self, bound: &BoundFormals) {
+    fn check_reduce_flags(&mut self, bound: &[Option<ExprId>]) {
         let logical = scalar(self.db, Atomic::Logical);
-        for &flag in bound.values[3..].iter().flatten() {
+        for &flag in bound[3..].iter().flatten() {
             let ty = self.infer(flag);
             self.unify_or_report(self.module.range(flag), logical, ty);
         }
@@ -24748,12 +24521,12 @@ impl<'db, 'a> Checker<'db, 'a> {
         &mut self,
         id: ExprId,
         callee: ExprId,
-        bound: &BoundFormals,
+        bound: &[Option<ExprId>],
     ) -> Option<Ty<'db>> {
         let db = self.db;
         let module = self.module;
-        let function = bound.value(0)?;
-        let x = bound.value(1)?;
+        let function = bound[0]?;
+        let x = bound[1]?;
         let named_function = |name: ExprId| matches!(module.kind(name), ExpressionKind::NameRef(_));
         let eligible = named_function(function)
             || matches!(
@@ -24764,7 +24537,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         if !eligible {
             return None;
         }
-        let right = self.literal_flag(bound.value(3), false)?;
+        let right = self.literal_flag(bound[3], false)?;
         let recorded_errors = self.errors.len();
         let recorded_origins = self.strict_origins.len();
         let first_var = self.table.next_var().0;
@@ -24786,7 +24559,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         let x_ty = self.structural(x_ty);
         let (elements, _) = element_types(db, x_ty);
         let element = self.join_all(&elements);
-        let init = bound.value(2);
+        let init = bound[2];
         let accumulator = match init {
             Some(init) => self.infer(init),
             None => element,
@@ -25162,14 +24935,14 @@ impl<'db, 'a> Checker<'db, 'a> {
                     if let (Some(value), Some(column)) = (value, columns.get(position))
                         && lossy_write(db, module, column.ty, resolved, value)
                     {
-                        self.errors.push(TypeError {
-                            range: self.blame_range(value),
-                            kind: TypeErrorKind::LossyColumnWrite {
+                        self.error(
+                            self.blame_range(value),
+                            TypeErrorKind::LossyColumnWrite {
                                 column: name.clone(),
                                 column_ty: column.ty,
                                 found: resolved,
                             },
-                        });
+                        );
                     }
                 }
                 (_, Some(position)) => {
@@ -25207,6 +24980,103 @@ impl<'db, 'a> Checker<'db, 'a> {
         module.for_each_child(id, |child| self.mask_column_reads(child));
     }
 
+    fn map_union_members(
+        &mut self,
+        subject: Ty<'db>,
+        members: &[Ty<'db>],
+        empty_list_is_null: bool,
+        mut step: impl FnMut(&mut Self, Ty<'db>) -> Result<Ty<'db>, TypeError<'db>>,
+    ) -> Result<Ty<'db>, TypeError<'db>> {
+        let mut results = Vec::with_capacity(members.len());
+        for &member in members {
+            // An empty `list()` member is the accumulator on a path that never filled it,
+            // where R reads `NULL`.
+            if empty_list_is_null && is_empty_list(self.db, member) {
+                results.push(null(self.db));
+                continue;
+            }
+            let result =
+                step(self, member).map_err(|error| widen_error_container(error, subject))?;
+            results.push(result);
+        }
+        Ok(union_of(self.db, results))
+    }
+
+    fn exact_field_lookup(
+        &self,
+        fields: impl Iterator<Item = (Name<'db>, Ty<'db>)> + Clone,
+        name: &str,
+        range: TextRange,
+        container: Ty<'db>,
+    ) -> Result<Ty<'db>, TypeError<'db>> {
+        let db = self.db;
+        fields
+            .clone()
+            .find(|(field, _)| field.text(db) == name)
+            .map(|(_, ty)| ty)
+            .ok_or_else(|| TypeError {
+                range,
+                kind: TypeErrorKind::FieldDoesNotExist {
+                    suggestion: nearest_name(name, fields.map(|(field, _)| field.text(db))),
+                    field: name.to_owned(),
+                    container,
+                },
+            })
+    }
+
+    fn frame_column_lookup(
+        &self,
+        columns: &[RecordField<'db>],
+        name: &str,
+        range: TextRange,
+    ) -> Result<Ty<'db>, TypeError<'db>> {
+        let db = self.db;
+        match columns.iter().find(|column| column.name.text(db) == name) {
+            Some(column) => Ok(r_column_type(db, column.ty)),
+            None => Err(TypeError {
+                range,
+                kind: column_does_not_exist(db, name, None, columns),
+            }),
+        }
+    }
+
+    fn open_record_field_lookup(
+        &mut self,
+        origin: ExprId,
+        fields: &[RecordField<'db>],
+        name: &str,
+        range: TextRange,
+        container: Ty<'db>,
+        allow_partial: bool,
+    ) -> Result<Ty<'db>, TypeError<'db>> {
+        let db = self.db;
+        if let Some(field) = fields.iter().find(|field| field.name.text(db) == name) {
+            return Ok(field.ty);
+        }
+        if allow_partial {
+            let mut prefixed = fields
+                .iter()
+                .filter(|field| field.name.text(db).starts_with(name));
+            if let (Some(field), None) = (prefixed.next(), prefixed.next()) {
+                return Ok(field.ty);
+            }
+        }
+        match nearest_name(name, fields.iter().map(|field| field.name.text(db))) {
+            Some(suggestion) => Err(TypeError {
+                range,
+                kind: TypeErrorKind::FieldDoesNotExist {
+                    suggestion: Some(suggestion),
+                    field: name.to_owned(),
+                    container,
+                },
+            }),
+            None => {
+                self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
+                Ok(unknown(db))
+            }
+        }
+    }
+
     fn extract_result(
         &mut self,
         origin: ExprId,
@@ -25215,21 +25085,11 @@ impl<'db, 'a> Checker<'db, 'a> {
         subject: Ty<'db>,
         index: Option<&ExpressionKind>,
     ) -> Result<Ty<'db>, TypeError<'db>> {
-        if let TyKind::Union(members) = subject.kind(self.db) {
-            let mut results = Vec::with_capacity(members.len());
-            // An empty `list()` member is the accumulator on a path that never filled it,
-            // where R reads `NULL`.
-            for &member in members.iter() {
-                if is_empty_list(self.db, member) {
-                    results.push(null(self.db));
-                    continue;
-                }
-                let result = self
-                    .extract_result(origin, range, key_range, member, index)
-                    .map_err(|error| widen_error_container(error, subject))?;
-                results.push(result);
-            }
-            return Ok(union_of(self.db, results));
+        let db = self.db;
+        if let TyKind::Union(members) = subject.kind(db) {
+            return self.map_union_members(subject, members, true, |checker, member| {
+                checker.extract_result(origin, range, key_range, member, index)
+            });
         }
         let literal_position = index.and_then(|kind| integer_literal_position(self.module, kind));
         let literal_name = match index {
@@ -25238,17 +25098,17 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             _ => None,
         };
-        match subject.kind(self.db) {
-            TyKind::Unknown => Ok(unknown(self.db)),
-            TyKind::Any => Ok(any(self.db)),
+        match subject.kind(db) {
+            TyKind::Unknown => Ok(unknown(db)),
+            TyKind::Any => Ok(any(db)),
             // R reads every element of `NULL` as `NULL`, so `opts$name` on an optional list is the
             // ordinary way to read a setting that may be absent.
             TyKind::Null => Ok(subject),
-            TyKind::Scalar(atomic) => Ok(scalar(self.db, *atomic)),
+            TyKind::Scalar(atomic) => Ok(scalar(db, *atomic)),
             // The untyped columns of a `data.frame`: a declaration has no site to report, so
             // the read originates the `Unknown`.
             TyKind::List(element) | TyKind::NamedList(element)
-                if matches!(element.kind(self.db), TyKind::Unknown) =>
+                if matches!(element.kind(db), TyKind::Unknown) =>
             {
                 self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
                 Ok(*element)
@@ -25260,22 +25120,13 @@ impl<'db, 'a> Checker<'db, 'a> {
             }
             // A literal name may be absent from a list at runtime (`T | NULL`).
             TyKind::NamedList(element) => Ok(if literal_name.is_some() {
-                union_of(self.db, [*element, null(self.db)])
+                union_of(db, [*element, null(db)])
             } else {
                 *element
             }),
             TyKind::NativeTuple(items) => match literal_position {
-                Some(position) => match items.get(position) {
-                    Some(&item) => Ok(item),
-                    None => Err(TypeError {
-                        range: key_range,
-                        kind: TypeErrorKind::PositionDoesNotExist {
-                            position: position + 1,
-                            container: subject,
-                        },
-                    }),
-                },
-                None => Ok(union_of(self.db, items.iter().copied())),
+                Some(position) => position_lookup(items, position, key_range, subject).copied(),
+                None => Ok(union_of(db, items.iter().copied())),
             },
             // A position counts fields in their sorted order, as the runtime stores them.
             TyKind::NativeRecord(_, Some(_)) if literal_name.is_none() => Err(TypeError {
@@ -25283,170 +25134,80 @@ impl<'db, 'a> Checker<'db, 'a> {
                 kind: TypeErrorKind::PositionInOpenType { container: subject },
             }),
             TyKind::NativeRecord(fields, _) => match literal_name {
-                Some(name) => match fields.iter().find(|field| field.name.text(self.db) == name) {
-                    Some(field) => Ok(field.ty),
-                    None => Err(TypeError {
-                        range: key_range,
-                        kind: TypeErrorKind::FieldDoesNotExist {
-                            suggestion: nearest_name(
-                                &name,
-                                fields.iter().map(|field| field.name.text(self.db)),
-                            ),
-                            field: name,
-                            container: subject,
-                        },
-                    }),
-                },
+                Some(name) => self.exact_field_lookup(
+                    fields.iter().map(|field| (field.name, field.ty)),
+                    &name,
+                    key_range,
+                    subject,
+                ),
                 None => match literal_position {
-                    Some(position) => match fields.get(position) {
-                        Some(field) => Ok(field.ty),
-                        None => Err(TypeError {
-                            range: key_range,
-                            kind: TypeErrorKind::PositionDoesNotExist {
-                                position: position + 1,
-                                container: subject,
-                            },
-                        }),
-                    },
-                    None => Ok(union_of(self.db, fields.iter().map(|field| field.ty))),
+                    Some(position) => Ok(position_lookup(fields, position, key_range, subject)?.ty),
+                    None => Ok(union_of(db, fields.iter().map(|field| field.ty))),
                 },
             },
             // `list()` is the accumulator idiom: code fills it after building it, often in
             // another function, so its type knows none of the elements read later.
             TyKind::Tuple([]) => {
                 self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
-                Ok(unknown(self.db))
+                Ok(unknown(db))
             }
             TyKind::Tuple(items) => match literal_position {
-                Some(position) => match items.get(position) {
-                    Some(&item) => Ok(item),
-                    None => Err(TypeError {
-                        range,
-                        kind: TypeErrorKind::PositionDoesNotExist {
-                            position: position + 1,
-                            container: subject,
-                        },
-                    }),
-                },
-                None => Ok(union_of(self.db, items.iter().copied())),
+                Some(position) => position_lookup(items, position, range, subject).copied(),
+                None => Ok(union_of(db, items.iter().copied())),
             },
-            TyKind::Frame(_, None, _) => Ok(unknown(self.db)),
+            TyKind::Frame(_, None, _) => Ok(unknown(db)),
             TyKind::Frame(_, Some(_), Some(_)) if literal_name.is_none() => {
                 match literal_position {
                     Some(_) => Err(TypeError {
                         range: key_range,
                         kind: TypeErrorKind::PositionInOpenType { container: subject },
                     }),
-                    None => Ok(unknown(self.db)),
+                    None => Ok(unknown(db)),
                 }
             }
             TyKind::Frame(_, Some(columns), _) => match (literal_position, literal_name) {
-                (Some(position), _) => match columns.get(position) {
-                    Some(column) => Ok(r_column_type(self.db, column.ty)),
-                    None => Err(TypeError {
-                        range: key_range,
-                        kind: TypeErrorKind::PositionDoesNotExist {
-                            position: position + 1,
-                            container: subject,
-                        },
-                    }),
-                },
-                (None, Some(name)) => {
-                    match columns
-                        .iter()
-                        .find(|column| column.name.text(self.db) == name)
-                    {
-                        Some(column) => Ok(r_column_type(self.db, column.ty)),
-                        None => Err(TypeError {
-                            range: key_range,
-                            kind: column_does_not_exist(self.db, &name, None, columns),
-                        }),
-                    }
-                }
+                (Some(position), _) => Ok(r_column_type(
+                    db,
+                    position_lookup(columns, position, key_range, subject)?.ty,
+                )),
+                (None, Some(name)) => self.frame_column_lookup(columns, &name, key_range),
                 (None, None) => Ok(union_of(
-                    self.db,
-                    columns
-                        .iter()
-                        .map(|column| r_column_type(self.db, column.ty)),
+                    db,
+                    columns.iter().map(|column| r_column_type(db, column.ty)),
                 )),
             },
             // An open record lists only some of its fields, in no fixed order, so it answers
             // only a read by name.
-            TyKind::Environment(fields) if let Some(name) = &literal_name => {
-                match fields
-                    .iter()
-                    .find(|field| field.name.text(self.db) == *name)
-                {
-                    Some(field) => Ok(field.ty),
-                    None => Err(TypeError {
-                        range: key_range,
-                        kind: TypeErrorKind::FieldDoesNotExist {
-                            suggestion: nearest_name(
-                                name,
-                                fields.iter().map(|field| field.name.text(self.db)),
-                            ),
-                            field: name.clone(),
-                            container: subject,
-                        },
-                    }),
-                }
-            }
+            TyKind::Environment(fields) if let Some(name) = &literal_name => self
+                .exact_field_lookup(
+                    fields.iter().map(|field| (field.name, field.ty)),
+                    name,
+                    key_range,
+                    subject,
+                ),
             TyKind::OpenRecord(_) | TyKind::Environment(_)
                 if literal_position.is_some() || literal_name.is_none() =>
             {
                 self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
-                Ok(unknown(self.db))
+                Ok(unknown(db))
             }
             TyKind::Record(fields) | TyKind::OpenRecord(fields) => {
                 // Record fields are declaration-ordered, so a positional `[[` works like a tuple's.
                 if let Some(position) = literal_position {
-                    return match fields.get(position) {
-                        Some(field) => Ok(field.ty),
-                        None => Err(TypeError {
-                            range: key_range,
-                            kind: TypeErrorKind::PositionDoesNotExist {
-                                position: position + 1,
-                                container: subject,
-                            },
-                        }),
-                    };
+                    return Ok(position_lookup(fields, position, key_range, subject)?.ty);
                 }
                 match literal_name {
-                    None => Ok(union_of(self.db, fields.iter().map(|field| field.ty))),
-                    Some(name) => {
-                        match fields.iter().find(|field| field.name.text(self.db) == name) {
-                            Some(field) => Ok(field.ty),
-                            // `[[` reads an absent name as `Unknown`, like `$` without partial
-                            // matching.
-                            None => match nearest_name(
-                                &name,
-                                fields.iter().map(|field| field.name.text(self.db)),
-                            ) {
-                                Some(suggestion) => Err(TypeError {
-                                    range: key_range,
-                                    kind: TypeErrorKind::FieldDoesNotExist {
-                                        suggestion: Some(suggestion),
-                                        field: name,
-                                        container: subject,
-                                    },
-                                }),
-                                None => {
-                                    self.record_strict_origin(
-                                        origin,
-                                        StrictOriginKind::UnsupportedConstruct,
-                                    );
-                                    Ok(unknown(self.db))
-                                }
-                            },
-                        }
-                    }
+                    None => Ok(union_of(db, fields.iter().map(|field| field.ty))),
+                    // `[[` reads an absent name as `Unknown`, like `$` without partial matching.
+                    Some(name) => self
+                        .open_record_field_lookup(origin, fields, &name, key_range, subject, false),
                 }
             }
             // Unmodeled element access (`function(x) x[[1L]]` is idiomatic): refuse with
             // `Unknown`, never reject.
             TyKind::Named(..) | TyKind::Var(_) | TyKind::Rigid(_) => {
                 self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
-                Ok(unknown(self.db))
+                Ok(unknown(db))
             }
             _ => Err(TypeError {
                 range,
@@ -25465,14 +25226,9 @@ impl<'db, 'a> Checker<'db, 'a> {
         index: Option<Ty<'db>>,
     ) -> Result<Ty<'db>, TypeError<'db>> {
         if let TyKind::Union(members) = subject.kind(self.db) {
-            let mut results = Vec::with_capacity(members.len());
-            for &member in members.iter() {
-                let result = self
-                    .subset_result(origin, range, member, index)
-                    .map_err(|error| widen_error_container(error, subject))?;
-                results.push(result);
-            }
-            return Ok(union_of(self.db, results));
+            return self.map_union_members(subject, members, false, |checker, member| {
+                checker.subset_result(origin, range, member, index)
+            });
         }
         match subject.kind(self.db) {
             TyKind::Unknown => Ok(unknown(self.db)),
@@ -25796,16 +25552,7 @@ impl<'db, 'a> Checker<'db, 'a> {
             TyKind::List(element) => Ok(union_of(self.db, [*element, null(self.db)])),
             TyKind::Frame(_, None, _) => Ok(unknown(self.db)),
             TyKind::Frame(_, Some(columns), _) => {
-                match columns
-                    .iter()
-                    .find(|column| column.name.text(self.db) == name)
-                {
-                    Some(column) => Ok(r_column_type(self.db, column.ty)),
-                    None => Err(TypeError {
-                        range: name_range,
-                        kind: column_does_not_exist(self.db, name, None, columns),
-                    }),
-                }
+                self.frame_column_lookup(columns, name, name_range)
             }
             // An R list is open: `$` partially matches a unique prefix (`fit$coef` reads
             // `coefficients`), and code routinely adds a field after building the list
@@ -25813,63 +25560,21 @@ impl<'db, 'a> Checker<'db, 'a> {
             // `Unknown`, not as R's `NULL`: the type records only the fields seen at
             // construction. Only a near miss of a known field reads as a typo.
             TyKind::Record(fields) | TyKind::OpenRecord(fields) => {
-                if let Some(field) = fields.iter().find(|field| field.name.text(self.db) == name) {
-                    return Ok(field.ty);
-                }
-                let mut prefixed = fields
-                    .iter()
-                    .filter(|field| field.name.text(self.db).starts_with(name));
-                if let (Some(field), None) = (prefixed.next(), prefixed.next()) {
-                    return Ok(field.ty);
-                }
-                match nearest_name(name, fields.iter().map(|field| field.name.text(self.db))) {
-                    Some(suggestion) => Err(TypeError {
-                        range: name_range,
-                        kind: TypeErrorKind::FieldDoesNotExist {
-                            suggestion: Some(suggestion),
-                            field: name.to_owned(),
-                            container: subject,
-                        },
-                    }),
-                    None => {
-                        self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
-                        Ok(unknown(self.db))
-                    }
-                }
+                self.open_record_field_lookup(origin, fields, name, name_range, subject, true)
             }
             // An environment's typed bindings are all declared, so an unlisted name is a mistake.
-            TyKind::Environment(fields) => {
-                match fields.iter().find(|field| field.name.text(self.db) == name) {
-                    Some(field) => Ok(field.ty),
-                    None => Err(TypeError {
-                        range: name_range,
-                        kind: TypeErrorKind::FieldDoesNotExist {
-                            suggestion: nearest_name(
-                                name,
-                                fields.iter().map(|field| field.name.text(self.db)),
-                            ),
-                            field: name.to_owned(),
-                            container: subject,
-                        },
-                    }),
-                }
-            }
-            TyKind::NativeRecord(fields, _) => {
-                match fields.iter().find(|field| field.name.text(self.db) == name) {
-                    Some(field) => Ok(field.ty),
-                    None => Err(TypeError {
-                        range: name_range,
-                        kind: TypeErrorKind::FieldDoesNotExist {
-                            suggestion: nearest_name(
-                                name,
-                                fields.iter().map(|field| field.name.text(self.db)),
-                            ),
-                            field: name.to_owned(),
-                            container: subject,
-                        },
-                    }),
-                }
-            }
+            TyKind::Environment(fields) => self.exact_field_lookup(
+                fields.iter().map(|field| (field.name, field.ty)),
+                name,
+                name_range,
+                subject,
+            ),
+            TyKind::NativeRecord(fields, _) => self.exact_field_lookup(
+                fields.iter().map(|field| (field.name, field.ty)),
+                name,
+                name_range,
+                subject,
+            ),
             TyKind::Tuple([]) => {
                 self.record_strict_origin(origin, StrictOriginKind::UnsupportedConstruct);
                 Ok(unknown(self.db))
@@ -26751,6 +26456,21 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 }
 
+fn position_lookup<'t, 'db, T>(
+    items: &'t [T],
+    position: usize,
+    range: TextRange,
+    container: Ty<'db>,
+) -> Result<&'t T, TypeError<'db>> {
+    items.get(position).ok_or(TypeError {
+        range,
+        kind: TypeErrorKind::PositionDoesNotExist {
+            position: position + 1,
+            container,
+        },
+    })
+}
+
 /// The S3 method `generic.class`, spelled in a per-thread buffer: operator, subset and
 /// dispatch checks probe several of these per expression, and a fresh string for each probe
 /// was one of the checker's largest allocation sources.
@@ -26959,10 +26679,8 @@ fn variable_name(module: &Module, id: ExprId) -> Option<Symbol> {
 }
 
 /// The column `Expr.col("name")` reads, looking through parentheses.
-fn column_read(module: &Module, mut id: ExprId) -> Option<String> {
-    while let ExpressionKind::Paren(inner) = module.kind(id) {
-        id = *inner;
-    }
+fn column_read(module: &Module, id: ExprId) -> Option<String> {
+    let id = module.peel_parens(id);
     let ExpressionKind::Call { callee, arguments } = module.kind(id) else {
         return None;
     };
@@ -27003,59 +26721,6 @@ const REDUCE_FORMALS: &[&str] = &["f", "x", "init", "right", "accumulate", "simp
 struct FoldStart {
     argument: usize,
     from_right: bool,
-}
-
-/// The arguments of a call to an R function with these `formals`, bound as R binds them:
-/// exact names first, then a name that is the prefix of one formal alone, then the unnamed
-/// arguments in order. Every formal given precedes the function's `...`, as R partially
-/// matches only those.
-fn bind_formals(module: &Module, arguments: &[Argument], formals: &[&str]) -> BoundFormals {
-    let names: SmallVec<[Option<Symbol>; 8]> = arguments
-        .iter()
-        .map(|argument| module.argument_name(argument))
-        .collect();
-    let exact = |formal: &str| {
-        names
-            .iter()
-            .position(|name| name.as_deref() == Some(formal))
-    };
-    let mut values: Vec<Option<ExprId>> = formals
-        .iter()
-        .map(|formal| exact(formal).and_then(|index| arguments[index].value))
-        .collect();
-    for (index, name) in names.iter().enumerate() {
-        let Some(name) = name else { continue };
-        if formals.contains(&&**name) {
-            continue;
-        }
-        let mut open = formals
-            .iter()
-            .enumerate()
-            .filter(|&(_, formal)| formal.starts_with(&**name) && exact(formal).is_none());
-        if let (Some((slot, _)), None) = (open.next(), open.next()) {
-            values[slot] = arguments[index].value;
-        }
-    }
-    let mut positional = arguments
-        .iter()
-        .filter(|argument| argument.name.is_none())
-        .filter_map(|argument| argument.value);
-    for slot in values.iter_mut() {
-        if slot.is_none() {
-            *slot = positional.next();
-        }
-    }
-    BoundFormals { values }
-}
-
-struct BoundFormals {
-    values: Vec<Option<ExprId>>,
-}
-
-impl BoundFormals {
-    fn value(&self, position: usize) -> Option<ExprId> {
-        self.values.get(position).copied().flatten()
-    }
 }
 
 /// An overloaded function passed by name as a callback.
@@ -27158,36 +26823,130 @@ enum TableFunction {
     Ifelse,
 }
 
-/// Each formal's argument, matched as R matches them: exact names first, then the unnamed
-/// arguments fill the remaining formals in order.
-fn match_formals(module: &Module, arguments: &[Argument], formals: &[&str]) -> Vec<Option<ExprId>> {
-    let mut matched: Vec<Option<ExprId>> = formals
-        .iter()
-        .map(|formal| {
-            arguments
-                .iter()
-                .find(|argument| module.argument_name(argument).as_deref() == Some(*formal))
-                .and_then(|argument| argument.value)
-        })
-        .collect();
-    let named: Vec<bool> = formals
-        .iter()
-        .map(|formal| {
-            arguments
-                .iter()
-                .any(|argument| module.argument_name(argument).as_deref() == Some(*formal))
-        })
-        .collect();
-    let mut open = (0..formals.len()).filter(|&position| !named[position]);
-    for argument in arguments.iter().filter(|argument| argument.name.is_none()) {
-        let Some(position) = open.next() else {
-            break;
-        };
-        if let Some(slot) = matched.get_mut(position) {
-            *slot = argument.value;
+#[derive(Clone, Copy)]
+enum FrameResultType {
+    Same,
+    Vector(Atomic),
+    Date,
+    SumIntOrDouble,
+    MinMaxPromoteLogical,
+}
+
+#[derive(Clone, Copy)]
+enum FrameShapeRule {
+    Keep,
+    PerGroup,
+    Head,
+}
+
+#[derive(Clone, Copy)]
+struct FrameOp {
+    /// Empty means take the first argument directly (for unary ops that also accept extra options).
+    formals: &'static [&'static str],
+    needs: Option<ExpressionNeeds>,
+    abort_on_invalid: bool,
+    result: FrameResultType,
+    shape: FrameShapeRule,
+}
+
+fn frame_expr_op(name: &str) -> Option<FrameOp> {
+    use {ExpressionNeeds as Need, FrameResultType as Res, FrameShapeRule as Shape};
+    let op = |formals, needs, abort_on_invalid, result, shape| FrameOp {
+        formals,
+        needs,
+        abort_on_invalid,
+        result,
+        shape,
+    };
+    Some(match name {
+        "Expr.sum" => op(
+            &[],
+            Some(Need::Numbers),
+            false,
+            Res::SumIntOrDouble,
+            Shape::PerGroup,
+        ),
+        "Expr.mean" | "Expr.median" | "Expr.std" | "Expr.var" => op(
+            &[],
+            Some(Need::Numbers),
+            false,
+            Res::Vector(Atomic::Double),
+            Shape::PerGroup,
+        ),
+        "Expr.min" | "Expr.max" => op(&[], None, false, Res::MinMaxPromoteLogical, Shape::PerGroup),
+        "Expr.first" | "Expr.last" => op(&[], None, false, Res::Same, Shape::PerGroup),
+        "Expr.count" | "Expr.n_unique" => op(
+            &[],
+            None,
+            false,
+            Res::Vector(Atomic::Integer),
+            Shape::PerGroup,
+        ),
+        "Expr.head" => op(&[], None, false, Res::Same, Shape::Head),
+        "Expr.rank" => op(&[], None, false, Res::Vector(Atomic::Integer), Shape::Keep),
+        "Expr.is_null" | "Expr.is_in" => {
+            op(&[], None, false, Res::Vector(Atomic::Logical), Shape::Keep)
         }
-    }
-    matched
+        "Expr.shift" => op(&[], None, false, Res::Same, Shape::Keep),
+        "Expr.cum_sum" => op(
+            &[],
+            Some(Need::Summable),
+            true,
+            Res::SumIntOrDouble,
+            Shape::Keep,
+        ),
+        "Expr.str_contains" => op(
+            &["expr", "pattern"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Logical),
+            Shape::Keep,
+        ),
+        "Expr.str_starts_with" => op(
+            &["expr", "prefix"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Logical),
+            Shape::Keep,
+        ),
+        "Expr.str_ends_with" => op(
+            &["expr", "suffix"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Logical),
+            Shape::Keep,
+        ),
+        "Expr.str_replace" | "Expr.str_replace_all" => op(
+            &["expr", "pattern", "replacement"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Character),
+            Shape::Keep,
+        ),
+        "Expr.str_to_uppercase" | "Expr.str_to_lowercase" => op(
+            &["expr"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Character),
+            Shape::Keep,
+        ),
+        "Expr.str_to_date" => op(&["expr"], Some(Need::Text), false, Res::Date, Shape::Keep),
+        "Expr.dt_year" | "Expr.dt_month" | "Expr.dt_day" => op(
+            &[],
+            Some(Need::Temporal),
+            false,
+            Res::Vector(Atomic::Integer),
+            Shape::Keep,
+        ),
+        "Expr.dt_to_string" => op(
+            &[],
+            Some(Need::Temporal),
+            false,
+            Res::Vector(Atomic::Character),
+            Shape::Keep,
+        ),
+        _ => return None,
+    })
 }
 
 /// A string literal's value with R's common escapes decoded, since the syntax tree keeps

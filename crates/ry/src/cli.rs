@@ -48,10 +48,7 @@ use {
         iter, mem,
         num::NonZero,
         path::{Path, PathBuf},
-        sync::{
-            LazyLock,
-            atomic::{AtomicUsize, Ordering},
-        },
+        sync::LazyLock,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     },
@@ -482,7 +479,7 @@ impl ProjectAnalysis {
     }
 
     /// Resolves a related range against the document it lives in, which is often another file.
-    pub fn related_note(&self, related: &RelatedLocation) -> Option<RelatedNote<'_>> {
+    pub(crate) fn related_note(&self, related: &RelatedLocation) -> Option<RelatedNote<'_>> {
         let analyzed = self
             .files
             .iter()
@@ -1508,31 +1505,14 @@ fn in_parallel<T: Send>(
     order: &[usize],
     work: impl Fn(&RootDatabase, usize) -> T + Sync,
 ) -> Vec<(usize, T)> {
-    let mut results = Vec::with_capacity(order.len());
-    // Shared rather than dealt out: check times vary by orders of magnitude per file.
-    let next = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers.min(order.len()))
-            .map(|_| {
-                let db = db.clone();
-                let (next, work) = (&next, &work);
-                thread::Builder::new()
-                    .stack_size(crate::ANALYSIS_STACK_SIZE)
-                    .spawn_scoped(scope, move || {
-                        let mut done = Vec::new();
-                        while let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            done.push((index, work(&db, index)));
-                        }
-                        done
-                    })
-                    .expect("check worker thread should spawn")
-            })
-            .collect();
-        for handle in handles {
-            results.extend(handle.join().expect("check worker should not panic"));
-        }
-    });
-    results
+    let clones: Vec<RootDatabase> = (0..workers.min(order.len())).map(|_| db.clone()).collect();
+    crate::in_parallel(clones, order.len(), &|| false, |db, slot| {
+        let index = order[slot];
+        Some((index, work(db, index)))
+    })
+    .into_iter()
+    .map(|(_, pair)| pair)
+    .collect()
 }
 
 /// An empty tree exits clean: a monorepo stage with no R in it yet must not fail a pipeline.
@@ -1923,37 +1903,25 @@ fn render_project_findings(
         .map_or(1, usize::from)
         .min(requested.len())
         .max(1);
-    let next = AtomicUsize::new(0);
-    let mut rendered: Vec<(usize, String, usize)> = thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                let (next, requested, resolve_note) = (&next, &requested, &resolve_note);
-                let (files, sources) = (files, &sources);
-                scope.spawn(move || {
-                    let mut done = Vec::new();
-                    while let Some(&index) = requested.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let file = &files[index];
-                        let mut text = String::new();
-                        let count = render_findings_into(
-                            &mut text,
-                            output,
-                            min_severity,
-                            &file.path,
-                            sources[index],
-                            &file.diagnostics,
-                            resolve_note,
-                        );
-                        done.push((index, text, count));
-                    }
-                    done
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("render worker should not panic"))
-            .collect()
-    });
+    let mut rendered: Vec<(usize, String, usize)> =
+        crate::in_parallel(vec![(); workers], requested.len(), &|| false, |_, slot| {
+            let index = requested[slot];
+            let file = &files[index];
+            let mut text = String::new();
+            let count = render_findings_into(
+                &mut text,
+                output,
+                min_severity,
+                &file.path,
+                sources[index],
+                &file.diagnostics,
+                &resolve_note,
+            );
+            Some((index, text, count))
+        })
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect();
     rendered.sort_unstable_by_key(|&(index, _, _)| index);
     rendered
         .into_iter()
@@ -2630,34 +2598,12 @@ pub fn fmt(
         .map(NonZero::get)
         .unwrap_or(1)
         .min(jobs.len().max(1));
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<(usize, FormatResult)> = Vec::with_capacity(jobs.len());
-    thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                let (next, jobs) = (&next, &jobs);
-                thread::Builder::new()
-                    // The formatter recurses once per nesting level of the code.
-                    .stack_size(crate::ANALYSIS_STACK_SIZE)
-                    .spawn_scoped(scope, move || {
-                        let mut done = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some((path, config)) = jobs.get(index) else {
-                                break;
-                            };
-                            let result = format_file(path, *config, range, !(check || diff));
-                            done.push((index, result));
-                        }
-                        done
-                    })
-                    .expect("format worker thread should spawn")
-            })
-            .collect();
-        for handle in handles {
-            results.extend(handle.join().expect("format worker should not panic"));
-        }
-    });
+    // The formatter recurses once per nesting level of the code, so workers use ANALYSIS_STACK_SIZE.
+    let mut results: Vec<(usize, FormatResult)> =
+        crate::in_parallel(vec![(); workers], jobs.len(), &|| false, |_, index| {
+            let (path, config) = &jobs[index];
+            Some(format_file(path, *config, range, !(check || diff)))
+        });
     results.sort_by_key(|(index, _)| *index);
 
     let n_files = jobs.len();

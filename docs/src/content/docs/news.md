@@ -3,6 +3,16 @@ title: News
 description: Release announcements and project news
 ---
 
+## Unreleased
+
+- **Style and object-system lints are opt-in.** `assignment-operator`, `trailing-comma` and
+  `object-system` (S4, R6 and Reference Class definitions) are off by default alongside the other
+  style lints (`line-length`, `redundant-return`, `naming-style`, `single-quotes`, `data-table` and
+  so on). Eight bug lints stay on by default (`boolean-shorthand`, `equals-na`, `vector-logic`,
+  `length-sequence`, `class-equals`, `unreachable-code`, `sprintf-arguments`, `length-test`). Turn
+  any opt-in lint on per project under `[lint]` in `ry.toml` (or `roughly.toml`); `[check]
+  object-systems = false` still makes S4, R6 and Reference Class definitions errors.
+
 ## ry 0.5.1
 
 *Released in December 2026.*

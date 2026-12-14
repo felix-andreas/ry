@@ -16,6 +16,7 @@
 //! such as `sales <- fread("sales.csv")`; a single rewrite applied alone always keeps it.
 
 use {
+    crate::child_node,
     semantics::{
         Db, ProjectFiles, SourceFile,
         check::ItemCheck,
@@ -27,10 +28,7 @@ use {
         types::{FrameKind, TyKind},
     },
     std::collections::{HashMap, HashSet},
-    syntax::{
-        SyntaxKind::{self, *},
-        SyntaxNode, SyntaxToken, TextRange, TextSize, is_syntactic_name,
-    },
+    syntax::{SyntaxKind::*, SyntaxNode, SyntaxToken, TextRange, TextSize, ast, is_syntactic_name},
 };
 
 /// One data.table form and the DataFrame code that replaces it.
@@ -208,10 +206,7 @@ fn assignment(node: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
     if node.kind() != BINARY_EXPR {
         return None;
     }
-    let operator = node
-        .children_with_tokens()
-        .filter_map(|child| child.into_token())
-        .find(|token| !token.kind().is_trivia())?;
+    let operator = first_token(node)?;
     let mut operands = node.children();
     let (left, right) = (operands.next()?, operands.next()?);
     match operator.kind() {
@@ -1589,10 +1584,6 @@ fn first_token(node: &SyntaxNode) -> Option<SyntaxToken> {
         .find(|token| !token.kind().is_trivia())
 }
 
-fn child_node(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
-    node.children().find(|child| child.kind() == kind)
-}
-
 /// A node's text without the trailing whitespace the parser attaches to an operand that an
 /// operator follows.
 fn node_text(node: &SyntaxNode) -> String {
@@ -1607,14 +1598,7 @@ fn trimmed_end(node: &SyntaxNode) -> TextSize {
 
 /// A name's spelling without backticks.
 fn name_text(node: &SyntaxNode) -> String {
-    let text = node_text(node);
-    match text
-        .strip_prefix('`')
-        .and_then(|rest| rest.strip_suffix('`'))
-    {
-        Some(inner) => inner.to_owned(),
-        None => text,
-    }
+    ast::name_text(&node_text(node)).into_owned()
 }
 
 /// An argument tag's name: a name or a string.

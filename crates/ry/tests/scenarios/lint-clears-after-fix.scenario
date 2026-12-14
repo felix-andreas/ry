@@ -1,0 +1,52 @@
+# Opening an existing package file under a pull-diagnostics client (such as Zed) must never push
+# `publishDiagnostics` notifications, because subsequent edits only answer pulls and a pushed lint
+# would stay stuck on screen. Fixing `|` to `||` via incremental range edit, full-text edit, or
+# quick fix clears the `vector-logic` lint cleanly.
+
+client pull utf8
+
+file DESCRIPTION
+| Package: guards
+| Version: 0.1.0
+file R/check.R
+| check_value <- function(d) {
+|   if (is.na(d) | is.infinite(d)) {
+|     return(TRUE)
+|   }
+|   FALSE
+| }
+
+open R/check.R
+expect diagnostics R/check.R "use ||, not |, in an `if` condition: | works element by element and always evaluates both sides"
+
+# Incremental range edit growing `|` to `||`.
+replace R/check.R "is.na(d) |" "is.na(d) ||"
+expect diagnostics R/check.R none
+
+# Full-text edit re-introducing `|` and then fixing it to `||`.
+rewrite R/check.R
+| check_value <- function(d) {
+|   if (is.na(d) | is.infinite(d)) {
+|     return(TRUE)
+|   }
+|   FALSE
+| }
+expect diagnostics R/check.R "vector-logic"
+
+rewrite R/check.R
+| check_value <- function(d) {
+|   if (is.na(d) || is.infinite(d)) {
+|     return(TRUE)
+|   }
+|   FALSE
+| }
+expect diagnostics R/check.R none
+
+# Quick fix through `textDocument/codeAction`.
+replace R/check.R "is.na(d) ||" "is.na(d) |"
+expect diagnostics R/check.R "vector-logic"
+fix R/check.R "|" "Change to `||`"
+expect buffer R/check.R "is.na(d) || is.infinite(d)"
+expect diagnostics R/check.R none
+save R/check.R
+expect diagnostics R/check.R none

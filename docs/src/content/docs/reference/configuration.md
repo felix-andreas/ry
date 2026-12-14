@@ -18,9 +18,8 @@ maybe-undefined = false  # report reads some path reaches before a write
 exclude = []             # gitignore-style patterns that ry check skips
 
 [lint]                   # each takes "off", "warn", "error", or "default"
-assignment-operator = "warn"  # `=` used for assignment
+# On by default (bug and trap lints):
 boolean-shorthand = "warn"    # T or F instead of TRUE or FALSE
-trailing-comma = "warn"       # a comma after a call's last argument
 equals-na = "warn"            # x == NA, which is always NA
 vector-logic = "warn"         # & or | in an if or while condition
 length-sequence = "warn"      # 1:length(x), which counts down when x is empty
@@ -28,6 +27,12 @@ class-equals = "warn"         # class(x) == "name" instead of inherits()
 unreachable-code = "warn"     # statements after return(), stop(), break or next
 sprintf-arguments = "warn"    # a sprintf() format that wants more or fewer values
 length-test = "warn"          # length(x == y) instead of length(x) == y
+
+# Opt-in (style, preference, and object-system lints):
+assignment-operator = "off"   # `=` used for assignment
+trailing-comma = "off"        # a comma after a call's last argument
+object-system = "off"         # a class or method defined with S4, R6 or Reference Classes
+data-table = "off"            # a call that creates a data.table
 redundant-return = "off"      # return() as a function's last expression
 commented-code = "off"        # a comment that is commented-out code
 duplicate-argument = "off"    # the same argument name twice in one call
@@ -64,8 +69,6 @@ unused-import = "off"         # a NAMESPACE importFrom nothing uses
 shadows-builtin = "off"       # a top-level name that hides a base function
 shadows-namespace = "off"     # a top-level name that hides another export
 # naming-style = "snake_case" # or "camelCase"; unset means not checked
-object-system = "warn"        # a class defined with S4, R6 or Reference Classes
-data-table = "off"            # a call that creates a data.table
 
 [format]
 indent-width = 2
@@ -111,8 +114,9 @@ linters: linters_with_defaults(
 
 A linter called in the field turns on the ry lints that report the same thing, so this file turns
 on `any-is-na` and `line-length` with a limit of 120. A linter set to `NULL` turns its lints off.
-`linters_with_defaults()` also turns on lintr's defaults that are off in ry: `commented-code`,
-`line-length` at 80, `naming-style` in snake_case, `redundant-return` and `single-quotes`. A setting
+`linters_with_defaults()` also turns on lintr's defaults that are off in ry: `assignment-operator`,
+`commented-code`, `line-length` at 80, `naming-style` in snake_case, `redundant-return` and
+`single-quotes`. A setting
 that asks for the opposite of a ry lint turns it off: `return_linter(return_style = "explicit")` turns
 off `redundant-return`, and `quotes_linter("'")` turns off `single-quotes`.
 `object_name_linter(styles = "camelCase")` sets camelCase, and a list of styles that allows both
@@ -136,12 +140,12 @@ loads `ry.toml`:
 
 ## `object-systems`
 
-S4, R6 and Reference Classes keep working, but ry recommends
-[records and tagged unions](/guide#records-tags-and-match), which it checks statically, so each
-class or method definition gets an `object-system` warning. Set `[lint] object-system = "off"` to
-silence it. A project that wants none of these classes sets `object-systems = false`, and every
-definition becomes an error, whatever the lint level says. Only definitions are reported, so a call
-to `new()` on a class from another package is not.
+S4, R6 and Reference Classes keep working, and ry recommends
+[records and tagged unions](/guide#records-tags-and-match), which it checks statically. The
+`object-system` lint is opt-in: set `[lint] object-system = "warn"` (or `"error"`) to flag each
+class or method definition. A project that wants none of these classes sets
+`[check] object-systems = false`, and every definition becomes an error, whatever the lint level
+says. Only definitions are reported, so a call to `new()` on a class from another package is not.
 
 `ry run` and its console, on ry's runtime, enforce the setting too. A call to
 `setClass`, `setClassUnion`, `setGeneric`, `setMethod`, `setValidity`, `setRefClass` or `R6Class`

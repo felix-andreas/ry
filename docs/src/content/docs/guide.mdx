@@ -90,33 +90,11 @@ syntax-error
 
 ### Lints
 
-Eleven lints are on by default. Three of them flag style that hides bugs, here in `R/rates.R`:
-
-```r
-total = 2L
-flag <- T
-x <- c(1, 2, )
-print(totl)
-```
-
-```text ry check
-assignment-operator
-
-  ! use <-, not =, for assignment
-
-boolean-shorthand
-
-  ! use TRUE, not T, for Boolean values
-
-trailing-comma
-
-  ! unexpected comma after last argument
-```
-
-The other eight flag code that reads right but does something else:
+Eight lints are on by default, each flagging code that reads one way and behaves another:
 
 | Code | Flags | Why |
 | --- | --- | --- |
+| `boolean-shorthand` | `T` or `F` | mutable variables any code can overwrite |
 | `equals-na` | `x == NA` | always `NA` |
 | `vector-logic` | `&` or `\|` in an `if` | evaluates both sides |
 | `length-sequence` | `1:length(x)` | counts down to 0 when `x` is empty |
@@ -124,40 +102,67 @@ The other eight flag code that reads right but does something else:
 | `length-test` | `length(x == 0)` | measures the comparison |
 | `unreachable-code` | code after `return()` or `stop()` | never runs |
 | `sprintf-arguments` | `sprintf("%s %s", a)` | wrong number of values |
-| `object-system` | an S4, R6 or Reference Class definition | [records and tags](#records-tags-and-match) are checked |
 
-Opt-in style lints, such as `single-quotes` and `redundant-return`, are listed in
+Style and preference lints (such as `assignment-operator`, `trailing-comma`, `line-length`,
+`redundant-return`, `single-quotes` and `object-system`) are opt-in and listed in
 [Diagnostic codes](/reference/diagnostic-codes).
 
 ### Fix and silence
 
-On `R/rates.R` above, `ry check --fix` applies the safe fixes (`=` to `<-`, `T` to `TRUE`, the
-trailing comma) and reports what is left. A spelling suggestion is a guess, so it needs
-`--unsafe-fixes` as well:
+Here in `R/rates.R`:
+
+```r
+total <- 2L
+flag <- T
+if (total == NA) print(totl)
+```
+
+```text ry check
+boolean-shorthand
+
+  ! use TRUE, not T, for Boolean values
+
+equals-na
+
+  ! comparing with NA always gives NA, whatever the other side holds. Use is.na() to test for missing values
+```
+
+On `R/rates.R`, `ry check --fix` applies the safe fixes (`T` to `TRUE`) and reports what is left.
+Fixes that change what the code computes or guess intent (such as `is.na(total)` or a spelling
+suggestion) need `--unsafe-fixes` as well:
 
 ```text
 $ ry check --fix
+equals-na
+
+  ! comparing with NA always gives NA, whatever the other side holds. Use is.na() to test for missing values
+   --[R/rates.R:3:5]
+ 2 | flag <- TRUE
+ 3 | if (total == NA) print(totl)
+   |     ^^^^^^^^^^^
+  help: Change to `is.na()` (`ry check --fix --unsafe-fixes` applies it)
+
 unresolved
 
   ! I could not resolve `totl` in this package, its imports, or builtins. Did you mean `total`?
-   --[R/rates.R:4:7]
- 3 | x <- c(1, 2)
- 4 | print(totl)
-   |       ^^^^
+   --[R/rates.R:3:24]
+ 2 | flag <- TRUE
+ 3 | if (total == NA) print(totl)
+   |                        ^^^^
   help: Change to `total` (`ry check --fix --unsafe-fixes` applies it)
 
-applied 3 fixes
-1 problem in 1 file
-1 fixable with `ry check --fix --unsafe-fixes`
+applied 1 fix
+2 problems in 1 file
+2 fixable with `ry check --fix --unsafe-fixes`
 ```
 
 To accept one finding, name its code in a comment on the line or the line above:
 
 ```r
-y = 3L  # ry: allow(assignment-operator)
+flag <- T  # ry: allow(boolean-shorthand)
 ```
 
-lintr's `# nolint` comments work too. To turn a check off for the project, set it in
+lintr's `# nolint` comments work too. To turn a check on or off for the project, set it in
 [`ry.toml`](/reference/configuration).
 
 ### Format
