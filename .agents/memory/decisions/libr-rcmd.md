@@ -534,3 +534,12 @@ User page: `reference/package-loading.md`; design: `development/design/r-runtime
 - **Check the shape, not only the count**: `objdump -d --disassemble=SET_STRING_ELT libR.so` shows no saved register.
 - **`SET_VECTOR_ELT` keeps the general store**: its value can be a list or a large vector, so every question stays open.
 - Tests: oracle case `datatable__string_column_stores` (fresh strings into a column that survived collections, a large column, replaced strings), also under GC stress.
+
+## `file.access` and the user directory on Windows follow GNU R's front end
+
+**Status:** built.
+
+- **`file.access`** goes through `platform::file_access`: `access(2)` on Unix, and on Windows GNU R's `winAccessW` rule as the pure `windows_access`, because the C runtime's `access` rejects the execute bit. A directory passes every check, and a file is executable only when the text after the path's last `.` is `.exe`, `.com`, `.bat` or `.cmd` in any case (`windows_executable`, which `file.info`'s mode shares). Without it `file.access(dir, 5)` failed for every directory, `installed.packages(lib.loc = .Library)` listed nothing, and renv stopped at start-up. **Gap:** GNU R then also runs an `AccessCheck` against the path's security descriptor, which ry leaves out, so a file the ACL denies still passes a read or write check.
+- **`R_USER` and `HOME`.** `session::start` (a script under `ry run`, ry's console, an embedder of ry's `libR`) runs `session::set_user_directory` before any `Renviron`: it sets `R_USER` to `platform::r_user()`, and `HOME` to the same when `HOME` is unset, as `R_SetWin32` does. `r_user_directory` is GNU R's `getRUser` as a pure function: `R_USER`, `HOME`, the Documents folder (`SHGetKnownFolderPath`), `HOMEDRIVE` plus `HOMEPATH`, the working directory, with trailing separators trimmed except a drive root's. On Unix `r_user()` is `None` and nothing is set. The user `.Renviron` is read from `R_USER` where it exists, as GNU R on Windows does.
+- **`ry R` keeps GNU R's own `getRUser`** (`crates/repl/src/libr.rs`), because it embeds GNU R's `R.dll`, which expects the path in its native encoding; the port serves only ry's runtime, which has no GNU R to call.
+- Tests: unit tests of the three pure functions in `crates/interp/src/platform.rs` on every platform, and `#[cfg(windows)]` tests of `file_access` and `r_user`.

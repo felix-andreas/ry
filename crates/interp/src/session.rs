@@ -133,6 +133,7 @@ pub fn greeting() -> String {
 /// Returns the locale categories that fell back to "C", which start-up warns about after every
 /// other start-up warning, as GNU R does.
 unsafe fn prepare_process(environ: bool) -> Vec<&'static str> {
+    set_user_directory();
     read_renviron();
     if environ {
         read_site_and_user_renviron();
@@ -697,6 +698,17 @@ pub(crate) unsafe fn eval_text(text: &str, env: Sexp) -> R<Sexp> {
     Ok(value)
 }
 
+/// GNU R's Windows front end sets `R_USER`, and `HOME` when it is unset, before any `Renviron`
+/// is read, so `~` names the user's directory even where the shell sets no `HOME`.
+fn set_user_directory() {
+    if let Some(directory) = crate::platform::r_user() {
+        if std::env::var_os("HOME").is_none() {
+            set_start_variable("HOME", &directory);
+        }
+        set_start_variable("R_USER", directory);
+    }
+}
+
 /// Reads `R_HOME/etc/Renviron` the way GNU R does: `NAME=value` lines, where `${VAR-default}`
 /// and `${VAR:-default}` expand, and a variable already set wins.
 fn read_renviron() {
@@ -847,8 +859,11 @@ fn read_site_and_user_renviron() {
             }
         }
         Err(_) => {
+            // On Windows the user's file is in `R_USER`, which may differ from `HOME`.
             if !read_environment_file(".Renviron", true)
-                && let Some(home) = std::env::var_os("HOME")
+                && let Some(home) = crate::platform::r_user()
+                    .map(std::ffi::OsString::from)
+                    .or_else(|| std::env::var_os("HOME"))
             {
                 let path = std::path::Path::new(&home).join(".Renviron");
                 read_environment_file(&path.to_string_lossy(), true);

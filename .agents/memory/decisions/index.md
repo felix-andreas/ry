@@ -615,6 +615,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `bin/R` and `Rscript` behave as GNU R's front ends
 - `.Call` reads its routine list in one pass, and takes named arguments directly (settled)
 - `SET_STRING_ELT` stores a string without a call or a frame (settled)
+- `file.access` and the user directory on Windows follow GNU R's front end
 
 ## Typed ry and the standard library
 

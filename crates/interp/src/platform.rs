@@ -66,17 +66,69 @@ impl IconvStop {
     }
 }
 
-/// Whether a file counts as executable when Windows reports a mode: by its extension, as GNU R
-/// does there.
+/// Whether a file counts as executable on Windows, which keeps no execute bit: the path's text
+/// from its last `.` is `.exe`, `.com`, `.bat` or `.cmd` in any case. GNU R's `file.access` and
+/// the C runtime's `stat` behind `file.info` both look at the whole path this way, not only at
+/// the file name.
 #[cfg_attr(unix, allow(dead_code))]
-fn windows_executable(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["exe", "com", "cmd", "bat"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
+fn windows_executable(path: &str) -> bool {
+    path.rfind('.').is_some_and(|dot| {
+        [".exe", ".com", ".bat", ".cmd"]
+            .iter()
+            .any(|known| path[dot..].eq_ignore_ascii_case(known))
+    })
+}
+
+/// What Windows records about a path that exists (`GetFileAttributesW`).
+#[derive(Clone, Copy)]
+#[cfg_attr(unix, allow(dead_code))]
+struct WindowsAttributes {
+    directory: bool,
+    read_only: bool,
+}
+
+/// GNU R's `file.access` rule on Windows (`winAccessW`), where the C runtime's `access` rejects
+/// the execute bit. `mode` holds R's bits (1 execute, 2 write, 4 read), and `attributes` is
+/// `None` for a path that does not exist. A directory passes every check, because its read-only
+/// flag means nothing to Windows; a file fails a write check when it is read-only and an execute
+/// check unless [`windows_executable`] holds. GNU R then also asks the path's security
+/// descriptor, which this rule leaves out (`.agents/memory/decisions/builtins.md`,
+/// "`file.access` on Windows").
+#[cfg_attr(unix, allow(dead_code))]
+fn windows_access(path: &str, attributes: Option<WindowsAttributes>, mode: i32) -> bool {
+    let Some(attributes) = attributes else {
+        return false;
+    };
+    if attributes.directory {
+        return true;
+    }
+    let writable = mode & 2 == 0 || !attributes.read_only;
+    let executable = mode & 1 == 0 || windows_executable(path);
+    writable && executable
+}
+
+/// GNU R's `getRUser` on Windows, the directory its front end sets `R_USER` to, and `HOME` when
+/// that is unset: `R_USER`, else `HOME`, else the user's Documents folder, else `HOMEDRIVE`
+/// followed by `HOMEPATH`, else the working directory. A variable set to the empty string
+/// counts as set. Trailing separators are removed, except the one of a drive's root (`C:\`).
+#[cfg_attr(unix, allow(dead_code))]
+fn r_user_directory(
+    variable: impl Fn(&str) -> Option<String>,
+    documents: impl FnOnce() -> Option<String>,
+    working_directory: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let mut directory = variable("R_USER")
+        .or_else(|| variable("HOME"))
+        .or_else(documents)
+        .or_else(|| Some(variable("HOMEDRIVE")? + &variable("HOMEPATH")?))
+        .or_else(working_directory)?;
+    while let [.., previous, last] = directory.as_bytes()
+        && matches!(last, b'/' | b'\\')
+        && (directory.len() > 3 || *previous != b':')
+    {
+        directory.pop();
+    }
+    Some(directory)
 }
 
 /// A resolved path as R shows it. Windows' `canonicalize` returns a verbatim path (`\\?\C:\...`
@@ -206,14 +258,7 @@ mod imp {
 
     /// Whether this process may create files in the directory `path`.
     pub fn writable_directory(path: &Path) -> bool {
-        if !path.is_dir() {
-            return false;
-        }
-        let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
-            return false;
-        };
-        // SAFETY: `path` is NUL-terminated.
-        unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+        path.is_dir() && file_access(path, libc::W_OK)
     }
 
     /// Whether `path` is a directory this user owns, creating it private to this user when
@@ -325,6 +370,18 @@ mod imp {
         }
     }
 
+    /// `file.access` for one expanded path: `access(2)`, whose mode bits are R's.
+    pub fn file_access(path: &Path, mode: i32) -> bool {
+        // SAFETY: the path is NUL-terminated.
+        CString::new(path.as_os_str().as_encoded_bytes())
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), mode) } == 0)
+    }
+
+    /// The directory GNU R's front end sets `R_USER` to. Only the Windows front end has one.
+    pub fn r_user() -> Option<String> {
+        None
+    }
+
     /// The home directory from the password database, of `user` or of the current user.
     pub fn home_directory(user: Option<&[u8]>) -> Option<Vec<u8>> {
         // SAFETY: the password database entry is copied out before anything else can
@@ -389,17 +446,14 @@ mod imp {
     /// The process umask. The C library can only read it by setting it, so this sets it back at
     /// once.
     pub fn umask() -> u32 {
-        // SAFETY: umask only swaps the process's file creation mask and cannot fail.
-        unsafe {
-            let mask = libc::umask(0);
-            libc::umask(mask);
-            mask as u32
-        }
+        let mask = set_umask(0);
+        set_umask(mask);
+        mask
     }
 
     /// Sets the umask and returns the previous one.
     pub fn set_umask(mask: u32) -> u32 {
-        // SAFETY: as above.
+        // SAFETY: umask only swaps the process's file creation mask and cannot fail.
         unsafe { libc::umask(mask as libc::mode_t) as u32 }
     }
 
@@ -684,21 +738,28 @@ mod imp {
 mod imp {
     pub use super::PortableIconv as Iconv;
     use {
-        super::{CpuTimes, GlobMatches, SocketHandle, SystemName, windows_executable},
+        super::{
+            CpuTimes, GlobMatches, SocketHandle, SystemName, WindowsAttributes, r_user_directory,
+            windows_access, windows_executable,
+        },
         std::{
             ffi::{CStr, c_void},
             fs::Metadata,
             io,
             os::windows::{
                 ffi::{OsStrExt, OsStringExt},
-                fs::OpenOptionsExt,
+                fs::{MetadataExt, OpenOptionsExt},
             },
             path::Path,
         },
         windows_sys::Win32::{
             Foundation::{CloseHandle, FILETIME, GetLastError, HMODULE, STILL_ACTIVE},
-            Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES},
+            Storage::FileSystem::{
+                FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_WRITE_ATTRIBUTES,
+            },
             System::{
+                Com::CoTaskMemFree,
                 Diagnostics::Debug::{
                     FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
                 },
@@ -713,6 +774,7 @@ mod imp {
                     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
                 },
             },
+            UI::Shell::{FOLDERID_Documents, KF_FLAG_CREATE, SHGetKnownFolderPath},
         },
     };
 
@@ -801,7 +863,7 @@ mod imp {
         } else {
             0o666
         };
-        if metadata.is_dir() || windows_executable(path) {
+        if metadata.is_dir() || windows_executable(&path.to_string_lossy()) {
             mode |= 0o111;
         }
         mode
@@ -914,6 +976,55 @@ mod imp {
             }
         }
         Some(GlobMatches { paths, read_error })
+    }
+
+    /// `file.access` for one expanded path, by GNU R's Windows rule ([`windows_access`]).
+    pub fn file_access(path: &Path, mode: i32) -> bool {
+        // The link's own attributes, as `GetFileAttributesW` reports them.
+        let attributes = std::fs::symlink_metadata(path).ok().map(|metadata| {
+            let attributes = metadata.file_attributes();
+            WindowsAttributes {
+                directory: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+                read_only: attributes & FILE_ATTRIBUTE_READONLY != 0,
+            }
+        });
+        windows_access(&path.to_string_lossy(), attributes, mode)
+    }
+
+    /// The directory GNU R's front end sets `R_USER` to, by its `getRUser` ([`r_user_directory`]).
+    pub fn r_user() -> Option<String> {
+        r_user_directory(
+            |name| std::env::var(name).ok(),
+            documents_folder,
+            || {
+                std::env::current_dir()
+                    .ok()
+                    .map(|directory| directory.to_string_lossy().into_owned())
+            },
+        )
+    }
+
+    /// The user's Documents folder, created if missing, as the shell names it.
+    fn documents_folder() -> Option<String> {
+        let mut path = std::ptr::null_mut();
+        // SAFETY: the shell writes a string it allocated, which is freed after it is copied,
+        // also when the call fails.
+        unsafe {
+            let status = SHGetKnownFolderPath(
+                &FOLDERID_Documents,
+                KF_FLAG_CREATE as u32,
+                std::ptr::null_mut(),
+                &mut path,
+            );
+            let folder = (status == 0 && !path.is_null()).then(|| {
+                let length = (0..).take_while(|&index| *path.add(index) != 0).count();
+                std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length))
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            CoTaskMemFree(path as *const c_void);
+            folder
+        }
     }
 
     /// The current user's profile directory; another user's home is not known.
@@ -1494,7 +1605,10 @@ pub fn convert_all(
 
 #[cfg(test)]
 mod tests {
-    use super::{IconvStop, PortableIconv};
+    use super::{
+        IconvStop, PortableIconv, WindowsAttributes, r_user_directory, windows_access,
+        windows_executable,
+    };
 
     fn convert(from: &str, to: &str, input: &[u8]) -> (Vec<u8>, Result<usize, IconvStop>) {
         let mut converter = PortableIconv::open(from, to).expect("known encodings");
@@ -1628,5 +1742,128 @@ mod tests {
                 "input {input:02x?}, capacity {capacity}"
             );
         });
+    }
+
+    #[test]
+    fn windows_executables_are_named_by_the_text_after_the_last_dot() {
+        for path in [
+            "C:/R/bin/R.exe",
+            "run.CMD",
+            "setup.Bat",
+            "C:\\tools\\x.com",
+            ".exe",
+        ] {
+            assert!(windows_executable(path), "{path}");
+        }
+        for path in [
+            "C:/R/library/base",
+            "notes.txt",
+            "R.exe.bak",
+            "C:/a.exe/file",
+            "exe",
+        ] {
+            assert!(!windows_executable(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn windows_file_access_treats_a_directory_as_executable() {
+        let directory = Some(WindowsAttributes {
+            directory: true,
+            read_only: true,
+        });
+        let file = Some(WindowsAttributes {
+            directory: false,
+            read_only: false,
+        });
+        let read_only_file = Some(WindowsAttributes {
+            directory: false,
+            read_only: true,
+        });
+        for mode in 0..=7 {
+            assert!(windows_access("C:/R/library/base", directory, mode));
+            assert!(!windows_access("C:/missing", None, mode));
+            assert!(windows_access("C:/R/bin/R.exe", file, mode));
+        }
+        assert!(windows_access("data.csv", file, 6));
+        assert!(!windows_access("data.csv", file, 1));
+        assert!(!windows_access("data.csv", file, 5));
+        assert!(windows_access("data.csv", read_only_file, 4));
+        assert!(!windows_access("data.csv", read_only_file, 2));
+        assert!(!windows_access("tool.cmd", read_only_file, 3));
+        assert!(windows_access("tool.cmd", read_only_file, 5));
+    }
+
+    #[test]
+    fn the_r_user_directory_follows_gnu_r_search_order() {
+        let resolve = |variables: &[(&str, &str)], documents: Option<&str>| {
+            r_user_directory(
+                |name| {
+                    variables
+                        .iter()
+                        .find(|(variable, _)| *variable == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                || documents.map(str::to_owned),
+                || Some("C:\\work".to_owned()),
+            )
+        };
+        let documents = Some("C:\\Users\\u\\Documents");
+        assert_eq!(
+            resolve(&[("R_USER", "D:/r"), ("HOME", "E:/h")], documents).as_deref(),
+            Some("D:/r")
+        );
+        assert_eq!(
+            resolve(&[("HOME", "E:/h/")], documents).as_deref(),
+            Some("E:/h")
+        );
+        assert_eq!(
+            resolve(
+                &[("HOMEDRIVE", "C:"), ("HOMEPATH", "\\Users\\u")],
+                documents
+            )
+            .as_deref(),
+            documents
+        );
+        assert_eq!(
+            resolve(&[("HOMEDRIVE", "C:"), ("HOMEPATH", "\\Users\\u\\")], None).as_deref(),
+            Some("C:\\Users\\u")
+        );
+        assert_eq!(
+            resolve(&[("HOMEDRIVE", "C:")], None).as_deref(),
+            Some("C:\\work")
+        );
+        assert_eq!(resolve(&[("R_USER", "")], documents).as_deref(), Some(""));
+        assert_eq!(resolve(&[("HOME", "C:\\")], None).as_deref(), Some("C:\\"));
+        assert_eq!(
+            resolve(&[("HOME", "C:\\\\")], None).as_deref(),
+            Some("C:\\")
+        );
+        assert_eq!(resolve(&[("HOME", "//")], None).as_deref(), Some("/"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_access_on_windows_answers_the_execute_bit() {
+        let directory = std::env::temp_dir().join(format!("ry-access-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a temporary directory");
+        let text = directory.join("notes.txt");
+        let script = directory.join("run.cmd");
+        std::fs::write(&text, "").expect("a text file");
+        std::fs::write(&script, "").expect("a script");
+        assert!(super::file_access(&directory, 1));
+        assert!(super::file_access(&directory, 7));
+        assert!(super::file_access(&text, 6));
+        assert!(!super::file_access(&text, 1));
+        assert!(super::file_access(&script, 5));
+        assert!(!super::file_access(&directory.join("missing"), 0));
+        std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_r_user_directory_exists_on_windows() {
+        let directory = super::r_user().expect("a user directory");
+        assert!(!directory.is_empty());
     }
 }

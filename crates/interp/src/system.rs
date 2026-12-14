@@ -5748,12 +5748,18 @@ unsafe fn current_locale(category: libc::c_int) -> String {
 
 unsafe fn do_file_access(call: &Call<'_>) -> R<Sexp> {
     let paths = call.arg(0);
+    if paths.kind() != SexpType::String {
+        return Err(call.error("invalid 'names' argument"));
+    }
     let mode = values::as_integer_scalar(call.arg(1));
+    if !(0..=7).contains(&mode) {
+        return Err(call.error("invalid 'mode' argument"));
+    }
     let result = alloc(SexpType::Integer, length(paths))?;
     for index in 0..length(paths) {
-        let accessible = values::string_at(paths, index)
-            .and_then(|path| std::ffi::CString::new(crate::connections::expand_path(&path)).ok())
-            .is_some_and(|path| libc::access(path.as_ptr(), mode & 7) == 0);
+        let accessible = values::string_at(paths, index).is_some_and(|path| {
+            crate::platform::file_access(Path::new(&crate::connections::expand_path(&path)), mode)
+        });
         values::ints_mut(result)[index] = if accessible { 0 } else { -1 };
     }
     Ok(result)
