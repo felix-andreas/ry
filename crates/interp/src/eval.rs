@@ -1066,7 +1066,12 @@ unsafe fn force_unforced_raw(promise: Sexp) -> R<Sexp> {
             promise.set_gp_bits(PROMISE_SEEN, false);
             promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
             let value = result?;
-            heap.settle_promise_value(promise, value);
+            // The code can detach the reference, which then holds its caller's environment.
+            if promise.has_gp(CODE_REFERENCE) {
+                heap.settle_promise_value(promise, value);
+            } else {
+                heap.settle_promise(promise, value);
+            }
             heap.root(value);
             return Ok(value);
         }
@@ -2407,7 +2412,8 @@ fn make_pending_environment<'a>(context: &'a mut Cx<'_>, owner: usize) -> R<Gc<'
 }
 
 /// The environment of an unforced `promise`: for an argument reference, that of the frame it
-/// names. Anything that reads a promise's environment other than to force it reads it here.
+/// names; a forced promise has none (`NULL`). Anything that reads a promise's environment other
+/// than to force it reads it here.
 pub unsafe fn promise_env(promise: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let promise = handles::held(context, promise);
@@ -2427,8 +2433,12 @@ pub fn promise_environment<'a, 's>(
     context.read_or_make(
         |context| {
             let fields = promise.read(context);
+            // Forcing drops a promise's environment in GNU R; a pooled code reference keeps
+            // its code in that field instead.
+            if !handles::is_unbound(fields.result()) {
+                return Some(handles::null().read(context));
+            }
             if fields.has_flag(gp::ARGUMENT_REFERENCE)
-                && handles::is_unbound(fields.result())
                 && fields.environment().r_type() != SexpType::Environment
             {
                 owner.set(Some(reference_target(fields).0));
@@ -2449,6 +2459,7 @@ pub fn promise_environment<'a, 's>(
 pub unsafe fn settle_promise(promise: Sexp, value: Sexp) -> R<Sexp> {
     if !promise.has_gp(gp::CHECKED_PROMISE) {
         crate::heap().settle_promise(promise, value);
+        promise.set_gp_bits(CODE_REFERENCE, false);
         return Ok(value);
     }
     handles::in_caller_scope(|context| {
@@ -2471,6 +2482,8 @@ pub(crate) fn settle<'s>(
         value
     };
     context.settle_promise(promise, value);
+    // Settling gave up the code a code reference keeps, so it is no longer one.
+    promise.read(context).set_flags(CODE_REFERENCE, false);
     Ok(value)
 }
 

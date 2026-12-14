@@ -492,8 +492,9 @@ code.
   settles it from a caller slot that holds a value, and the return gives it back by clearing
   its value. Tier 0 also forces a code reference in place: the `GetVar` that reads it pushes a
   resume record marked `FORCING` and runs the argument code as the next activation of the
-  dispatch loop, on its caller's slots, and the code's `Return` settles the reference and runs
-  the `GetVar` again (`force_code_reference` and `forced` in `bytecode.rs`). A pooled code reference
+  dispatch loop, on its caller's slots, and the code's `Return` settles the reference and writes
+  its value to the `GetVar`'s register, running the `GetVar` again only for an empty argument,
+  which it reports (`force_code_reference` and `forced` in `bytecode.rs`). A pooled code reference
   stays warm: the next call from the same site finds its code in place and writes nothing but
   the value it clears. A reference of any other kind takes the general paths.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is

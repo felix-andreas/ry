@@ -8568,7 +8568,13 @@ unsafe fn forced(state: &mut Activation<'_, '_>, result: R<Sexp>) -> R<usize> {
     promise.set_gp_bits(eval::PROMISE_SEEN, false);
     match result {
         Ok(value) => {
-            (*state.heap).settle_promise_value(promise, value);
+            // The code can detach the reference, which then holds its caller's environment and
+            // settles as any promise does.
+            if promise.has_gp(eval::CODE_REFERENCE) {
+                (*state.heap).settle_promise_value(promise, value);
+            } else {
+                (*state.heap).settle_promise(promise, value);
+            }
             release(state);
             // `Argument` passes on an empty argument, which `GetVar` reports.
             if value == (*state.heap).known().missing_arg {
