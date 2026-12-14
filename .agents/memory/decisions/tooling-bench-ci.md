@@ -178,7 +178,7 @@ Build profiles, releases, platforms, the dev shell, CI, fuzzing harnesses and be
 
 **Status:** built.
 
-- **`.github/workflows/ci.yml` only installs nix, reads ry.cachix.org and runs `nix develop .#ci -c just ci`,** so agents change CI by editing the `ci` recipe or the flake, without the user's `just accept`. A setup-r GNU R differed from the oracle's recordings, so CI failed on build differences, not ry bugs.
+- **`.github/workflows/ci.yml` only installs nix, reads ry.cachix.org and runs the gate's recipes in `nix develop .#ci`,** so agents change CI by editing those recipes or the flake, without the user's `just accept`. A setup-r GNU R differed from the oracle's recordings, so CI failed on build differences, not ry bugs.
 - **`flake.nix` builds `lib.gnuR` as `tools/reference-r.sh` builds the reference R on Ubuntu 24.04.** Each pin answers a measured oracle difference:
   - GCC 13.3, because nixpkgs' 13.4 stops vectorizing complex addition and swaps NA and NaN (`kernels__complex_na_nan_sums`);
   - a position-independent `R`, because a non-PIE heap at low addresses turns a long-vector error into a short vector (`base__replacement_promises_and_errors`);
@@ -458,3 +458,12 @@ contract in the type-system reference.
 - **Started from main, packaged at the tag:** GitHub reads a dispatched run's inputs from the ref it starts on, and a tag older than `vscode_only` lacks it; the worktree keeps the extension the one the release's tag carries.
 - **Why in `release.yml`:** the Marketplace's trusted-publishing policy names that workflow file, so a second workflow could not publish without a token.
 
+## The gate runs as three parallel parts
+
+**Status:** recipes built; the workflow is staged in `.github/pending/ci.yml` for `just accept`.
+
+- **One `gate` job ran everything (`just ci`) and reached its 90-minute timeout:** base R took about 12 minutes, the oracle crate's tests about 42 (`test_cases` alone 33), the other tests about 34.
+- **Target shape:** a matrix of three parts, `ci-lint` (fmt, `unsafe`, clippy; about 6 minutes), `ci-oracle` (`cargo test -p oracle`; about 60) and `ci-tests` (`cargo test --workspace --exclude oracle`; about 50), each with a timeout of about twice its usual time. `ci` depends on all three, so `just ci` is the whole gate, and `ci-runtime` (locales and base R) is a dependency of both test parts, which `just` runs once per invocation.
+- **`ci-oracle` builds `ry-lang` and `libr` before its tests,** because `cargo test -p oracle` does not build `target/debug/ry`, and the oracle's suites skip, passing, without it.
+- **Each part keys its own rust-cache** (`key: <recipe>`): matrix entries share the automatic job key, under which only the first part to finish would save its build.
+- **Both test parts build base R** (about 12 minutes each), because each runs on a fresh runner and `just base-r` rebuilds on every run.

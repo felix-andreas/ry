@@ -177,11 +177,22 @@ in `.github/pending/` and runs nothing until a maintainer accepts it
 The staged `release.yml` calls `test.yml`, and its `publish` job needs it, so once both files are
 accepted a release with a failing test publishes nothing.
 
-The full gate is `ci.yml`. It runs `just ci`, which
-builds base R and runs rustfmt, clippy and the tests with the CI runner's variables, inside the
-flake's `ci` dev shell. That shell pins everything the tests touch (the Rust toolchain, GNU R 4.6.2
-built as the oracle recorded it, GCC 13.3, glibc and the oracle's locales), so this command
-reproduces a CI run on any machine with nix:
+The full gate is `ci.yml`. Its `gate` job runs three recipes as parallel parts, each in the flake's
+`ci` dev shell with the CI runner's variables:
+
+| Part | Recipe | What it runs |
+| --- | --- | --- |
+| fmt + clippy | `just ci-lint` | rustfmt, the `unsafe` baseline (`tools/unsafe.py`) and clippy at `-D warnings` |
+| oracle tests | `just ci-oracle` | Builds base R, then every test of the `oracle` crate: each case against its recorded GNU R output, plain and under collection stress, the generated programs and the base packages' build |
+| workspace tests | `just ci-tests` | Builds base R, then every other test of the workspace |
+
+Until a maintainer accepts the staged `.github/pending/ci.yml` (`just accept`), `ci.yml` runs `just ci`
+as one job.
+
+`just ci` runs all three and builds base R once. The shell pins everything the tests touch (the Rust
+toolchain, GNU R 4.6.2 built as the oracle recorded it, GCC 13.3, glibc and the oracle's locales),
+so this command reproduces a CI run on any machine with nix, and naming one part's recipe in place
+of `ci` reproduces that part:
 
 ```sh
 nix develop .#ci -c just ci

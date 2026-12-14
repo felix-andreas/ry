@@ -67,17 +67,17 @@ gate: base-r-source battery clippy fmt-check (notices "--check") (readme "--chec
 base-r-source:
     tools/base-r/build.sh --fetch
 
-# CI's test job, step for step: .github/workflows/ci.yml runs `nix develop .#ci -c just ci`. Run it
-# in that shell, whose GNU R, compiler, glibc and locales are the ones CI has. The variables are
-# the CI runner's: `R_HOME` makes the runtime's suites load base R from the reference GNU R.
-ci:
+# CI's gate, step for step: .github/workflows/ci.yml runs `ci-lint`, `ci-oracle` and `ci-tests` as
+# parallel jobs, each as `nix develop .#ci -c just <recipe>`, and `ci` runs all three, building base
+# R once. Run them in that shell, whose GNU R, compiler, glibc and locales are the ones CI has.
+ci: ci-lint ci-oracle ci-tests
+
+# The gate's checks that run no test: rustfmt, the `unsafe` baseline and clippy. The cargo variables
+# are the test recipes', so `just ci` checks and tests on one build of the dependencies.
+ci-lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    export TZ=UTC NOT_CRAN=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
-    R_HOME=$(R RHOME)
-    export R_HOME
-    bash tools/oracle-locales.sh
-    just base-r dev
+    export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
     just fmt-check
     # `just unsafe` reads the first version of its baseline, which a shallow checkout lacks.
     if [ -n "${CI:-}" ] && [ "$(git rev-parse --is-shallow-repository)" = true ]; then
@@ -85,14 +85,33 @@ ci:
     fi
     just unsafe
     just clippy
-    just battery
 
-# CI's collection-stress job (ci.yml, job `stress`, once per seed), which the release gate requires
-# next to `just ci` (docs: development/releasing.md, "The release gate"). It runs in the same shell
-# with the same variables. Every oracle case runs twice in one process under stress seeded with
-# `seed` with the heap checked, and 300 generated programs of their own per seed run under GNU R,
-# tier 0, the JIT and the same repeated stress.
-ci-stress seed="0":
+# The oracle crate's tests: every case against its recorded GNU R output, plain and under collection
+# stress, the generated programs, and the base packages' build. They run `target/debug/ry` and its
+# `libR`, which `cargo test -p oracle` does not build, and most of them skip when those are missing.
+ci-oracle: ci-runtime
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TZ=UTC NOT_CRAN=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    R_HOME=$(R RHOME)
+    export R_HOME
+    cargo build -p ry-lang -p libr
+    cargo test -p oracle
+
+# Every test of the workspace except the oracle crate's, which `ci-oracle` runs.
+ci-tests: ci-runtime
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TZ=UTC NOT_CRAN=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    R_HOME=$(R RHOME)
+    export R_HOME
+    just battery --exclude oracle
+
+# What every CI test job sets up first: the oracle's locales and base R built by the dev-profile
+# runtime the tests run. The variables are the CI runner's, which every CI recipe sets again because
+# a dependency's environment does not reach the recipe after it: `R_HOME` makes the runtime's suites
+# load base R from the reference GNU R.
+ci-runtime:
     #!/usr/bin/env bash
     set -euo pipefail
     export TZ=UTC NOT_CRAN=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
@@ -100,6 +119,18 @@ ci-stress seed="0":
     export R_HOME
     bash tools/oracle-locales.sh
     just base-r dev
+
+# CI's collection-stress job (ci.yml, job `stress`, once per seed), which the release gate requires
+# next to the gate's jobs (docs: development/releasing.md, "The release gate"). It runs in the same
+# shell with the same variables. Every oracle case runs twice in one process under stress seeded
+# with `seed` with the heap checked, and 300 generated programs of their own per seed run under GNU
+# R, tier 0, the JIT and the same repeated stress.
+ci-stress seed="0": ci-runtime
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TZ=UTC NOT_CRAN=true CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    R_HOME=$(R RHOME)
+    export R_HOME
     FUZZ_SEED={{ seed }} just gc-torture repeat
     just fuzz-differential $(({{ seed }} * 300)) 300 ry-tier0,ry-jit,ry-repeat-gctorture-seeded
 
@@ -866,8 +897,8 @@ fuzz-long hours="1" base="1000000" engines="ry-tier0,ry-jit,ry-gctorture-seeded"
     minutes=$(python3 -I -c 'import sys; print(max(1, round(float(sys.argv[1]) * 60)))' "{{ hours }}")
     ./target/debug/oracle fuzz --kind all --seed {{ base }} --minutes "$minutes" --engines {{ engines }} --findings target/fuzz-findings
 
-# The Fuzz workflow's job (.github/workflows/fuzz.yml), in the `ci` dev shell: `just fuzz-long`
-# after the set-up `just ci` does, from the start time as the seed base unless one is given.
+# The Fuzz workflow's job (.github/workflows/fuzz.yml), in the `ci` dev shell: `just fuzz-long` after
+# the set-up `just ci-runtime` does, from the start time as the seed base unless one is given.
 fuzz-ci hours="4" base="":
     #!/usr/bin/env bash
     set -euo pipefail
