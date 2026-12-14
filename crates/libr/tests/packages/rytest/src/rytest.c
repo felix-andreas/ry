@@ -35,6 +35,8 @@ void *(DATAPTR)(SEXP x);
 SEXP *(STRING_PTR)(SEXP x);
 SEXP Rf_findVar(SEXP symbol, SEXP rho);
 SEXP Rf_findVarInFrame(SEXP rho, SEXP symbol);
+SEXP (PRENV)(SEXP x);
+int (LEVELS)(SEXP x);
 
 /* Values and vectors. */
 
@@ -1127,6 +1129,21 @@ SEXP rytest_force_promise(void)
     return kept_promise == NULL ? R_NilValue : Rf_eval(kept_promise, R_GlobalEnv);
 }
 
+/* What C code sees of the variable `name` of `env`, or of the first item when it is `...`: its
+   type and, for a promise, the type of `PRENV` and `LEVELS`, or -1 for each. */
+SEXP rytest_promise_fields(SEXP env, SEXP name)
+{
+    SEXP value = Rf_findVarInFrame(env, Rf_installChar(STRING_ELT(name, 0)));
+    if (TYPEOF(value) == DOTSXP)
+        value = CAR(value);
+    SEXP fields = PROTECT(Rf_allocVector(INTSXP, 3));
+    INTEGER(fields)[0] = TYPEOF(value);
+    INTEGER(fields)[1] = TYPEOF(value) == PROMSXP ? TYPEOF(PRENV(value)) : -1;
+    INTEGER(fields)[2] = TYPEOF(value) == PROMSXP ? LEVELS(value) : -1;
+    UNPROTECT(1);
+    return fields;
+}
+
 /* The hot API entry points, one per operation code, for the fuzz that runs each of them on its
    direct path and on its slow path and compares what they leave behind. */
 
@@ -1737,6 +1754,7 @@ static const R_CallMethodDef call_entries[] = {
     {"rytest_run_callback", (DL_FUNC) &rytest_run_callback, 0},
     {"rytest_keep_promise", (DL_FUNC) &rytest_keep_promise, 2},
     {"rytest_force_promise", (DL_FUNC) &rytest_force_promise, 0},
+    {"rytest_promise_fields", (DL_FUNC) &rytest_promise_fields, 2},
     {"rytest_env_accessor", (DL_FUNC) &rytest_env_accessor, 3},
     {"rytest_api_op", (DL_FUNC) &rytest_api_op, 4},
     {"rytest_api_bench", (DL_FUNC) &rytest_api_bench, 2},
