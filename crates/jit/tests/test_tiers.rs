@@ -6022,6 +6022,54 @@ fn direct_calls_agree_with_tier_zero() {
     });
 }
 
+/// A callee that compiled code calls directly loses its code when a function it calls is
+/// redefined. The entry that finds the code gone runs in tier 0 and reschedules the tiers, so
+/// the callee waits for the threshold again instead of asking the tiers at every entry. The
+/// threshold is raised above stress's second entry, where the callee would recompile at once.
+#[test]
+fn a_direct_callee_that_loses_its_code_is_rescheduled() {
+    with_interpreter(|| unsafe {
+        use interp::bytecode::{PROFILE, Tier, profile};
+        jit::install_mode(Mode::Stress);
+        let tier = *interp::bytecode::tier().expect("the tier is installed");
+        interp::bytecode::set_tier(Some(Tier {
+            entry_threshold: 50,
+            ..tier
+        }));
+        run(concat!(
+            "helper <- function(x) x + 1\n",
+            "callee <- function(n) if (n <= 0) helper(n) else callee(n - 1) * 2\n",
+            "caller <- function(n) callee(n) + 1",
+        ));
+        // The caller calls the callee directly only when the callee has code at the caller's
+        // compile.
+        for _ in 0..60 {
+            assert_eq!(run("callee(0)"), "1");
+        }
+        for _ in 0..60 {
+            assert_eq!(run("caller(0)"), "2");
+        }
+        assert!(has_compiled_code("caller"), "caller did not compile");
+        assert!(has_compiled_code("callee"), "callee did not compile");
+        run("helper <- function(x) x + 2");
+        assert_eq!(run("caller(0)"), "3");
+        let function = values::install("callee")
+            .and_then(|symbol| eval::eval(symbol, values::global_env()))
+            .expect("callee is defined");
+        let constants = function.cdr().cdr();
+        let counters = values::ints(constants.element(PROFILE)).to_vec();
+        assert!(
+            constants.element(interp::bytecode::TIER1) == values::nil(),
+            "the redefinition left callee's code: {counters:?}"
+        );
+        assert!(
+            counters[profile::NEXT] > counters[profile::ENTRIES],
+            "callee without code asks the tiers at every entry: {counters:?}"
+        );
+        jit::install_mode(Mode::Off);
+    });
+}
+
 /// A tree builder and a recursive evaluator that dispatches on each node's kind with `switch`
 /// and reads the node with `$`, with a random set of arms and an optional `on.exit` counter.
 fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {

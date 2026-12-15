@@ -295,15 +295,18 @@ unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> 
             panic: None,
         };
         let ran = run(&mut machine, compiled, 0, proven, &mut parked);
-        let result = match ran {
-            Ran::Returned(result) if parked.pending.is_none() => match Sexp::from_raw(result) {
-                Some(value) => {
-                    bytecode::release_registers(base);
-                    Ok(value)
-                }
-                None => finish_direct(function, header, base, ran, &mut parked),
-            },
-            _ => finish_direct(function, header, base, ran, &mut parked),
+        let clean = match ran {
+            Ran::Returned(result) if parked.pending.is_none() => Sexp::from_raw(result),
+            _ => None,
+        };
+        let result = match clean {
+            Some(value) => {
+                bytecode::release_registers(base);
+                Ok(value)
+            }
+            // Code that declined to run leaves the entry to tier 0's activation, which
+            // reschedules the tiers when the code was invalidated.
+            None => finish_direct(function, header, base, tier_exit(ran, &mut parked)?),
         };
         // Every path above took what the helpers parked, and `run` re-raised a panic, so
         // this skips only the drop's tests.
@@ -317,30 +320,23 @@ unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> 
     }
 }
 
-/// [`direct`]'s end for an activation that did not return a value cleanly: an error, an exit to
-/// tier 0, or code that declined to run.
+/// [`direct`]'s end for an activation that did not return a value cleanly: an error or an exit
+/// to tier 0.
 #[cold]
 #[inline(never)]
-unsafe fn finish_direct(
-    function: Sexp,
-    header: usize,
-    base: usize,
-    ran: Ran,
-    parked: &mut Parked,
-) -> R<Sexp> {
+unsafe fn finish_direct(function: Sexp, header: usize, base: usize, exit: TierExit) -> R<Sexp> {
     unsafe {
-        match tier_exit(ran, parked) {
-            Some(TierExit::Finished(result)) => {
+        match exit {
+            TierExit::Finished(result) => {
                 bytecode::release_registers(base);
                 match result {
                     Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
                     other => other,
                 }
             }
-            Some(TierExit::Resume { pc, pending }) => {
+            TierExit::Resume { pc, pending } => {
                 bytecode::resume_slots(function, header, pc, pending)
             }
-            None => bytecode::resume_slots(function, header, 0, None),
         }
     }
 }

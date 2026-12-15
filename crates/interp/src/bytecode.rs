@@ -7593,7 +7593,7 @@ unsafe fn run_at<const DIRECT: bool>(
         && let Some(tier) = tier()
         && pool_entry(constants, TIER1) != nil()
     {
-        match (tier.enter)(&mut machine) {
+        match enter_optimized(tier, &mut machine, constants) {
             Some(TierExit::Finished(result)) => result,
             exit => run_tier_exit(&mut machine, exit),
         }
@@ -7641,11 +7641,14 @@ pub unsafe fn resume_slots(
         mark,
         loops: &mut loops,
     };
-    let result = eval::on_large_stack(|| match pending {
-        Some(unwind) => {
-            continue_after(&mut machine, pc, unwind).and_then(|pc| execute_code(&mut machine, pc))
+    // Called from compiled code, so the continuation would count as compiled time.
+    let result = eval::on_large_stack(|| {
+        let _activity = activity::enter(Activity::Interpreter, 0);
+        match pending {
+            Some(unwind) => continue_after(&mut machine, pc, unwind)
+                .and_then(|pc| execute_code(&mut machine, pc)),
+            None => execute_code(&mut machine, pc),
         }
-        None => execute_code(&mut machine, pc),
     });
     interp().bytecode.registers.truncate(base);
     match result {
@@ -7662,6 +7665,7 @@ unsafe fn run_tier_exit(machine: &mut Machine<'_>, exit: Option<TierExit>) -> R<
         Some(TierExit::Finished(result)) => result,
         Some(TierExit::Resume { pc, pending }) => match pending {
             Some(unwind) => {
+                let _activity = activity::enter(Activity::Interpreter, 0);
                 continue_after(machine, pc, unwind).and_then(|pc| execute_code(machine, pc))
             }
             None => execute_code(machine, pc),
