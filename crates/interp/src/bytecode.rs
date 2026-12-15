@@ -3284,11 +3284,15 @@ unsafe fn switch_arm(selector: Sexp, table: Sexp) -> R<usize> {
             let count = length(names);
             // Names and selectors are interned, so identity finds the name in the common case,
             // and only a missing selector or one in another encoding needs its text compared.
-            let matched = (0..count)
-                .find(|&index| names.element(index) == text)
-                .or_else(|| {
-                    (0..count).find(|&index| eval::switch_name_matches(names.element(index), text))
-                });
+            let mut matched = (0..count).find(|&index| names.element(index) == text);
+            if matched.is_none() {
+                for index in 0..count {
+                    if eval::switch_name_matches(names.element(index), text)? {
+                        matched = Some(index);
+                        break;
+                    }
+                }
+            }
             match matched {
                 Some(index) => values::ints(table.element(SWITCH_NAME_ARMS))[index],
                 None if position_arms[0] < 0 => return Err(eval::switch_empty_default()),
