@@ -492,6 +492,22 @@ Why one body compiled up to four times, each fixed at its source:
 - **Measured:** callgrind on the applications with the JIT on, one repetition: 45.905G on main against 45.919G (+0.03%, per program -0.23% to +0.25%, within run-to-run noise). Frames compiled went from 7 to 20, but most programs run nothing compiled: their hot bodies are refused because they "do too little natively", being builtin calls on boxed values and `UseMethod`, and an inlined frame pays only inside a compiled body.
 - Pinned by `jit__inlined_frames_dots.R` (collected, forwarded with changed names and counts, nested forwarding, an unforced promise in the root's `...`, a speculation failure inside, `sys.call()`, `match.call()` and `names(list(...))` after an exit).
 
+## Builtin and generic calls and element assignments in inlined frames wait for native work at the root
+
+**Status:** dropped, until native forms or cheaper entries make the applications' hot bodies compile.
+
+- **The question.** After inlining through `...`, the next frame levers were a builtin or generic call with `...` in an inlined frame and an element assignment in an inlined frame, both refused by `plan_callee` today.
+- **Why dropped.** An inlined frame changes what a compiled body does, never which bodies compile: admission prices the root body alone. On the applications the hot roots are refused before any callee is planned, 92 because they "would run nothing natively" and 87 because they do "too little natively to repay entering compiled code" (`RY_JIT_LOG=1`, three repetitions), and inlining through `...` moved the total by +0.03% (entry above). Wider frames pay only once roots compile.
+
+## `!`, `is.na` and `names` of boxed values answer inline
+
+**Status:** built; the rest of the builtin forms are not pursued, because these moved nothing on the applications.
+
+- **Shape.** `Inspection::Not`, `IsNa` and `Names` (`analysis.rs`) join the type predicates and `length`: `!` and `is.na` take a scalar without attributes that is not ALTREP (logical; logical, integer or double), and `names` walks the attribute list of a vector that is neither an object nor ALTREP, answering `NULL` for a vector with neither names nor `dim` and declining on a `dim`, since a 1-D array's names are its dimnames. A declined value takes the builtin's direct entry on a cold path. `RY_JIT_LOG=1` leaves inspections out of its "tier 0 runs" list (`tier0_steps`), because the plan counts them as native work.
+- **Measured:** callgrind on the applications with the JIT on, one repetition, against main: 45.905G against 45.920G (+0.03%, per program -0.23% to +0.25%, within run-to-run noise). Distinct compiled roots went from 6 to 7 (a base R body testing `is.null(names(a))`); the refusal counts did not move.
+- **Why it stops here.** A model over the refusal logs (each refused root's deficit against the savings per new native form) predicted that `!`, `is.na` and `names` flip 4 of the 87 "too little" roots, and adding `[[`, `list` and `as.character` 7; one flipped. The 92 "nothing natively" roots are thin wrappers (`x$amount`, `UseMethod(...)`, `eval(...)`, a call of one closure) whose whole tier-0 run costs less than `ENTRY_COST`, so no native form admits them. Callgrind self cost on main puts the applications' tier-0 handlers at 0.5% to 35% of the instructions, with calls and returns (`fast_call_generic`, `fast_return`, `call_generic_by_name`) the largest share, so the next gain is in tier 0's call path, not in more compiled bodies.
+- Pinned by `jit__inspected_builtins.R` (mixed-type lists through each form; methods for `!`, `is.na` and `names`; raw, factor, complex, a 1-D array, a matrix, language objects, pairlists, environments and data frames; a held names vector that a later change must not reach).
+
 ## An inlined call starts with one leaf helper call
 
 **Status:** built. The single-word check under "Not built" is planned. A calling handler and the activity log are not among the tested state ("Tier 1 on generic code is frames for generic callees, not a third compiler").
