@@ -7850,15 +7850,41 @@ pub unsafe fn call_compiled(
             result
         }
         Planned::Pushed(frame) => {
+            let base = frame.header + 1 + frame.slots;
             let result = eval::on_large_stack(|| {
-                run_at(
-                    frame.function,
-                    frame.function.cdr(),
-                    frame.header,
-                    frame.header + 1 + frame.slots,
-                )
+                run_at(frame.function, frame.function.cdr(), frame.header, base)
             });
-            leave_planned_frame(state, frame, result)
+            // The lean return when the frame has nothing to run or keep on the way out.
+            match result {
+                Ok(value)
+                    if *register_address(frame.header) == nil()
+                        && activity::hooks() == 0
+                        && (pop_planned_frame::<false, GUARDING>(
+                            state,
+                            frame.depth,
+                            frame.header,
+                            base,
+                            frame.references,
+                            value,
+                        ) || pop_planned_frame::<true, GUARDING>(
+                            state,
+                            frame.depth,
+                            frame.header,
+                            base,
+                            frame.references,
+                            value,
+                        )) =>
+                {
+                    Ok(value)
+                }
+                result => {
+                    let returned = eval::leave(frame.depth as usize, result);
+                    if (*state.interp).references_used != frame.references {
+                        eval::release_references(frame.references);
+                    }
+                    returned
+                }
+            }
         }
     };
     // The callee may have grown the register file.
@@ -7878,43 +7904,6 @@ pub unsafe fn call_compiled(
             StepEnd::Failed
         }
     }
-}
-
-/// Pops the frame [`call_compiled`] pushed once its body ended with `result`: the lean return
-/// when the frame has nothing to run or keep on the way out, [`eval::leave`] otherwise.
-#[inline(always)]
-unsafe fn leave_planned_frame(
-    state: &Activation<'_, '_>,
-    frame: PlannedFrame,
-    result: R<Sexp>,
-) -> R<Sexp> {
-    let base = frame.header + 1 + frame.slots;
-    if let Ok(value) = result
-        && *register_address(frame.header) == nil()
-        && activity::hooks() == 0
-        && (pop_planned_frame::<false, GUARDING>(
-            state,
-            frame.depth,
-            frame.header,
-            base,
-            frame.references,
-            value,
-        ) || pop_planned_frame::<true, GUARDING>(
-            state,
-            frame.depth,
-            frame.header,
-            base,
-            frame.references,
-            value,
-        ))
-    {
-        return Ok(value);
-    }
-    let returned = eval::leave(frame.depth as usize, result);
-    if (*state.interp).references_used != frame.references {
-        eval::release_references(frame.references);
-    }
-    returned
 }
 
 /// How an instruction the optimizing tier stepped ended ([`step_one`]). A failure's unwind
