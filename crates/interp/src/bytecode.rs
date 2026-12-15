@@ -7803,6 +7803,98 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
     step_end(state)
 }
 
+/// The closure call at `pc` for the optimizing tier, when its callee has compiled code: the
+/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]) and the body runs in a
+/// nested activation ([`run_at`]), which enters the compiled code directly, with no resume
+/// record, reload or dispatch on either side. A deoptimized body goes on in tier 0 inside that
+/// activation. A call the plan does not take runs as [`step_one`] runs it.
+pub unsafe fn call_compiled(
+    stepper: &mut Stepper,
+    machine: &mut Machine<'_>,
+    pc: usize,
+) -> StepEnd {
+    let state = stepper.state(machine);
+    let planned = if *state.header == (*state.heap).known().nil {
+        push_planned_frame::<false, false, false, GUARDING>(state, pc)
+    } else {
+        push_planned_frame::<true, false, false, GUARDING>(state, pc)
+    };
+    let returned = match planned {
+        Planned::Declined => return step_call(stepper, pc),
+        Planned::Left(references, result) => {
+            if (*state.interp).references_used != references {
+                eval::release_references(references);
+            }
+            result
+        }
+        Planned::Pushed(frame) => {
+            let result = eval::on_large_stack(|| {
+                run_at(
+                    frame.function,
+                    frame.function.cdr(),
+                    frame.header,
+                    frame.header + 1 + frame.slots,
+                )
+            });
+            leave_planned_frame(state, frame, result)
+        }
+    };
+    // The callee may have grown the register file.
+    state.registers = register_address(state.machine.base);
+    state.header = register_address(state.machine.header);
+    match returned {
+        Ok(value) => {
+            // A failed speculation on the call saw this result, as for a stepped call.
+            state.feedback = pool_ints(state.constants, FEEDBACK);
+            state.record(pc, value);
+            *state.registers.add(*state.code.add(pc + 1) as usize) = value;
+            release(state);
+            StepEnd::Next
+        }
+        Err(unwind) => {
+            state.exit = Err(unwind);
+            StepEnd::Failed
+        }
+    }
+}
+
+/// Pops the frame [`call_compiled`] pushed once its body ended with `result`: the lean return
+/// when the frame has nothing to run or keep on the way out, [`eval::leave`] otherwise.
+#[inline(always)]
+unsafe fn leave_planned_frame(
+    state: &Activation<'_, '_>,
+    frame: PlannedFrame,
+    result: R<Sexp>,
+) -> R<Sexp> {
+    let base = frame.header + 1 + frame.slots;
+    if let Ok(value) = result
+        && *register_address(frame.header) == nil()
+        && activity::hooks() == 0
+        && (pop_planned_frame::<false, GUARDING>(
+            state,
+            frame.depth,
+            frame.header,
+            base,
+            frame.references,
+            value,
+        ) || pop_planned_frame::<true, GUARDING>(
+            state,
+            frame.depth,
+            frame.header,
+            base,
+            frame.references,
+            value,
+        ))
+    {
+        return Ok(value);
+    }
+    let returned = eval::leave(frame.depth as usize, result);
+    if (*state.interp).references_used != frame.references {
+        eval::release_references(frame.references);
+    }
+    returned
+}
+
 /// How an instruction the optimizing tier stepped ended ([`step_one`]). A failure's unwind
 /// waits in the stepper ([`Stepper::failure`]), so the common end is one byte in a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9470,11 +9562,76 @@ unsafe fn leave_stepped(state: &mut Activation<'_, '_>, value: Sexp) -> bool {
 }
 
 /// `CallGeneric` of a closure whose site has a prepared plan ([`prepare_plan`]), while nothing
-/// observes calls: the arguments are written once, onto the frame argument stack, the slots
-/// are filled from them by the plan's sources, the call's frame is pushed, and the dispatch
-/// loop goes on in the callee's body. Nothing is matched, no Rust frame is entered, and
-/// nothing is allocated unless the argument reference pool grows or the callee collects
-/// arguments in `...`.
+/// observes calls: the call's frame is pushed ([`push_planned_frame`]) and the dispatch loop
+/// goes on in the callee's body. No Rust frame is entered. The const parameters are
+/// [`push_planned_frame`]'s; under [`SUMMARIZED`] the copy also counts the call and the
+/// callee's entry.
+#[inline(always)]
+unsafe fn call_fast<
+    const BY_NAME: bool,
+    const SPREAD: bool,
+    const DECLINED: bool,
+    const HOOKS: u8,
+>(
+    state: &mut Activation<'_, '_>,
+    at: usize,
+) -> Option<usize> {
+    if state.resume_base == NO_RESUMES {
+        return None;
+    }
+    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS>(state, at) {
+        Planned::Declined => None,
+        Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
+        Planned::Pushed(frame) => {
+            switch_to_callee(
+                state,
+                at,
+                frame.function,
+                frame.header,
+                frame.slots,
+                frame.depth,
+                frame.references,
+                frame.loops,
+            );
+            if HOOKS == SUMMARIZED {
+                activity::record(Counter::ClosureCalls);
+                count_code_entry(state.machine.code);
+            }
+            Some(count_entry(state))
+        }
+    }
+}
+
+/// What [`push_planned_frame`] did with a call.
+enum Planned {
+    /// Nothing: the call needs the general path.
+    Declined,
+    Pushed(PlannedFrame),
+    /// The call ended with this result before its body started. The argument references it
+    /// took from the pool above the mark go back.
+    Left(u32, R<Sexp>),
+}
+
+/// The frame of a call [`push_planned_frame`] pushed, and what returning from it needs.
+#[derive(Clone, Copy)]
+struct PlannedFrame {
+    function: Sexp,
+    /// The callee's header register, just below its slots.
+    header: usize,
+    slots: usize,
+    /// How many frames the stack holds with the callee's, which [`eval::leave`] takes.
+    depth: u32,
+    /// [`Interp::references_used`] before the call collected its arguments.
+    references: u32,
+    /// How many loop states the callee's body takes.
+    loops: usize,
+}
+
+/// The first half of a closure call whose site has a prepared plan, which tier 0
+/// ([`call_fast`]) and the optimizing tier ([`call_compiled`]) share: the arguments are written
+/// once, onto the frame argument stack, the slots are filled from them by the plan's sources,
+/// and the call's frame is pushed. Nothing is matched and nothing is allocated unless the
+/// argument reference pool grows or the callee collects arguments in `...`.
 ///
 /// `BY_NAME` says where the arguments are read, and it must agree with the calling frame's
 /// header register. While the register is `NULL` the caller's code runs on its slots, an
@@ -9500,10 +9657,9 @@ unsafe fn leave_stepped(state: &mut Activation<'_, '_>, value: Sexp) -> bool {
 /// `DECLINED` takes a closure with a native entry, for the caller that has tried the entry
 /// ([`call_declined`]); every other copy leaves such a closure to the handler that tries it.
 ///
-/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it counts
-/// the call and the callee's entry.
+/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]).
 #[inline(always)]
-unsafe fn call_fast<
+unsafe fn push_planned_frame<
     const BY_NAME: bool,
     const SPREAD: bool,
     const DECLINED: bool,
@@ -9511,7 +9667,7 @@ unsafe fn call_fast<
 >(
     state: &mut Activation<'_, '_>,
     at: usize,
-) -> Option<usize> {
+) -> Planned {
     let interp = &mut *state.interp;
     let heap = state.heap;
     let known = (*heap).known();
@@ -9522,11 +9678,10 @@ unsafe fn call_fast<
     // read and the callee's caller.
     let caller_env = if BY_NAME { *state.header } else { nil };
     if at + 1 >= feedback.length() as usize
-        || state.resume_base == NO_RESUMES
         || BY_NAME != (*state.header != nil)
         || (HOOKS == GUARDING && activity::hooks() != 0)
     {
-        return None;
+        return Planned::Declined;
     }
     let fast = if BY_NAME {
         PLAN_FAST_BY_NAME
@@ -9537,7 +9692,7 @@ unsafe fn call_fast<
     let function = *state.registers.add(*code.add(at + 2) as usize);
     let plans = &mut interp.bytecode.call_plans;
     if word <= 0 || word as usize > plans.rows.len() || function.kind() != SexpType::Closure {
-        return None;
+        return Planned::Declined;
     }
     debug_assert_eq!(
         crate::observer_bits(),
@@ -9560,7 +9715,7 @@ unsafe fn call_fast<
         || function == interp.namespace_loader
         || function == interp.do_call
     {
-        return None;
+        return Planned::Declined;
     }
     let shape = (*row).shape;
     let (slots, loops) = (shape.slots as usize, (*row).loops as usize);
@@ -9572,7 +9727,7 @@ unsafe fn call_fast<
         || (loops != 0
             && interp.bytecode.loop_states.len() + loops > interp.bytecode.loop_states.capacity())
     {
-        return None;
+        return Planned::Declined;
     }
     let call_index = *code.add(at + 3) as usize;
     let references = interp.references_used;
@@ -9592,7 +9747,7 @@ unsafe fn call_fast<
                 || item.car() == missing_value
                 || tag_words(item.tag()) != [*tags.add(2 * index), *tags.add(2 * index + 1)]
             {
-                return None;
+                return Planned::Declined;
             }
             item = item.cdr();
         }
@@ -9600,7 +9755,7 @@ unsafe fn call_fast<
         // argument. A slot that was never set belongs to a function without the formal, whose
         // `...` is an enclosing function's.
         if item.kind() == SexpType::Dots || (dots_count == 0 && item != missing_value) {
-            return None;
+            return Planned::Declined;
         }
         (dots, dots_count)
     } else {
@@ -9616,7 +9771,7 @@ unsafe fn call_fast<
         } else {
             match site_effect_free(row, function) {
                 Ok(holds) => holds,
-                Err(unwind) => return Some(failed::<false>(state, at, unwind)),
+                Err(unwind) => return Planned::Left(interp.references_used, Err(unwind)),
             }
         };
     let count = site_count - usize::from(SPREAD) + dots_count;
@@ -9742,7 +9897,7 @@ unsafe fn call_fast<
                     match reference {
                         Ok(reference) => reference,
                         Err(unwind) => {
-                            return Some(call_fast_left(state, at, references, Err(unwind)));
+                            return Planned::Left(references, Err(unwind));
                         }
                     }
                 }
@@ -9776,7 +9931,7 @@ unsafe fn call_fast<
             Ok(dots) => dots,
             Err(unwind) => {
                 interp.frame_args.truncate(args_start);
-                return Some(call_fast_left(state, at, references, Err(unwind)));
+                return Planned::Left(references, Err(unwind));
             }
         };
     }
@@ -9853,25 +10008,17 @@ unsafe fn call_fast<
     if promised != 0
         && let Err(unwind) = eval::default_promises(depth, promised)
     {
-        let result = eval::leave(depth + 1, Err(unwind));
-        return Some(call_fast_left(state, at, references, result));
+        return Planned::Left(references, eval::leave(depth + 1, Err(unwind)));
     }
     interp.slot_owner = depth as u32;
-    switch_to_callee(
-        state,
-        at,
+    Planned::Pushed(PlannedFrame {
         function,
         header,
         slots,
-        depth as u32 + 1,
+        depth: depth as u32 + 1,
         references,
         loops,
-    );
-    if HOOKS == SUMMARIZED {
-        activity::record(Counter::ClosureCalls);
-        count_code_entry(state.machine.code);
-    }
-    Some(count_entry(state))
+    })
 }
 
 /// [`effects::effect_free`] for a call of `function` at the site of `row`, which keeps the
@@ -9952,8 +10099,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     value: Sexp,
 ) -> Option<usize> {
     let interp = &mut *state.interp;
-    let heap = &mut *state.heap;
-    let nil = heap.known().nil;
+    let nil = (*state.heap).known().nil;
     let count = interp.bytecode.resumes.len();
     // A stepped call's callee returns to the optimizing tier, not to the caller's code.
     let returns_to_tier = state.stepping && count == state.resume_base + 1;
@@ -9964,20 +10110,91 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     {
         return None;
     }
-    let depth = interp.bytecode.resumes.get_unchecked(count - 1).depth;
-    if depth as usize != interp.frames.len() || crate::annotations::checks_pending() {
-        if depth == FORCING {
-            return forced(state, Ok(value)).ok();
-        }
+    let resume = interp.bytecode.resumes.get_unchecked(count - 1);
+    let (depth, references) = (resume.depth, resume.references);
+    if depth == FORCING {
+        return forced(state, Ok(value)).ok();
+    }
+    if !pop_planned_frame::<DISCARD, HOOKS>(
+        state,
+        depth,
+        state.machine.header,
+        state.machine.base,
+        references,
+        value,
+    ) {
         return None;
+    }
+    let interp = &mut *state.interp;
+    let Some(resume) = interp.bytecode.resumes.pop() else {
+        unreachable!("the dispatch loop's resume records are above its base");
+    };
+    interp
+        .bytecode
+        .loop_states
+        .truncate(resume.loop_mark as usize);
+    let machine = &mut *state.machine;
+    machine.function = resume.function;
+    machine.code = resume.code;
+    machine.header = resume.header;
+    machine.base = resume.base;
+    machine.mark = resume.mark;
+    machine.loops = &mut *resume.loops;
+    reload(state);
+    let call_at = resume.call_at;
+    if STEPPED {
+        // As in `resume_caller`: a failed speculation on the stepped call saw this result.
+        state.feedback = pool_ints(state.constants, FEEDBACK);
+    }
+    state.record(call_at, value);
+    *state.registers.add(*state.code.add(call_at + 1) as usize) = value;
+    release(state);
+    let next = after_instruction(state.code, call_at);
+    if STEPPED {
+        state.exit = Ok(nil);
+        state.stepped = next;
+        return Some(STOP);
+    }
+    Some(next)
+}
+
+/// The second half of a call's lean return, which tier 0 ([`leave_fast`]) and the optimizing
+/// tier ([`call_compiled`]) share: pops the frame [`push_planned_frame`] pushed, the `depth`th,
+/// whose header register is at `header` and whose body's registers start at `base`, and
+/// gives back the argument references above `references`. The caller has checked that the
+/// header register holds `NULL`. `false`, with nothing changed, when the frame has something
+/// to run or keep on the way out, which [`eval::leave`] does.
+///
+/// Without `DISCARD` it takes the frames that handed out no environment. With it, it takes
+/// the ones that did while their code stayed on the slots (a callee asked for its parent
+/// frame, or a promise or a closure was made over the frame): when nothing that outlives the
+/// frame names that environment ([`eval::outliving_cause`]) it dies here, as [`eval::leave`]
+/// would find.
+///
+/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it also
+/// takes the summary's census of package calls.
+#[inline(always)]
+unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
+    state: &Activation<'_, '_>,
+    depth: u32,
+    header: usize,
+    base: usize,
+    references: u32,
+    value: Sexp,
+) -> bool {
+    let interp = &mut *state.interp;
+    let heap = &mut *state.heap;
+    let nil = heap.known().nil;
+    if depth as usize != interp.frames.len() || crate::annotations::checks_pending() {
+        return false;
     }
     let depth = depth as usize;
     let frame = &interp.frames[depth - 1];
     let pending = frame.pending.raw();
     if !frame.on_exit.is_empty() || DISCARD == (pending == nil) {
-        return None;
+        return false;
     }
-    debug_assert!(frame.env.raw() == nil && frame.slots as usize == state.machine.header);
+    debug_assert!(frame.env.raw() == nil && frame.slots as usize == header);
     // A counted reference to the environment may be one that dies with the frame, such as a
     // closure only the frame's slots hold, which `outliving_cause` works out.
     let outlived = DISCARD
@@ -9991,7 +10208,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
                 // A failed lift leaves each variable in its slot or its cell and the frame
                 // on its slots, so the general return lifts again and raises the error.
                 if lifted.is_err() {
-                    return None;
+                    return false;
                 }
                 true
             }
@@ -10027,29 +10244,13 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
         heap.release_frame(pending, value, created);
     }
     interp.frame_closures.truncate(closures as usize);
-    let header = state.machine.header;
     let registers = &mut interp.bytecode.registers;
-    registers.truncate(state.machine.base);
+    registers.truncate(base);
     heap.release_slots(registers.get_unchecked_mut(header + 1..));
     registers.truncate(header);
-    let Some(resume) = interp.bytecode.resumes.pop() else {
-        unreachable!("the dispatch loop's resume records are above its base");
-    };
-    interp
-        .bytecode
-        .loop_states
-        .truncate(resume.loop_mark as usize);
-    let machine = &mut *state.machine;
-    machine.function = resume.function;
-    machine.code = resume.code;
-    machine.header = resume.header;
-    machine.base = resume.base;
-    machine.mark = resume.mark;
-    machine.loops = &mut *resume.loops;
-    reload(state);
     // A slot reference goes back to the pool by giving up its value; whatever else a reference
     // changed (its code, its environment, its target) the general release restores.
-    let mark = resume.references as usize;
+    let mark = references as usize;
     let mut used = interp.references_used as usize;
     while used > mark {
         let PooledReference { promise, target } = *interp.references.get_unchecked(used - 1);
@@ -10066,23 +10267,9 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     }
     interp.references_used = used as u32;
     if used != mark {
-        eval::release_references(resume.references);
+        eval::release_references(references);
     }
-    let call_at = resume.call_at;
-    if STEPPED {
-        // As in `resume_caller`: a failed speculation on the stepped call saw this result.
-        state.feedback = pool_ints(state.constants, FEEDBACK);
-    }
-    state.record(call_at, value);
-    *state.registers.add(*state.code.add(call_at + 1) as usize) = value;
-    release(state);
-    let next = after_instruction(state.code, call_at);
-    if STEPPED {
-        state.exit = Ok(nil);
-        state.stepped = next;
-        return Some(STOP);
-    }
-    Some(next)
+    true
 }
 
 /// The constant `index` of the activation's constant pool, read without the ALTREP check of

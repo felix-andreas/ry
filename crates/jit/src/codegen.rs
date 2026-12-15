@@ -1730,7 +1730,18 @@ impl<'p> Translator<'p> {
             }
         };
         if let Some((mode, forget)) = step {
-            let result = self.call_step(pc, mode)?;
+            let result = if fast == Fast::Direct {
+                let pc = iconst(&mut self.builder, pc);
+                self.call(
+                    runtime::jit_direct_call as *const () as usize,
+                    &[I64, I64],
+                    Some(I32),
+                    &[self.frame.activation, pc],
+                )
+                .ok_or(Refusal("a helper without a result"))?
+            } else {
+                self.call_step(pc, mode)?
+            };
             let after = self.after_with_boxed(position, dst.map(|(register, _)| register))?;
             let next = self.next_pc(position)?;
             let invalidated = self.deopt(next, after.0, after.1, position + 1, reason::SPECULATION);

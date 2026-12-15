@@ -873,6 +873,19 @@ fn step_unsignalled<T>(deferred: bool, step: impl FnOnce() -> T) -> Option<T> {
 
 /// Runs the tier-0 instruction at `pc` as `mode` says, one of [`stepping`]'s.
 pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i32) -> i32 {
+    unsafe { step_validated(activation, pc, mode, false) }
+}
+
+/// Runs the closure call at `pc`, whose callee has compiled code, as [`jit_step`] runs it in
+/// [`stepping::VALIDATED`] mode, but with the callee's compiled code entered directly
+/// ([`bytecode::call_compiled`]). A call from an inlined body, which has no frame of its own
+/// for the callee's to sit on, is stepped.
+pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
+    unsafe { step_validated(activation, pc, stepping::VALIDATED, true) }
+}
+
+#[inline(always)]
+unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct: bool) -> i32 {
     unsafe {
         checked(activation, outcome::FAILED, |activation| {
             let machine = machine(activation);
@@ -883,7 +896,11 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
             let validate = mode == stepping::VALIDATED;
             let stepper = &mut activation.stepper;
             let stepped = step_unsignalled(deferred, || {
-                bytecode::step_one(stepper, machine, pc as usize)
+                if direct && !deferred {
+                    bytecode::call_compiled(stepper, machine, pc as usize)
+                } else {
+                    bytecode::step_one(stepper, machine, pc as usize)
+                }
             });
             if heap.handle_mark() < mark {
                 handles_released_below(mark);
