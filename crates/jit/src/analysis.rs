@@ -33,7 +33,9 @@ use {
     interp::{
         annotations::{self, Declared},
         builtins::Arg,
-        bytecode::{self, ARITHS, Arith, FEEDBACK, Op, PROFILE, feedback, operand_count, profile},
+        bytecode::{
+            self, ARITHS, Arith, FEEDBACK, Op, PROFILE, TIER1, feedback, operand_count, profile,
+        },
         eval::{self, DOTS_SOURCE, LITERAL_DEFAULT, MATCH_PER_CALL, direct_sources},
         values,
     },
@@ -628,6 +630,16 @@ pub enum Fast {
         argument: usize,
         inspection: Inspection,
     },
+    /// `switch`'s arm: compiled code finds the arm of a string selector among the names of the
+    /// `switch` whose table is `table`, a constant of the code with `constants`, by identity,
+    /// and steps for any other selector.
+    Switch {
+        table: Sexp,
+        constants: Sexp,
+    },
+    /// A closure call whose callee has compiled code, which the call enters directly on a
+    /// frame of its own ([`bytecode::call_compiled`]) rather than through tier 0's dispatch.
+    Direct,
 }
 
 /// What a builtin call reads from its argument's header, so compiled code makes no call for it.
@@ -1483,6 +1495,8 @@ pub struct Work {
     /// The closure calls compiled code hands to tier 0, which make the call without tier 0's
     /// fast closure call.
     pub call_steps: usize,
+    /// The closure calls compiled code makes directly into the callee's compiled code.
+    pub direct_calls: usize,
     /// The reads of `[`, `[[` or `$` compiled code runs through tier 0's fast handler, which
     /// skip the step's write-back and reload.
     pub fast_reads: usize,
@@ -1516,6 +1530,7 @@ impl Work {
             loop_starts: self.loop_starts + weight * other.loop_starts,
             steps: self.steps + weight * other.steps,
             call_steps: self.call_steps + weight * other.call_steps,
+            direct_calls: self.direct_calls + weight * other.direct_calls,
             fast_reads: self.fast_reads + weight * other.fast_reads,
             fast_stores: self.fast_stores + weight * other.fast_stores,
             direct_entries: self.direct_entries + weight * other.direct_entries,
@@ -1537,6 +1552,7 @@ impl Work {
             loop_starts: self.loop_starts.saturating_sub(part.loop_starts),
             steps: self.steps.saturating_sub(part.steps),
             call_steps: self.call_steps.saturating_sub(part.call_steps),
+            direct_calls: self.direct_calls.saturating_sub(part.direct_calls),
             fast_reads: self.fast_reads.saturating_sub(part.fast_reads),
             fast_stores: self.fast_stores.saturating_sub(part.fast_stores),
             direct_entries: self.direct_entries.saturating_sub(part.direct_entries),
@@ -1831,7 +1847,7 @@ impl Plan<'_> {
                     continue;
                 }
                 Action::Step {
-                    fast: Fast::Inspect { .. },
+                    fast: Fast::Inspect { .. } | Fast::Switch { .. },
                     ..
                 } => Work {
                     native: 1,
@@ -1877,9 +1893,17 @@ impl Plan<'_> {
                         scalars = 0;
                     }
                     let call = inst.op == Op::CallGeneric;
+                    let direct = matches!(
+                        action,
+                        Action::Step {
+                            fast: Fast::Direct,
+                            ..
+                        }
+                    );
                     Work {
                         steps: usize::from(!call),
-                        call_steps: usize::from(call),
+                        call_steps: usize::from(call && !direct),
+                        direct_calls: usize::from(direct),
                         writes: dirty - scalars,
                         rewrites: scalars,
                         ..Work::default()
@@ -3266,23 +3290,47 @@ impl<'a> Builder<'a> {
                         .or_else(|| self.native_call(state, call, function, operand(0))),
                     _ => None,
                 };
+                // A callee with compiled code, or the body itself, is entered directly.
+                let direct = inst.op == Op::CallGeneric
+                    && matches!(
+                        state.registers[operand(1)],
+                        Ty::Fun(function) if function.kind() == SexpType::Closure
+                            && (function.cdr() == self.code
+                                || (function.cdr().kind() == SexpType::Bytecode
+                                    && function.cdr().cdr().element(TIER1) != values::nil()))
+                    );
                 match inlined {
                     Some(action) => action,
-                    None => self.opaque_step(
-                        state,
-                        Some((operand(0), self.feedback_at(inst.pc))),
-                        &[],
-                        Effect::Opaque,
-                    ),
+                    None => {
+                        let mut action = self.opaque_step(
+                            state,
+                            Some((operand(0), self.feedback_at(inst.pc))),
+                            &[],
+                            Effect::Opaque,
+                        );
+                        if direct && let Action::Step { fast, .. } = &mut action {
+                            *fast = Fast::Direct;
+                        }
+                        action
+                    }
                 }
             }
             // An error it raises may run a calling handler; otherwise it only reads `src`.
-            Op::SwitchArm => self.opaque_step(
-                state,
-                Some((operand(0), Ty::Boxed)),
-                &[],
-                Effect::PureUnlessObserved,
-            ),
+            Op::SwitchArm => {
+                let mut action = self.opaque_step(
+                    state,
+                    Some((operand(0), Ty::Boxed)),
+                    &[],
+                    Effect::PureUnlessObserved,
+                );
+                if let Action::Step { fast, .. } = &mut action {
+                    *fast = Fast::Switch {
+                        table: self.constant(operand(2)),
+                        constants: self.code.cdr(),
+                    };
+                }
+                action
+            }
             // `missing` reads the frame's bindings, so the variables must be written back first,
             // and `::` may load a namespace, which runs arbitrary code.
             Op::Ast | Op::Missing | Op::Namespace => self.opaque_step(

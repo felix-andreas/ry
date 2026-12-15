@@ -80,6 +80,7 @@ around the instruction that compiled code keeps in machine registers.
 | A variable read from the frame, against one kept in a machine register | About 40 for an argument passed as a constant | `LOAD_COST` (40) |
 | An instruction handed to tier 0 (a step) | 60 to 70 more for the helper call alone; about 180 with the registers reloaded after it | `STEP_COST` |
 | A closure call handed to tier 0 | About 225 more (225 for `g(a)` where `g` takes `...`, so it is not inlined; 219 for `z <- g(a)`). Tier 0's fast closure call (`fast_call_generic`) is the same call, so the difference is its wrapper: the step's helper (`jit_step`, about 140), the stepped call's setup in `step_call` (about 50) and the stepped return to compiled code (about 35) | `CALL_STEP_COST` (225) |
+| A closure call into the callee's compiled code (a direct call) | About 140 more: 512 a call against tier 0's 373 in `expr_tree`'s `evaluate`, over 1,128,392 calls. Both push and pop the same frame (`push_planned_frame`, `pop_planned_frame`), 290 in the direct call against tier 0's 373 with its dispatch; the rest is the compiled entry's activation (`jit::run`, about 120), `run_at` (about 65) and the step helper with its guard | `DIRECT_CALL_COST` (140) |
 | A variable written back to the frame before a step that can run R code | About 170 to 210 more than tier 0's assignment, which stores into the frame as it goes. In a body of 20 lines whose plan has seven such write-backs, the write-back path (the flush, the boxed scalar, the assignment) runs 1,940 instructions a call against 435 for tier 0's assignments. The first write of a variable in an activation allocates its box in both tiers, and the helper path around it costs about 280 a variable ("Measured", "Write-backs") | `WRITE_BACK_COST` |
 | A variable written back inside a loop, stored by compiled code into the box its slot holds from the pass before | About 33, which is less than tier 0's assignment (about 60). The model charges it in full, because the saving of the native instruction already credits the assignment | `REWRITE_COST` (30) |
 | A call inlined with a frame, no arguments | About 600 fewer. The functions involved account for 585: tier 0's call (368) and return (459), less the first start (152), the start (12), the register window (40) and the compiled code (38). The `f()` row of "Measured" with the entry added back gives about 640 | `SAVING_PER_FRAME` |
@@ -88,6 +89,7 @@ around the instruction that compiled code keeps in machine registers.
 | Scalar arithmetic | 134 fewer on doubles (`a + a`, `a * a`), 117 on integers | `SAVING_PER_ARITHMETIC` (120) |
 | A scalar comparison, or one operand of `&&` or `||` | 86 to 97 fewer for a comparison with a constant (`x <- a > 1` against `x <- a`, and `a > 0 &&` against `a &&`), 84 for each of the two logic instructions of an operand | `SAVING_PER_COMPARISON` (85) |
 | Another native instruction | `!` 132 fewer, `is.null` 145, an element store `x[[1L]] <- a` 84 and `x[i] <- a` 211, `length` 222, `a[2L]` 271, `a[[2L]]` 342, `sqrt` 540 | `SAVING_PER_NATIVE` (130) |
+| A `switch` on a string selector | About 200 fewer: compiled code compares the interned selector with the alternatives' names by identity and steps only for any other selector. A loop pass that picks one of four strings and switches on it runs 1,243 against 1,440 with the switch stepped | `SAVING_PER_NATIVE` (130) |
 | An assignment of a variable compiled code keeps in a register | `x <- 1` 75 fewer, `x <- a` 94, `x <- y` 96 | `SAVING_PER_ASSIGNMENT` (75) |
 | Starting a `for` loop | About 260 fewer: compiled code sets up the sequence and the counter itself. Loops of one, three and ten passes over `seq_len` leave 262 to 397 unexplained once their passes are priced | `SAVING_PER_LOOP_START` (260) |
 | A read through tier 0's fast handler | `x <- a$p` 65 fewer with its assignment, so the read itself costs about 30 more | `FAST_READ_COST` (30) |
@@ -247,6 +249,7 @@ the compile (`jit.rs`, `unpaid`). The saving is counted in tier-0 instructions t
 | A builtin call through its direct entry | Minus `DIRECT_ENTRY_COST` |
 | A step | Minus `STEP_COST` |
 | A closure call handed to tier 0 | Minus `CALL_STEP_COST` |
+| A closure call into the callee's compiled code, or the body's own recursive call | Minus `DIRECT_CALL_COST` |
 | A variable that may differ from the frame before a step that can run R code | Minus `WRITE_BACK_COST` |
 | The same inside a loop, for an unboxed scalar at a site with at most six such variables | Minus `REWRITE_COST` |
 | The entry | Minus `ENTRY_COST` |
@@ -518,6 +521,19 @@ more than tier 0's own call, so the bodies the model refuses are mostly steps be
 little runs natively: the levers are a cheaper entry and compile for loop-free bodies, inlining
 through `...`, and a direct call into a callee's compiled code.
 
+A direct call pushes the frame tier 0 pushes for its own call and runs the callee's compiled code
+on it, so `sys.call`, `sys.function`, `parent.frame`, `on.exit`, handlers and restarts see the
+frames tier 0 makes. It costs about 140 more than tier 0's call and about 85 less than a call
+handed to tier 0, so it pays only inside a body that compiles for its own native work. A
+recursive body that is mostly calls does not: `expr_tree`'s `evaluate`, compiled by hand with its
+five recursive calls direct and its `switch` on a string native, runs 5.078G instructions against
+4.508G in tier 0 (+12.7%). Beside the 140 per call, its argument loads cost about 100 more per call
+compiled, because a load of a formal that holds a promise goes through `jit_load`, which builds
+the activation's view to test for a missing argument and forces through `force_promise`, where
+tier 0 forces a code reference in its own fast handler. The lever for recursion is the compiled entry: the
+activation `jit::run` builds and `run_at`'s machine cost about 185 a call, more than half of
+tier 0's whole call.
+
 ### Write-backs
 
 A loop that assigns scalars and calls a closure writes the same variables back on every pass.
@@ -569,6 +585,7 @@ the per-pattern instruction counts above, and the kernels, public and code-bases
    Planned:
    the other native forms in the table.
 3. Planned. Stretches of tier-0 instructions.
-4. Planned. Calls with a frame made from an inlined frame, a direct call from compiled code
-   into a callee's compiled code, `...` passed through, and argument expressions that are
-   effect-free builtin calls.
+4. **Partly built.** A direct call from compiled code into a callee's compiled code, and a
+   `switch` on a string selector compared by identity against the interned names. Planned: calls
+   with a frame made from an inlined frame, `...` passed through, argument expressions that are
+   effect-free builtin calls, and a compiled entry cheap enough for recursion.

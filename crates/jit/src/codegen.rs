@@ -1612,6 +1612,15 @@ impl<'p> Translator<'p> {
             self.builder.ins().jump(done, &[]);
             self.builder.switch_to_block(builtin);
         }
+        if let (Fast::Switch { table, constants }, Some((register, _))) = (fast, dst) {
+            let stepped = self.builder.create_block();
+            self.builder.set_cold_block(stepped);
+            let selector = self.frame.plan.insts[position].operand(1);
+            let answer = self.switch_arm(selector, table, constants, stepped);
+            self.store_register(register, answer);
+            self.builder.ins().jump(done, &[]);
+            self.builder.switch_to_block(stepped);
+        }
         // Tier 0's fast handler runs no R code, so where it applies the step needs none of the
         // write-back, validation and reload below, and the compiled op costs no more than
         // tier 0's.
@@ -1730,7 +1739,18 @@ impl<'p> Translator<'p> {
             }
         };
         if let Some((mode, forget)) = step {
-            let result = self.call_step(pc, mode)?;
+            let result = if fast == Fast::Direct {
+                let pc = iconst(&mut self.builder, pc);
+                self.call(
+                    runtime::jit_direct_call as *const () as usize,
+                    &[I64, I64],
+                    Some(I32),
+                    &[self.frame.activation, pc],
+                )
+                .ok_or(Refusal("a helper without a result"))?
+            } else {
+                self.call_step(pc, mode)?
+            };
             let after = self.after_with_boxed(position, dst.map(|(register, _)| register))?;
             let next = self.next_pc(position)?;
             let invalidated = self.deopt(next, after.0, after.1, position + 1, reason::SPECULATION);
@@ -1964,6 +1984,71 @@ impl<'p> Translator<'p> {
         let plain = self.builder.ins().band(plain, single);
         self.builder.ins().brif(plain, answered, &[], declined, &[]);
         self.builder.switch_to_block(answered);
+    }
+
+    /// The integer scalar `switch`'s arm answers for the selector in register `selector`, a
+    /// string scalar whose element is one of the names of the `switch` with `table` itself,
+    /// found by identity as tier 0 first looks for it, since the selector is interned. Any
+    /// other selector goes to `stepped`, as does every string when the `switch` has two
+    /// defaults, which is an error for a string selector.
+    unsafe fn switch_arm(
+        &mut self,
+        selector: usize,
+        table: Sexp,
+        constants: Sexp,
+        stepped: Label,
+    ) -> Value {
+        let value = self.load_register(selector);
+        let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+        let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+        let string = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, SexpType::String as i64);
+        let string = self.builder.ins().uextend(I32, string);
+        let altrep = self.builder.ins().band_imm_u(bits, ALTREP_FLAG);
+        // `string` is 1 or 0, so it exceeds the flag bit only for a string vector without it.
+        let plain = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, string, altrep);
+        let sized = self.builder.create_block();
+        self.builder.ins().brif(plain, sized, &[], stepped, &[]);
+        self.builder.switch_to_block(sized);
+        let length = self.builder.ins().load(I64, flags(), value, LENGTH);
+        let single = self.builder.ins().icmp_imm_s(IntCC::Equal, length, 1);
+        let scalar = self.builder.create_block();
+        self.builder.ins().brif(single, scalar, &[], stepped, &[]);
+        self.builder.switch_to_block(scalar);
+        let element = self.builder.ins().load(I64, flags(), value, DATA);
+        let answered = self.builder.create_block();
+        self.builder.append_block_param(answered, I64);
+        let names = table.element(bytecode::SWITCH_NAMES);
+        let numbers = values::ints(table.element(bytecode::SWITCH_NUMBERS));
+        let name_arms = if values::ints(table.element(bytecode::SWITCH_POSITION_ARMS))[0]
+            == bytecode::SWITCH_DUPLICATE_DEFAULTS
+        {
+            &[][..]
+        } else {
+            values::ints(table.element(bytecode::SWITCH_NAME_ARMS))
+        };
+        for (index, &arm) in name_arms.iter().enumerate() {
+            let name = names.element(index);
+            let result = constants.element(numbers[arm as usize] as usize);
+            let matched =
+                self.builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, element, name.as_ptr() as i64);
+            let result = self.builder.ins().iconst(I64, result.as_ptr() as i64);
+            let next = self.builder.create_block();
+            self.builder
+                .ins()
+                .brif(matched, answered, &[result], next, &[]);
+            self.builder.switch_to_block(next);
+        }
+        self.builder.ins().jump(stepped, &[]);
+        self.builder.switch_to_block(answered);
+        self.builder.block_params(answered)[0]
     }
 
     /// Whether a `for` loop of unknown element type can step through `value` with
