@@ -151,6 +151,11 @@ With the JIT on, thirteen of the fifteen `just bench applications` programs run 
 - A refused plan is wasted work. Planning a body that ends as `NOTHING_NATIVE` or `SMALL`
   after the plan costs 0.5M to 1.4M instructions, and a body can ask up to three times.
   Decide more of those from `analysis::shape` before planning.
+- **`orders` compiles again on every warm run (measured, not investigated).** Over two warm runs
+  after the cold one (`RY_BENCH_REPEAT=3` against `1`, callgrind), the JIT compiler is 22% of
+  `orders`' instructions and 1.7% on average over the applications, so a body that compiled in
+  the cold run is compiled again in each later one. Find whether its code is dropped (a
+  deoptimization, an invalidated speculation, a new enclosure per run) and keep it.
 - A loop whose compiled code deoptimized is compiled again from the same feedback on
   `team_scores` (the loop is refused today, so the path is idle; check it when cheaper steps
   let the loop compile).
