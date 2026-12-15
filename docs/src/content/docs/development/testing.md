@@ -816,7 +816,10 @@ The count is a close upper bound, because a name inside a string literal counts 
 
 Every fuzzed engine runs with at most 2 GiB of writable memory (`oracle::fuzz::MEMORY_LIMIT`,
 `RLIMIT_DATA`), so a call that asks for a huge vector gets R's "cannot allocate" error in GNU R
-and in ry instead of taking the machine's memory. `just fuzz-differential` runs the grammar,
+and in ry instead of taking the machine's memory. The harness holds what an engine prints in
+memory, so it kills an engine that prints more than 256 MiB to one stream (`OUTPUT_LIMIT` in
+`oracle.rs`), and a program that prints in a loop fails at once instead of at its timeout.
+`just fuzz-differential` runs the grammar,
 `just fuzz-kind KIND` any kind, and `just fuzz-long HOURS BASE` all ten for a time budget, under
 tier 0, the forced JIT and seeded collection stress.
 
@@ -881,9 +884,11 @@ it is a plain compatibility gap, listed in `target/fuzz-corpus/base-differs.txt`
 mutant that diverges while its snippet agrees is a finding. A diverging mutant runs under GNU R a
 second time and is dropped when GNU R disagrees with itself. `just fuzz-corpus SEED COUNT ENGINES`
 runs a range of seeds. The bounded pass, `fuzz_corpus_mutants_never_crash`, fails only when a
-mutant crashes ry and prints the other divergences, because the snippet a seed picks depends on
+mutant crashes ry or runs until the harness kills it for its time or its output, and prints the
+other divergences, because the snippet a seed picks depends on
 the corpus on disk: it changes whenever an oracle case is added, and with the R source and the
-packages a machine has. A corpus seed therefore replays only against the same corpus, and a
+packages a machine has (`.corpus/packages/library`, which CI lacks; `RY_CORPUS_DIR` pointing at an
+empty directory gives CI's corpus). A corpus seed therefore replays only against the same corpus, and a
 report carries the mutant's text for that reason.
 
 `crates/oracle/tests/test_gallery.rs` renders a seeded sample of the plot gallery under both
