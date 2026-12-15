@@ -324,6 +324,8 @@ speculated function has:
 |---|---|---|
 | `is.null(x)`, `is.list(x)`, `is.character(x)`, `is.function(x)` and the other type predicates | A test of the kind byte against a set of kinds | Built |
 | `length(x)` on a vector that is neither an object nor ALTREP | A load of the length | Built |
+| `!x` and `is.na(x)` on a scalar without attributes that is not ALTREP (logical for `!`; logical, integer or double for `is.na`) | A load of the element and a compare | Built |
+| `names(x)` on a vector that is neither an object nor ALTREP | A walk of the attribute list: the names attribute, or `NULL` when the vector has neither names nor `dim` | Built |
 | `for (v in x)` over a character vector, a vector with attributes or a factor | The loop's counter in a register; the start prepares the sequence as tier 0 does, and each pass reads one element through tier 0's reader | Built |
 | `x$name`, `x[["name"]]` on a plain list | The position cached for the list's names, then a load | Planned |
 | `a == b`, `a != b` on string scalars | A pointer compare of the interned strings, `NA` aside | Planned |
