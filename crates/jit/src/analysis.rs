@@ -721,6 +721,12 @@ pub enum Intrinsic {
     Modulo(Numeric),
     /// `%/%`
     IntegerDivide(Numeric),
+    /// `max(a, b)` or `min(a, b)` (when not `max`) on two numeric scalars: integers when both
+    /// are, doubles otherwise.
+    Extreme {
+        max: bool,
+        numeric: Numeric,
+    },
     /// `Dict.is_empty()` or `Set.is_empty()` (when `set`). Their `len` has no intrinsic because it
     /// returns a ry `I64`, which no register type holds.
     CollectionEmpty {
@@ -5808,6 +5814,25 @@ fn intrinsic_for(name: &str, types: &[Ty]) -> Option<(Intrinsic, Ty)> {
         (":", [from, to]) if from.is_numeric_scalar() && to.is_numeric_scalar() => {
             (Intrinsic::Colon, integer_sequence())
         }
+        // A logical argument makes `max` an integer, which only tier 0 knows to do.
+        ("max" | "min", [Ty::Int | Ty::Dbl, Ty::Int | Ty::Dbl]) => {
+            let numeric = if types.contains(&Ty::Dbl) {
+                Numeric::Dbl
+            } else {
+                Numeric::Int
+            };
+            (
+                Intrinsic::Extreme {
+                    max: name == "max",
+                    numeric,
+                },
+                if numeric == Numeric::Int {
+                    Ty::Int
+                } else {
+                    Ty::Dbl
+                },
+            )
+        }
         ("%/%", [a, b]) if a.is_numeric_scalar() && b.is_numeric_scalar() => {
             let numeric = if *a == Ty::Dbl || *b == Ty::Dbl {
                 Numeric::Dbl
@@ -5900,6 +5925,8 @@ fn has_intrinsic(name: &str) -> bool {
             | "%%"
             | "%/%"
             | ":"
+            | "max"
+            | "min"
     )
 }
 

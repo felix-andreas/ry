@@ -3705,6 +3705,45 @@ impl<'p> Translator<'p> {
                     .ok_or(Refusal("a helper without a result"))?;
                 self.builder.def_var(self.frame.doubles[dst], result);
             }
+            Intrinsic::Extreme {
+                max,
+                numeric: Numeric::Int,
+            } => {
+                let a = self.use_register(args[0], types[0]);
+                let b = self.use_register(args[1], types[1]);
+                let condition = if max {
+                    IntCC::SignedGreaterThan
+                } else {
+                    IntCC::SignedLessThan
+                };
+                let beats = self.builder.ins().icmp(condition, b, a);
+                let extreme = self.builder.ins().select(beats, b, a);
+                let first_missing = self.builder.ins().icmp(IntCC::Equal, a, na);
+                let second_missing = self.builder.ins().icmp(IntCC::Equal, b, na);
+                let missing = self.builder.ins().bor(first_missing, second_missing);
+                let result = self.builder.ins().select(missing, na, extreme);
+                self.builder.def_var(self.frame.integers[dst], result);
+            }
+            Intrinsic::Extreme {
+                max,
+                numeric: Numeric::Dbl,
+            } => {
+                let a = self.as_double(args[0], types[0]);
+                let b = self.as_double(args[1], types[1]);
+                // An NA beats a NaN, which compiled code does not tell apart, so tier 0 answers
+                // for either.
+                let ordered = self.builder.ins().fcmp(FloatCC::Ordered, a, b);
+                self.hand_off_unless(position, before, ordered);
+                let condition = if max {
+                    FloatCC::GreaterThan
+                } else {
+                    FloatCC::LessThan
+                };
+                // The first of two equal values wins, so `max(-0, 0)` is `-0`.
+                let beats = self.builder.ins().fcmp(condition, b, a);
+                let result = self.builder.ins().select(beats, b, a);
+                self.builder.def_var(self.frame.doubles[dst], result);
+            }
             Intrinsic::IntegerDivide(Numeric::Dbl) => {
                 let a = self.as_double(args[0], types[0]);
                 let b = self.as_double(args[1], types[1]);
