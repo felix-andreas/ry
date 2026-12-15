@@ -1583,7 +1583,8 @@ impl<'p> Translator<'p> {
                     (Inspection::Kind { kinds, .. }, Ty::Lgl) => {
                         Some(kinds >> SexpType::Logical as u32 & 1)
                     }
-                    _ => None,
+                    (Inspection::Kind { .. } | Inspection::Length, _)
+                    | (Inspection::Not | Inspection::IsNa | Inspection::Names, _) => None,
                 };
                 if let Some(answer) = answer {
                     let answer = self.builder.ins().iconst(I32, i64::from(answer));
@@ -1602,7 +1603,11 @@ impl<'p> Translator<'p> {
             let builtin = self.builder.create_block();
             self.builder.set_cold_block(builtin);
             let answer = self.inspect(argument, inspection, builtin);
-            self.def_register(register, inspection.result(), answer);
+            if inspection.result() == Ty::Boxed {
+                self.store_register(register, answer);
+            } else {
+                self.def_register(register, inspection.result(), answer);
+            }
             self.set_visible(before, true);
             self.builder.ins().jump(done, &[]);
             self.builder.switch_to_block(builtin);
@@ -1766,6 +1771,14 @@ impl<'p> Translator<'p> {
     /// inspection leaves to the builtin goes to `declined`.
     fn inspect(&mut self, argument: usize, inspection: Inspection, declined: Label) -> Value {
         const NATIVE: u32 = 1 << SexpType::Record as u32 | 1 << SexpType::I64 as u32;
+        const VECTORS: u32 = 1 << SexpType::Logical as u32
+            | 1 << SexpType::Integer as u32
+            | 1 << SexpType::Real as u32
+            | 1 << SexpType::Complex as u32
+            | 1 << SexpType::String as u32
+            | 1 << SexpType::List as u32
+            | 1 << SexpType::Expression as u32
+            | 1 << SexpType::Raw as u32;
         const SIZED: u32 = 1 << SexpType::Nil as u32
             | 1 << SexpType::Logical as u32
             | 1 << SexpType::Integer as u32
@@ -1823,7 +1836,118 @@ impl<'p> Translator<'p> {
                 let zero = self.builder.ins().iconst(I32, 0);
                 self.builder.ins().select(null, zero, count)
             }
+            Inspection::Not => {
+                let kinds = 1 << SexpType::Logical as u32;
+                self.plain_scalar(value, kind, bits, kinds, declined, answered);
+                let element = self.builder.ins().load(I32, flags(), value, DATA);
+                let missing = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, element, NA_INTEGER as i64);
+                let negated = self.builder.ins().icmp_imm_s(IntCC::Equal, element, 0);
+                let negated = self.builder.ins().uextend(I32, negated);
+                let na = self.builder.ins().iconst(I32, NA_INTEGER as i64);
+                self.builder.ins().select(missing, na, negated)
+            }
+            Inspection::IsNa => {
+                let kinds = 1 << SexpType::Logical as u32
+                    | 1 << SexpType::Integer as u32
+                    | 1 << SexpType::Real as u32;
+                self.plain_scalar(value, kind, bits, kinds, declined, answered);
+                let real = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, kind, SexpType::Real as i64);
+                let integer = self.builder.ins().load(I32, flags(), value, DATA);
+                let integer = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, integer, NA_INTEGER as i64);
+                let double = self.builder.ins().load(F64, flags(), value, DATA);
+                // `NA_real_` is a NaN, and `is.na` is true for every NaN.
+                let double = self.builder.ins().fcmp(FloatCC::Unordered, double, double);
+                let missing = self.builder.ins().select(real, double, integer);
+                self.builder.ins().uextend(I32, missing)
+            }
+            Inspection::Names => {
+                let plain = self.kind_in(kind, VECTORS);
+                let special = self
+                    .builder
+                    .ins()
+                    .band_imm_u(bits, OBJECT_FLAG | ALTREP_FLAG);
+                let plain = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThan, plain, special);
+                let walk = self.builder.create_block();
+                self.builder.append_block_param(walk, I64);
+                let attributes = self.builder.ins().load(I64, flags(), value, ATTRIB);
+                self.builder
+                    .ins()
+                    .brif(plain, walk, &[attributes], declined, &[]);
+                // An attribute list is a pairlist that ends in nil, so a node is either.
+                self.builder.switch_to_block(walk);
+                let node = self.builder.block_params(walk)[0];
+                let found = self.builder.create_block();
+                self.builder.append_block_param(found, I64);
+                let tagged = self.builder.create_block();
+                let end = self.builder.ins().icmp_imm_s(IntCC::Equal, node, self.nil);
+                let nil = self.builder.ins().iconst(I64, self.nil);
+                self.builder.ins().brif(end, found, &[nil], tagged, &[]);
+                self.builder.switch_to_block(tagged);
+                let tag = self.builder.ins().load(I64, flags(), node, TAG);
+                let names = values::symbols().names.as_ptr() as i64;
+                let named = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, names);
+                let other = self.builder.create_block();
+                let car = self.builder.ins().load(I64, flags(), node, CAR);
+                self.builder.ins().brif(named, found, &[car], other, &[]);
+                // Without names, a one-dimensional array's names are its dimnames.
+                self.builder.switch_to_block(other);
+                let dim = values::symbols().dim.as_ptr() as i64;
+                let dimensioned = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, dim);
+                let next = self.builder.ins().load(I64, flags(), node, CDR);
+                self.builder
+                    .ins()
+                    .brif(dimensioned, declined, &[], walk, &[next]);
+                self.builder.switch_to_block(found);
+                let names = self.builder.block_params(found)[0];
+                self.builder.ins().jump(answered, &[]);
+                self.builder.switch_to_block(answered);
+                names
+            }
         }
+    }
+
+    /// Goes on to `answered` when `value`, of type code `kind` and header flag bits `bits`, is
+    /// one element of a kind in `kinds`, without attributes and not ALTREP, and to `declined`
+    /// otherwise.
+    fn plain_scalar(
+        &mut self,
+        value: Value,
+        kind: Value,
+        bits: Value,
+        kinds: u32,
+        declined: Label,
+        answered: Label,
+    ) {
+        let listed = self.kind_in(kind, kinds);
+        let attributes = self.builder.ins().load(I64, flags(), value, ATTRIB);
+        let bare = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, attributes, self.nil);
+        let bare = self.builder.ins().uextend(I32, bare);
+        let altrep = self.builder.ins().band_imm_u(bits, ALTREP_FLAG);
+        let ordinary = self.builder.ins().icmp_imm_s(IntCC::Equal, altrep, 0);
+        let ordinary = self.builder.ins().uextend(I32, ordinary);
+        let length = self.builder.ins().load(I64, flags(), value, LENGTH);
+        let single = self.builder.ins().icmp_imm_s(IntCC::Equal, length, 1);
+        let single = self.builder.ins().uextend(I32, single);
+        let plain = self.builder.ins().band(listed, bare);
+        let plain = self.builder.ins().band(plain, ordinary);
+        let plain = self.builder.ins().band(plain, single);
+        self.builder.ins().brif(plain, answered, &[], declined, &[]);
+        self.builder.switch_to_block(answered);
     }
 
     /// Whether a `for` loop of unknown element type can step through `value` with

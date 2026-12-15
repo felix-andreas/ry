@@ -639,14 +639,35 @@ pub enum Inspection {
     Kind { kinds: u32, unclassed: bool },
     /// `length(x)` of a vector that is neither an object nor ALTREP, or of `NULL`.
     Length,
+    /// `!x` of a logical scalar without attributes, which keeps no names to carry over.
+    Not,
+    /// `is.na(x)` of a logical, integer or double scalar without attributes.
+    IsNa,
+    /// `names(x)` of a vector that is neither an object nor ALTREP: its `names` attribute
+    /// itself, as tier 0's builtin returns it, or `NULL` when it has neither names nor `dim`.
+    /// A one-dimensional array's names are its dimnames, which the builtin reads.
+    Names,
 }
 
 impl Inspection {
     /// The type of the builtin's result.
     pub fn result(self) -> Ty {
         match self {
-            Inspection::Kind { .. } => Ty::Lgl,
+            Inspection::Kind { .. } | Inspection::Not | Inspection::IsNa => Ty::Lgl,
             Inspection::Length => Ty::Int,
+            Inspection::Names => Ty::Boxed,
+        }
+    }
+
+    /// Whether the inspection applies to an argument of type `ty`. Of an unboxed scalar, a
+    /// type predicate or `length` is a constant, and the others leave it to an intrinsic, or
+    /// would box it only to call the builtin. `!` or `is.na` of a known vector makes a vector,
+    /// which the inspection's scalar result would fail to check on every call.
+    pub fn takes(self, ty: Ty) -> bool {
+        match self {
+            Inspection::Kind { .. } | Inspection::Length => true,
+            Inspection::Not | Inspection::IsNa => ty == Ty::Boxed,
+            Inspection::Names => !ty.in_variables(),
         }
     }
 }
@@ -5395,11 +5416,15 @@ impl<'a> Builder<'a> {
             });
         }
         // A site whose builtin has answered with another type, as a class's `length` method
-        // may, keeps the call, since the compiled check would fail on every such value.
+        // may, keeps the call, since the compiled check would fail on every such value. An
+        // unboxed argument the intrinsics do not take would only be boxed for the inspection.
         if untagged
             && let [argument] = *args
             && let Some((inspection, effect)) = inspection_for(name)
-            && (self.never_ran(inst.pc) || self.feedback_at(inst.pc) == inspection.result())
+            && inspection.takes(types[0])
+            && (self.never_ran(inst.pc)
+                || inspection.result() == Ty::Boxed
+                || self.feedback_at(inst.pc) == inspection.result())
         {
             let fast = Fast::Inspect {
                 argument,
@@ -5759,6 +5784,9 @@ fn inspection_for(name: &str) -> Option<(Inspection, Effect)> {
     };
     let (kinds, unclassed, effect): (&[SexpType], bool, Effect) = match name {
         "length" => return Some((Inspection::Length, Effect::PureUnlessObserved)),
+        "!" => return Some((Inspection::Not, Effect::PureUnlessObserved)),
+        "is.na" => return Some((Inspection::IsNa, Effect::PureUnlessObserved)),
+        "names" => return Some((Inspection::Names, Effect::PureUnlessObserved)),
         "is.null" => (&[Nil], false, Effect::Pure),
         "is.logical" => (&[Logical], false, Effect::Pure),
         "is.double" => (&[Real], false, Effect::Pure),
