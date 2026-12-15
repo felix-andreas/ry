@@ -374,6 +374,9 @@ pub enum ArgumentSource {
     /// In the caller's `...`, whose element the argument is: the frame binds that element,
     /// the caller's own promise, as tier 0 binds it.
     Spread,
+    /// In the element at this index of the compiled body's `...`, which an inlined caller
+    /// passed on through one of its formals; the read forced that element's promise.
+    RootDots(u32),
 }
 
 /// How many times something about a compiled body's inlined calls may go wrong before the
@@ -1792,6 +1795,16 @@ unsafe fn enter_inlined(
                         Some(held) => held,
                         None => panic!("an inlined call forced a formal its caller does not bind"),
                     },
+                    ArgumentSource::RootDots(element) => {
+                        let dots = passed_binding(root, values::symbols().dots);
+                        match dots.and_then(|dots| dots_element(dots, element as usize)) {
+                            Some(held) if held.kind() == SexpType::Promise => held.car(),
+                            Some(held) => held,
+                            None => panic!(
+                                "an inlined call forced an element of `...` its caller does not bind"
+                            ),
+                        }
+                    }
                     ArgumentSource::Literal(value) => value,
                     ArgumentSource::Unread
                     | ArgumentSource::Omitted
@@ -2127,8 +2140,6 @@ unsafe fn start(parent: *mut Activation, child: *mut Child) -> *mut Activation {
 
 /// Whether the `...` of the compiled body `root` holds exactly the arguments `spread` was
 /// compiled for, with their names and none of them empty, as the inlined call's targets assume.
-#[cold]
-#[inline(never)]
 unsafe fn spread_holds(root: &Activation, spread: &SpreadArguments) -> bool {
     unsafe {
         let mut dots = passed_binding(root, values::symbols().dots).unwrap_or(values::nil());

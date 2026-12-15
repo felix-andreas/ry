@@ -102,3 +102,31 @@ calls <- function(n) {
 for (k in 1:3) print(calls(2999))
 str(where(3000, 1, named = 2))
 print(tryCatch(calls(3000), error = conditionMessage))
+
+# An element of the compiled body's `...` that an inlined caller passes on by name to a nested
+# inlined call, which leaves compiled code through an error, through `sys.call()`, or with the
+# element collected in its own `...` and read there by a call it passes `...` to.
+check <- function(v) { if (v < 0) stop("negative"); v * 2 }
+check(1)
+wrap <- function(x) check(x)
+wrap(1)
+total <- function(n, ...) { t <- 0; for (i in seq_len(n)) t <- t + wrap(...); t }
+for (k in 1:6) print(total(20000, 5))
+neg <- -1
+print(tryCatch(total(3, neg), error = conditionMessage))
+called <- function(v) { if (v < 0) return(sys.call()); v * 2 }
+called(1)
+wrap_called <- function(x) called(x)
+wrap_called(1)
+total_called <- function(n, ...) { t <- list(); for (i in seq_len(n)) t <- wrap_called(...); t }
+for (k in 1:6) print(total_called(20000, 5))
+print(total_called(3, neg))
+positive <- function(p) { if (p < 0) stop("negative element"); p }
+positive(1)
+gather <- function(a, ...) a + positive(...)
+gather(1, 2)
+wrap_gather <- function(x) gather(x, x)
+wrap_gather(1)
+total_gather <- function(n, ...) { t <- 0; for (i in seq_len(n)) t <- t + wrap_gather(...); t }
+for (k in 1:6) print(total_gather(20000, 5))
+print(tryCatch(total_gather(3, neg), error = conditionMessage))

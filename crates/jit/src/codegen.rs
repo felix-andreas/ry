@@ -1858,15 +1858,31 @@ impl<'p> Translator<'p> {
                     .builder
                     .ins()
                     .icmp_imm_s(IntCC::Equal, kind, SexpType::Real as i64);
-                let integer = self.builder.ins().load(I32, flags(), value, DATA);
-                let integer =
-                    self.builder
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, integer, NA_INTEGER as i64);
-                let double = self.builder.ins().load(F64, flags(), value, DATA);
+                // An integer or logical scalar may hold only four bytes, so each kind loads
+                // its own width.
+                let (double, integer, merged) = (
+                    self.builder.create_block(),
+                    self.builder.create_block(),
+                    self.builder.create_block(),
+                );
+                let missing = self.builder.append_block_param(merged, I8);
+                self.builder.ins().brif(real, double, &[], integer, &[]);
+                self.builder.switch_to_block(double);
+                let element = self.builder.ins().load(F64, flags(), value, DATA);
                 // `NA_real_` is a NaN, and `is.na` is true for every NaN.
-                let double = self.builder.ins().fcmp(FloatCC::Unordered, double, double);
-                let missing = self.builder.ins().select(real, double, integer);
+                let found = self
+                    .builder
+                    .ins()
+                    .fcmp(FloatCC::Unordered, element, element);
+                self.builder.ins().jump(merged, &[found]);
+                self.builder.switch_to_block(integer);
+                let element = self.builder.ins().load(I32, flags(), value, DATA);
+                let found = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, element, NA_INTEGER as i64);
+                self.builder.ins().jump(merged, &[found]);
+                self.builder.switch_to_block(merged);
                 self.builder.ins().uextend(I32, missing)
             }
             Inspection::Names => {
@@ -2173,7 +2189,12 @@ impl<'p> Translator<'p> {
                 Passed::Variable { symbol, .. } => ArgumentSource::Root(symbol),
                 Passed::Lazy => ArgumentSource::Unread,
                 Passed::Literal(value) => ArgumentSource::Literal(value),
-                Passed::RootDots { .. } => ArgumentSource::Spread,
+                // Only an argument the call spreads from `...` is in the caller's `...`; one
+                // passed by name came from the body's `...` through an inlined caller's formal.
+                Passed::RootDots { .. } if matches!(args.get(index), Some(Passing::Dotted(_))) => {
+                    ArgumentSource::Spread
+                }
+                Passed::RootDots { index, .. } => ArgumentSource::RootDots(index),
             });
             passed.push(argument);
             // Forcing this argument forces the caller's formals in `mask`, and with each of

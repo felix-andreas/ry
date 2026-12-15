@@ -50,9 +50,37 @@
 |  $ : language where(x = 3000, 1, named = 2)
 |  $ : chr [1:2] "" "named"
 | [1] "non-numeric argument to binary operator"
+| [1] 2
+| [1] 2
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] "negative"
+| [1] 2
+| [1] 2
+| [1] 10
+| [1] 10
+| [1] 10
+| [1] 10
+| [1] 10
+| [1] 10
+| called(x)
+| [1] 1
+| [1] 3
+| [1] 2
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] 2e+05
+| [1] "negative element"
 [messages]
 [warnings]
 [errors]
 [value]
 character
-| "non-numeric argument to binary operator"
+| "negative element"
