@@ -81,6 +81,7 @@ around the instruction that compiled code keeps in machine registers.
 | An instruction handed to tier 0 (a step) | 60 to 70 more for the helper call alone; about 180 with the registers reloaded after it | `STEP_COST` |
 | A closure call handed to tier 0 | About 225 more (225 for `g(a)` where `g` takes `...`, so it is not inlined; 219 for `z <- g(a)`). Tier 0's fast closure call (`fast_call_generic`) is the same call, so the difference is its wrapper: the step's helper (`jit_step`, about 140), the stepped call's setup in `step_call` (about 50) and the stepped return to compiled code (about 35) | `CALL_STEP_COST` (225) |
 | A closure call into the callee's compiled code (a direct call) | About 140 more: 512 a call against tier 0's 373 in `expr_tree`'s `evaluate`, over 1,128,392 calls. Both push and pop the same frame (`push_planned_frame`, `pop_planned_frame`), 290 in the direct call against tier 0's 373 with its dispatch; the rest is the compiled entry's activation (`jit::run`, about 120), `run_at` (about 65) and the step helper with its guard | `DIRECT_CALL_COST` (140) |
+| The body's own call, entered directly | About 285 more than tier 0's call and return (1,051 against 766 in `expr_tree`'s `evaluate`, warmed): `call_compiled` 675, `jit::direct` with its activation 291, the guarded helper 68 and `jit_direct_call` 17. The callee's entry skips tier 0's, so the call pays no `ENTRY_COST` | `OWN_CALL_COST` (285) |
 | A variable written back to the frame before a step that can run R code | About 170 to 210 more than tier 0's assignment, which stores into the frame as it goes. In a body of 20 lines whose plan has seven such write-backs, the write-back path (the flush, the boxed scalar, the assignment) runs 1,940 instructions a call against 435 for tier 0's assignments. The first write of a variable in an activation allocates its box in both tiers, and the helper path around it costs about 280 a variable ("Measured", "Write-backs") | `WRITE_BACK_COST` |
 | A variable written back inside a loop, stored by compiled code into the box its slot holds from the pass before | About 33, which is less than tier 0's assignment (about 60). The model charges it in full, because the saving of the native instruction already credits the assignment | `REWRITE_COST` (30) |
 | A call inlined with a frame, no arguments | About 600 fewer. The functions involved account for 585: tier 0's call (368) and return (459), less the first start (152), the start (12), the register window (40) and the compiled code (38). The `f()` row of "Measured" with the entry added back gives about 640 | `SAVING_PER_FRAME` |
@@ -88,7 +89,7 @@ around the instruction that compiled code keeps in machine registers.
 | The first start of an inlined call in an entry | 152, once per entry of the compiled body for each call | |
 | Scalar arithmetic | 134 fewer on doubles (`a + a`, `a * a`), 117 on integers | `SAVING_PER_ARITHMETIC` (120) |
 | A scalar comparison, or one operand of `&&` or `||` | 86 to 97 fewer for a comparison with a constant (`x <- a > 1` against `x <- a`, and `a > 0 &&` against `a &&`), 84 for each of the two logic instructions of an operand | `SAVING_PER_COMPARISON` (85) |
-| Another native instruction | `!` 132 fewer, `is.null` 145, an element store `x[[1L]] <- a` 84 and `x[i] <- a` 211, `length` 222, `a[2L]` 271, `a[[2L]]` 342, `sqrt` 540 | `SAVING_PER_NATIVE` (130) |
+| Another native instruction | `!` 132 fewer, `is.null` 145, an element store `x[[1L]] <- a` 84 and `x[i] <- a` 211, `length` 222, `a[2L]` 271, `a[[2L]]` 342, `max(a, b)` about 260, `sqrt` 540. A `list()` with its arguments written out also counts as one | `SAVING_PER_NATIVE` (130) |
 | A `switch` on a string selector | About 200 fewer: compiled code compares the interned selector with the alternatives' names by identity and steps only for any other selector. A loop pass that picks one of four strings and switches on it runs 1,243 against 1,440 with the switch stepped | `SAVING_PER_NATIVE` (130) |
 | An assignment of a variable compiled code keeps in a register | `x <- 1` 75 fewer, `x <- a` 94, `x <- y` 96 | `SAVING_PER_ASSIGNMENT` (75) |
 | Starting a `for` loop | About 260 fewer: compiled code sets up the sequence and the counter itself. Loops of one, three and ten passes over `seq_len` leave 262 to 397 unexplained once their passes are priced | `SAVING_PER_LOOP_START` (260) |
@@ -249,10 +250,11 @@ the compile (`jit.rs`, `unpaid`). The saving is counted in tier-0 instructions t
 | A builtin call through its direct entry | Minus `DIRECT_ENTRY_COST` |
 | A step | Minus `STEP_COST` |
 | A closure call handed to tier 0 | Minus `CALL_STEP_COST` |
-| A closure call into the callee's compiled code, or the body's own recursive call | Minus `DIRECT_CALL_COST` |
+| A closure call into another callee's compiled code | Minus `DIRECT_CALL_COST` |
+| The body's own recursive call | Minus `OWN_CALL_COST` |
 | A variable that may differ from the frame before a step that can run R code | Minus `WRITE_BACK_COST` |
 | The same inside a loop, for an unboxed scalar at a site with at most six such variables | Minus `REWRITE_COST` |
-| The entry | Minus `ENTRY_COST` |
+| The entry, for the share of calls that come from tier 0 | Minus `ENTRY_COST` |
 | A variable read from the frame outside the loops | Minus `LOAD_COST` |
 
 Only the instructions on paths the body has taken count (`Plan::ran`). Tier 0's `JumpUnless`
@@ -260,6 +262,15 @@ records each direction it takes, and the model follows the recorded directions f
 body that returns early on every call, such as `match.fun` given a function, has native work and
 calls on a path it never runs, and a model that counts them compiles it for savings it never
 makes.
+
+A loop-free body counts the work of a mean call (`BodyWork::per_call`). Each block on a taken
+path gets a share of the call: a two-way branch taken both ways splits its share evenly, a
+`switch` gives each remaining arm and its default an equal share, and a branch the plan decided
+(a guard, a `JumpUnless` taken one way) passes its whole share on. A recursive tree walk such as
+`expr_tree`'s `evaluate` has five calls of itself in the body but makes about one per call, and
+every call but the outermost comes from compiled code, so only the share of calls that come from
+tier 0 pays `ENTRY_COST`. Summing every taken path and charging the entry on every call refused
+`evaluate`, which compiled runs 13% fewer instructions a call than in tier 0.
 
 A call that never ran while tier 0 recorded, such as the `stop()` under an argument check, counts
 as no work, and so does the function lookup that feeds it.

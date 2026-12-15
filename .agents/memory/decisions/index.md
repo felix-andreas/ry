@@ -499,6 +499,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - The cost model prices each kind of work at its measured cost
 - A stepped closure call keeps the stepper's view, and compiled code hands tier 0 the frame's own objects
 - Compiled code enters a compiled callee through tier 0's planned frame
+- A loop-free body is priced by a mean call, and its own calls skip the entry
 
 ## Heap and collector
 
