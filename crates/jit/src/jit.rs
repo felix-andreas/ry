@@ -258,7 +258,12 @@ unsafe fn enter(machine: &mut Machine<'_>) -> Option<TierExit> {
             Some(found) => found,
             None => (compile_at_entry(machine)?, false),
         };
-        run(machine, compiled, 0, proven)
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(machine, compiled, 0, proven, &mut parked);
+        tier_exit(ran, &mut parked)
     }
 }
 
@@ -285,7 +290,46 @@ unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> 
         heap.root(code);
         machine.mark = heap.handle_mark();
         bytecode::count_direct_entry(code);
-        let result = match run(&mut machine, compiled, 0, proven) {
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(&mut machine, compiled, 0, proven, &mut parked);
+        let result = match ran {
+            Ran::Returned(result) if parked.pending.is_none() => match Sexp::from_raw(result) {
+                Some(value) => {
+                    bytecode::release_registers(base);
+                    Ok(value)
+                }
+                None => finish_direct(function, header, base, ran, &mut parked),
+            },
+            _ => finish_direct(function, header, base, ran, &mut parked),
+        };
+        // Every path above took what the helpers parked, and `run` re-raised a panic, so
+        // this skips only the drop's tests.
+        std::mem::forget(parked);
+        // A frame's environment made while the body ran is marked as a compiled frame's.
+        let env = *bytecode::register_address(header);
+        if env != values::nil() {
+            env.set_gp_bits(gp::COMPILED_FRAME, false);
+        }
+        Some(result)
+    }
+}
+
+/// [`direct`]'s end for an activation that did not return a value cleanly: an error, an exit to
+/// tier 0, or code that declined to run.
+#[cold]
+#[inline(never)]
+unsafe fn finish_direct(
+    function: Sexp,
+    header: usize,
+    base: usize,
+    ran: Ran,
+    parked: &mut Parked,
+) -> R<Sexp> {
+    unsafe {
+        match tier_exit(ran, parked) {
             Some(TierExit::Finished(result)) => {
                 bytecode::release_registers(base);
                 match result {
@@ -297,13 +341,7 @@ unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> 
                 bytecode::resume_slots(function, header, pc, pending)
             }
             None => bytecode::resume_slots(function, header, 0, None),
-        };
-        // A frame's environment made while the body ran is marked as a compiled frame's.
-        let env = *bytecode::register_address(header);
-        if env != values::nil() {
-            env.set_gp_bits(gp::COMPILED_FRAME, false);
         }
-        Some(result)
     }
 }
 
@@ -642,7 +680,12 @@ unsafe fn back_edge(machine: &mut Machine<'_>, target: usize) -> Option<TierExit
         if !compiled.osr.contains(&target) {
             return None;
         }
-        run(machine, compiled, target, false)
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(machine, compiled, target, false, &mut parked);
+        tier_exit(ran, &mut parked)
     }
 }
 
@@ -1281,16 +1324,47 @@ fn inlined_plans<'a>(plan: &'a Plan<'a>, found: &mut Vec<(Sexp, &'a Plan<'a>)>) 
     }
 }
 
-/// Runs compiled code for the activation from `entry_pc`. `None` hands the activation to the
-/// interpreter unchanged. `proven` says the code's last proof covers the activation's
-/// enclosure ([`specialized`]).
+/// How compiled code ended an activation ([`run`]). What a helper raised waits in the caller's
+/// [`Parked`], so the common end moves nothing larger than a pointer.
+#[derive(Clone, Copy)]
+enum Ran {
+    /// The code did not run, or gave up before it changed anything: tier 0 runs the
+    /// activation unchanged.
+    Declined,
+    /// The code left for tier 0 at this pc.
+    Deoptimized(usize),
+    /// The code returned this result, null when it failed.
+    Returned(*mut Header),
+}
+
+/// [`run`]'s end as tier 0 takes it.
+unsafe fn tier_exit(ran: Ran, parked: &mut Parked) -> Option<TierExit> {
+    let pending = parked.pending.take();
+    match ran {
+        Ran::Declined => None,
+        Ran::Deoptimized(pc) => Some(TierExit::Resume { pc, pending }),
+        Ran::Returned(result) => Some(TierExit::Finished(
+            match (unsafe { Sexp::from_raw(result) }, pending) {
+                // An error parked by a helper whose failure compiled code does not branch on.
+                (_, Some(unwind)) => Err(unwind),
+                (Some(value), None) => Ok(value),
+                (None, None) => Err(error("compiled code failed without an error")),
+            },
+        )),
+    }
+}
+
+/// Runs compiled code for the activation from `entry_pc`, with `parked` holding what its
+/// helpers raise. `proven` says the code's last proof covers the activation's enclosure
+/// ([`specialized`]).
 #[inline(always)]
 unsafe fn run(
     machine: &mut Machine<'_>,
     compiled: &Compiled,
     entry_pc: usize,
     proven: bool,
-) -> Option<TierExit> {
+    parked: &mut Parked,
+) -> Ran {
     unsafe {
         // A loop entry resumes an activation whose frame may have bound a name before the
         // compiler started watching it, which no epoch change records.
@@ -1298,15 +1372,17 @@ unsafe fn run(
             && !runtime::valid(compiled, machine, entry_pc != 0)
         {
             runtime::invalidate(machine.code);
-            return None;
+            return Ran::Declined;
         }
-        let body = compiled.frames.first()?;
+        let Some(body) = compiled.frames.first() else {
+            return Ran::Declined;
+        };
         let cells = machine.base + body.registers;
         // The slot root cells, then the windows of the inlined calls, which start as `NULL`
         // like any register.
         let root_top = cells + body.slots.len();
         if !bytecode::clear_window(cells, root_top + compiled.extent) {
-            return None;
+            return Ran::Declined;
         }
         // Most compiled bodies have at most a few loops, so their state lives in a stack array.
         // A `SmallVec` here would be built by value and moved, copying its whole inline buffer
@@ -1343,11 +1419,7 @@ unsafe fn run(
             }
             loops.as_mut_ptr()
         };
-        let mut parked = Parked {
-            pending: None,
-            panic: None,
-        };
-        let parked: *mut Parked = &mut parked;
+        let parked: *mut Parked = parked;
         // An inlined call's activation is written by the call's first start in this entry,
         // which a null `compiled` asks for, so the storage costs a body that inlines nothing
         // only the stack space.
@@ -1400,29 +1472,17 @@ unsafe fn run(
         if let Some(payload) = (*parked).panic.take() {
             resume_unwind(payload);
         }
-        let pending = (*parked).pending.take();
         match result as usize {
             runtime::DECLINED => {
                 bytecode::release_registers(machine.base + body.registers);
-                return None;
+                Ran::Declined
             }
             runtime::DEOPTIMIZED => {
                 bytecode::release_registers(machine.base + body.registers);
                 activity::count(Counter::JitDeoptimizations);
-                return Some(TierExit::Resume {
-                    pc: activation.resume_pc,
-                    pending,
-                });
+                Ran::Deoptimized(activation.resume_pc)
             }
-            _ => {}
+            _ => Ran::Returned(result),
         }
-        Some(TierExit::Finished(
-            match (Sexp::from_raw(result), pending) {
-                // An error parked by a helper whose failure compiled code does not branch on.
-                (_, Some(unwind)) => Err(unwind),
-                (Some(value), None) => Ok(value),
-                (None, None) => Err(error("compiled code failed without an error")),
-            },
-        ))
     }
 }
