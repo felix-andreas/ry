@@ -4552,6 +4552,15 @@ impl<'a> Builder<'a> {
         if words > MAX_FRAME_WORDS {
             return Err("the callee is too long");
         }
+        // An instruction that needs the frame whatever its operands are refuses the callee once
+        // it has run, so finding one first saves planning the body and the calls it makes.
+        let insts = decode(self.arena, code).map_err(|Refusal(why)| why)?;
+        let certain = certain_prefix(&insts, feedback);
+        if insts.iter().any(|inst| {
+            inst.op == Op::Prologue || (needs_frame(inst.op) && has_run(feedback, certain, inst.pc))
+        }) {
+            return Err("the callee runs an instruction only tier 0 has");
+        }
         let Some(left) = self.budget.get().checked_sub(words) else {
             return Err("the compilation has planned enough callees");
         };
@@ -4583,7 +4592,7 @@ impl<'a> Builder<'a> {
         if plan.loops != 0 || !plan.loop_headers.is_empty() {
             return Err("the callee loops");
         }
-        let certain = certain_prefix(&plan, feedback);
+        let certain = certain_prefix(&plan.insts, feedback);
         let mut result = Ty::Bottom;
         for (position, action) in plan.actions.iter().enumerate() {
             let frameless = match *action {
@@ -5497,14 +5506,28 @@ impl<'a> Builder<'a> {
 /// frame is an exit, and exits that turn out frequent stop the callee from being inlined
 /// ([`crate::runtime::MAX_FRAME_HANDOFFS`]). The branch on a builtin's binding is not a
 /// branch of the program.
-fn certain_prefix(plan: &Plan, feedback: &[i32]) -> usize {
+fn certain_prefix(insts: &[Inst], feedback: &[i32]) -> usize {
     if feedback.iter().any(|&word| word != 0) {
         return 0;
     }
-    plan.insts
+    insts
         .iter()
         .find(|inst| ends_block(inst.op) && inst.op != Op::BranchUnlessBuiltin)
         .map_or(usize::MAX, |inst| inst.pc)
+}
+
+/// Whether an instruction with `op` needs its frame whatever its operands are: the planner
+/// makes it a step that may run R code.
+fn needs_frame(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BoundEval
+            | Op::CallTailUpdate
+            | Op::DispatchSubject
+            | Op::CallBuiltinRebinding
+            | Op::At
+            | Op::Internal
+    )
 }
 
 /// Whether the callee's instruction at `pc` has run: it recorded a value, or it lies in the
@@ -5519,7 +5542,7 @@ fn has_run(feedback: &[i32], certain: usize, pc: usize) -> bool {
 unsafe fn has_read(plan: &Plan, function: Sexp, formal: Sexp) -> bool {
     unsafe {
         let feedback = values::ints(function.cdr().cdr().element(FEEDBACK));
-        let certain = certain_prefix(plan, feedback);
+        let certain = certain_prefix(&plan.insts, feedback);
         let slot = plan.slots.iter().position(|&symbol| symbol == formal);
         let peeks = |steps: &[(Action, StateId)]| {
             steps.iter().any(
