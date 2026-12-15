@@ -7544,7 +7544,7 @@ unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
     let header = interp().bytecode.registers.len();
     reserve_registers(header + 1)?;
     *register_address(header) = env;
-    let result = run_at(function, code, header, header + 1);
+    let result = run_at::<false>(function, code, header, header + 1);
     interp().bytecode.registers.truncate(header);
     result
 }
@@ -7552,7 +7552,7 @@ unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
 /// Runs the body of `function`, compiled to `code`, in the slot frame whose header register is
 /// `header` and whose `slots` slots follow it. The caller truncates the register file to the header.
 pub unsafe fn run_slots(function: Sexp, header: usize, slots: usize) -> R<Sexp> {
-    run_at(function, function.cdr(), header, header + 1 + slots)
+    run_at::<false>(function, function.cdr(), header, header + 1 + slots)
 }
 
 /// How many slots the frame of `code`, compiled with a slot table, has.
@@ -7569,13 +7569,22 @@ pub unsafe fn frame_slot_names<'a>(function: Sexp) -> &'a [Sexp] {
 
 /// Runs `code` in the activation whose header register is `header` and whose own registers
 /// start at `base`, after the header and any slots.
-unsafe fn run_at(function: Sexp, code: Sexp, header: usize, base: usize) -> R<Sexp> {
+///
+/// `DIRECT` is a call from compiled code whose planned frame reserved the registers
+/// ([`call_compiled`]): a body with optimized code enters it at once, without the schedule.
+unsafe fn run_at<const DIRECT: bool>(
+    function: Sexp,
+    code: Sexp,
+    header: usize,
+    base: usize,
+) -> R<Sexp> {
     let heap = crate::heap();
     heap.root(code);
     let mark = heap.handle_mark();
     let constants = code.cdr();
-    let register_count = *pool_ints(constants, REGISTERS) as usize;
-    reserve_registers(base + register_count)?;
+    if !DIRECT {
+        reserve_registers(base + *pool_ints(constants, REGISTERS) as usize)?;
+    }
     let profile = pool_ints(constants, PROFILE);
     let entries = (*profile.add(profile::ENTRIES)).saturating_add(1);
     *profile.add(profile::ENTRIES) = entries;
@@ -7602,8 +7611,17 @@ unsafe fn run_at(function: Sexp, code: Sexp, header: usize, base: usize) -> R<Se
     };
     // The tiers' schedule fires at a few entries of a body, so the common entry runs the code
     // here, in this frame, and the scheduled one goes out of line.
-    let result = if entries >= *profile.add(profile::NEXT) {
-        run_scheduled_entry(&mut machine, entries)
+    let result = if DIRECT
+        && let Some(tier) = tier()
+        && pool_entry(constants, TIER1) != nil()
+    {
+        match (tier.enter)(&mut machine) {
+            Some(TierExit::Finished(result)) => result,
+            exit => run_tier_exit(&mut machine, exit),
+        }
+    } else if entries >= *profile.add(profile::NEXT) {
+        let exit = entry_event(&mut machine, entries);
+        run_tier_exit(&mut machine, exit)
     } else {
         execute_code(&mut machine, 0)
     };
@@ -7658,11 +7676,11 @@ pub unsafe fn resume_slots(
     }
 }
 
-/// Runs an activation whose entry the tiers' schedule picked: the optimizing tier may run it,
-/// or hand it back to resume at a pc.
+/// Runs an activation the optimizing tier may have run, as its exit says: finished, handed
+/// back to resume at a pc, or not entered.
 #[inline(never)]
-unsafe fn run_scheduled_entry(machine: &mut Machine<'_>, entries: i32) -> R<Sexp> {
-    match entry_event(machine, entries) {
+unsafe fn run_tier_exit(machine: &mut Machine<'_>, exit: Option<TierExit>) -> R<Sexp> {
+    match exit {
         Some(TierExit::Finished(result)) => result,
         Some(TierExit::Resume { pc, pending }) => match pending {
             Some(unwind) => {
@@ -7852,7 +7870,7 @@ pub unsafe fn call_compiled(
         Planned::Pushed(frame) => {
             let base = frame.header + 1 + frame.slots;
             let result = eval::on_large_stack(|| {
-                run_at(frame.function, frame.function.cdr(), frame.header, base)
+                run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
             });
             // The lean return when the frame has nothing to run or keep on the way out.
             match result {
@@ -8709,7 +8727,7 @@ unsafe fn count_entry(state: &mut Activation<'_, '_>) -> usize {
     scheduled_entry_in_place(state, entries)
 }
 
-/// [`run_scheduled_entry`] for a body entered in place.
+/// [`run_at`]'s scheduled entry for a body entered in place.
 #[inline(never)]
 unsafe fn scheduled_entry_in_place(state: &mut Activation<'_, '_>, entries: i32) -> usize {
     // Compiled code runs on the native stack, and a call it hands to this loop may enter the
