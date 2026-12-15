@@ -72,8 +72,7 @@ use {
     rustc_hash::{FxHashMap, FxHashSet},
     smallvec::{SmallVec, smallvec},
     std::{
-        ffi::c_void,
-        hash::{Hash, Hasher},
+            hash::{Hash, Hasher},
         marker::PhantomData,
         mem::MaybeUninit,
         ops::Range,
@@ -708,18 +707,6 @@ pub struct Tier {
     /// [`Tier::entry_threshold`] times. Returns `None` to let the interpreter run it from the
     /// start.
     pub enter: unsafe fn(&mut Machine<'_>) -> Option<TierExit>,
-    /// Runs the optimized code of a body without loops for a call that compiled code makes
-    /// directly ([`call_compiled`]), in the slot frame whose header register is `header` and
-    /// whose registers start at `base`, and finishes the call in tier 0 when the code leaves.
-    /// `caller` is the calling compiled code's activation, which [`call_compiled`] passes on
-    /// untouched. Returns `None`, having done nothing, when the body has loops or no code it can
-    /// enter, and [`run_at`] then runs the call.
-    pub direct: unsafe fn(
-        caller: *mut c_void,
-        function: Sexp,
-        header: usize,
-        base: usize,
-    ) -> Option<R<Sexp>>,
     /// Entries after which a body without optimized code asks [`Tier::enter`] to compile it.
     pub entry_threshold: i32,
     /// Called when a body without optimized code reaches the entry that starts its recording
@@ -7609,6 +7596,13 @@ unsafe fn run_at<const DIRECT: bool>(
     }
 }
 
+/// Runs the body of `function` for [`call_compiled`] in the slot frame whose header register
+/// is `header` and whose body's registers start at `base`, which the planned frame reserved:
+/// a body with optimized code enters it at once, without the schedule.
+pub unsafe fn run_direct(function: Sexp, header: usize, base: usize) -> R<Sexp> {
+    run_at::<true>(function, function.cdr(), header, base)
+}
+
 /// Continues the body of `function` at `pc` in the slot frame whose header register is
 /// `header`, whose frame [`eval::enter`] pushed and whose slots and registers the caller wrote:
 /// how the optimizing tier hands over a call it ran without a frame once that call has to leave
@@ -7821,16 +7815,18 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 }
 
 /// The closure call at `pc` for the optimizing tier, when its callee has compiled code: the
-/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]) and the body runs in a
-/// nested activation ([`run_at`]), which enters the compiled code directly, with no resume
-/// record, reload or dispatch on either side. A deoptimized body goes on in tier 0 inside that
-/// activation. A call the plan does not take runs as [`step_one`] runs it. `caller` goes to
-/// [`Tier::direct`].
+/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]), `enter` runs the body
+/// in it, given the callee, the frame's header register and the register its body's registers
+/// start at, and the frame is popped as tier 0 pops it ([`pop_planned_frame`]), with no resume
+/// record, reload or dispatch on either side. `enter` enters the callee's compiled code
+/// directly, and [`run_direct`] runs a body it cannot enter. A call the plan does not take runs
+/// as [`step_one`] runs it.
+#[inline(always)]
 pub unsafe fn call_compiled(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
-    caller: *mut c_void,
+    enter: impl FnOnce(Sexp, usize, usize) -> R<Sexp>,
 ) -> StepEnd {
     let state = stepper.state(machine);
     let planned = if *state.header == (*state.heap).known().nil {
@@ -7848,16 +7844,7 @@ pub unsafe fn call_compiled(
         }
         Planned::Pushed(frame) => {
             let base = frame.header + 1 + frame.slots;
-            let result = eval::on_large_stack(|| {
-                match tier()
-                    .and_then(|tier| (tier.direct)(caller, frame.function, frame.header, base))
-                {
-                    Some(result) => result,
-                    None => {
-                        run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
-                    }
-                }
-            });
+            let result = eval::on_large_stack(|| enter(frame.function, frame.header, base));
             // The lean return when the frame has nothing to run or keep on the way out.
             match result {
                 Ok(value)
