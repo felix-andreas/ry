@@ -1086,7 +1086,7 @@ pub unsafe extern "C" fn jit_load(activation: *mut Activation, pc: i64, slot: i6
 pub unsafe extern "C" fn jit_record(activation: *mut Activation, pc: i64, value: *mut Header) {
     unsafe {
         if let Some(value) = Sexp::from_raw(value) {
-            bytecode::record_value(machine(&*activation).code, pc as usize, value);
+            bytecode::record_feedback(machine(&*activation).code.cdr(), pc as usize, value);
         }
     }
 }

@@ -2658,15 +2658,6 @@ pub mod feedback {
     pub const UNCOPIED_ALTREP: u32 = 1 << 18;
 }
 
-/// The feedback tier 0 recorded at `pc` of the byte code `code`: the [`feedback`] kinds of the
-/// values a value-producing instruction made, or the branch bits of a `JumpUnless`. Tier 0 only
-/// adds bits, so what it reports never shrinks until the optimizing tier clears the record.
-pub unsafe fn feedback_bits(code: Sexp, pc: usize) -> u32 {
-    values::ints(code.cdr().element(FEEDBACK))
-        .get(pc)
-        .map_or(0, |&bits| bits as u32)
-}
-
 /// The [`feedback`] bit for `value`.
 pub unsafe fn value_kind(value: Sexp) -> u32 {
     if value.is_altrep() {
@@ -3194,21 +3185,21 @@ unsafe fn switch_default(tag: Sexp) -> bool {
 }
 
 /// Where [`switch_table`] keeps the alternatives' names, as a character vector.
-const SWITCH_NAMES: usize = 0;
+pub const SWITCH_NAMES: usize = 0;
 /// Where it keeps, for each name, the arm that name runs (0 for none).
-const SWITCH_NAME_ARMS: usize = 1;
+pub const SWITCH_NAME_ARMS: usize = 1;
 /// Where it keeps the default's arm (first; 0 for none, -1 for an empty default and
 /// [`SWITCH_DUPLICATE_DEFAULTS`] for more than one, which are errors) and then, for each
 /// position, the arm a numeric selector runs (-1 for an empty alternative, which is an error).
-const SWITCH_POSITION_ARMS: usize = 2;
+pub const SWITCH_POSITION_ARMS: usize = 2;
 /// The default's arm when the call has two defaults, which a string selector rejects before it
 /// looks for a match and a numeric selector never consults.
-const SWITCH_DUPLICATE_DEFAULTS: i32 = -2;
+pub const SWITCH_DUPLICATE_DEFAULTS: i32 = -2;
 /// Where it keeps, for arms 0, 1, 2, ..., the constant pool index of the integer scalar
 /// [`Op::SwitchArm`] returns for that arm. The arm tests compare those scalars by identity, and a
 /// code image keeps each pool entry as one object but does not keep an object shared between two
 /// constants, so the table names the scalars by pool index rather than holding them.
-const SWITCH_NUMBERS: usize = 3;
+pub const SWITCH_NUMBERS: usize = 3;
 /// Where it keeps the `switch` call, which its errors name.
 const SWITCH_CALL: usize = 4;
 
@@ -3309,28 +3300,6 @@ unsafe fn switch_arm(selector: Sexp, table: Sexp) -> R<usize> {
         },
     };
     Ok(arm as usize)
-}
-
-/// What [`Op::SwitchArm`] answers for a string selector that is one of the alternatives' names,
-/// as (the name, the integer scalar it returns) in the alternatives' order, so compiled code can
-/// find the arm of an interned selector by identity, as [`switch_arm`] first does. Empty when a
-/// string selector is an error, as for a `switch` with two defaults.
-pub unsafe fn switch_name_results(table: Sexp, constants: Sexp) -> Vec<(Sexp, Sexp)> {
-    if values::ints(table.element(SWITCH_POSITION_ARMS))[0] == SWITCH_DUPLICATE_DEFAULTS {
-        return Vec::new();
-    }
-    let names = table.element(SWITCH_NAMES);
-    let numbers = values::ints(table.element(SWITCH_NUMBERS));
-    values::ints(table.element(SWITCH_NAME_ARMS))
-        .iter()
-        .enumerate()
-        .map(|(index, &arm)| {
-            (
-                names.element(index),
-                constants.element(numbers[arm as usize] as usize),
-            )
-        })
-        .collect()
 }
 
 /// Whether bytecode can run this `.ry_match` call's arms: every arm is `pattern => value` or
@@ -8208,11 +8177,6 @@ pub unsafe fn lookup_hints(code: Sexp) -> *mut u32 {
     LookupCache::of(code).hints
 }
 
-/// Records `value`'s kind as type feedback for the instruction at `pc`.
-pub unsafe fn record_value(code: Sexp, pc: usize, value: Sexp) {
-    record_feedback(code.cdr(), pc, value);
-}
-
 /// Marks the `GetVar` at `pc` as one that called an active binding.
 pub unsafe fn record_active_binding(code: Sexp, pc: usize) {
     if let Some(bits) = values::ints_mut(code.cdr().element(FEEDBACK)).get_mut(pc) {
@@ -8748,7 +8712,14 @@ unsafe fn scheduled_entry_in_place(state: &mut Activation<'_, '_>, entries: i32)
     match event {
         Some(TierExit::Finished(Ok(value))) => leave_fast::<false, false, GUARDING>(state, value)
             .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
-            .or_else(|| (state.stepping && leave_stepped(state, value)).then_some(STOP))
+            .or_else(|| {
+                if state.stepping {
+                    leave_fast::<false, true, GUARDING>(state, value)
+                        .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
+                } else {
+                    None
+                }
+            })
             .or_else(|| {
                 if activity::summary_only() {
                     leave_summarized(state, value)
@@ -9579,12 +9550,6 @@ const SUMMARIZED: u8 = 2;
 #[inline(never)]
 unsafe fn return_stepped(state: &mut Activation<'_, '_>, at: usize) -> bool {
     let value = *state.registers.add(*state.code.add(at + 1) as usize);
-    leave_stepped(state, value)
-}
-
-/// Ends a stepped call's callee with `value` when the lean exit applies, as [`leave_fast`] does.
-#[inline(always)]
-unsafe fn leave_stepped(state: &mut Activation<'_, '_>, value: Sexp) -> bool {
     leave_fast::<false, true, GUARDING>(state, value)
         .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
         .is_some()
@@ -16511,7 +16476,9 @@ unsafe fn slot_call_dispatches(definition: &BuiltinDef, function: Sexp, args: &[
     }
 }
 
-unsafe fn record_feedback(constants: Sexp, pc: usize, value: Sexp) {
+/// Records `value`'s kind as type feedback for the instruction at `pc` of the code whose
+/// constant pool is `constants`.
+pub unsafe fn record_feedback(constants: Sexp, pc: usize, value: Sexp) {
     let feedback = constants.element(FEEDBACK);
     values::ints_mut(feedback)[pc] |= value_kind(value) as i32;
 }

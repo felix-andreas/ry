@@ -1987,8 +1987,10 @@ impl<'p> Translator<'p> {
     }
 
     /// The integer scalar `switch`'s arm answers for the selector in register `selector`, a
-    /// string scalar whose element is one of the names of the `switch` with `table` itself
-    /// ([`bytecode::switch_name_results`]). Any other selector goes to `stepped`.
+    /// string scalar whose element is one of the names of the `switch` with `table` itself,
+    /// found by identity as tier 0 first looks for it, since the selector is interned. Any
+    /// other selector goes to `stepped`, as does every string when the `switch` has two
+    /// defaults, which is an error for a string selector.
     unsafe fn switch_arm(
         &mut self,
         selector: usize,
@@ -2021,7 +2023,18 @@ impl<'p> Translator<'p> {
         let element = self.builder.ins().load(I64, flags(), value, DATA);
         let answered = self.builder.create_block();
         self.builder.append_block_param(answered, I64);
-        for (name, result) in bytecode::switch_name_results(table, constants) {
+        let names = table.element(bytecode::SWITCH_NAMES);
+        let numbers = values::ints(table.element(bytecode::SWITCH_NUMBERS));
+        let name_arms = if values::ints(table.element(bytecode::SWITCH_POSITION_ARMS))[0]
+            == bytecode::SWITCH_DUPLICATE_DEFAULTS
+        {
+            &[][..]
+        } else {
+            values::ints(table.element(bytecode::SWITCH_NAME_ARMS))
+        };
+        for (index, &arm) in name_arms.iter().enumerate() {
+            let name = names.element(index);
+            let result = constants.element(numbers[arm as usize] as usize);
             let matched =
                 self.builder
                     .ins()
