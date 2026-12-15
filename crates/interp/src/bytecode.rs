@@ -6427,28 +6427,19 @@ impl Compiler {
         subject: Sexp,
         name: Sexp,
     ) -> R<()> {
-        let symbol = self.constant(head);
-        let expected = self.constant(primitive);
+        let guard = self.guard(call, head, primitive)?;
         let call_constant = self.call_site(call)?;
         let name_constant = self.constant(name);
         let shape = self.shape()?;
-        let cache = self.cache();
         let mark = self.next_register;
-        let function = self.allocate();
-        self.emit(Op::GetFun, &[function, symbol, cache, call_constant]);
-        let generic = self.emit_patchable(Op::BranchUnlessSame, &[function, expected, 0]);
         let object = self.allocate();
         self.expression(subject, object)?;
         self.emit(
             Op::Field,
             &[dst, object, name_constant, call_constant, shape],
         );
-        let done = self.emit_patchable(Op::Jump, &[0]);
-        self.patch(generic);
-        self.generic_call(dst, function, call_constant, None);
-        self.patch(done);
         self.release_to(mark);
-        Ok(())
+        self.cold_fallback(guard.as_slice(), call, dst)
     }
 
     /// The constant [`Op::Closure`] makes a nested function's closures from: the body, or in

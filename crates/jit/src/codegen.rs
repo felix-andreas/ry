@@ -1621,11 +1621,21 @@ impl<'p> Translator<'p> {
             self.builder.ins().jump(done, &[]);
             self.builder.switch_to_block(stepped);
         }
+        let refining = self.builder.create_block();
+        if let (Fast::Field { name }, Some((register, _))) = (fast, dst) {
+            let stepped = self.builder.create_block();
+            self.builder.set_cold_block(stepped);
+            let subject = self.frame.plan.insts[position].operand(1);
+            let element = self.field(subject, name, stepped);
+            self.store_register(register, element);
+            self.set_visible(before, true);
+            self.builder.ins().jump(refining, &[]);
+            self.builder.switch_to_block(stepped);
+        }
         // Tier 0's fast handler runs no R code, so where it applies the step needs none of the
         // write-back, validation and reload below, and the compiled op costs no more than
         // tier 0's.
-        let refining = self.builder.create_block();
-        if matches!(fast, Fast::Read | Fast::Store(_)) {
+        if matches!(fast, Fast::Read | Fast::Store(_) | Fast::Field { .. }) {
             if let Fast::Store(slot) = fast {
                 self.flush_slot(before, slot, failed);
             }
@@ -2049,6 +2059,101 @@ impl<'p> Translator<'p> {
         self.builder.ins().jump(stepped, &[]);
         self.builder.switch_to_block(answered);
         self.builder.block_params(answered)[0]
+    }
+
+    /// The first element of the list in register `subject` whose name is `name`, an interned
+    /// ASCII `CHARSXP`, compared by identity. A subject that is not a list, is an object or
+    /// ALTREP, or has no such name goes to `stepped`.
+    fn field(&mut self, subject: usize, name: Sexp, stepped: Label) -> Value {
+        let value = self.load_register(subject);
+        let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+        let list = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, SexpType::List as i64);
+        let list = self.builder.ins().uextend(I32, list);
+        let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+        let observed = self
+            .builder
+            .ins()
+            .band_imm_u(bits, OBJECT_FLAG | ALTREP_FLAG);
+        // `list` is 1 or 0, so it exceeds the flag bits only for a plain list.
+        let plain = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, list, observed);
+        let walk = self.builder.create_block();
+        self.builder.append_block_param(walk, I64);
+        let attributes = self.builder.ins().load(I64, flags(), value, ATTRIB);
+        self.builder
+            .ins()
+            .brif(plain, walk, &[attributes], stepped, &[]);
+
+        // The attributes are a pairlist ending in `NULL`.
+        self.builder.switch_to_block(walk);
+        let attribute = self.builder.block_params(walk)[0];
+        let ended = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, attribute, self.nil);
+        let tagged = self.builder.create_block();
+        self.builder.ins().brif(ended, stepped, &[], tagged, &[]);
+        self.builder.switch_to_block(tagged);
+        let tag = self.builder.ins().load(I64, flags(), attribute, TAG);
+        let named = self.builder.ins().icmp_imm_s(
+            IntCC::Equal,
+            tag,
+            values::symbols().names.as_ptr() as i64,
+        );
+        let next = self.builder.ins().load(I64, flags(), attribute, CDR);
+        let found = self.builder.create_block();
+        self.builder.ins().brif(named, found, &[], walk, &[next]);
+
+        self.builder.switch_to_block(found);
+        let names = self.builder.ins().load(I64, flags(), attribute, CAR);
+        let kind = self.builder.ins().uload8(I32, flags(), names, KIND);
+        let strings = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, SexpType::String as i64);
+        let strings = self.builder.ins().uextend(I32, strings);
+        let bits = self.builder.ins().uload8(I32, flags(), names, FLAGS);
+        let altrep = self.builder.ins().band_imm_u(bits, ALTREP_FLAG);
+        let plain = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, strings, altrep);
+        let search = self.builder.create_block();
+        self.builder.append_block_param(search, I64);
+        let zero = self.builder.ins().iconst(I64, 0);
+        self.builder.ins().brif(plain, search, &[zero], stepped, &[]);
+
+        self.builder.switch_to_block(search);
+        let index = self.builder.block_params(search)[0];
+        let length = self.builder.ins().load(I64, flags(), names, LENGTH);
+        let inside = self
+            .builder
+            .ins()
+            .icmp(IntCC::SignedLessThan, index, length);
+        let compare = self.builder.create_block();
+        self.builder.ins().brif(inside, compare, &[], stepped, &[]);
+        self.builder.switch_to_block(compare);
+        let offset = self.builder.ins().imul_imm_s(index, 8);
+        let address = self.builder.ins().iadd(names, offset);
+        let candidate = self.builder.ins().load(I64, flags(), address, DATA);
+        let matched =
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, candidate, name.as_ptr() as i64);
+        let following = self.builder.ins().iadd_imm_s(index, 1);
+        let read = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(matched, read, &[], search, &[following]);
+
+        self.builder.switch_to_block(read);
+        let address = self.builder.ins().iadd(value, offset);
+        self.builder.ins().load(I64, flags(), address, DATA)
     }
 
     /// Whether a `for` loop of unknown element type can step through `value` with

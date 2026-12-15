@@ -621,6 +621,11 @@ pub enum Fast {
     No,
     /// A read of `[`, `[[` or `$`, which writes only its destination register.
     Read,
+    /// `x$name` for an ASCII `name` (a `CHARSXP`, never `NA` or empty): compiled code finds the
+    /// first element named exactly `name` in a list that is not an object or ALTREP by comparing
+    /// the interned names by identity, as tier 0's fast handler does, and runs that handler for
+    /// anything else.
+    Field { name: Sexp },
     /// A store into this slot's vector, which the handler finds in the frame and changes in
     /// place.
     Store(usize),
@@ -1847,7 +1852,7 @@ impl Plan<'_> {
                     continue;
                 }
                 Action::Step {
-                    fast: Fast::Inspect { .. } | Fast::Switch { .. },
+                    fast: Fast::Inspect { .. } | Fast::Switch { .. } | Fast::Field { .. },
                     ..
                 } => Work {
                     native: 1,
@@ -3106,12 +3111,21 @@ impl<'a> Builder<'a> {
                                 .into_iter()
                                 .filter(|&register| !state.registers[register].is_plain()),
                         );
+                        let name = self.constant(operand(2)).car();
+                        let fast = if name != values::na_string()
+                            && name.has_gp(gp::ASCII)
+                            && name.length() != 0
+                        {
+                            Fast::Field { name }
+                        } else {
+                            Fast::Read
+                        };
                         self.fast_step(
                             state,
                             Some((operand(0), feedback)),
                             subject,
                             Effect::PureUnlessObserved,
-                            Fast::Read,
+                            fast,
                         )
                     }
                 }
