@@ -902,9 +902,15 @@ unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct
             let validate = mode == stepping::VALIDATED;
             let deferred =
                 !direct && (mode == stepping::QUIET || layout(activation).inlined.is_some());
-            let stepper = &mut activation.stepper;
+            let caller: *mut Activation = activation;
+            let stepper = &mut (*caller).stepper;
             let stepped = if direct {
-                Some(bytecode::call_compiled(stepper, machine, pc as usize))
+                Some(bytecode::call_compiled(
+                    stepper,
+                    machine,
+                    pc as usize,
+                    caller.cast(),
+                ))
             } else {
                 step_unsignalled(deferred, || {
                     bytecode::step_one(stepper, machine, pc as usize)
