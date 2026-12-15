@@ -1072,6 +1072,12 @@ pub enum Action<'a> {
         base: usize,
         count: usize,
     },
+    /// `list()` of registers `args`, named by the tags of `call`'s arguments when any has one.
+    List {
+        dst: usize,
+        call: Sexp,
+        args: &'a [usize],
+    },
     /// Copies an unboxed scalar between registers.
     Move {
         dst: usize,
@@ -2154,6 +2160,7 @@ fn native(action: &Action<'_>) -> bool {
             | Action::Arithmetic { .. }
             | Action::Comparison { .. }
             | Action::Intrinsic { .. }
+            | Action::List { .. }
             | Action::SubAssign { .. }
             | Action::SubAssignMatrix { .. }
             | Action::LogicLeft { .. }
@@ -5538,9 +5545,20 @@ impl<'a> Builder<'a> {
         let definition = interp::eval::builtin_def(function)
             .map_err(|_| Refusal("a builtin without a definition"))?;
         let name = definition.name;
-        let untagged = values::pairlist_items(call.cdr())
-            .iter()
-            .all(|(tag, _)| *tag == values::nil());
+        let items = values::pairlist_items(call.cdr());
+        let untagged = items.iter().all(|(tag, _)| *tag == values::nil());
+        // `list()` with its arguments written out, one register each, allocates the list in
+        // compiled code and names it by the call's tags, as the builtin does.
+        if name == "list"
+            && items.len() == count
+            && items
+                .iter()
+                .all(|(_, value)| *value != values::symbols().dots)
+        {
+            state.registers[dst] = if untagged { Ty::List } else { Ty::Boxed };
+            state.visible = Some(true);
+            return Ok(Action::List { dst, call, args });
+        }
         let types: SmallVec<[Ty; 4]> = args
             .iter()
             .map(|&register| state.registers[register])

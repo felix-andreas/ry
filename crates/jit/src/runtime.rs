@@ -3189,6 +3189,54 @@ pub unsafe extern "C" fn jit_construct(
     }
 }
 
+/// `list()` of `count` values given as `(kind, bits)` pairs in the [`representation`] encoding,
+/// named by the tags of `call`'s arguments when any has one, as the builtin names it.
+pub unsafe extern "C" fn jit_list(
+    activation: *mut Activation,
+    call: *mut Header,
+    pairs: *const i64,
+    count: i64,
+) -> *mut Header {
+    unsafe {
+        boxed(activation, || {
+            let heap = heap();
+            let pairs = std::slice::from_raw_parts(pairs, 2 * count as usize);
+            let list = values::alloc(SexpType::List, count as usize)?;
+            for (index, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
+                let (kind, bits) = (pair[0] as i32, pair[1]);
+                let value = match kind {
+                    representation::INTEGER => values::scalar_integer(bits as i32)?,
+                    representation::DOUBLE => values::scalar_real(f64::from_bits(bits as u64))?,
+                    representation::LOGICAL => values::scalar_logical(bits as i32)?,
+                    _ => Sexp::from_raw(bits as *mut Header)
+                        .ok_or_else(|| error("compiled code listed a null item"))?,
+                };
+                heap.set_element(list, index, value);
+            }
+            let call = Sexp::from_raw(call).ok_or_else(|| error("compiled code listed no call"))?;
+            let tagged = |mut cell: Sexp| {
+                std::iter::from_fn(move || {
+                    (cell.kind() == SexpType::Pairlist).then(|| {
+                        let tag = cell.tag();
+                        cell = cell.cdr();
+                        tag
+                    })
+                })
+            };
+            if tagged(call.cdr()).any(|tag| tag != values::nil()) {
+                let names = values::alloc(SexpType::String, count as usize)?;
+                for (index, tag) in tagged(call.cdr()).enumerate() {
+                    if tag != values::nil() {
+                        heap.set_string_element(names, index, tag.car());
+                    }
+                }
+                values::set_attr(list, values::symbols().names, names)?;
+            }
+            Ok(list)
+        })
+    }
+}
+
 /// [`jit_construct`] for a native function, which has no activation to park an error in: the
 /// record, rooted until the native function returns, or null when the heap is exhausted, which
 /// fails the native function so that tier 0 reports it.

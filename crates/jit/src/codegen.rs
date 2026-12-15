@@ -967,6 +967,59 @@ impl<'p> Translator<'p> {
                 self.store_register(dst, value);
                 self.set_visible(&before, true);
             }
+            Action::List { dst, call, args } => {
+                let buffer = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    (16 * args.len().max(1)) as u32,
+                    3,
+                ));
+                for (index, &register) in args.iter().enumerate() {
+                    let ty = before.registers[register];
+                    let (kind, bits) = match ty {
+                        Ty::Dbl => {
+                            let value = self.use_register(register, ty);
+                            (
+                                representation::DOUBLE,
+                                self.builder.ins().bitcast(I64, MemFlagsData::new(), value),
+                            )
+                        }
+                        Ty::Int | Ty::Lgl => {
+                            let value = self.use_register(register, ty);
+                            let kind = if ty == Ty::Int {
+                                representation::INTEGER
+                            } else {
+                                representation::LOGICAL
+                            };
+                            (kind, self.builder.ins().sextend(I64, value))
+                        }
+                        Ty::Num => (
+                            representation::BOXED,
+                            self.box_for_tier0(position, register, ty, &before),
+                        ),
+                        _ => (representation::BOXED, self.load_register(register)),
+                    };
+                    let kind = self.builder.ins().iconst(I64, kind as i64);
+                    self.builder
+                        .ins()
+                        .stack_store(I64, kind, buffer, (16 * index) as i32);
+                    self.builder
+                        .ins()
+                        .stack_store(I64, bits, buffer, (16 * index + 8) as i32);
+                }
+                let pointer = self.builder.ins().stack_addr(I64, buffer, 0);
+                let call = self.builder.ins().iconst(I64, call.as_ptr() as i64);
+                let count = iconst(&mut self.builder, args.len());
+                let value = self
+                    .call(
+                        runtime::jit_list as *const () as usize,
+                        &[I64, I64, I64, I64],
+                        Some(I64),
+                        &[self.frame.activation, call, pointer, count],
+                    )
+                    .ok_or(Refusal("the list helper returned nothing"))?;
+                self.store_register(dst, value);
+                self.set_visible(&before, true);
+            }
             Action::Move { dst, src, ty } => {
                 // Only a scalar lives in a variable; any other value lives in the window.
                 if ty.in_variables() {
