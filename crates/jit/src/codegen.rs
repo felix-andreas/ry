@@ -2126,7 +2126,9 @@ impl<'p> Translator<'p> {
         let search = self.builder.create_block();
         self.builder.append_block_param(search, I64);
         let zero = self.builder.ins().iconst(I64, 0);
-        self.builder.ins().brif(plain, search, &[zero], stepped, &[]);
+        self.builder
+            .ins()
+            .brif(plain, search, &[zero], stepped, &[]);
 
         self.builder.switch_to_block(search);
         let index = self.builder.block_params(search)[0];
@@ -2141,10 +2143,10 @@ impl<'p> Translator<'p> {
         let offset = self.builder.ins().imul_imm_s(index, 8);
         let address = self.builder.ins().iadd(names, offset);
         let candidate = self.builder.ins().load(I64, flags(), address, DATA);
-        let matched =
-            self.builder
-                .ins()
-                .icmp_imm_s(IntCC::Equal, candidate, name.as_ptr() as i64);
+        let matched = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, candidate, name.as_ptr() as i64);
         let following = self.builder.ins().iadd_imm_s(index, 1);
         let read = self.builder.create_block();
         self.builder

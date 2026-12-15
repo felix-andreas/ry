@@ -625,7 +625,9 @@ pub enum Fast {
     /// first element named exactly `name` in a list that is not an object or ALTREP by comparing
     /// the interned names by identity, as tier 0's fast handler does, and runs that handler for
     /// anything else.
-    Field { name: Sexp },
+    Field {
+        name: Sexp,
+    },
     /// A store into this slot's vector, which the handler finds in the frame and changes in
     /// place.
     Store(usize),

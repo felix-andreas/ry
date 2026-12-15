@@ -881,9 +881,16 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// ([`bytecode::call_compiled`]). A call from an inlined body, which has no frame of its own
 /// for the callee's to sit on, is stepped.
 pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
-    unsafe { step_validated(activation, pc, stepping::VALIDATED, true) }
+    unsafe {
+        if layout(&*activation).inlined.is_some() {
+            return step_validated(activation, pc, stepping::VALIDATED, false);
+        }
+        step_validated(activation, pc, stepping::VALIDATED, true)
+    }
 }
 
+/// `direct` runs the call at `pc` through [`bytecode::call_compiled`], which signals as it
+/// goes: only a body's own frame calls directly.
 #[inline(always)]
 unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct: bool) -> i32 {
     unsafe {
@@ -892,16 +899,17 @@ unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct
             let heap = heap();
             let epoch = heap.binding_epoch();
             let mark = heap.handle_mark();
-            let deferred = mode == stepping::QUIET || layout(activation).inlined.is_some();
             let validate = mode == stepping::VALIDATED;
+            let deferred =
+                !direct && (mode == stepping::QUIET || layout(activation).inlined.is_some());
             let stepper = &mut activation.stepper;
-            let stepped = step_unsignalled(deferred, || {
-                if direct && !deferred {
-                    bytecode::call_compiled(stepper, machine, pc as usize)
-                } else {
+            let stepped = if direct {
+                Some(bytecode::call_compiled(stepper, machine, pc as usize))
+            } else {
+                step_unsignalled(deferred, || {
                     bytecode::step_one(stepper, machine, pc as usize)
-                }
-            });
+                })
+            };
             if heap.handle_mark() < mark {
                 handles_released_below(mark);
             }

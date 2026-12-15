@@ -707,6 +707,12 @@ pub struct Tier {
     /// [`Tier::entry_threshold`] times. Returns `None` to let the interpreter run it from the
     /// start.
     pub enter: unsafe fn(&mut Machine<'_>) -> Option<TierExit>,
+    /// Runs the optimized code of a body without loops for a call that compiled code makes
+    /// directly ([`call_compiled`]), in the slot frame whose header register is `header` and
+    /// whose registers start at `base`, and finishes the call in tier 0 when the code leaves.
+    /// Returns `None`, having done nothing, when the body has loops or no code it can enter, and
+    /// [`run_at`] then runs the call.
+    pub direct: unsafe fn(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>>,
     /// Entries after which a body without optimized code asks [`Tier::enter`] to compile it.
     pub entry_threshold: i32,
     /// Called when a body without optimized code reaches the entry that starts its recording
@@ -7291,7 +7297,15 @@ unsafe fn overwrite_scalar(value: Sexp, kind: SexpType, element: f64) -> bool {
     true
 }
 
+/// Counts an entry of `code` that bypasses [`run_at`], which counts the others.
+#[inline]
+pub unsafe fn count_direct_entry(code: Sexp) {
+    let entries = pool_ints(code.cdr(), PROFILE).add(profile::ENTRIES);
+    *entries = (*entries).saturating_add(1);
+}
+
 /// The number of `for` loops in `code`.
+#[inline]
 pub unsafe fn loop_count(code: Sexp) -> usize {
     pool_entry(code.cdr(), LOOPS).length() as usize / 4
 }
@@ -7830,7 +7844,12 @@ pub unsafe fn call_compiled(
         Planned::Pushed(frame) => {
             let base = frame.header + 1 + frame.slots;
             let result = eval::on_large_stack(|| {
-                run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
+                match tier().and_then(|tier| (tier.direct)(frame.function, frame.header, base)) {
+                    Some(result) => result,
+                    None => {
+                        run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
+                    }
+                }
             });
             // The lean return when the frame has nothing to run or keep on the way out.
             match result {
@@ -8164,6 +8183,7 @@ pub unsafe fn step(machine: &mut Machine<'_>, pc: usize) -> R<Stepped> {
 
 /// The frame-position hints of `code`'s lookup slots, one `u32` per slot, which compiled code
 /// reads to probe a frame without a search. The vector is never resized.
+#[inline]
 pub unsafe fn lookup_hints(code: Sexp) -> *mut u32 {
     LookupCache::of(code).hints
 }

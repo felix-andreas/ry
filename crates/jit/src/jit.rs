@@ -32,8 +32,8 @@ use {
     interp::{
         annotations,
         bytecode::{self, FEEDBACK, Machine, Op, PROFILE, Stepper, TIER1, Tier, TierExit, profile},
-        heap, interp,
-        unwind::{R, error},
+        conditions, heap, interp,
+        unwind::{R, Unwind, error},
         values,
     },
     runtime::{Activation, Child, Compiled, MAX_COLD_REFUSALS, MAX_COMPILES, Parked},
@@ -226,6 +226,7 @@ pub fn install_mode(mode: Mode) {
     MODE.with(|current| current.set(mode));
     bytecode::set_tier(Some(Tier {
         enter,
+        direct,
         entry_threshold: entries,
         worth_recording,
         back_edge,
@@ -253,11 +254,56 @@ unsafe fn enter(machine: &mut Machine<'_>) -> Option<TierExit> {
     unsafe {
         // Almost every entry finds the code it compiled earlier, so that path makes one
         // call, into the code.
-        let compiled = match specialized(machine) {
-            Some(compiled) => compiled,
-            None => compile_at_entry(machine)?,
+        let (compiled, proven) = match specialized(machine) {
+            Some(found) => found,
+            None => (compile_at_entry(machine)?, false),
         };
-        run(machine, compiled, 0)
+        run(machine, compiled, 0, proven)
+    }
+}
+
+/// [`Tier::direct`]: [`enter`] for a call that compiled code makes to a body without loops,
+/// without the activation tier 0 builds around [`enter`] ([`bytecode::run_at`]). A body with
+/// loops goes through that activation, because a deoptimization inside a loop resumes with the
+/// loop's state.
+unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> {
+    unsafe {
+        let code = function.cdr();
+        if bytecode::loop_count(code) != 0 {
+            return None;
+        }
+        let mut machine = Machine {
+            function,
+            code,
+            header,
+            base,
+            mark: 0,
+            loops: &mut [],
+        };
+        let (compiled, proven) = specialized(&machine)?;
+        let heap = heap();
+        heap.root(code);
+        machine.mark = heap.handle_mark();
+        bytecode::count_direct_entry(code);
+        let result = match run(&mut machine, compiled, 0, proven) {
+            Some(TierExit::Finished(result)) => {
+                bytecode::release_registers(base);
+                match result {
+                    Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
+                    other => other,
+                }
+            }
+            Some(TierExit::Resume { pc, pending }) => {
+                bytecode::resume_slots(function, header, pc, pending)
+            }
+            None => bytecode::resume_slots(function, header, 0, None),
+        };
+        // A frame's environment made while the body ran is marked as a compiled frame's.
+        let env = *bytecode::register_address(header);
+        if env != values::nil() {
+            env.set_gp_bits(gp::COMPILED_FRAME, false);
+        }
+        Some(result)
     }
 }
 
@@ -281,8 +327,10 @@ unsafe fn compile_at_entry<'a>(machine: &mut Machine<'_>) -> Option<&'a Compiled
 /// The code compiled for the activation's own enclosure, or portable code last proven for it,
 /// which almost every entry of a compiled body finds: [`compiled_for`]'s answer without the
 /// cases that change the body's state.
+/// The second answer says whether the code's last proof covers the enclosure, which leaves
+/// [`run`] only the epoch to check.
 #[inline(always)]
-unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
+unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<(&'a Compiled, bool)> {
     unsafe {
         let constants = machine.code.cdr();
         let tier1 = constants.element(TIER1);
@@ -294,13 +342,19 @@ unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
             return None;
         }
         let enclosure = machine.enclosure();
-        let entered = if (*address).portable {
-            runtime::proven_for(&*address, enclosure)
-                || runtime::sibling_of_checked(&*address, enclosure)
+        let (entered, proven) = if (*address).portable {
+            let proven = runtime::proven_for(&*address, enclosure);
+            (
+                proven || runtime::sibling_of_checked(&*address, enclosure),
+                proven,
+            )
         } else {
             // A dead enclosure's address may be reused by the live one, so the weak key decides.
-            (*address).enclosure == enclosure
-                && tier1.external_protected().weak_key() != values::nil()
+            (
+                (*address).enclosure == enclosure
+                    && tier1.external_protected().weak_key() != values::nil(),
+                true,
+            )
         };
         if !entered {
             return None;
@@ -309,7 +363,7 @@ unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
         if state >= 0 && state & runtime::LOOPS_ONLY != 0 {
             return None;
         }
-        Some(&*address)
+        Some((&*address, proven))
     }
 }
 
@@ -588,7 +642,7 @@ unsafe fn back_edge(machine: &mut Machine<'_>, target: usize) -> Option<TierExit
         if !compiled.osr.contains(&target) {
             return None;
         }
-        run(machine, compiled, target)
+        run(machine, compiled, target, false)
     }
 }
 
@@ -1228,13 +1282,21 @@ fn inlined_plans<'a>(plan: &'a Plan<'a>, found: &mut Vec<(Sexp, &'a Plan<'a>)>) 
 }
 
 /// Runs compiled code for the activation from `entry_pc`. `None` hands the activation to the
-/// interpreter unchanged.
+/// interpreter unchanged. `proven` says the code's last proof covers the activation's
+/// enclosure ([`specialized`]).
 #[inline(always)]
-unsafe fn run(machine: &mut Machine<'_>, compiled: &Compiled, entry_pc: usize) -> Option<TierExit> {
+unsafe fn run(
+    machine: &mut Machine<'_>,
+    compiled: &Compiled,
+    entry_pc: usize,
+    proven: bool,
+) -> Option<TierExit> {
     unsafe {
         // A loop entry resumes an activation whose frame may have bound a name before the
         // compiler started watching it, which no epoch change records.
-        if !runtime::valid(compiled, machine, entry_pc != 0) {
+        if !(proven && entry_pc == 0 && heap().binding_epoch() == compiled.epoch.get())
+            && !runtime::valid(compiled, machine, entry_pc != 0)
+        {
             runtime::invalidate(machine.code);
             return None;
         }
