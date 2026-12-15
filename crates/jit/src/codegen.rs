@@ -18,13 +18,13 @@ use {
     crate::{
         analysis::{
             self, Action, Argument, Effect, Fast, Fold, IN_PLACE_SLOTS, Inspection, Intrinsic,
-            Numeric, Passing, Plan, Refusal, StateId, StateRef, Store, Ty, jump_target, marks,
-            status,
+            Numeric, Passing, Plan, Refusal, Spread, StateId, StateRef, Store, Ty, jump_target,
+            marks, status,
         },
         native,
         runtime::{
-            self, Activation, ArgumentSource, Exit, Handoffs, Inlined, Layout, element, offset,
-            outcome, reason, representation, stepping,
+            self, Activation, ArgumentSource, Exit, Handoffs, Inlined, Layout, SpreadArguments,
+            element, offset, outcome, reason, representation, stepping,
         },
     },
     heap::{
@@ -281,6 +281,12 @@ enum Passed {
     Lazy,
     /// A literal nothing evaluates: the default of a formal a call leaves out.
     Literal(Sexp),
+    /// The element at `index` of the `...` of the caller, whose activation is `caller`
+    /// ([`Passing::Dotted`] in the compiled body itself).
+    RootDots {
+        caller: Value,
+        index: u32,
+    },
 }
 
 /// An object tier 0 already holds for a value compiled code keeps unboxed.
@@ -830,10 +836,12 @@ impl<'p> Translator<'p> {
                 args,
                 positions,
                 forces,
+                spread,
                 dst,
             } => {
                 self.inlined_call(
-                    position, before, steps, callee, function, call, args, positions, forces, dst,
+                    position, before, steps, callee, function, call, args, positions, forces,
+                    spread, dst,
                 )?;
             }
             Action::NativeCall {
@@ -1959,6 +1967,7 @@ impl<'p> Translator<'p> {
         args: &[Passing],
         positions: &[i32],
         forces: &[u64],
+        spread: Option<Spread>,
         dst: (usize, Ty),
     ) -> Result<(), Refusal> {
         let plan = self.frame.plan;
@@ -1977,10 +1986,9 @@ impl<'p> Translator<'p> {
         let mut force_ranges: SmallVec<[u32; 5]> = SmallVec::new();
         force_ranges.push(0);
         let parameters = values::pairlist_items(function.car());
-        for (index, ((argument, &mask), &(formal, _))) in
-            args.iter().zip(forces).zip(&parameters).enumerate()
-        {
-            if let Some(slot) = callee.slots.iter().position(|&symbol| symbol == formal)
+        for (index, (argument, &mask)) in args.iter().zip(forces).enumerate() {
+            if let Some(&(formal, _)) = parameters.get(index)
+                && let Some(slot) = callee.slots.iter().position(|&symbol| symbol == formal)
                 && let Some(holder) = formals.get_mut(slot)
             {
                 *holder = index as u8;
@@ -2012,10 +2020,27 @@ impl<'p> Translator<'p> {
                         symbol,
                     },
                 },
-                Passing::Promise | Passing::Omitted => Passed::Lazy,
+                // An inlined caller's `...` holds its targets after its formals, which the
+                // argument's mask names.
+                Passing::Dotted(element) => match &self.frame.call {
+                    Some(call) => {
+                        *call
+                            .passed
+                            .get(mask.trailing_zeros() as usize)
+                            .ok_or(Refusal(
+                                "an argument in `...` the inlined call was not passed",
+                            ))?
+                    }
+                    None => Passed::RootDots {
+                        caller: self.frame.activation,
+                        index: element as u32,
+                    },
+                },
+                Passing::Promise | Passing::Omitted | Passing::Dots => Passed::Lazy,
                 Passing::Literal(value) => Passed::Literal(value),
             };
             sources.push(match argument {
+                _ if matches!(args.get(index), Some(Passing::Dots)) => ArgumentSource::Dots,
                 _ if positions.get(index).is_none_or(|&position| position < 0) => {
                     ArgumentSource::Omitted
                 }
@@ -2024,6 +2049,7 @@ impl<'p> Translator<'p> {
                 Passed::Variable { symbol, .. } => ArgumentSource::Root(symbol),
                 Passed::Lazy => ArgumentSource::Unread,
                 Passed::Literal(value) => ArgumentSource::Literal(value),
+                Passed::RootDots { .. } => ArgumentSource::Spread,
             });
             passed.push(argument);
             // Forcing this argument forces the caller's formals in `mask`, and with each of
@@ -2116,6 +2142,11 @@ impl<'p> Translator<'p> {
             dst: dst.0 as u32,
             formals: sources.into_boxed_slice(),
             positions: positions.into(),
+            spread: spread.map(|spread| SpreadArguments {
+                at: spread.at,
+                names: spread.names.into(),
+                guarded: spread.guarded,
+            }),
             entries: Cell::new(0),
             handoffs: Cell::new(0),
         }));
@@ -4512,6 +4543,27 @@ impl<'p> Translator<'p> {
                 self.guard(found, unforced);
                 Some((self.load_slot_cell(slot), borrowed))
             }
+            Some(Passed::RootDots { caller, index }) => {
+                let index = self.builder.ins().iconst(I64, i64::from(index));
+                let slot_constant = iconst(&mut self.builder, slot);
+                let forcing = self.builder.ins().iconst(I64, i64::from(forcing));
+                let result = self
+                    .call(
+                        runtime::jit_load_dotted as *const () as usize,
+                        &[I64, I64, I64, I64, I64],
+                        Some(I32),
+                        &[caller, index, self.frame.activation, slot_constant, forcing],
+                    )
+                    .ok_or(Refusal("a helper without a result"))?;
+                let found = self.builder.ins().icmp_imm_s(
+                    IntCC::NotEqual,
+                    result,
+                    outcome::LOAD_FAILED as i64,
+                );
+                let unforced = self.deopt(pc, before.id, None, position, reason::UNFORCED);
+                self.guard(found, unforced);
+                Some((self.load_slot_cell(slot), borrowed))
+            }
             // Only tier 0 forces a promise, in the frame it gives the call.
             Some(Passed::Lazy) => {
                 let never = self.builder.ins().iconst(I32, 0);
@@ -5561,7 +5613,10 @@ impl<'p> Translator<'p> {
                 Passed::Object(variable) | Passed::Unboxed(variable, _) => {
                     Some(Source::Variable(variable))
                 }
-                Passed::Variable { .. } | Passed::Lazy | Passed::Literal(_) => None,
+                Passed::Variable { .. }
+                | Passed::Lazy
+                | Passed::Literal(_)
+                | Passed::RootDots { .. } => None,
             }));
         }
         let frame_state = self.builder.frame_state(parent, &sources);

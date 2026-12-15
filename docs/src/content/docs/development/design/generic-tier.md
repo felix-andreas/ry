@@ -153,7 +153,7 @@ These callees keep their frame, and their call is a step:
 | The callee or the call | Why |
 |---|---|
 | The callee loops | A loop needs a counter and an entry of its own |
-| The callee takes `...`, or the call passes or collects it | The arguments are not known at the site |
+| The callee reads `...` or `..N` as a value, or the call passes `...` at a site tier 0 has not planned | The arguments are not known at the site |
 | A formal the call leaves out has a default that is code | The default runs in the callee's frame |
 | An argument the callee reads may have an effect | The effect must happen where a promise would be forced |
 | The callee is longer than 512 instruction words, the nesting is deeper than 3, or the call is recursive | The compile is bounded |
