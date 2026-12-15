@@ -10229,9 +10229,7 @@ unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
                 heap.allow_collection();
                 // A failed lift leaves each variable in its slot or its cell and the frame
                 // on its slots, so the general return lifts again and raises the error.
-                if lifted.is_err() {
-                    return false;
-                }
+                let Ok(_) = lifted else { return false };
                 true
             }
             None => false,
