@@ -1988,19 +1988,6 @@ const LANGUAGE_FUNCTIONS: [&str; 46] = [
     "|", "||", "~",
 ];
 
-/// The compile-time frames of promise code made for `function`'s code ([`Compiler::binding`]):
-/// none when that code guards its base functions, and otherwise the function's locals. Promise
-/// code compiles when its call site first runs rather than with the function, so it binds what
-/// the names find then.
-unsafe fn promise_binding(function: Sexp) -> R<Option<Vec<Rc<FxHashSet<Sexp>>>>> {
-    let code = function.cdr();
-    if code.kind() != SexpType::Bytecode || !code.has_gp(gp::BINDING_CODE) {
-        return Ok(None);
-    }
-    let locals = compiler_locals(function.car(), source_of(code), function.tag())?;
-    Ok(Some(vec![Rc::new(locals)]))
-}
-
 /// The arguments a closure called from `function`'s code makes its promises from: each one
 /// worth compiling replaced by a code object for `function`'s frame, or `NULL` when there is no
 /// function to compile against (the call is in promise code, whose frame is not known here).
@@ -4161,12 +4148,20 @@ impl Compiler {
     }
 
     /// Fills `binding` for promise code from its function's locals, the first time a call
-    /// could bind (see `deferred_binding`).
+    /// could bind (see `deferred_binding`): none when the function's code guards its base
+    /// functions. Promise code compiles when its call site first runs rather than with the
+    /// function, so it binds what the names find then.
     unsafe fn force_binding(&mut self) -> R<()> {
         if self.deferred_binding != nil() {
             let function = self.deferred_binding;
             self.deferred_binding = nil();
-            self.binding = promise_binding(function)?;
+            let code = function.cdr();
+            self.binding = if code.kind() == SexpType::Bytecode && code.has_gp(gp::BINDING_CODE) {
+                let locals = compiler_locals(function.car(), source_of(code), function.tag())?;
+                Some(vec![Rc::new(locals)])
+            } else {
+                None
+            };
         }
         Ok(())
     }
@@ -7301,13 +7296,6 @@ unsafe fn overwrite_scalar(value: Sexp, kind: SexpType, element: f64) -> bool {
     true
 }
 
-/// Counts an entry of `code` that bypasses [`run_at`], which counts the others.
-#[inline]
-pub unsafe fn count_direct_entry(code: Sexp) {
-    let entries = pool_ints(code.cdr(), PROFILE).add(profile::ENTRIES);
-    *entries = (*entries).saturating_add(1);
-}
-
 /// The number of `for` loops in `code`.
 #[inline]
 pub unsafe fn loop_count(code: Sexp) -> usize {
@@ -9127,7 +9115,14 @@ unsafe fn jump<const SINGLE: bool>(state: &mut Activation<'_, '_>, at: usize) {
         if let Err(unwind) = crate::unwind::poll_interrupt() {
             pc = failed::<SINGLE>(state, at, unwind);
         } else if let Some(tier) = &(*state.interp).bytecode.tier
-            && back_edge_due(state, tier)
+            && {
+                // Every backward jump pays this, so it is one increment and two comparisons;
+                // the rest waits in `back_edge` for the counts that need it.
+                let profile = values::ints_mut(state.constants.element(PROFILE));
+                let count = profile[profile::BACK_EDGES].saturating_add(1);
+                profile[profile::BACK_EDGES] = count;
+                count >= tier.back_edge_threshold || count == tier.back_edge_threshold / 2
+            }
         {
             match back_edge(state, tier, pc) {
                 BackEdge::Continue(resume) => pc = resume,
@@ -9328,19 +9323,6 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
     machine.mark = (*state.heap).handle_mark();
     reload(state);
     dispatch!(state, 0);
-}
-
-/// The value [`simple_value`] computes for the argument `code` on the slots of the calling
-/// frame whose header register is `header`, rooted, because the arguments bound after it
-/// allocate. `None` when the code is not simple or declines.
-#[inline(always)]
-unsafe fn simple_argument(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
-    if !code.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
-        return None;
-    }
-    let value = simple_value(code, function, header)?;
-    crate::heap().root(value);
-    Some(value)
 }
 
 /// Settles the unforced argument reference `promise` to its compiled argument `code` run by
@@ -9890,10 +9872,16 @@ unsafe fn push_planned_frame<
             } else if kind == ARGUMENT_CODE {
                 // Code that reads only the caller's slots computes the value the callee would
                 // force, since neither the callee nor the site's other arguments can assign.
-                if BY_NAME {
+                if BY_NAME || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
                     None
                 } else {
-                    simple_argument(expression, state.machine.function, state.machine.header)
+                    // Rooted, because the arguments bound after it allocate.
+                    let value =
+                        simple_value(expression, state.machine.function, state.machine.header);
+                    if let Some(value) = value {
+                        crate::heap().root(value);
+                    }
+                    value
                 }
             } else if BY_NAME {
                 effects::eager_argument(expression, caller_env)
@@ -12026,7 +12014,12 @@ fn generic_closure_call<'s>(
         if let Some((entered, slots)) = entered {
             return Ok(Flow::Goto(match entered {
                 Ok(entered) if entered.header == crate::NO_SLOTS => {
-                    after_call(state, instruction, references, entered.value)
+                    if (*state.interp).references_used != references {
+                        eval::release_references(references);
+                    }
+                    state.record(instruction.at, entered.value);
+                    instruction.output(0, entered.value);
+                    after_instruction(instruction.code, instruction.at)
                 }
                 // Only a body compiled with a slot table has a slot count, and only an entry
                 // that bound slots tells that it was.
@@ -12196,23 +12189,6 @@ unsafe fn spread_plan<'plans>(
 unsafe fn in_place(state: &Activation<'_, '_>, function: Sexp) -> bool {
     let loops = &(*state.interp).bytecode.loop_states;
     state.resume_base != NO_RESUMES && loops.len() + loop_count(function.cdr()) <= loops.capacity()
-}
-
-/// What a `CallGeneric` instruction does with the value of a call that ran whole: the pc it
-/// goes on at.
-#[inline(always)]
-unsafe fn after_call(
-    state: &mut Activation<'_, '_>,
-    instruction: Instruction,
-    references: u32,
-    value: Sexp,
-) -> usize {
-    if (*state.interp).references_used != references {
-        eval::release_references(references);
-    }
-    state.record(instruction.at, value);
-    instruction.output(0, value);
-    after_instruction(instruction.code, instruction.at)
 }
 
 /// The pc after the instruction at `at`. A call instruction of another opcode makes its call
@@ -15314,17 +15290,6 @@ enum BackEdge {
     Continue(usize),
     Finished(R<Sexp>),
     Unwound { pc: usize, unwind: Unwind },
-}
-
-/// Counts a backward jump and answers whether it reaches a count [`back_edge`] acts on. Every
-/// backward jump of every loop pays this, so it is one increment and two comparisons, inlined
-/// into the jump; the rest waits in [`back_edge`] for the counts that need it.
-#[inline(always)]
-unsafe fn back_edge_due(state: &mut Activation<'_, '_>, tier: &Tier) -> bool {
-    let profile = values::ints_mut(state.constants.element(PROFILE));
-    let count = profile[profile::BACK_EDGES].saturating_add(1);
-    profile[profile::BACK_EDGES] = count;
-    count >= tier.back_edge_threshold || count == tier.back_edge_threshold / 2
 }
 
 #[inline(never)]

@@ -294,7 +294,8 @@ unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> 
         let heap = heap();
         heap.root(code);
         machine.mark = heap.handle_mark();
-        bytecode::count_direct_entry(code);
+        let profile = values::ints_mut(code.cdr().element(PROFILE));
+        profile[profile::ENTRIES] = profile[profile::ENTRIES].saturating_add(1);
         let mut parked = Parked {
             pending: None,
             panic: None,
