@@ -1288,7 +1288,7 @@ setup is about a tenth of the run, so take them for the objects they remove:
   through `eval::slot_binding` on every read (1.76 million calls in the slice), because the
   inline cache holds binding cells and a slot is not one.
 - **Calls from Rust bind per call**: `bind_slots` walks the formals for a functional's element
-  call, S3 dispatch and `jit_call`. Prepare the callee once per loop, or use the site's plan.
+  call and S3 dispatch. Prepare the callee once per loop, or use the site's plan.
 - **An element `<<-` behind a call subscript** (`x[[f(x)]] <<- v`) stays on
   `Op::Ast` and makes the frame's environment.
 
