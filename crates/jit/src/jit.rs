@@ -231,7 +231,6 @@ pub fn install_mode(mode: Mode) {
     MODE.with(|current| current.set(mode));
     bytecode::set_tier(Some(Tier {
         enter,
-        direct,
         entry_threshold: entries,
         worth_recording,
         back_edge,
@@ -273,26 +272,114 @@ unsafe fn enter(machine: &mut Machine<'_>) -> Option<TierExit> {
     }
 }
 
-/// [`Tier::direct`]: [`enter`] for a call that compiled code makes to a body without loops,
-/// without the activation tier 0 builds around [`enter`] ([`bytecode::run_at`]). A body with
-/// loops goes through that activation, because a deoptimization inside a loop resumes with the
-/// loop's state.
+/// The callee entry of a call that compiled code makes directly ([`bytecode::call_compiled`]):
+/// [`enter`] without the activation tier 0 builds around it ([`bytecode::run_direct`]), in the
+/// slot frame whose header register is `header` and whose body's registers start at `base`.
 ///
-/// The callee's code runs nested in the caller's entry ([`run`] with `DIRECT`): its helpers
-/// park in the caller's [`Parked`], which the collector already reaches, and the activity is the
-/// caller's. A call of the caller's own body with the caller's enclosure, a recursion, takes the
-/// caller's code, hints and root instead of finding them again.
-unsafe fn direct(
-    caller: *mut c_void,
+/// The callee's code runs nested in the caller's entry: its helpers park in the caller's
+/// [`Parked`], which the collector already reaches, and the activity is the caller's. The
+/// common callee, proven code without loops or inlined calls, is entered here with the few
+/// activation fields such code reads; a call of the caller's own body with the caller's
+/// enclosure, a recursion, takes the caller's code and hints instead of finding them again.
+/// Every other callee goes through [`direct`].
+#[inline(always)]
+pub(crate) unsafe fn enter_direct(
+    caller: *const Activation,
     function: Sexp,
     header: usize,
     base: usize,
-) -> Option<R<Sexp>> {
+) -> R<Sexp> {
     unsafe {
-        let caller = &*caller.cast::<Activation>();
+        let caller = &*caller;
+        let code = function.cdr();
+        let mut machine = Machine {
+            function,
+            code,
+            header,
+            base,
+            mark: 0,
+            loops: &mut [],
+        };
+        let enclosure = machine.enclosure();
+        let heap = heap();
+        let tier1 = code.cdr().element(TIER1);
+        let own = code == (*caller.machine.cast::<Machine<'_>>()).code
+            && enclosure == caller.enclosure
+            && tier1 != values::nil()
+            && tier1.external_address().cast_const() == caller.compiled.cast();
+        let (compiled, hints) = if own {
+            (&*caller.compiled, caller.hints)
+        } else {
+            match specialized(&machine) {
+                Some((compiled, true)) => (compiled, bytecode::lookup_hints(code)),
+                _ => return direct(caller, function, header, base),
+            }
+        };
+        let [body] = &*compiled.frames else {
+            return direct(caller, function, header, base);
+        };
+        let cells = base + body.registers;
+        let root_top = cells + body.slots.len();
+        if bytecode::loop_count(code) != 0
+            || heap.binding_epoch() != compiled.epoch.get()
+            || !runtime::proven_for(compiled, enclosure)
+            || !bytecode::clear_window(cells, root_top + compiled.extent)
+        {
+            return direct(caller, function, header, base);
+        }
+        if !own {
+            heap.root(code);
+        }
+        let profile = values::ints_mut(code.cdr().element(PROFILE));
+        profile[profile::ENTRIES] = profile[profile::ENTRIES].saturating_add(1);
+        machine.mark = heap.handle_mark();
+        let mut activation = Activation {
+            registers: bytecode::register_address(base),
+            loops: std::ptr::null_mut(),
+            visible: caller.visible,
+            entry_pc: 0,
+            header: bytecode::register_address(header),
+            hints,
+            enclosure,
+            machine: &raw mut machine as *mut c_void,
+            compiled,
+            layout: body,
+            parked: caller.parked,
+            children: std::ptr::null_mut(),
+            resume_pc: 0,
+            root_top,
+            stepper: Stepper::new(),
+        };
+        activity::count(Counter::JitEntries);
+        let result = (compiled.entry)(&mut activation);
+        let parked = &mut *caller.parked;
+        if result as usize > runtime::DEOPTIMIZED
+            && parked.pending.is_none()
+            && parked.panic.is_none()
+            && let Some(value) = Sexp::from_raw(result)
+        {
+            bytecode::release_registers(base);
+            let env = *activation.header;
+            if env != values::nil() {
+                env.set_gp_bits(gp::COMPILED_FRAME, false);
+            }
+            return Ok(value);
+        }
+        let ran = ran(result, activation.resume_pc, cells, parked);
+        direct_left(function, header, base, ran, parked)
+    }
+}
+
+/// [`enter_direct`] for a callee it does not enter itself: code with loops, inlined calls or
+/// a proof to renew, or none at all. A body with loops goes through tier 0's activation
+/// ([`bytecode::run_direct`]), because a deoptimization inside a loop resumes with the loop's
+/// state.
+#[inline(never)]
+unsafe fn direct(caller: &Activation, function: Sexp, header: usize, base: usize) -> R<Sexp> {
+    unsafe {
         let code = function.cdr();
         if bytecode::loop_count(code) != 0 {
-            return None;
+            return bytecode::run_direct(function, header, base);
         }
         let mut machine = Machine {
             function,
@@ -312,7 +399,9 @@ unsafe fn direct(
         let (compiled, proven, hints) = if own {
             (&*caller.compiled, false, caller.hints)
         } else {
-            let (compiled, proven) = specialized(&machine)?;
+            let Some((compiled, proven)) = specialized(&machine) else {
+                return bytecode::run_direct(function, header, base);
+            };
             heap.root(code);
             (compiled, proven, bytecode::lookup_hints(code))
         };
@@ -321,30 +410,49 @@ unsafe fn direct(
         profile[profile::ENTRIES] = profile[profile::ENTRIES].saturating_add(1);
         let parked = &mut *caller.parked;
         let ran = run::<true>(&mut machine, compiled, 0, proven, hints, parked);
-        let clean = match ran {
-            Ran::Returned(result) if parked.pending.is_none() => Sexp::from_raw(result),
-            _ => None,
-        };
-        let result = match clean {
-            Some(value) => {
-                bytecode::release_registers(base);
-                Ok(value)
+        if let Ran::Returned(result) = ran
+            && parked.pending.is_none()
+            && let Some(value) = Sexp::from_raw(result)
+        {
+            bytecode::release_registers(base);
+            let env = *bytecode::register_address(header);
+            if env != values::nil() {
+                env.set_gp_bits(gp::COMPILED_FRAME, false);
             }
-            // Code that declined to run leaves the entry to tier 0's activation, which
-            // reschedules the tiers when the code was invalidated.
-            None => finish_direct(function, header, base, tier_exit(ran, parked)?),
+            return Ok(value);
+        }
+        direct_left(function, header, base, ran, parked)
+    }
+}
+
+/// The end of a direct call's compiled code that did not return a value cleanly: tier 0
+/// runs a body whose code declined, and finishes an error or an exit ([`finish_direct`]).
+#[cold]
+#[inline(never)]
+unsafe fn direct_left(
+    function: Sexp,
+    header: usize,
+    base: usize,
+    ran: Ran,
+    parked: &mut Parked,
+) -> R<Sexp> {
+    unsafe {
+        // Code that declined to run leaves the entry to tier 0's activation, which
+        // reschedules the tiers when the code was invalidated.
+        let Some(exit) = tier_exit(ran, parked) else {
+            return bytecode::run_direct(function, header, base);
         };
+        let result = finish_direct(function, header, base, exit);
         // A frame's environment made while the body ran is marked as a compiled frame's.
         let env = *bytecode::register_address(header);
         if env != values::nil() {
             env.set_gp_bits(gp::COMPILED_FRAME, false);
         }
-        Some(result)
+        result
     }
 }
 
-/// [`direct`]'s end for an activation that did not return a value cleanly: an error or an exit
-/// to tier 0.
+/// [`direct_left`]'s end for an error or an exit to tier 0.
 #[cold]
 #[inline(never)]
 unsafe fn finish_direct(function: Sexp, header: usize, base: usize, exit: TierExit) -> R<Sexp> {
@@ -1511,20 +1619,26 @@ unsafe fn run<const DIRECT: bool>(
             result
         };
         machine.mark = frame_mark;
-        if let Some(payload) = (*parked).panic.take() {
-            resume_unwind(payload);
+        ran(result, activation.resume_pc, machine.base + body.registers, parked)
+    }
+}
+
+/// What the compiled code that returned `result` did, with a helper's panic raised again and,
+/// when the code left for tier 0, the registers from `registers` up given back.
+unsafe fn ran(result: *mut Header, resume_pc: usize, registers: usize, parked: *mut Parked) -> Ran {
+    if let Some(payload) = unsafe { (*parked).panic.take() } {
+        resume_unwind(payload);
+    }
+    match result as usize {
+        runtime::DECLINED => {
+            bytecode::release_registers(registers);
+            Ran::Declined
         }
-        match result as usize {
-            runtime::DECLINED => {
-                bytecode::release_registers(machine.base + body.registers);
-                Ran::Declined
-            }
-            runtime::DEOPTIMIZED => {
-                bytecode::release_registers(machine.base + body.registers);
-                activity::count(Counter::JitDeoptimizations);
-                Ran::Deoptimized(activation.resume_pc)
-            }
-            _ => Ran::Returned(result),
+        runtime::DEOPTIMIZED => {
+            bytecode::release_registers(registers);
+            activity::count(Counter::JitDeoptimizations);
+            Ran::Deoptimized(resume_pc)
         }
+        _ => Ran::Returned(result),
     }
 }

@@ -909,7 +909,7 @@ unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct
                     stepper,
                     machine,
                     pc as usize,
-                    caller.cast(),
+                    |function, header, base| crate::enter_direct(caller, function, header, base),
                 ))
             } else {
                 step_unsignalled(deferred, || {
