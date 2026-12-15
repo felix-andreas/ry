@@ -652,6 +652,21 @@ pub(crate) unsafe fn take_body_entries() -> FxHashMap<usize, u64> {
 /// the code holds the call's own cells and leaves for `sys.call()`, `match.call()` and the calls
 /// conditions report, and a leaf that is a different object must reach them too.
 unsafe fn call_shape(call: Sexp) -> u64 {
+    let hash_leaf = |node: Sexp, hasher: &mut rustc_hash::FxHasher| {
+        node.hash(hasher);
+        // Reading an ALTREP vector can run R code, so one hashes by identity alone.
+        if node.is_altrep() || !node.kind().is_atomic() || length(node) != 1 {
+            return;
+        }
+        node.attrib().hash(hasher);
+        match node.kind() {
+            SexpType::Integer | SexpType::Logical => values::ints(node)[0].hash(hasher),
+            SexpType::Real => values::reals(node)[0].to_bits().hash(hasher),
+            // The compiler reads a one-string constant's text (`x$"name"`, `x[["name"]]`).
+            SexpType::String => node.element(0).hash(hasher),
+            _ => {}
+        }
+    };
     let mut hasher = rustc_hash::FxHasher::default();
     let mut pending: SmallVec<[Sexp; 16]> = smallvec![call];
     while let Some(mut node) = pending.pop() {
@@ -663,29 +678,13 @@ unsafe fn call_shape(call: Sexp) -> u64 {
             if matches!(head.kind(), SexpType::Language | SexpType::Pairlist) {
                 pending.push(head);
             } else {
-                hash_call_leaf(head, &mut hasher);
+                hash_leaf(head, &mut hasher);
             }
             node = node.cdr();
         }
-        hash_call_leaf(node, &mut hasher);
+        hash_leaf(node, &mut hasher);
     }
     hasher.finish()
-}
-
-unsafe fn hash_call_leaf(node: Sexp, hasher: &mut rustc_hash::FxHasher) {
-    node.hash(hasher);
-    // Reading an ALTREP vector can run R code, so one hashes by identity alone.
-    if node.is_altrep() || !node.kind().is_atomic() || length(node) != 1 {
-        return;
-    }
-    node.attrib().hash(hasher);
-    match node.kind() {
-        SexpType::Integer | SexpType::Logical => values::ints(node)[0].hash(hasher),
-        SexpType::Real => values::reals(node)[0].to_bits().hash(hasher),
-        // The compiler reads a one-string constant's text (`x$"name"`, `x[["name"]]`).
-        SexpType::String => node.element(0).hash(hasher),
-        _ => {}
-    }
 }
 
 /// The register file holds this many registers across all active frames. Deep recursion runs
@@ -2043,6 +2042,45 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
         binding: None,
         deferred_binding: function,
     };
+    // Whether compiled argument code is one [`SIMPLE_ARGUMENT`] marks: its instructions up to
+    // its `Return` are only the ones [`simple_value`] runs, each `GetVar` reads a slot, and each
+    // `Guard` is for a name the frame cannot bind. What a failed guard jumps to is never run
+    // there.
+    let simple_argument = |code: Sexp| {
+        let constants = code.cdr();
+        let slots = pool_entry(constants, SLOTS);
+        if slots == nil() || *pool_ints(constants, REGISTERS) as usize > SIMPLE_REGISTERS {
+            return false;
+        }
+        let words = values::ints(code.car());
+        let slot_map = values::ints(pool_entry(slots, 0));
+        let mut at = 0;
+        while let Some(&word) = words.get(at) {
+            let Some(op) = op_of(word as u32) else {
+                return false;
+            };
+            let operand = |index: usize| words.get(at + 1 + index).copied();
+            let admitted = match op {
+                Op::Return => return true,
+                Op::GetVar => operand(2)
+                    .and_then(|cache| slot_map.get(cache as usize))
+                    .is_some_and(|&slot| slot >= 0),
+                Op::Guard => operand(3) == Some(0),
+                Op::Arithmetic => operand(0)
+                    .and_then(|operator| ARITHS.get(operator as usize))
+                    .is_some_and(|&(operator, _)| {
+                        !matches!(operator, Arith::Power | Arith::IntegerDivide)
+                    }),
+                Op::Constant | Op::Field | Op::Visible | Op::Fused | Op::Unfused => true,
+                _ => false,
+            };
+            if !admitted {
+                return false;
+            }
+            at += 1 + operand_count(op);
+        }
+        false
+    };
     let items = values::pairlist_items(arguments);
     let heap = crate::heap();
     let mut list = nil();
@@ -2057,7 +2095,11 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
             compiler.next_register = 0;
             compiler.cold.clear();
             // An argument the compiler rejects still runs, as a promise of its expression.
-            compiler.assemble(*value).unwrap_or(*value)
+            let code = compiler.assemble(*value).unwrap_or(*value);
+            if code.kind() == SexpType::Bytecode && simple_argument(code) {
+                code.set_gp_bits(SIMPLE_ARGUMENT, true);
+            }
+            code
         } else {
             *value
         };
@@ -2186,6 +2228,14 @@ unsafe fn slot_names(body: Sexp) -> Option<Vec<Sexp>> {
             .collect(),
     )
 }
+
+/// The gp bit of argument code that [`simple_value`] computes when the argument is forced,
+/// without an activation: code that reads variables from its frame's slots, applies the base
+/// arithmetic and comparison operators to them and takes a list's element by name.
+pub const SIMPLE_ARGUMENT: u16 = 1 << 1;
+
+/// The most registers argument code [`simple_value`] computes may use.
+const SIMPLE_REGISTERS: usize = 8;
 
 /// Whether a call's argument becomes a promise of compiled code: a call, not a symbol or a
 /// constant, whose evaluation needs nothing of the code that made it. `break`, `next` and
@@ -7324,6 +7374,14 @@ pub unsafe fn run_promise_on_slots(
     header: usize,
 ) -> R<Sexp> {
     let heap = crate::heap();
+    if code.has_gp(SIMPLE_ARGUMENT)
+        && *register_address(header) == heap.known().nil
+        && activity::observers() == 0
+        && let Some(value) = simple_value(code, function, header)
+    {
+        interp().visible = true;
+        return Ok(value);
+    }
     heap.root(code);
     let mark = heap.handle_mark();
     let register_count = *pool_ints(code.cdr(), REGISTERS) as usize;
@@ -7349,6 +7407,107 @@ pub unsafe fn run_promise_on_slots(
     match result {
         Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
         other => other,
+    }
+}
+
+/// The value of argument `code` that [`SIMPLE_ARGUMENT`] marks, computed directly on the slots
+/// of a frame without an environment, whose header register is `header`, for a call of
+/// `function`. A forced argument otherwise costs an activation: a resume record, the code's
+/// registers and a return, several times what the code computes. `None` when running the code
+/// could do more than compute its value: a variable is unset, missing or an unforced promise, a
+/// guarded name finds another function, an operator has operands other than plain numbers
+/// (which may dispatch or warn), or a name is not exactly one of a plain list's. The code runs
+/// as usual then, and nothing here was observable. Results are allocated only where that never
+/// collects, so the registers need no roots. Operands or a name that refuse once usually refuse
+/// again, so they take the mark off the code.
+unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
+    let heap = crate::heap();
+    let known = *heap.known();
+    let words = code.car().data().cast::<i32>().cast_const();
+    let constants = code.cdr();
+    let slot_map = pool_ints(pool_entry(constants, SLOTS), 0).cast_const();
+    let slots = register_address(header + 1).cast_const();
+    let mut registers = [known.nil; SIMPLE_REGISTERS];
+    let mut at = 0;
+    loop {
+        let word = *words.add(at) as u32;
+        let operand = |index: usize| *words.add(at + 1 + index) as usize;
+        match op_of(word)? {
+            Op::Constant => registers[operand(0)] = pool_entry(constants, operand(1)),
+            Op::GetVar => {
+                let mut value = *slots.add(*slot_map.add(operand(2)) as usize);
+                if value.kind() == SexpType::Promise {
+                    value = value.car();
+                }
+                if value == known.unbound || value == known.missing_arg {
+                    return None;
+                }
+                registers[operand(0)] = value;
+            }
+            Op::Arithmetic => {
+                let operator = ARITHS[operand(0)].0;
+                let (left, right) = (registers[operand(2)], registers[operand(3)]);
+                let real = if form_fits(left, right, false, known.nil) {
+                    operator == Arith::Divide
+                } else if form_fits(left, right, true, known.nil) && operator != Arith::Modulo {
+                    true
+                } else {
+                    code.set_gp_bits(SIMPLE_ARGUMENT, false);
+                    return None;
+                };
+                let number = |value: Sexp| {
+                    if value.kind() == SexpType::Integer {
+                        Number::Integer(*value.data().cast::<i32>())
+                    } else {
+                        Number::Real(*value.data().cast::<f64>())
+                    }
+                };
+                registers[operand(1)] =
+                    match scalar_arithmetic(operator, real, number(left), number(right)) {
+                        Scalar::Integer(value) => {
+                            heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0])?
+                        }
+                        Scalar::Real(value) => {
+                            heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0])?
+                        }
+                        Scalar::Logical(Some(true)) => known.true_value,
+                        Scalar::Logical(Some(false)) => known.false_value,
+                        Scalar::Logical(None) => known.logical_na_value,
+                        Scalar::Declined => return None,
+                    };
+            }
+            Op::Guard => {
+                let symbol = pool_entry(constants, operand(0));
+                let expected = pool_entry(constants, operand(1));
+                let base = symbol.cdr().cdr();
+                if symbol.has_gp(gp::BOUND_ELSEWHERE)
+                    || function.tag().has_gp(gp::DETACHED)
+                    || (base != expected
+                        && (base.kind() != SexpType::Promise || base.car() != expected))
+                {
+                    return None;
+                }
+            }
+            Op::Field => {
+                let subject = registers[operand(1)];
+                let name = pool_entry(constants, operand(2)).car();
+                let position = (subject.kind() == SexpType::List
+                    && !subject.is_object()
+                    && !subject.is_altrep())
+                .then(|| element_access::named_position(subject, name))
+                .flatten();
+                let Some(position) = position else {
+                    code.set_gp_bits(SIMPLE_ARGUMENT, false);
+                    return None;
+                };
+                registers[operand(0)] = *subject.data().cast::<Sexp>().add(position);
+            }
+            Op::Return => return Some(registers[operand(0)]),
+            // A fused program that declines goes on with the instructions it stands for.
+            Op::Visible | Op::Fused | Op::Unfused => {}
+            _ => return None,
+        }
+        at += INSTRUCTION_LENGTHS[(word & OP_MASK) as usize] as usize;
     }
 }
 
@@ -9000,6 +9159,19 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
         Some(frame) if frame.slots as usize == header => frame.function.raw(),
         _ => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
     };
+    if code.has_gp(SIMPLE_ARGUMENT)
+        && *register_address(header) == known.nil
+        && let Some(value) = simple_value(code, function, header)
+    {
+        if activity::enabled() {
+            activity::record(Counter::PromisesForced);
+        }
+        (*state.heap).settle_promise_value(promise, value);
+        (*state.interp).visible = true;
+        state.record(at, value);
+        *state.registers.add(*state.code.add(at + 1) as usize) = value;
+        dispatch!(state, at + 1 + operand_count(Op::GetVar));
+    }
     let bytecode = &mut interp.bytecode;
     let base = bytecode.registers.len();
     let end = base + *pool_ints(code.cdr(), REGISTERS) as usize;
@@ -10769,63 +10941,31 @@ unsafe fn quick_arithmetic<const FORM: usize>(state: &mut Activation<'_, '_>, at
     if !form_fits(left, right, real, known.nil) {
         become arithmetic_miss(state, at);
     }
-    let logical = |result: Option<bool>| match result {
-        Some(true) => Some(known.true_value),
-        Some(false) => Some(known.false_value),
-        None => Some(known.logical_na_value),
+    let number = |value: Sexp| {
+        if !real || value.kind() == SexpType::Integer {
+            Number::Integer(*value.data().cast::<i32>())
+        } else {
+            Number::Real(*value.data().cast::<f64>())
+        }
     };
-    let (value, kind) = if real {
-        let as_real = |value: Sexp| {
-            if value.kind() == SexpType::Integer {
-                let integer = *value.data().cast::<i32>();
-                if integer == NA_INTEGER {
-                    NA_REAL
-                } else {
-                    f64::from(integer)
-                }
-            } else {
-                *value.data().cast::<f64>()
-            }
-        };
-        let (a, b) = (as_real(left), as_real(right));
-        let nan = a.is_nan() || b.is_nan();
-        let mut number = |value: f64| heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0]);
-        match operator {
-            Arith::Add => (number(crate::arith::add(a, b)), feedback::DOUBLE_SCALAR),
-            Arith::Subtract => (number(a - b), feedback::DOUBLE_SCALAR),
-            Arith::Multiply => (
-                number(crate::arith::multiply(a, b)),
-                feedback::DOUBLE_SCALAR,
-            ),
-            Arith::Divide => (number(a / b), feedback::DOUBLE_SCALAR),
-            Arith::Equal => (logical((!nan).then_some(a == b)), feedback::LOGICAL_SCALAR),
-            Arith::NotEqual => (logical((!nan).then_some(a != b)), feedback::LOGICAL_SCALAR),
-            Arith::Less => (logical((!nan).then_some(a < b)), feedback::LOGICAL_SCALAR),
-            Arith::Greater => (logical((!nan).then_some(a > b)), feedback::LOGICAL_SCALAR),
-            Arith::LessEqual => (logical((!nan).then_some(a <= b)), feedback::LOGICAL_SCALAR),
-            _ => (logical((!nan).then_some(a >= b)), feedback::LOGICAL_SCALAR),
-        }
-    } else {
-        let a = *left.data().cast::<i32>();
-        let b = *right.data().cast::<i32>();
-        let na = a == NA_INTEGER || b == NA_INTEGER;
-        let mut integer = |result: Option<i32>| match result {
-            Some(value) if !na && value != NA_INTEGER => {
-                heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0])
-            }
-            _ => None,
-        };
-        match operator {
-            Arith::Add => (integer(a.checked_add(b)), feedback::INTEGER_SCALAR),
-            Arith::Subtract => (integer(a.checked_sub(b)), feedback::INTEGER_SCALAR),
-            Arith::Multiply => (integer(a.checked_mul(b)), feedback::INTEGER_SCALAR),
-            Arith::Equal => (logical((!na).then_some(a == b)), feedback::LOGICAL_SCALAR),
-            Arith::NotEqual => (logical((!na).then_some(a != b)), feedback::LOGICAL_SCALAR),
-            Arith::Less => (logical((!na).then_some(a < b)), feedback::LOGICAL_SCALAR),
-            Arith::Greater => (logical((!na).then_some(a > b)), feedback::LOGICAL_SCALAR),
-            Arith::LessEqual => (logical((!na).then_some(a <= b)), feedback::LOGICAL_SCALAR),
-            _ => (logical((!na).then_some(a >= b)), feedback::LOGICAL_SCALAR),
-        }
+    let (value, kind) = match scalar_arithmetic(operator, real, number(left), number(right)) {
+        Scalar::Integer(value) => (
+            heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0]),
+            feedback::INTEGER_SCALAR,
+        ),
+        Scalar::Real(value) => (
+            heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0]),
+            feedback::DOUBLE_SCALAR,
+        ),
+        Scalar::Logical(value) => (
+            Some(match value {
+                Some(true) => known.true_value,
+                Some(false) => known.false_value,
+                None => known.logical_na_value,
+            }),
+            feedback::LOGICAL_SCALAR,
+        ),
+        Scalar::Declined => (None, feedback::LOGICAL_SCALAR),
     };
     let Some(value) = value else {
         become run_arithmetic::<false>(state, at);
@@ -10852,6 +10992,85 @@ unsafe fn quick_arithmetic<const FORM: usize>(state: &mut Activation<'_, '_>, at
         }
     }
     dispatch!(state, next);
+}
+
+/// A plain scalar operand of an arithmetic operator.
+#[derive(Clone, Copy)]
+enum Number {
+    Integer(i32),
+    Real(f64),
+}
+
+/// What an arithmetic operator gives on two plain scalars, before it is allocated.
+enum Scalar {
+    Integer(i32),
+    Real(f64),
+    Logical(Option<bool>),
+    /// An integer result that is NA or overflows, or an operator the fast paths leave to the
+    /// builtin.
+    Declined,
+}
+
+/// `operator` on two integers or (`real`) doubles or integers, as [`fast_arithmetic`] computes
+/// it on the same operands.
+#[inline(always)]
+fn scalar_arithmetic(operator: Arith, real: bool, left: Number, right: Number) -> Scalar {
+    let compare = |unordered: bool, ordering: Option<std::cmp::Ordering>| {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let result = match operator {
+            Arith::Equal => ordering == Some(Equal),
+            Arith::NotEqual => ordering != Some(Equal),
+            Arith::Less => ordering == Some(Less),
+            Arith::Greater => ordering == Some(Greater),
+            Arith::LessEqual => matches!(ordering, Some(Less | Equal)),
+            _ => matches!(ordering, Some(Greater | Equal)),
+        };
+        Scalar::Logical((!unordered).then_some(result))
+    };
+    if real {
+        let as_real = |number: Number| match number {
+            Number::Integer(NA_INTEGER) => NA_REAL,
+            Number::Integer(integer) => f64::from(integer),
+            Number::Real(real) => real,
+        };
+        let (a, b) = (as_real(left), as_real(right));
+        match operator {
+            Arith::Add => Scalar::Real(crate::arith::add(a, b)),
+            Arith::Subtract => Scalar::Real(a - b),
+            Arith::Multiply => Scalar::Real(crate::arith::multiply(a, b)),
+            Arith::Divide => Scalar::Real(a / b),
+            Arith::Equal
+            | Arith::NotEqual
+            | Arith::Less
+            | Arith::Greater
+            | Arith::LessEqual
+            | Arith::GreaterEqual => compare(a.is_nan() || b.is_nan(), a.partial_cmp(&b)),
+            _ => Scalar::Declined,
+        }
+    } else {
+        let (Number::Integer(a), Number::Integer(b)) = (left, right) else {
+            return Scalar::Declined;
+        };
+        let na = a == NA_INTEGER || b == NA_INTEGER;
+        let integer = |result: Option<i32>| match result {
+            Some(value) if !na && value != NA_INTEGER => Scalar::Integer(value),
+            _ => Scalar::Declined,
+        };
+        match operator {
+            Arith::Add => integer(a.checked_add(b)),
+            Arith::Subtract => integer(a.checked_sub(b)),
+            Arith::Multiply => integer(a.checked_mul(b)),
+            // R's `%%` on integers is C's `%` when both are positive.
+            Arith::Modulo if a >= 0 && b > 0 => integer(Some(a % b)),
+            Arith::Equal
+            | Arith::NotEqual
+            | Arith::Less
+            | Arith::Greater
+            | Arith::LessEqual
+            | Arith::GreaterEqual => compare(na, Some(a.cmp(&b))),
+            _ => Scalar::Declined,
+        }
+    }
 }
 
 /// A specialized form whose operands are no longer of its kinds: the site goes back to the
