@@ -493,7 +493,15 @@ code.
   resume record marked `FORCING` and runs the argument code as the next activation of the
   dispatch loop, on its caller's slots, and the code's `Return` settles the reference and writes
   its value to the `GetVar`'s register, running the `GetVar` again only for an empty argument,
-  which it reports (`force_code_reference` and `forced` in `bytecode.rs`). A pooled code reference
+  which it reports (`force_code_reference` and `forced` in `bytecode.rs`). Argument code that
+  only reads slot variables, applies `+`, `-`, `*`, `/`, `%%` and the comparisons to plain
+  numbers and takes a plain list's element by exact name (`i %% 5L + 2`, `node$left`; the
+  compiler marks it `SIMPLE_ARGUMENT`) runs no activation at all: both forcing paths compute
+  its value directly from the caller's slots (`simple_value`). Whatever else the code meets (an
+  unset variable, an unforced promise, a classed or non-numeric operand, an integer overflow, an
+  operator a frame rebinds) sends it down the activation path, and nothing it read was
+  observable. Operands of another kind or a name the list lacks take the mark off, since the
+  next call usually meets the same. A pooled code reference
   stays warm: the next call from the same site finds its code in place and writes nothing but
   the value it clears. A reference of any other kind takes the general paths.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is

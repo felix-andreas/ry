@@ -7430,9 +7430,16 @@ unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp
     let mut registers = [known.nil; SIMPLE_REGISTERS];
     let mut at = 0;
     loop {
-        let word = *words.add(at) as u32;
+        let index = (*words.add(at) as u32 & OP_MASK) as usize;
         let operand = |index: usize| *words.add(at + 1 + index) as usize;
-        match op_of(word)? {
+        // The compiler checked every instruction, and tier 0 rewrites only an `Arithmetic` (to
+        // its specialized forms), so the opcode alone names the instruction.
+        let op = match OPS.get(index) {
+            Some(&op) => op,
+            None if index < OPS.len() + QUICK_ARITHMETIC.len() => Op::Arithmetic,
+            None => return None,
+        };
+        match op {
             Op::Constant => registers[operand(0)] = pool_entry(constants, operand(1)),
             Op::GetVar => {
                 let mut value = *slots.add(*slot_map.add(operand(2)) as usize);
@@ -7507,7 +7514,7 @@ unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp
             Op::Visible | Op::Fused | Op::Unfused => {}
             _ => return None,
         }
-        at += INSTRUCTION_LENGTHS[(word & OP_MASK) as usize] as usize;
+        at += INSTRUCTION_LENGTHS[index] as usize;
     }
 }
 
@@ -9170,7 +9177,7 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
         (*state.interp).visible = true;
         state.record(at, value);
         *state.registers.add(*state.code.add(at + 1) as usize) = value;
-        dispatch!(state, at + 1 + operand_count(Op::GetVar));
+        dispatch!(state, at + const { 1 + operand_count(Op::GetVar) });
     }
     let bytecode = &mut interp.bytecode;
     let base = bytecode.registers.len();

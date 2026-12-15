@@ -64,3 +64,11 @@ twice(function() forces_first(3))
 
 # NA and NaN, integer and double, and comparisons.
 twice(function() { i <- NA_integer_; d <- NaN; list(failing(i + 1L), failing(d * 2), failing(2L < 2.5)) })
+
+# Integer division and remainders of either sign, by zero, and of doubles, which stop the
+# argument from being computed directly when its operands change kind.
+twice(function() { i <- 7L; j <- -7L; list(failing(i / 2L), failing(i %% 3L), failing(j %% 3L),
+  failing(i %% -3L), failing(i %% 0L), failing(i / 0L), failing(NA_integer_ %% 2L)) })
+remainder_of <- function(x) failing(x %% 4L)
+for (x in list(9L, 9.5, 10L, -1L)) print(remainder_of(x))
+twice(function() { i <- NA_integer_; list(failing(i == 1L), failing(i < 2.5), failing(NaN != 1)) })
