@@ -1,0 +1,79 @@
+[stdout]
+| List of 10
+|  $ : logi FALSE
+|  $ : logi TRUE
+|  $ : logi NA
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi NA
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi NA
+|  $ : logi NA
+| List of 4
+|  $ : Named logi FALSE
+|   ..- attr(*, "names")= chr "a"
+|  $ : logi [1:2] FALSE NA
+|  $ : logi TRUE
+|   ..- attr(*, "flag")= num 1
+|  $ : raw fa
+| List of 2
+|  $ : chr "negated by a method"
+|  $ : logi FALSE
+| [1] "invalid argument type"
+| List of 9
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi TRUE
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi FALSE
+|  $ : logi FALSE
+| List of 9
+|  $ : Named logi TRUE
+|   ..- attr(*, "names")= chr "x"
+|  $ : logi [1:2] FALSE TRUE
+|  $ : logi TRUE
+|  $ : logi TRUE
+|  $ : logi FALSE
+|  $ : logi(0) 
+|  $ : logi [1:2] FALSE TRUE
+|  $ : logi FALSE
+|  $ : logi [1:2] FALSE TRUE
+| List of 2
+|  $ : chr "missing by a method"
+|  $ : logi FALSE
+| List of 7
+|  $ : chr "a"
+|  $ : NULL
+|  $ : chr [1:2] "u" ""
+|  $ : chr NA
+|  $ : chr "z"
+|  $ : chr [1:2] "m" "n"
+|  $ : chr [1:2] "o" "p"
+| List of 7
+|  $ : chr [1:3] "i" "j" "k"
+|  $ : NULL
+|  $ : NULL
+|  $ : NULL
+|  $ : chr [1:3] "" "a" ""
+|  $ : chr "g"
+|  $ : chr "e"
+| List of 2
+|  $ : chr "named by a method"
+|  $ : chr "w"
+| List of 4
+|  $ : chr [1:2] "c1" "c2"
+|  $ : NULL
+|  $ : NULL
+|  $ : chr(0) 
+| [1] "first"  "second"
+| [1] "changed" "second" 
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| c("changed", "second")

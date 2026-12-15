@@ -1840,10 +1840,10 @@ impl<'p> Translator<'p> {
                 let kinds = 1 << SexpType::Logical as u32;
                 self.plain_scalar(value, kind, bits, kinds, declined, answered);
                 let element = self.builder.ins().load(I32, flags(), value, DATA);
-                let missing = self
-                    .builder
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, element, NA_INTEGER as i64);
+                let missing =
+                    self.builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, element, NA_INTEGER as i64);
                 let negated = self.builder.ins().icmp_imm_s(IntCC::Equal, element, 0);
                 let negated = self.builder.ins().uextend(I32, negated);
                 let na = self.builder.ins().iconst(I32, NA_INTEGER as i64);
@@ -1859,10 +1859,10 @@ impl<'p> Translator<'p> {
                     .ins()
                     .icmp_imm_s(IntCC::Equal, kind, SexpType::Real as i64);
                 let integer = self.builder.ins().load(I32, flags(), value, DATA);
-                let integer = self
-                    .builder
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, integer, NA_INTEGER as i64);
+                let integer =
+                    self.builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, integer, NA_INTEGER as i64);
                 let double = self.builder.ins().load(F64, flags(), value, DATA);
                 // `NA_real_` is a NaN, and `is.na` is true for every NaN.
                 let double = self.builder.ins().fcmp(FloatCC::Unordered, double, double);
