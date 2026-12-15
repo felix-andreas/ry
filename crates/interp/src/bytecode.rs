@@ -72,6 +72,7 @@ use {
     rustc_hash::{FxHashMap, FxHashSet},
     smallvec::{SmallVec, smallvec},
     std::{
+        ffi::c_void,
         hash::{Hash, Hasher},
         marker::PhantomData,
         mem::MaybeUninit,
@@ -710,9 +711,15 @@ pub struct Tier {
     /// Runs the optimized code of a body without loops for a call that compiled code makes
     /// directly ([`call_compiled`]), in the slot frame whose header register is `header` and
     /// whose registers start at `base`, and finishes the call in tier 0 when the code leaves.
-    /// Returns `None`, having done nothing, when the body has loops or no code it can enter, and
-    /// [`run_at`] then runs the call.
-    pub direct: unsafe fn(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>>,
+    /// `caller` is the calling compiled code's activation, which [`call_compiled`] passes on
+    /// untouched. Returns `None`, having done nothing, when the body has loops or no code it can
+    /// enter, and [`run_at`] then runs the call.
+    pub direct: unsafe fn(
+        caller: *mut c_void,
+        function: Sexp,
+        header: usize,
+        base: usize,
+    ) -> Option<R<Sexp>>,
     /// Entries after which a body without optimized code asks [`Tier::enter`] to compile it.
     pub entry_threshold: i32,
     /// Called when a body without optimized code reaches the entry that starts its recording
@@ -7791,11 +7798,13 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 /// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]) and the body runs in a
 /// nested activation ([`run_at`]), which enters the compiled code directly, with no resume
 /// record, reload or dispatch on either side. A deoptimized body goes on in tier 0 inside that
-/// activation. A call the plan does not take runs as [`step_one`] runs it.
+/// activation. A call the plan does not take runs as [`step_one`] runs it. `caller` goes to
+/// [`Tier::direct`].
 pub unsafe fn call_compiled(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
+    caller: *mut c_void,
 ) -> StepEnd {
     let state = stepper.state(machine);
     let planned = if *state.header == (*state.heap).known().nil {
@@ -7814,7 +7823,9 @@ pub unsafe fn call_compiled(
         Planned::Pushed(frame) => {
             let base = frame.header + 1 + frame.slots;
             let result = eval::on_large_stack(|| {
-                match tier().and_then(|tier| (tier.direct)(frame.function, frame.header, base)) {
+                match tier()
+                    .and_then(|tier| (tier.direct)(caller, frame.function, frame.header, base))
+                {
                     Some(result) => result,
                     None => {
                         run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
