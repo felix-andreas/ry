@@ -926,7 +926,7 @@ unsafe fn compile_in<'a>(
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
                          {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
-                         {} direct entries, {} steps, {} call steps, {} writes): {}",
+                         {} direct entries, {} steps, {} call steps, {} direct calls, {} writes): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
                         work.whole.comparisons,
@@ -939,6 +939,7 @@ unsafe fn compile_in<'a>(
                         work.whole.direct_entries,
                         work.whole.steps,
                         work.whole.call_steps,
+                        work.whole.direct_calls,
                         work.whole.writes,
                         tier0_steps(&plan, machine.code)
                     );
@@ -991,7 +992,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -1009,6 +1010,7 @@ unsafe fn compile_in<'a>(
                 work.whole.direct_entries,
                 work.whole.steps,
                 work.whole.call_steps,
+                work.whole.direct_calls,
                 work.whole.writes,
                 plan.actions
                     .iter()

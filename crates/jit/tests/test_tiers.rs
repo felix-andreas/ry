@@ -5976,3 +5976,93 @@ fn element_ops_cost_no_more_than_tier_zero() {
         );
     }
 }
+
+/// Recursive closures that compiled code calls directly, with a frame record and a native call,
+/// must behave as tier 0's calls do: the same values, the same `sys.call`, `sys.function` and
+/// `sys.nframe` inside the callee, `on.exit` handlers run in the same order, `<<-` and errors
+/// unwinding through compiled frames, and arms whose result type changes mid-recursion so that
+/// compiled callees deoptimize while compiled callers wait on them.
+#[test]
+fn direct_calls_agree_with_tier_zero() {
+    with_interpreter(|| {
+        for_each_seed(40, |seed| {
+            let mut rng = SplitMix64(seed);
+            let (setup, calls) = recursive_program(&mut rng);
+            let mut outcomes = Vec::new();
+            // SAFETY: the interpreter is installed.
+            unsafe {
+                for mode in [Mode::Off, Mode::Stress] {
+                    jit::install_mode(mode);
+                    run(&setup);
+                    let mut results: Vec<String> = calls.iter().map(|call| run(call)).collect();
+                    interp::heap()
+                        .update_policy(|policy| policy.stress = GcStress::EveryAllocation);
+                    results.push(run(&calls[0]));
+                    interp::heap().update_policy(|policy| policy.stress = GcStress::Off);
+                    outcomes.push(results);
+                }
+                jit::install_mode(Mode::Off);
+            }
+            assert_eq!(
+                outcomes[0], outcomes[1],
+                "seed {seed}: tier 0 first, the JIT second, for\n{setup}\ncalls {calls:?}"
+            );
+        });
+    });
+}
+
+/// A tree builder and a recursive evaluator that dispatches on each node's kind with `switch`
+/// and reads the node with `$`, with a random set of arms, an optional `on.exit` counter, and a
+/// driver that catches the errors an arm raises.
+fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
+    const ARMS: &[(&str, &str)] = &[
+        ("add", "evaluate(node$left) + evaluate(node$right)"),
+        ("mul", "(evaluate(node$left) * evaluate(node$right)) %% 97L"),
+        ("neg", "-evaluate(node$left)"),
+        ("half", "evaluate(node$left) / 2"),
+        ("fail", "if (node$value %% 5L == 0L) stop('bad node ', node$value) else evaluate(node$right)"),
+        ("call", "length(sys.call()) + identical(sys.function(), evaluate) + evaluate(node$left)"),
+        ("depth", "sys.nframe() - base + evaluate(node$right)"),
+        ("count", "{ visits <<- visits + 1L; evaluate(node$left) }"),
+        ("leave", "{ on.exit(trail <<- c(trail, node$value)); evaluate(node$left) - 1L }"),
+        ("leaf", "node$value"),
+    ];
+    let mut kinds = Vec::new();
+    let mut arms = Vec::new();
+    for (kind, arm) in ARMS {
+        if rng.chance(2, 3) {
+            kinds.push(format!("'{kind}'"));
+            arms.push(format!("{kind} = {arm}"));
+        }
+    }
+    // An unknown kind falls to the default arm.
+    kinds.push("'other'".to_owned());
+    let exit = if rng.chance(1, 3) {
+        "on.exit(exits <<- exits + 1L); "
+    } else {
+        ""
+    };
+    let setup = format!(
+        "kinds <- c({kinds})
+         build <- function(depth, seed) {{
+           if (depth == 0L) return(list(kind = 'leaf', value = seed %% 7L))
+           list(kind = kinds[[seed %% {count}L + 1L]], value = seed,
+                left = build(depth - 1L, (seed * 31L + 7L) %% 1009L),
+                right = build(depth - 1L, (seed * 17L + 3L) %% 1013L))
+         }}
+         evaluate <- function(node) {{ {exit}switch(node$kind, {arms}, 0L) }}
+         drive <- function(depth, seed) {{
+           exits <<- 0L; visits <<- 0L; trail <<- NULL; base <<- sys.nframe() + 1L
+           tree <- build(depth, seed)
+           value <- tryCatch(evaluate(tree), error = function(e) conditionMessage(e))
+           list(value, exits, visits, trail)
+         }}",
+        kinds = kinds.join(", "),
+        count = kinds.len(),
+        arms = arms.join(", "),
+    );
+    let calls = (0..8)
+        .map(|_| format!("drive({}L, {}L)", rng.below(5) + 1, rng.below(1000)))
+        .collect();
+    (setup, calls)
+}

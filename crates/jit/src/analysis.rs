@@ -630,6 +630,10 @@ pub enum Fast {
         argument: usize,
         inspection: Inspection,
     },
+    /// `switch`'s arm: compiled code finds the arm of a string selector among the names of the
+    /// `switch` whose table is `table`, a constant of the code with `constants`, by identity,
+    /// and steps for any other selector.
+    Switch { table: Sexp, constants: Sexp },
     /// A closure call whose callee has compiled code, which the call enters directly on a
     /// frame of its own ([`bytecode::call_compiled`]) rather than through tier 0's dispatch.
     Direct,
@@ -1840,7 +1844,7 @@ impl Plan<'_> {
                     continue;
                 }
                 Action::Step {
-                    fast: Fast::Inspect { .. },
+                    fast: Fast::Inspect { .. } | Fast::Switch { .. },
                     ..
                 } => Work {
                     native: 1,
@@ -3309,12 +3313,21 @@ impl<'a> Builder<'a> {
                 }
             }
             // An error it raises may run a calling handler; otherwise it only reads `src`.
-            Op::SwitchArm => self.opaque_step(
-                state,
-                Some((operand(0), Ty::Boxed)),
-                &[],
-                Effect::PureUnlessObserved,
-            ),
+            Op::SwitchArm => {
+                let mut action = self.opaque_step(
+                    state,
+                    Some((operand(0), Ty::Boxed)),
+                    &[],
+                    Effect::PureUnlessObserved,
+                );
+                if let Action::Step { fast, .. } = &mut action {
+                    *fast = Fast::Switch {
+                        table: self.constant(operand(2)),
+                        constants: self.code.cdr(),
+                    };
+                }
+                action
+            }
             // `missing` reads the frame's bindings, so the variables must be written back first,
             // and `::` may load a namespace, which runs arbitrary code.
             Op::Ast | Op::Missing | Op::Namespace => self.opaque_step(

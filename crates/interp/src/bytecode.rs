@@ -3311,6 +3311,28 @@ unsafe fn switch_arm(selector: Sexp, table: Sexp) -> R<usize> {
     Ok(arm as usize)
 }
 
+/// What [`Op::SwitchArm`] answers for a string selector that is one of the alternatives' names,
+/// as (the name, the integer scalar it returns) in the alternatives' order, so compiled code can
+/// find the arm of an interned selector by identity, as [`switch_arm`] first does. Empty when a
+/// string selector is an error, as for a `switch` with two defaults.
+pub unsafe fn switch_name_results(table: Sexp, constants: Sexp) -> Vec<(Sexp, Sexp)> {
+    if values::ints(table.element(SWITCH_POSITION_ARMS))[0] == SWITCH_DUPLICATE_DEFAULTS {
+        return Vec::new();
+    }
+    let names = table.element(SWITCH_NAMES);
+    let numbers = values::ints(table.element(SWITCH_NUMBERS));
+    values::ints(table.element(SWITCH_NAME_ARMS))
+        .iter()
+        .enumerate()
+        .map(|(index, &arm)| {
+            (
+                names.element(index),
+                constants.element(numbers[arm as usize] as usize),
+            )
+        })
+        .collect()
+}
+
 /// Whether bytecode can run this `.ry_match` call's arms: every arm is `pattern => value` or
 /// `pattern => guard, value`, and every pattern is one [`Compiler::pattern`] compiles. Anything
 /// else (an open record pattern, a pattern the special rejects) runs the whole `match` in the
