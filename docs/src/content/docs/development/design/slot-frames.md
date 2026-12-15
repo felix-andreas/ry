@@ -73,11 +73,10 @@ it.
   expression in its slot and its missing bit set. Once the frame is pushed, `default_promises`
   replaces the expression with an argument reference of the frame to itself (see "Argument
   references"): a code reference that runs the default's code on the frame's slots, compiled
-  once per closure (`bytecode::slot_defaults`, cached in the slot table's third element against
-  the closure's formals and never written to a code image), or a reference to the variable a
-  default names. The reference comes from the pool and goes back when the frame returns
-  (`Frame.references`, `release_frame_references`), so a default costs the call no promise and no
-  environment.
+  once per closure and kept in the closure's entry record (see "Calls from Rust"), or a
+  reference to the variable a default names. The reference comes from the pool and goes back
+  when the frame returns (`Frame.references`, `release_frame_references`), so a default costs the
+  call no promise and no environment.
 - **S3 methods.** A method called by `UseMethod` or `NextMethod` gets a slot frame too, and
   `UseMethod` from a slot frame (`dispatch::use_method_in_slots`) hands the method the argument
   references the generic was called with, unchanged. The method's dispatch variables live beside
@@ -522,7 +521,7 @@ code.
 - **Scope.** Every argument to a planned callee becomes a reference except a `..N` symbol and a
   value that is already a promise, and compiled code passes constants as they are. A frame's own
   defaults are references of the frame to itself (see "Defaults" above). The element call that
-  `lapply`, `vapply` and `Map` make, `FUN(X[[i]])`, passes its first argument as a reference
+  `lapply` and `vapply` make, `FUN(X[[i]])`, passes its first argument as a reference
   whose value is already the element (see "Element calls from slots" above), so the callee
   allocates no promise for it. A call that passes `..N` gets no plan, so its other arguments
   become promises.
@@ -609,18 +608,35 @@ rules with the JIT off, on and forced. `just bench-mechanisms --filter call:` pr
 ### Calls from Rust
 
 A functional (`lapply`, `vapply`, `Map`, `Reduce`), S3 dispatch, `do.call` and machine code call a
-closure from Rust, with evaluated arguments (`eval::bind_slots`, `run_frame`, `enter`, `leave`).
-Such a call has no site, so it has no plan, and it binds per call:
+closure from Rust, with evaluated arguments. Such a call has no site, so it has no plan, and the
+facts a plan would hold live with the closure's code instead:
 
-- `bind_slots` walks the formals once. The walk checks that each formal has the slot the body's
-  code reads it from and settles whether the arguments bind by position (no `...`, no named
-  argument, no more arguments than formals). It writes each value straight into the frame's
-  register window, so nothing is collected in a list first.
-- `enter` tests the hook flags once for the recorder, the debugger and a refused object system.
+- **The entry record.** The slot table's third element describes the formals the code was last
+  bound under (`bytecode::entry_record`): the formals list itself, as the key; the entry shape,
+  which holds the number of formals, the position of `...`, and a bit per formal for a default
+  and for a literal default; and, once a missing formal needs one, its defaults compiled to run
+  on the slots. A call whose closure has other formals (`formals<-`, or two closures over one
+  body) makes a new record, so the record is always the one for the formals at hand. It is
+  runtime state: a code image never holds one.
+- **Binding by position.** When no argument is named, the closure has no `...`, and there are no
+  more arguments than formals, `eval::call_by_position` fills the frame's register window
+  straight from the arguments: a value for each supplied formal, the default for a missing one,
+  and the promise of a code default once the frame is pushed. It pushes the frame, runs the body
+  and leaves in one step. `lapply` and `vapply` reach it with the element's argument reference
+  (`force_and_call_from_slots`); S3 methods, `do.call` and `Map` (whose `mapply` applies `FUN` to
+  each element's values through `handles::apply`) reach it through `apply_closure`.
+  A call it declines (a named argument, `...`, a closure under the debugger or with a type
+  signature, a default not compiled to run on the slots, a hook that watches calls) takes the
+  general path, which matches by name through `bind_slots`.
+- `bind_slots` reads the same entry shape, so the general path learns whether the arguments bind
+  by position without walking the formals.
 - `leave` returns a value from a frame that nothing asked about without the general exit: the
   frame has no environment and no pending one, no `on.exit` code, no pending annotation check
   and no frame above it, so the exit releases the frame's handles, slots and argument
   references and pops it. Any other frame, and every error, takes the general exit.
+
+`crates/oracle/cases/calls__positional_calls_from_rust.R` pins what such a call shows of its
+defaults, missing arguments, promise expressions and changed formals.
 
 ### S4 methods
 

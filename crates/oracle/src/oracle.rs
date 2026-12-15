@@ -26,8 +26,8 @@ use {
         path::{Path, PathBuf},
         process::{Command, Stdio},
         sync::{
-            OnceLock,
-            atomic::{AtomicUsize, Ordering},
+            Arc, OnceLock,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::{Duration, Instant},
     },
@@ -623,6 +623,13 @@ impl Engine for ProcessEngine {
                 timeout.map_or(0, |timeout| timeout.as_secs())
             )));
         }
+        if output.overflowed {
+            return Err(EngineError::Failed(format!(
+                "{} was killed after printing more than {} MB",
+                self.name,
+                OUTPUT_LIMIT >> 20
+            )));
+        }
         // A report does not excuse a crash: the driver writes it before the process exits, and
         // finalizers and the runtime's own shutdown run after that.
         if killed_by_signal(output.status) && report_path.exists() {
@@ -679,7 +686,14 @@ struct CommandOutput {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     timed_out: bool,
+    /// The child wrote more than [`OUTPUT_LIMIT`] to one pipe and was killed.
+    overflowed: bool,
 }
+
+/// The most a child may write to standard output or standard error. The harness holds what a
+/// child prints in memory, so a program that prints in a loop until its timeout would otherwise
+/// exhaust the machine's memory, which the child's own limit does not cover.
+const OUTPUT_LIMIT: u64 = 256 << 20;
 
 /// Runs `command` to completion, or kills it once `timeout` has passed. The pipes are drained
 /// on their own threads, because a child that fills a pipe nobody reads never exits.
@@ -721,14 +735,22 @@ fn run_command(
         });
     }
     let mut child = command.spawn()?;
+    let overflowed = Arc::new(AtomicBool::new(false));
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let overflowed = Arc::clone(&overflowed);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                pipe.read_to_end(&mut bytes).map(|_| bytes)
-            } else {
-                Ok(bytes)
+            let Some(mut pipe) = pipe else {
+                return Ok(bytes);
+            };
+            (&mut pipe).take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > OUTPUT_LIMIT {
+                bytes.truncate(OUTPUT_LIMIT as usize);
+                overflowed.store(true, Ordering::Relaxed);
+                // The child is killed shortly; reading on keeps it from blocking on a full pipe.
+                std::io::copy(&mut pipe, &mut std::io::sink())?;
             }
+            Ok(bytes)
         })
     };
     let stdout = drain(
@@ -754,6 +776,10 @@ fn run_command(
             child.kill()?;
             break child.wait()?;
         }
+        if overflowed.load(Ordering::Relaxed) {
+            child.kill()?;
+            break child.wait()?;
+        }
         std::thread::sleep(Duration::from_millis(5));
     };
     let joined = |handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
@@ -766,6 +792,7 @@ fn run_command(
         stdout: joined(stdout)?,
         stderr: joined(stderr)?,
         timed_out,
+        overflowed: overflowed.load(Ordering::Relaxed),
     })
 }
 

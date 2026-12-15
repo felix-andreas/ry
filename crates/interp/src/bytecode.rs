@@ -2069,22 +2069,76 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
     Ok(list)
 }
 
-/// The promise code of `function`'s formal defaults over its slot frame, one element per formal:
-/// a code object compiled against the body's slot table, a symbol, or `NULL` when the default
-/// is a literal or cannot run on the slots (so a call that leaves that formal out needs a heap
-/// frame), or `NULL` itself when there is nowhere to keep the list. `function`'s body must be
-/// compiled with a slot table. The list is built on the first
-/// call that needs it and kept in the table with the formals it was built for, because a closure
-/// whose formals were replaced keeps the body's code.
-pub unsafe fn slot_defaults(function: Sexp) -> R<Sexp> {
+/// The entry record of `function`'s formals, kept as entry 2 of its body's slot table: a cell
+/// whose head is the formals it describes, because a closure whose formals were replaced keeps
+/// the body's code; whose tag is their entry shape, the integer words [`ENTRY_FORMALS`] to
+/// [`ENTRY_DEFAULTED`]; and whose tail is the promise code of their defaults over the slot
+/// frame, or `NULL` until `with_defaults` asks for it, which a call that leaves out a formal
+/// whose default is code does. Each element of that list is a code object compiled against the
+/// body's slot table, a symbol, or `NULL` when the default is a literal or cannot run on the
+/// slots (so a call that leaves that formal out needs a heap frame). `function`'s body must be
+/// compiled with a slot table.
+pub unsafe fn entry_record(function: Sexp, with_defaults: bool) -> R<Sexp> {
     let table = function.cdr().cdr().element(SLOTS);
     let formals = function.car();
     let kept = table.element(2);
-    if kept != nil() && kept.car() == formals {
-        return Ok(kept.cdr());
+    let current = kept != nil() && kept.car() == formals;
+    if current && (!with_defaults || kept.cdr() != nil()) {
+        return Ok(kept);
     }
-    let compiled = compile_promise_arguments(function, formals)?;
     let heap = crate::heap();
+    let record = if current {
+        kept
+    } else {
+        let shape = values::alloc(SexpType::Integer, ENTRY_WORDS)?;
+        heap.root(shape);
+        // The formals bind into slots when each has the slot of its name, in order, which a
+        // table compiled for other formals does not give.
+        let names = table.element(1);
+        let (mut count, mut dots, mut literal, mut defaulted) = (0usize, -1i32, 0u64, 0u64);
+        let mut formal = formals;
+        while formal.kind() == SexpType::Pairlist {
+            if count >= MAX_SLOT_FORMALS
+                || count >= length(names)
+                || names.element(count) != formal.tag()
+            {
+                count = usize::MAX;
+                break;
+            }
+            if formal.tag() == symbols().dots {
+                dots = count as i32;
+            }
+            let default = formal.car();
+            if default != missing_arg() {
+                defaulted |= 1 << count;
+                if default.kind().is_atomic() || default == nil() {
+                    literal |= 1 << count;
+                }
+            }
+            count += 1;
+            formal = formal.cdr();
+        }
+        let words = values::ints_mut(shape);
+        words[ENTRY_FORMALS] = if count == usize::MAX {
+            -1
+        } else {
+            count as i32
+        };
+        words[ENTRY_DOTS] = dots;
+        words[ENTRY_LITERAL] = literal as u32 as i32;
+        words[ENTRY_LITERAL + 1] = (literal >> 32) as u32 as i32;
+        words[ENTRY_DEFAULTED] = defaulted as u32 as i32;
+        words[ENTRY_DEFAULTED + 1] = (defaulted >> 32) as u32 as i32;
+        let record = values::cons(formals, nil())?;
+        heap.set_tag(record, shape);
+        heap.set_element(table, 2, record);
+        record
+    };
+    if !with_defaults {
+        return Ok(record);
+    }
+    heap.root(record);
+    let compiled = compile_promise_arguments(function, formals)?;
     heap.root(compiled);
     let defaults = values::alloc(SexpType::List, length(formals))?;
     heap.root(defaults);
@@ -2102,10 +2156,19 @@ pub unsafe fn slot_defaults(function: Sexp) -> R<Sexp> {
             heap.set_element(defaults, index, *default);
         }
     }
-    let kept = values::cons(formals, defaults)?;
-    heap.set_element(table, 2, kept);
-    Ok(defaults)
+    heap.set_cdr(record, defaults);
+    Ok(record)
 }
+
+/// The words of an entry shape ([`entry_record`]): how many formals bind into slots, or -1 when
+/// they do not (the slot table names other formals, or more than [`MAX_SLOT_FORMALS`]); which
+/// is `...`, or -1; and two 64-bit masks, each as its low and high word, of the formals whose
+/// default is a literal and of those that have a default at all.
+pub const ENTRY_FORMALS: usize = 0;
+pub const ENTRY_DOTS: usize = 1;
+pub const ENTRY_LITERAL: usize = 2;
+pub const ENTRY_DEFAULTED: usize = 4;
+const ENTRY_WORDS: usize = 6;
 
 /// The slot table names of `body`, when it is compiled with one.
 unsafe fn slot_names(body: Sexp) -> Option<Vec<Sexp>> {
@@ -3818,7 +3881,7 @@ impl Compiler {
         for (index, name) in names.iter().enumerate() {
             heap.set_element(symbols, index, *name);
         }
-        // The third element is filled by `slot_defaults` on the first call that needs it, and
+        // The third element is filled by `entry_record` on the first call that needs it, and
         // the fourth by `index_slots` once the constants are in place.
         let slots = values::alloc(SexpType::List, 4)?;
         heap.set_element(slots, 0, map);
