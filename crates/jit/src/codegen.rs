@@ -2022,10 +2022,10 @@ impl<'p> Translator<'p> {
         let answered = self.builder.create_block();
         self.builder.append_block_param(answered, I64);
         for (name, result) in bytecode::switch_name_results(table, constants) {
-            let matched = self
-                .builder
-                .ins()
-                .icmp_imm_s(IntCC::Equal, element, name.as_ptr() as i64);
+            let matched =
+                self.builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, element, name.as_ptr() as i64);
             let result = self.builder.ins().iconst(I64, result.as_ptr() as i64);
             let next = self.builder.create_block();
             self.builder

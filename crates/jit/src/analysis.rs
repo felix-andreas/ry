@@ -633,7 +633,10 @@ pub enum Fast {
     /// `switch`'s arm: compiled code finds the arm of a string selector among the names of the
     /// `switch` whose table is `table`, a constant of the code with `constants`, by identity,
     /// and steps for any other selector.
-    Switch { table: Sexp, constants: Sexp },
+    Switch {
+        table: Sexp,
+        constants: Sexp,
+    },
     /// A closure call whose callee has compiled code, which the call enters directly on a
     /// frame of its own ([`bytecode::call_compiled`]) rather than through tier 0's dispatch.
     Direct,

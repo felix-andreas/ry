@@ -5985,6 +5985,7 @@ fn element_ops_cost_no_more_than_tier_zero() {
 #[test]
 fn direct_calls_agree_with_tier_zero() {
     with_interpreter(|| {
+        let (mut runs, mut errors) = (0, 0);
         for_each_seed(40, |seed| {
             let mut rng = SplitMix64(seed);
             let (setup, calls) = recursive_program(&mut rng);
@@ -6007,24 +6008,42 @@ fn direct_calls_agree_with_tier_zero() {
                 outcomes[0], outcomes[1],
                 "seed {seed}: tier 0 first, the JIT second, for\n{setup}\ncalls {calls:?}"
             );
+            runs += outcomes[0].len();
+            errors += outcomes[0]
+                .iter()
+                .filter(|outcome| outcome.starts_with("error"))
+                .count();
         });
+        eprintln!("{errors} of {runs} calls failed");
+        assert!(
+            runs < 50 || errors * 4 < runs,
+            "{errors} of {runs} calls failed"
+        );
     });
 }
 
 /// A tree builder and a recursive evaluator that dispatches on each node's kind with `switch`
-/// and reads the node with `$`, with a random set of arms, an optional `on.exit` counter, and a
-/// driver that catches the errors an arm raises.
+/// and reads the node with `$`, with a random set of arms and an optional `on.exit` counter.
 fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
     const ARMS: &[(&str, &str)] = &[
         ("add", "evaluate(node$left) + evaluate(node$right)"),
         ("mul", "(evaluate(node$left) * evaluate(node$right)) %% 97L"),
         ("neg", "-evaluate(node$left)"),
         ("half", "evaluate(node$left) / 2"),
-        ("fail", "if (node$value %% 5L == 0L) stop('bad node ', node$value) else evaluate(node$right)"),
-        ("call", "length(sys.call()) + identical(sys.function(), evaluate) + evaluate(node$left)"),
+        (
+            "fail",
+            "if (node$value %% 5L == 0L) .Internal(stop(FALSE, 'bad node')) else evaluate(node$right)",
+        ),
+        (
+            "call",
+            "length(sys.call()) + sys.function()(list(kind = 'leaf', value = 3L)) + evaluate(node$left)",
+        ),
         ("depth", "sys.nframe() - base + evaluate(node$right)"),
         ("count", "{ visits <<- visits + 1L; evaluate(node$left) }"),
-        ("leave", "{ on.exit(trail <<- c(trail, node$value)); evaluate(node$left) - 1L }"),
+        (
+            "leave",
+            "{ on.exit(trail <<- c(trail, node$value)); evaluate(node$left) - 1L }",
+        ),
         ("leaf", "node$value"),
     ];
     let mut kinds = Vec::new();
@@ -6042,8 +6061,13 @@ fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
     } else {
         ""
     };
+    // The test interpreter has no base R, so the setup defines the frame functions as base R
+    // does, and compiled code calls them as closures.
     let setup = format!(
-        "kinds <- c({kinds})
+        "sys.call <- function(which = 0L) .Internal(sys.call(which))
+         sys.function <- function(which = 0L) .Internal(sys.function(which))
+         sys.nframe <- function() .Internal(sys.nframe())
+         kinds <- c({kinds})
          build <- function(depth, seed) {{
            if (depth == 0L) return(list(kind = 'leaf', value = seed %% 7L))
            list(kind = kinds[[seed %% {count}L + 1L]], value = seed,
@@ -6054,15 +6078,22 @@ fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
          drive <- function(depth, seed) {{
            exits <<- 0L; visits <<- 0L; trail <<- NULL; base <<- sys.nframe() + 1L
            tree <- build(depth, seed)
-           value <- tryCatch(evaluate(tree), error = function(e) conditionMessage(e))
-           list(value, exits, visits, trail)
+           list(evaluate(tree), exits, visits, trail)
          }}",
         kinds = kinds.join(", "),
         count = kinds.len(),
         arms = arms.join(", "),
     );
-    let calls = (0..8)
-        .map(|_| format!("drive({}L, {}L)", rng.below(5) + 1, rng.below(1000)))
-        .collect();
+    // The test interpreter has no `tryCatch`, so an error ends the call, and the next call reads
+    // what the unwinding left behind.
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        calls.push(format!(
+            "drive({}L, {}L)",
+            rng.below(5) + 1,
+            rng.below(1000)
+        ));
+        calls.push("list(exits, visits, trail)".to_owned());
+    }
     (setup, calls)
 }
