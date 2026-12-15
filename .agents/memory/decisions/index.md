@@ -328,6 +328,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A tier-0 call takes, forces and gives back a slot reference inline (settled)
 - Tier 0 forces argument code in place, and a prologue's answer leaves through the fast return (settled)
 - A call from Rust binds by position from the closure's entry record (settled)
+- Simple argument code is computed directly when forced (settled)
 
 ## Builtins and base R
 
