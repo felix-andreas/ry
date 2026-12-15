@@ -1859,7 +1859,9 @@ fn a_rare_hand_off_in_a_loop_keeps_its_native_form() {
 /// a superassignment, a local that changes type). The calls first stay below the threshold,
 /// so the compiled caller runs the callee without a frame, then cross it, change an
 /// argument's type, rebind a global, and pass the caller a promise with an effect, a missing
-/// argument, and its own caller's formal.
+/// argument, and its own caller's formal. In half the programs the caller and `outer` take
+/// `...` and the caller passes it on: to the callee, to a wrapper that collects and forwards
+/// `...`, or to a wrapper whose formals receive it and pass them on by name.
 #[test]
 fn fuzz_inlined_frames_agree_with_tier_zero() {
     with_interpreter(|| {
@@ -2028,11 +2030,26 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
         2 => format!("y = {second}, x = {first}"),
         3 => format!("{first}, z = {third}"),
         4 => format!("z = {third}, {first}, {second}"),
-        5 => first,
+        5 => first.clone(),
         6 => format!("{first}, , {third}"),
         _ => format!("{first}, {second}, {third}"),
     };
     let formals = pick(rng, FORMALS);
+    // An element of the compiled caller's `...` reaches the callee as its own argument, inside
+    // a wrapper's `...`, or through a wrapper's formal that an inlined frame passes by name.
+    const DOTS_ARGUMENTS: &[&str] = &[
+        "2",
+        "2, 3L",
+        "scale, 4L",
+        "{ seen <- seen + 1L; 2 }, offset",
+        "2.5, z = stop('z forced')",
+    ];
+    let (dots, target) = match rng.below(6) {
+        0 => (pick(rng, DOTS_ARGUMENTS), format!("callee({first}, ...)")),
+        1 => (pick(rng, DOTS_ARGUMENTS), format!("gather({first}, ...)")),
+        2 => (pick(rng, DOTS_ARGUMENTS), format!("via({first}, ...)")),
+        _ => (String::new(), format!("callee({arguments})")),
+    };
     let beside = match rng.below(3) {
         0 => "",
         1 => "s <- s + beside(i)\n",
@@ -2050,9 +2067,11 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
          inner <- function(a, b) {{\nif (a > {}L) return(b)\na\n}}\n\
          beside <- function(a) {{\nb <- a + 1L\nif (b > 1000000L) b <- 0L\nb * 2L\n}}\n\
          callee <- function({formals}) {{\n{}\n}}\n\
-         caller <- function(n, k) {{\ns <- 0\ni <- 0L\nwhile (i < n) {{\ni <- i + 1L\n{retype}{beside}\
-         r <- callee({arguments})\nif (is.list(r)) return(r)\ns <- s + r\n}}\ns\n}}\n\
-         outer <- function(n, k) caller(n, k)\nbeside(1L)\nbeside(2L)",
+         gather <- function(a, ...) callee(a, ...)\n\
+         via <- function(a, b, c) callee(a, b, c)\n\
+         caller <- function(n, k, ...) {{\ns <- 0\ni <- 0L\nwhile (i < n) {{\ni <- i + 1L\n{retype}{beside}\
+         r <- {target}\nif (is.list(r)) return(r)\ns <- s + r\n}}\ns\n}}\n\
+         outer <- function(n, k, ...) caller(n, k, ...)\nbeside(1L)\nbeside(2L)",
         threshold + 1,
         body.join("\n")
     );
@@ -2086,7 +2105,17 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
         "caller(3L)",
         "outer(40L)",
     ];
-    (setup, calls.iter().map(|&call| call.to_owned()).collect())
+    let calls = calls.iter().map(|&call| match call.strip_suffix(')') {
+        Some(head)
+            if !dots.is_empty() && (call.starts_with("caller(") || call.starts_with("outer(")) =>
+        {
+            // The dots follow `k`, which a call of only `n` leaves empty.
+            let gap = if head.contains(',') { "" } else { ", " };
+            format!("{head}, {gap}{dots})")
+        }
+        _ => call.to_owned(),
+    });
+    (setup, calls.collect())
 }
 
 /// A loop that calls a function argument named like a global function compiles once. The call's

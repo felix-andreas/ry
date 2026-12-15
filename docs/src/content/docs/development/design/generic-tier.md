@@ -153,7 +153,7 @@ These callees keep their frame, and their call is a step:
 | The callee or the call | Why |
 |---|---|
 | The callee loops | A loop needs a counter and an entry of its own |
-| The callee takes `...`, or the call passes or collects it | The arguments are not known at the site |
+| The callee reads `...` or `..N` as a value, or the call passes `...` at a site tier 0 has not planned | The arguments are not known at the site |
 | A formal the call leaves out has a default that is code | The default runs in the callee's frame |
 | An argument the callee reads may have an effect | The effect must happen where a promise would be forced |
 | The callee is longer than 512 instruction words, the nesting is deeper than 3, or the call is recursive | The compile is bounded |
@@ -324,6 +324,8 @@ speculated function has:
 |---|---|---|
 | `is.null(x)`, `is.list(x)`, `is.character(x)`, `is.function(x)` and the other type predicates | A test of the kind byte against a set of kinds | Built |
 | `length(x)` on a vector that is neither an object nor ALTREP | A load of the length | Built |
+| `!x` and `is.na(x)` on a scalar without attributes that is not ALTREP (logical for `!`; logical, integer or double for `is.na`) | A load of the element and a compare | Built |
+| `names(x)` on a vector that is neither an object nor ALTREP | A walk of the attribute list: the names attribute, or `NULL` when the vector has neither names nor `dim` | Built |
 | `for (v in x)` over a character vector, a vector with attributes or a factor | The loop's counter in a register; the start prepares the sequence as tier 0 does, and each pass reads one element through tier 0's reader | Built |
 | `x$name`, `x[["name"]]` on a plain list | The position cached for the list's names, then a load | Planned |
 | `a == b`, `a != b` on string scalars | A pointer compare of the interned strings, `NA` aside | Planned |

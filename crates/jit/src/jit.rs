@@ -1125,7 +1125,10 @@ unsafe fn tier0_steps(plan: &analysis::Plan<'_>, code: Sexp) -> String {
         .iter()
         .zip(&plan.actions)
         .enumerate()
-        .filter(|(_, (_, action))| matches!(action, analysis::Action::Step { .. }))
+        .filter(|(_, (_, action))| {
+            matches!(action, analysis::Action::Step { fast, .. }
+                if !matches!(fast, analysis::Fast::Inspect { .. }))
+        })
         .map(|(position, (inst, _))| {
             let arguments = match plan.before(position) {
                 Some(before) => {

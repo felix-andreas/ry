@@ -29,11 +29,12 @@ use {
         runtime::{NO_FRAMES, UNFORCED_FORMALS, elidable},
     },
     bumpalo::Bump,
-    heap::object::{Sexp, SexpType, gp},
+    heap::object::{Header, Sexp, SexpType, gp},
     interp::{
         annotations::{self, Declared},
+        builtins::Arg,
         bytecode::{self, ARITHS, Arith, FEEDBACK, Op, PROFILE, feedback, operand_count, profile},
-        eval::{DOTS_SOURCE, LITERAL_DEFAULT, MATCH_PER_CALL, direct_sources},
+        eval::{self, DOTS_SOURCE, LITERAL_DEFAULT, MATCH_PER_CALL, direct_sources},
         values,
     },
     rustc_hash::{FxBuildHasher, FxHashSet},
@@ -638,14 +639,35 @@ pub enum Inspection {
     Kind { kinds: u32, unclassed: bool },
     /// `length(x)` of a vector that is neither an object nor ALTREP, or of `NULL`.
     Length,
+    /// `!x` of a logical scalar without attributes, which keeps no names to carry over.
+    Not,
+    /// `is.na(x)` of a logical, integer or double scalar without attributes.
+    IsNa,
+    /// `names(x)` of a vector that is neither an object nor ALTREP: its `names` attribute
+    /// itself, as tier 0's builtin returns it, or `NULL` when it has neither names nor `dim`.
+    /// A one-dimensional array's names are its dimnames, which the builtin reads.
+    Names,
 }
 
 impl Inspection {
     /// The type of the builtin's result.
     pub fn result(self) -> Ty {
         match self {
-            Inspection::Kind { .. } => Ty::Lgl,
+            Inspection::Kind { .. } | Inspection::Not | Inspection::IsNa => Ty::Lgl,
             Inspection::Length => Ty::Int,
+            Inspection::Names => Ty::Boxed,
+        }
+    }
+
+    /// Whether the inspection applies to an argument of type `ty`. Of an unboxed scalar, a
+    /// type predicate or `length` is a constant, and the others leave it to an intrinsic, or
+    /// would box it only to call the builtin. `!` or `is.na` of a known vector makes a vector,
+    /// which the inspection's scalar result would fail to check on every call.
+    pub fn takes(self, ty: Ty) -> bool {
+        match self {
+            Inspection::Kind { .. } | Inspection::Length => true,
+            Inspection::Not | Inspection::IsNa => ty == Ty::Boxed,
+            Inspection::Names => !ty.in_variables(),
         }
     }
 }
@@ -736,6 +758,34 @@ pub enum Passing {
     /// code. The callee has never read the formal, and a read hands the call to tier 0, which
     /// binds the default as a promise or reports the missing argument.
     Omitted,
+    /// The callee's `...` formal, which holds the arguments the call passes after the
+    /// formals' ([`Action::Frame`]).
+    Dots,
+    /// The argument at this position in the planning body's own `...`, passed on as tier 0
+    /// passes it: the argument itself, a promise the callee's load forces only when that runs
+    /// no code, as for [`Passing::Variable`].
+    Dotted(usize),
+}
+
+/// A call that passes its caller's `...` on ([`Action::Frame`]): the position of `...` among
+/// the call's arguments and the names of the arguments it holds, which a caller that is an
+/// inlined call of its own knows. For the compiled body's own `...`, which differs between
+/// calls, they are what tier 0's plan of the site last saw (`bytecode::spread_names`), and
+/// the call checks at its start that `...` holds that many arguments with those names, none
+/// of them empty, or gives the call to tier 0.
+#[derive(Clone, Copy, Debug)]
+pub struct Spread<'a> {
+    pub at: usize,
+    pub names: &'a [Sexp],
+    pub guarded: bool,
+}
+
+/// Where an argument of a call with its `...` spread out comes from: the call's own argument
+/// at an index, or the element at an index of the planning body's `...`.
+#[derive(Clone, Copy)]
+enum Origin {
+    Call(usize),
+    Dots(usize),
 }
 
 /// A callback-taking library function compiled code runs as a loop of its own.
@@ -1005,11 +1055,13 @@ pub enum Action<'a> {
     /// no effect, and the callee reads each where it first loads the formal ([`Passing`]). Any
     /// point that could look at the missing frame hands the call to tier 0 through a frame
     /// state, which gives it its real frame first. `dst` gets the type every `Return` agrees on.
-    /// `args[i]` is what formal `i` gets; `positions[i]` its argument's position as tier 0
-    /// matches them (`interp::eval::direct_sources`), negative when the call leaves it out.
-    /// `forces[i]` is a bitset of the planning body's own formals whose promises the callee's
-    /// first read of formal `i` forces. Only an inlined body records them, because its formals
-    /// are bound to no promise that could record the force itself.
+    /// The call's targets are the callee's formals, then the arguments its `...` collects.
+    /// `args[i]` is what target `i` gets; `positions[i]` its argument's position as tier 0
+    /// matches them (`interp::eval::direct_sources`), negative when the call leaves it out,
+    /// where a `spread` call counts the arguments with its `...` spread out. `forces[i]` is a
+    /// bitset of the planning body's own targets whose promises the callee's first read of
+    /// target `i` forces. Only an inlined body records them, because its targets are bound to
+    /// no promise that could record the force itself.
     Frame {
         steps: &'a [(Action<'a>, StateId)],
         callee: &'a Plan<'a>,
@@ -1018,6 +1070,7 @@ pub enum Action<'a> {
         args: &'a [Passing],
         positions: &'a [i32],
         forces: &'a [u64],
+        spread: Option<Spread<'a>>,
         dst: (usize, Ty),
     },
     /// Calls a native function with the arguments `steps` leave in `args` (scalars unboxed,
@@ -2000,10 +2053,12 @@ pub unsafe fn plan<'a>(
     shared: bool,
 ) -> Result<Plan<'a>, Refusal> {
     let budget = arena.0.alloc(Cell::new(FRAME_BUDGET));
-    plan_at(arena, code, frame, patient, shared, 0, budget)
+    plan_at(arena, code, frame, patient, shared, 0, budget, None)
 }
 
-/// [`plan`] for a body `depth` inlined calls inside the one being compiled.
+/// [`plan`] for a body `depth` inlined calls inside the one being compiled, whose `...` holds
+/// arguments with `dots` names when it is an inlined call's.
+#[allow(clippy::too_many_arguments)]
 unsafe fn plan_at<'a>(
     arena: Arena<'a>,
     code: Sexp,
@@ -2012,6 +2067,7 @@ unsafe fn plan_at<'a>(
     shared: bool,
     depth: usize,
     budget: &'a Cell<usize>,
+    dots: Option<&'a [Sexp]>,
 ) -> Result<Plan<'a>, Refusal> {
     let constants = code.cdr();
     let source = constants.element(bytecode::SOURCE);
@@ -2058,6 +2114,7 @@ unsafe fn plan_at<'a>(
         no_frames: depth == 0 && tier_state >= 0 && tier_state & NO_FRAMES != 0,
         depth,
         budget,
+        dots,
         closure_code: Map::with_hasher_in(FxBuildHasher, arena),
         states: States::new_in(arena, registers + TEMPORARIES, 0),
         edges: List::new_in(arena),
@@ -2348,7 +2405,7 @@ struct Builder<'a> {
     /// The plan of each closure asked to be inlined with a frame of its own and the type of
     /// its value, or `None` for one that cannot be, so each body is planned once however many
     /// calls of it the body makes.
-    callees: Map<'a, Sexp, Result<(&'a Plan<'a>, Ty), &'static str>>,
+    callees: Map<'a, (Sexp, Option<&'a [Sexp]>), Result<(&'a Plan<'a>, Ty), &'static str>>,
     /// The closure's formals in order, the variables that may hold a promise nothing has
     /// forced.
     formals: SmallVec<[Sexp; 8]>,
@@ -2362,6 +2419,9 @@ struct Builder<'a> {
     depth: usize,
     /// The bytecode words of callees the compilation may still plan as inlined frames.
     budget: &'a Cell<usize>,
+    /// The names of the arguments the body's `...` holds when the body is an inlined call's,
+    /// whose arguments are known at compile time.
+    dots: Option<&'a [Sexp]>,
     /// The byte code of each `function` expression of this body that has run, by source body.
     /// Its feedback says what the closure's arguments have been.
     closure_code: Map<'a, Sexp, Sexp>,
@@ -3191,16 +3251,18 @@ impl<'a> Builder<'a> {
                             Some(function.tag()),
                             operand(0),
                         )
-                        .or_else(|| match self.frame(state, call, function, operand(0)) {
-                            Ok(action) => Some(action),
-                            Err(why) => {
-                                if crate::logging() {
-                                    let call = interp::deparse::deparse_one_line(call);
-                                    eprintln!("jit: no inlined frame for {call}: {why}");
+                        .or_else(
+                            || match self.frame(state, call, function, operand(0), inst.pc) {
+                                Ok(action) => Some(action),
+                                Err(why) => {
+                                    if crate::logging() {
+                                        let call = interp::deparse::deparse_one_line(call);
+                                        eprintln!("jit: no inlined frame for {call}: {why}");
+                                    }
+                                    None
                                 }
-                                None
-                            }
-                        })
+                            },
+                        )
                         .or_else(|| self.native_call(state, call, function, operand(0))),
                     _ => None,
                 };
@@ -4127,33 +4189,86 @@ impl<'a> Builder<'a> {
     }
 
     /// Inlines a call of the closure `function` as a frame of its own ([`Action::Frame`]),
-    /// when the callee's plan runs without a frame and the call passes each formal one
-    /// positional argument that evaluates without an effect.
+    /// when the callee's plan runs without a frame and each argument the callee reads
+    /// evaluates without an effect. The call at `pc` may collect arguments in the callee's
+    /// `...` and pass on the planning body's own ([`Spread`]).
     unsafe fn frame(
         &mut self,
         state: &mut State<'a>,
         call: Sexp,
         function: Sexp,
         dst: usize,
+        pc: usize,
     ) -> Result<Action<'a>, &'static str> {
         if self.no_frames {
             return Err("the body's calls kept being unable to start without their frames");
         }
         let formals = values::pairlist_items(function.car());
         let arguments = values::pairlist_items(call.cdr());
-        // Tier 0's own plan for the call says which argument each formal gets, so the frame
+        let dots = values::symbols().dots;
+        let spread = match arguments.iter().position(|&(_, value)| value == dots) {
+            Some(at) => Some(self.spread(function, pc, at)?),
+            None => None,
+        };
+        // Tier 0's own plan for the call says which argument each target gets, so the frame
         // a deoptimization builds is bound exactly as tier 0 binds it.
-        let Ok(Some((_, positions))) = direct_sources(function, call) else {
+        let planned = match spread {
+            None => direct_sources(function, call),
+            Some(spread) => {
+                // Matching reads only the names and which arguments are empty, and an
+                // argument in `...` is never empty: the call checks that or knows it.
+                let mut args: SmallVec<[Arg; 8]> = SmallVec::new();
+                for (index, &(tag, value)) in arguments.iter().enumerate() {
+                    if index == spread.at {
+                        args.extend(spread.names.iter().map(|&name| Arg {
+                            tag: name,
+                            value: values::nil(),
+                        }));
+                    } else {
+                        args.push(Arg { tag, value });
+                    }
+                }
+                eval::matched_sources(function, &args, call)
+            }
+        };
+        let Ok(Some((_, positions))) = planned else {
             return Err("arguments tier 0 does not bind straight to the formals");
         };
-        if positions.len() != formals.len()
-            || positions
-                .iter()
-                .any(|&position| position == DOTS_SOURCE || position == MATCH_PER_CALL)
-        {
-            return Err("a call that passes or collects `...`");
+        if positions.contains(&MATCH_PER_CALL) {
+            return Err("a call that passes `...` twice or `..N`");
         }
-        let (callee, result) = self.callee(function)?;
+        let Some(collected) = positions.get(formals.len()..) else {
+            return Err("arguments tier 0 does not bind straight to the formals");
+        };
+        // Compiled code records which targets a call has forced in one word.
+        if positions.len() > u64::BITS as usize {
+            return Err("the call passes more than 64 arguments");
+        }
+        // Where each argument of the call, with `...` spread out, comes from.
+        let source = |position: i32| -> Option<Origin> {
+            let position = usize::try_from(position).ok()?;
+            Some(match spread {
+                Some(spread) if position >= spread.at + spread.names.len() => {
+                    Origin::Call(position + 1 - spread.names.len())
+                }
+                Some(spread) if position >= spread.at => Origin::Dots(position - spread.at),
+                _ => Origin::Call(position),
+            })
+        };
+        let names: Option<SmallVec<[Sexp; 8]>> = collected
+            .iter()
+            .map(|&position| match source(position)? {
+                Origin::Call(index) => arguments.get(index).map(|&(tag, _)| tag),
+                Origin::Dots(index) => spread?.names.get(index).copied(),
+            })
+            .collect();
+        let collects = formals.iter().any(|&(symbol, _)| symbol == dots);
+        let names = match names {
+            Some(names) if collects => Some(&*self.arena.0.alloc_slice_copy(&names)),
+            Some(names) if names.is_empty() => None,
+            _ => return Err("arguments tier 0 does not bind straight to the formals"),
+        };
+        let (callee, result) = self.callee(function, names)?;
         let mut lowering = Lowering {
             state: state.clone(),
             steps: List::new_in(self.arena),
@@ -4166,16 +4281,51 @@ impl<'a> Builder<'a> {
         };
         let mut args = List::new_in(self.arena);
         let mut forces = List::new_in(self.arena);
-        for (&(formal, default), &position) in formals.iter().zip(&positions) {
-            let expression = match arguments.get(position as usize) {
-                Some(&(_, expression)) if position >= 0 => expression,
-                _ if position == LITERAL_DEFAULT => {
+        for (target, &position) in positions.iter().enumerate() {
+            let (formal, default) = match formals.get(target) {
+                Some(&(formal, default)) => (Some(formal), default),
+                None => (None, values::missing_arg()),
+            };
+            // A collected argument is read where the callee passes its `...` on, which the
+            // plan does not follow, so it counts as read.
+            let read = formal.is_none_or(|formal| has_read(callee, function, formal));
+            let expression = match source(position) {
+                _ if position == DOTS_SOURCE => {
+                    args.push(Passing::Dots);
+                    forces.push(0);
+                    continue;
+                }
+                Some(Origin::Dots(index)) => {
+                    // A promise of the compiled body's `...` that kept arriving unforced is
+                    // forced by tier 0 only.
+                    if self.depth == 0 && self.lazy_formals {
+                        if read {
+                            return Err("an argument in `...` the callee reads unforced");
+                        }
+                        args.push(Passing::Promise);
+                        forces.push(0);
+                        continue;
+                    }
+                    args.push(Passing::Dotted(index));
+                    // An inlined body's `...` holds its own targets after its formals.
+                    forces.push(if self.depth > 0 {
+                        1 << (self.formals.len() + index)
+                    } else {
+                        0
+                    });
+                    continue;
+                }
+                Some(Origin::Call(index)) => match arguments.get(index) {
+                    Some(&(_, expression)) => expression,
+                    None => return Err("arguments tier 0 does not bind straight to the formals"),
+                },
+                None if position == LITERAL_DEFAULT => {
                     args.push(Passing::Literal(default));
                     forces.push(0);
                     continue;
                 }
-                _ => {
-                    if has_read(callee, function, formal) {
+                None => {
+                    if read {
                         return Err("a formal the call leaves out whose default is code");
                     }
                     args.push(Passing::Omitted);
@@ -4231,12 +4381,15 @@ impl<'a> Builder<'a> {
                 forces.push(own);
                 continue;
             }
-            let slot = callee.slots.iter().position(|&symbol| symbol == formal);
+            let slot =
+                formal.and_then(|formal| callee.slots.iter().position(|&symbol| symbol == formal));
             // A constant is its own value. A number the callee computes with is passed
             // unboxed below, and any other constant as the object the call holds.
-            let unboxed = callee.actions.iter().any(|action| {
-                matches!(*action, Action::GetVar { slot: read, load: Some(load), .. }
-                    if Some(read) == slot && (load.is_unboxed() || load == Ty::Num))
+            let unboxed = slot.is_some_and(|slot| {
+                callee.actions.iter().any(|action| {
+                    matches!(*action, Action::GetVar { slot: read, load: Some(load), .. }
+                        if read == slot && (load.is_unboxed() || load == Ty::Num))
+                })
             });
             if (expression.kind().is_atomic() || expression == values::nil())
                 && !(unboxed && constant_type(expression).is_unboxed())
@@ -4251,7 +4404,7 @@ impl<'a> Builder<'a> {
             let Some(register) = self.lower_expression(&mut lowering, expression, 0) else {
                 // The argument stays a promise, which only tier 0 forces, so the call is
                 // worth inlining only while the callee has not read the formal.
-                if has_read(callee, function, formal) {
+                if read {
                     return Err("an argument the callee reads that may have an effect");
                 }
                 lowering.state = state;
@@ -4301,22 +4454,71 @@ impl<'a> Builder<'a> {
             args: args.leak(),
             positions: self.arena.0.alloc_slice_copy(&positions),
             forces: forces.leak(),
+            spread,
             dst: (dst, result),
+        })
+    }
+
+    /// What the planning body's `...` holds where the call at `pc` of `function` passes it on
+    /// as its argument at `at` ([`Spread`]).
+    unsafe fn spread(
+        &self,
+        function: Sexp,
+        pc: usize,
+        at: usize,
+    ) -> Result<Spread<'a>, &'static str> {
+        if let Some(names) = self.dots {
+            return Ok(Spread {
+                at,
+                names,
+                guarded: false,
+            });
+        }
+        if self.depth > 0 || self.formal(values::symbols().dots).is_none() {
+            return Err("a call that passes an enclosing function's `...`");
+        }
+        let word = self.feedback.get(pc + 1).copied().unwrap_or(0);
+        let Some(addresses) =
+            bytecode::spread_names(word, self.code.cdr(), pc, function.car(), function.cdr())
+        else {
+            return Err("a call that passes `...` tier 0 has not planned");
+        };
+        let names: Option<SmallVec<[Sexp; 8]>> = addresses
+            .iter()
+            .map(|&address| Sexp::from_raw(address as *mut Header))
+            .collect();
+        let Some(names) = names else {
+            return Err("a call that passes `...` tier 0 has not planned");
+        };
+        Ok(Spread {
+            at,
+            names: self.arena.0.alloc_slice_copy(&names),
+            guarded: true,
         })
     }
 
     /// The plan of `function`'s body as an inlined frame and the type of its value, or why a
     /// call of it needs its frame.
-    unsafe fn callee(&mut self, function: Sexp) -> Result<(&'a Plan<'a>, Ty), &'static str> {
-        if let Some(&found) = self.callees.get(&function) {
+    /// A callee that takes `...` is planned for each list of `dots` names a call collects in
+    /// it, because what the body passes `...` on to depends on them.
+    unsafe fn callee(
+        &mut self,
+        function: Sexp,
+        dots: Option<&'a [Sexp]>,
+    ) -> Result<(&'a Plan<'a>, Ty), &'static str> {
+        if let Some(&found) = self.callees.get(&(function, dots)) {
             return found;
         }
-        let found = self.plan_callee(function);
-        self.callees.insert(function, found);
+        let found = self.plan_callee(function, dots);
+        self.callees.insert((function, dots), found);
         found
     }
 
-    unsafe fn plan_callee(&mut self, function: Sexp) -> Result<(&'a Plan<'a>, Ty), &'static str> {
+    unsafe fn plan_callee(
+        &mut self,
+        function: Sexp,
+        dots: Option<&'a [Sexp]>,
+    ) -> Result<(&'a Plan<'a>, Ty), &'static str> {
         let (formals, code, enclosure) = (function.car(), function.cdr(), function.tag());
         if self.depth >= MAX_INLINE_DEPTH {
             return Err("the call is nested too deep");
@@ -4355,12 +4557,10 @@ impl<'a> Builder<'a> {
         let names = table.element(1);
         let parameters = values::pairlist_items(formals);
         let numbered = parameters.iter().enumerate().all(|(index, &(symbol, _))| {
-            symbol != values::symbols().dots
-                && index < values::length(names)
-                && names.element(index) == symbol
+            index < values::length(names) && names.element(index) == symbol
         });
         if !numbered {
-            return Err("the callee takes `...`");
+            return Err("the callee's slots are not its formals");
         }
         // Compiled code records which formals a call has forced in one word.
         if parameters.len() > u64::BITS as usize {
@@ -4372,6 +4572,15 @@ impl<'a> Builder<'a> {
         let words = values::length(code.car());
         if words > MAX_FRAME_WORDS {
             return Err("the callee is too long");
+        }
+        // An instruction that needs the frame whatever its operands are refuses the callee once
+        // it has run, so finding one first saves planning the body and the calls it makes.
+        let insts = decode(self.arena, code).map_err(|Refusal(why)| why)?;
+        let certain = certain_prefix(&insts, feedback);
+        if insts.iter().any(|inst| {
+            inst.op == Op::Prologue || (needs_frame(inst.op) && has_run(feedback, certain, inst.pc))
+        }) {
+            return Err("the callee runs an instruction only tier 0 has");
         }
         let Some(left) = self.budget.get().checked_sub(words) else {
             return Err("the compilation has planned enough callees");
@@ -4385,14 +4594,26 @@ impl<'a> Builder<'a> {
             self.shared,
             self.depth + 1,
             self.budget,
+            dots,
         )
         .map_err(|Refusal(why)| why)?;
+        // The targets an inlined call keeps for its `...` follow its formals, and only a call
+        // that passes `...` on whole reads them; `..1` and a `...` read as a value need the
+        // frame's binding.
+        let dots_symbol = values::symbols().dots;
+        if plan
+            .slots
+            .iter()
+            .any(|&symbol| symbol == dots_symbol || eval::dot_dot_index(symbol).is_some())
+        {
+            return Err("the callee reads `..N` or `...` as a value");
+        }
         // A loop would need a counter and an entry of its own for a body that leaves compiled
         // code while it runs.
         if plan.loops != 0 || !plan.loop_headers.is_empty() {
             return Err("the callee loops");
         }
-        let certain = certain_prefix(&plan, feedback);
+        let certain = certain_prefix(&plan.insts, feedback);
         let mut result = Ty::Bottom;
         for (position, action) in plan.actions.iter().enumerate() {
             let frameless = match *action {
@@ -5195,11 +5416,15 @@ impl<'a> Builder<'a> {
             });
         }
         // A site whose builtin has answered with another type, as a class's `length` method
-        // may, keeps the call, since the compiled check would fail on every such value.
+        // may, keeps the call, since the compiled check would fail on every such value. An
+        // unboxed argument the intrinsics do not take would only be boxed for the inspection.
         if untagged
             && let [argument] = *args
             && let Some((inspection, effect)) = inspection_for(name)
-            && (self.never_ran(inst.pc) || self.feedback_at(inst.pc) == inspection.result())
+            && inspection.takes(types[0])
+            && (self.never_ran(inst.pc)
+                || inspection.result() == Ty::Boxed
+                || self.feedback_at(inst.pc) == inspection.result())
         {
             let fast = Fast::Inspect {
                 argument,
@@ -5306,14 +5531,28 @@ impl<'a> Builder<'a> {
 /// frame is an exit, and exits that turn out frequent stop the callee from being inlined
 /// ([`crate::runtime::MAX_FRAME_HANDOFFS`]). The branch on a builtin's binding is not a
 /// branch of the program.
-fn certain_prefix(plan: &Plan, feedback: &[i32]) -> usize {
+fn certain_prefix(insts: &[Inst], feedback: &[i32]) -> usize {
     if feedback.iter().any(|&word| word != 0) {
         return 0;
     }
-    plan.insts
+    insts
         .iter()
         .find(|inst| ends_block(inst.op) && inst.op != Op::BranchUnlessBuiltin)
         .map_or(usize::MAX, |inst| inst.pc)
+}
+
+/// Whether an instruction with `op` needs its frame whatever its operands are: the planner
+/// makes it a step that may run R code.
+fn needs_frame(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BoundEval
+            | Op::CallTailUpdate
+            | Op::DispatchSubject
+            | Op::CallBuiltinRebinding
+            | Op::At
+            | Op::Internal
+    )
 }
 
 /// Whether the callee's instruction at `pc` has run: it recorded a value, or it lies in the
@@ -5328,7 +5567,7 @@ fn has_run(feedback: &[i32], certain: usize, pc: usize) -> bool {
 unsafe fn has_read(plan: &Plan, function: Sexp, formal: Sexp) -> bool {
     unsafe {
         let feedback = values::ints(function.cdr().cdr().element(FEEDBACK));
-        let certain = certain_prefix(plan, feedback);
+        let certain = certain_prefix(&plan.insts, feedback);
         let slot = plan.slots.iter().position(|&symbol| symbol == formal);
         let peeks = |steps: &[(Action, StateId)]| {
             steps.iter().any(
@@ -5349,13 +5588,15 @@ unsafe fn has_read(plan: &Plan, function: Sexp, formal: Sexp) -> bool {
                     args,
                     ..
                 } => {
+                    let formals = values::pairlist_items(function.car());
+                    // A collected target is read where the callee passes its `...` on.
                     peeks(steps)
-                        || args.iter().zip(values::pairlist_items(function.car())).any(
-                            |(passing, (inner, _))| {
-                                matches!(*passing, Passing::Variable(symbol) if symbol == formal)
-                                    && has_read(callee, function, inner)
-                            },
-                        )
+                        || args.iter().enumerate().any(|(target, passing)| {
+                            matches!(*passing, Passing::Variable(symbol) if symbol == formal)
+                                && formals
+                                    .get(target)
+                                    .is_none_or(|&(inner, _)| has_read(callee, function, inner))
+                        })
                 }
                 Action::Inline { steps } | Action::NativeCall { steps, .. } => peeks(steps),
                 Action::Traverse { prelude, steps, .. } => peeks(prelude) || peeks(steps),
@@ -5543,6 +5784,9 @@ fn inspection_for(name: &str) -> Option<(Inspection, Effect)> {
     };
     let (kinds, unclassed, effect): (&[SexpType], bool, Effect) = match name {
         "length" => return Some((Inspection::Length, Effect::PureUnlessObserved)),
+        "!" => return Some((Inspection::Not, Effect::PureUnlessObserved)),
+        "is.na" => return Some((Inspection::IsNa, Effect::PureUnlessObserved)),
+        "names" => return Some((Inspection::Names, Effect::PureUnlessObserved)),
         "is.null" => (&[Nil], false, Effect::Pure),
         "is.logical" => (&[Logical], false, Effect::Pure),
         "is.double" => (&[Real], false, Effect::Pure),

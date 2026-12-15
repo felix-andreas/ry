@@ -12110,6 +12110,34 @@ impl CallPlans {
     }
 }
 
+/// The names of the arguments `...` held at the last call from the site at `at` of the code
+/// whose constants are `owner`, as the site's spread plan ([`PLAN_SPREAD`]) for closures with
+/// `formals` and `body` keeps them: each name's address, a symbol's or `NULL`'s
+/// ([`tag_words`]). `word` is the site's feedback word that names its plan. `None` when the
+/// site has no such plan. Compiled code that inlines the call guards on these names, as
+/// [`call_fast`] does.
+pub fn spread_names(
+    word: i32,
+    owner: Sexp,
+    at: usize,
+    formals: Sexp,
+    body: Sexp,
+) -> Option<SmallVec<[u64; 8]>> {
+    let plans = &crate::interp().bytecode.call_plans;
+    let id = plans.owned(u32::try_from(word).ok()?.checked_sub(1)?, owner, at)?;
+    let row = &plans.rows[id];
+    if row.flags & PLAN_SPREAD == 0 || row.formals != formals || row.body != body {
+        return None;
+    }
+    let spread = plans.spread(id);
+    Some(
+        spread[SPREAD_TAGS..]
+            .chunks_exact(2)
+            .map(|words| words[0] as u32 as u64 | (words[1] as u32 as u64) << 32)
+            .collect(),
+    )
+}
+
 /// Works out how each of the `arguments` of the site with plan `id` binds ([`ARGUMENT_VALUE`]
 /// and the kinds beside it), and from which frames [`call_fast`] may take the site's calls. A
 /// frame whose code runs on its slots passes a constant, the empty argument, a variable, or

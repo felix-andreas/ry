@@ -464,6 +464,9 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Compiled code calls an active binding at every read
 - Compiled code binds GNU R's inlined base functions at compile time
 - Tier 1 leaves compiled code through frame states (built, with exceptions)
+- Inlined calls pass and collect `...`
+- Builtin and generic calls and element assignments in inlined frames wait for native work at the root (dropped)
+- `!`, `is.na` and `names` of boxed values answer inline
 - An inlined call starts with one leaf helper call
 - A body compiles only when its native work covers what compiled code costs
 - A compiled return writes locals back only when something can still read the frame
