@@ -646,7 +646,10 @@ pub enum Fast {
     },
     /// A closure call whose callee has compiled code, which the call enters directly on a
     /// frame of its own ([`bytecode::call_compiled`]) rather than through tier 0's dispatch.
-    Direct,
+    /// `own` when the callee is the body itself.
+    Direct {
+        own: bool,
+    },
 }
 
 /// What a builtin call reads from its argument's header, so compiled code makes no call for it.
@@ -1508,8 +1511,11 @@ pub struct Work {
     /// The closure calls compiled code hands to tier 0, which make the call without tier 0's
     /// fast closure call.
     pub call_steps: usize,
-    /// The closure calls compiled code makes directly into the callee's compiled code.
+    /// The closure calls compiled code makes directly into another callee's compiled code.
     pub direct_calls: usize,
+    /// The closure calls compiled code makes directly into its own body's compiled code,
+    /// whose entries thereby skip tier 0's.
+    pub own_calls: usize,
     /// The reads of `[`, `[[` or `$` compiled code runs through tier 0's fast handler, which
     /// skip the step's write-back and reload.
     pub fast_reads: usize,
@@ -1544,6 +1550,7 @@ impl Work {
             steps: self.steps + weight * other.steps,
             call_steps: self.call_steps + weight * other.call_steps,
             direct_calls: self.direct_calls + weight * other.direct_calls,
+            own_calls: self.own_calls + weight * other.own_calls,
             fast_reads: self.fast_reads + weight * other.fast_reads,
             fast_stores: self.fast_stores + weight * other.fast_stores,
             direct_entries: self.direct_entries + weight * other.direct_entries,
@@ -1566,6 +1573,7 @@ impl Work {
             steps: self.steps.saturating_sub(part.steps),
             call_steps: self.call_steps.saturating_sub(part.call_steps),
             direct_calls: self.direct_calls.saturating_sub(part.direct_calls),
+            own_calls: self.own_calls.saturating_sub(part.own_calls),
             fast_reads: self.fast_reads.saturating_sub(part.fast_reads),
             fast_stores: self.fast_stores.saturating_sub(part.fast_stores),
             direct_entries: self.direct_entries.saturating_sub(part.direct_entries),
@@ -1801,8 +1809,21 @@ impl Plan<'_> {
             Some((target, last))
         });
         let never_ran = |inst: &Inst| feedback.get(inst.pc).is_none_or(|&bits| bits == 0);
+        let shares = if loops.is_empty() {
+            self.shares(feedback)
+        } else {
+            SmallVec::new()
+        };
+        let mut block = 0;
         let mut work = BodyWork::default();
         for (position, (inst, action)) in self.insts.iter().zip(self.actions.iter()).enumerate() {
+            while self
+                .blocks
+                .get(block)
+                .is_some_and(|current| current.end <= position)
+            {
+                block += 1;
+            }
             if !bit(&ran, position) {
                 continue;
             }
@@ -1813,6 +1834,7 @@ impl Plan<'_> {
             if depth == 0 && matches!(action, Action::GetVar { load: Some(_), .. }) {
                 work.outside.loads += 1;
                 work.whole.loads += 1;
+                work.per_call.loads += shares.get(block).copied().unwrap_or(0);
             }
             let done = match action {
                 Action::Inline { .. } | Action::Traverse { .. } | Action::NativeCall { .. } => {
@@ -1906,17 +1928,18 @@ impl Plan<'_> {
                         scalars = 0;
                     }
                     let call = inst.op == Op::CallGeneric;
-                    let direct = matches!(
-                        action,
+                    let direct = match action {
                         Action::Step {
-                            fast: Fast::Direct,
+                            fast: Fast::Direct { own },
                             ..
-                        }
-                    );
+                        } => Some(*own),
+                        _ => None,
+                    };
                     Work {
                         steps: usize::from(!call),
-                        call_steps: usize::from(call && !direct),
-                        direct_calls: usize::from(direct),
+                        call_steps: usize::from(call && direct.is_none()),
+                        direct_calls: usize::from(direct == Some(false)),
+                        own_calls: usize::from(direct == Some(true)),
                         writes: dirty - scalars,
                         rewrites: scalars,
                         ..Work::default()
@@ -1968,6 +1991,7 @@ impl Plan<'_> {
                 (part, weight),
                 (&mut work.whole, 1),
                 (&mut work.hot, usize::from(in_hot)),
+                (&mut work.per_call, shares.get(block).copied().unwrap_or(0)),
             ] {
                 *part = part.plus(done, weight);
             }
@@ -1993,37 +2017,110 @@ impl Plan<'_> {
             for position in block.start..block.end {
                 set_bit(&mut ran, position, true);
             }
-            let Some(last) = block
-                .end
-                .checked_sub(1)
-                .and_then(|last| self.insts.get(last))
-            else {
-                continue;
-            };
-            let (falls, jumps) = if last.op == Op::JumpUnless {
-                let bits = feedback.get(last.pc).map_or(0, |&bits| bits as u32);
-                (
-                    bits & feedback::BRANCH_NOT_TAKEN != 0,
-                    bits & feedback::BRANCH_TAKEN != 0,
-                )
-            } else {
-                (falls_through(last.op), true)
-            };
-            let next = self
-                .insts
-                .get(block.end)
-                .filter(|_| falls)
-                .map(|inst| inst.pc);
-            let target = jump_target(last).filter(|_| jumps);
-            for pc in [next, target].into_iter().flatten() {
-                let successor = self.block_at.get(pc).map_or(NO_BLOCK, |&block| block) as usize;
-                if successor < self.blocks.len() && !bit(&reached, successor) {
+            for successor in self.taken_successors(index, feedback).into_iter().flatten() {
+                if !bit(&reached, successor) {
                     set_bit(&mut reached, successor, true);
                     pending.push(successor);
                 }
             }
         }
         ran
+    }
+
+    /// Each block's share of a mean call of a body without loops, in [`CALL_SHARES`]ths: the
+    /// entry block has all of it, and a block passes its share on to the successors tier 0's
+    /// feedback says it has taken ([`Plan::taken_successors`]). Without counts per branch, a
+    /// branch that went both ways is taken as going each way half the time, and a `switch`
+    /// as choosing each of its arms and its default alike: its arm tests, one after another,
+    /// would otherwise give the last arms almost nothing.
+    fn shares(&self, feedback: &[i32]) -> SmallVec<[usize; 16]> {
+        let mut shares: SmallVec<[usize; 16]> = smallvec![0; self.blocks.len()];
+        if let Some(entry) = shares.first_mut() {
+            *entry = CALL_SHARES;
+        }
+        for index in 0..self.blocks.len() {
+            let share = shares[index];
+            match self.taken_successors(index, feedback) {
+                [Some(arm), Some(rest)] if index < arm && arm < rest => {
+                    let taken = share / self.arms_left(index);
+                    shares[arm] += taken;
+                    shares[rest] += share - taken;
+                }
+                successors => {
+                    let forward = successors
+                        .into_iter()
+                        .flatten()
+                        .filter(|&next| next > index);
+                    let Some(each) = share.checked_div(forward.clone().count()) else {
+                        continue;
+                    };
+                    for successor in forward {
+                        shares[successor] += each;
+                    }
+                }
+            }
+        }
+        shares
+    }
+
+    /// How many ways a branch at the end of block `index` can still go: for a `switch`'s arm
+    /// test, the arms from this one on and the default, and two for any other branch.
+    fn arms_left(&self, index: usize) -> usize {
+        let test = |block: usize| {
+            self.blocks
+                .get(block)
+                .and_then(|block| block.end.checked_sub(1))
+                .and_then(|last| self.insts.get(last))
+                .filter(|last| last.op == Op::BranchUnlessSame)
+        };
+        let Some(first) = test(index) else {
+            return 2;
+        };
+        let mut tests = 0;
+        let mut current = Some(first);
+        while let Some(last) = current.filter(|last| last.operand(0) == first.operand(0)) {
+            tests += 1;
+            current = jump_target(last)
+                .and_then(|pc| self.block_at.get(pc))
+                .and_then(|&block| test(block as usize));
+        }
+        tests + 1
+    }
+
+    /// The blocks that follow block `index` along the branches compiled code can take: a
+    /// `JumpUnless` each way tier 0's feedback recorded, a branch the plan decided the one way
+    /// it decided, and any other branch both ways.
+    fn taken_successors(&self, index: usize, feedback: &[i32]) -> [Option<usize>; 2] {
+        let block = &self.blocks[index];
+        let Some(position) = block.end.checked_sub(1) else {
+            return [None, None];
+        };
+        let Some(last) = self.insts.get(position) else {
+            return [None, None];
+        };
+        let (falls, jumps) = match self.actions.get(position) {
+            Some(Action::FallThrough | Action::GuardNotObject { .. }) => (true, false),
+            Some(Action::Branch) => (false, true),
+            _ if last.op == Op::JumpUnless => {
+                let bits = feedback.get(last.pc).map_or(0, |&bits| bits as u32);
+                (
+                    bits & feedback::BRANCH_NOT_TAKEN != 0,
+                    bits & feedback::BRANCH_TAKEN != 0,
+                )
+            }
+            _ => (falls_through(last.op), true),
+        };
+        let next = self
+            .insts
+            .get(block.end)
+            .filter(|_| falls)
+            .map(|inst| inst.pc);
+        let target = jump_target(last).filter(|_| jumps);
+        [next, target].map(|pc| {
+            pc.and_then(|pc| self.block_at.get(pc))
+                .map(|&block| block as usize)
+                .filter(|&block| block < self.blocks.len())
+        })
     }
 }
 
@@ -2036,7 +2133,13 @@ pub struct BodyWork {
     pub outside: Work,
     pub looped: Work,
     pub hot: Work,
+    /// For a body without loops, the counts of a mean call in [`CALL_SHARES`]ths, each
+    /// instruction weighted by its block's share ([`Plan::shares`]).
+    pub per_call: Work,
 }
+
+/// The parts of a call [`BodyWork::per_call`] counts in.
+pub const CALL_SHARES: usize = 1 << 10;
 
 const LOOP_WEIGHT: usize = 8;
 const MAX_WEIGHTED_DEPTH: usize = 4;
@@ -3313,14 +3416,17 @@ impl<'a> Builder<'a> {
                     _ => None,
                 };
                 // A callee with compiled code, or the body itself, is entered directly.
-                let direct = inst.op == Op::CallGeneric
-                    && matches!(
-                        state.registers[operand(1)],
-                        Ty::Fun(function) if function.kind() == SexpType::Closure
-                            && (function.cdr() == self.code
-                                || (function.cdr().kind() == SexpType::Bytecode
-                                    && function.cdr().cdr().element(TIER1) != values::nil()))
-                    );
+                let direct = match state.registers[operand(1)] {
+                    Ty::Fun(function)
+                        if inst.op == Op::CallGeneric && function.kind() == SexpType::Closure =>
+                    {
+                        let own = function.cdr() == self.code;
+                        (own || (function.cdr().kind() == SexpType::Bytecode
+                            && function.cdr().cdr().element(TIER1) != values::nil()))
+                        .then_some(own)
+                    }
+                    _ => None,
+                };
                 match inlined {
                     Some(action) => action,
                     None => {
@@ -3330,8 +3436,10 @@ impl<'a> Builder<'a> {
                             &[],
                             Effect::Opaque,
                         );
-                        if direct && let Action::Step { fast, .. } = &mut action {
-                            *fast = Fast::Direct;
+                        if let Some(own) = direct
+                            && let Action::Step { fast, .. } = &mut action
+                        {
+                            *fast = Fast::Direct { own };
                         }
                         action
                     }

@@ -108,7 +108,11 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// A closure call whose callee has compiled code enters that code directly, through the frame
 /// tier 0 pushes for its own calls, and costs about [`DIRECT_CALL_COST`] more than tier 0's
 /// call: the step helper's guard and the compiled entry's activation, less the dispatch tier 0
-/// pays around its call. A body's own call counts as direct before its code exists.
+/// pays around its call. A body's call of itself, direct before its code exists, costs
+/// [`OWN_CALL_COST`] more than tier 0's call of the body, but its entry skips tier 0's, so a
+/// loop-free body pays [`ENTRY_COST`] only for the share of its calls its own calls do not
+/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path cost 1051
+/// instructions a call against tier 0's 766 for the call and return.
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation
@@ -139,6 +143,7 @@ const FAST_READ_COST: u64 = 30;
 const FAST_STORE_COST: u64 = 130;
 const DIRECT_ENTRY_COST: u64 = 155;
 const DIRECT_CALL_COST: u64 = 140;
+const OWN_CALL_COST: u64 = 285;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
@@ -453,6 +458,7 @@ fn handed_back(work: Work) -> u64 {
         + FAST_STORE_COST * work.fast_stores as u64
         + DIRECT_ENTRY_COST * work.direct_entries as u64
         + DIRECT_CALL_COST * work.direct_calls as u64
+        + OWN_CALL_COST * work.own_calls as u64
         + WRITE_BACK_COST * work.writes as u64
         + REWRITE_COST * work.rewrites as u64
 }
@@ -482,6 +488,17 @@ unsafe fn saving_per_call_with_loops(
 /// entering costs more than the body's work saves.
 fn saving_per_call(work: Work) -> u64 {
     saving(work).saturating_sub(ENTRY_COST + LOAD_COST * work.loads as u64)
+}
+
+/// What a mean call of a body without loops is expected to save when its compiled code is
+/// entered, by the branch-weighted counts of [`analysis::BodyWork::per_call`]. The body's own
+/// calls enter its code without tier 0's entry, so only the share of its calls they leave to
+/// tier 0 pays [`ENTRY_COST`].
+fn saving_per_entry(per_call: Work) -> u64 {
+    let shares = analysis::CALL_SHARES as u64;
+    let from_tier0 = shares.saturating_sub(per_call.own_calls as u64);
+    let entry = ENTRY_COST * from_tier0 + LOAD_COST * per_call.loads as u64;
+    saving(per_call).saturating_sub(entry) / shares
 }
 
 /// What compiling the body costs, in the tier-0 instructions the savings are counted in.
@@ -992,7 +1009,7 @@ unsafe fn compile_in<'a>(
                 Some(analysis::NOTHING_NATIVE)
             } else if plan.loop_headers.is_empty() {
                 (trigger == Trigger::HotEntry)
-                    .then(|| unpaid(machine, saving_per_call(work.whole)))
+                    .then(|| unpaid(machine, saving_per_entry(work.per_call)))
                     .flatten()
             } else if saving(work.looped) == 0 {
                 Some(analysis::STEPPING_LOOP)
@@ -1026,7 +1043,8 @@ unsafe fn compile_in<'a>(
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
                          {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
-                         {} direct entries, {} steps, {} call steps, {} direct calls, {} writes): {}",
+                         {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes; \
+                         saving {} a call): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
                         work.whole.comparisons,
@@ -1040,7 +1058,9 @@ unsafe fn compile_in<'a>(
                         work.whole.steps,
                         work.whole.call_steps,
                         work.whole.direct_calls,
+                        work.whole.own_calls,
                         work.whole.writes,
+                        saving_per_entry(work.per_call),
                         tier0_steps(&plan, machine.code)
                     );
                 }
@@ -1092,7 +1112,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -1111,6 +1131,7 @@ unsafe fn compile_in<'a>(
                 work.whole.steps,
                 work.whole.call_steps,
                 work.whole.direct_calls,
+                work.whole.own_calls,
                 work.whole.writes,
                 plan.actions
                     .iter()

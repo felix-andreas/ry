@@ -1749,7 +1749,7 @@ impl<'p> Translator<'p> {
             }
         };
         if let Some((mode, forget)) = step {
-            let result = if fast == Fast::Direct {
+            let result = if matches!(fast, Fast::Direct { .. }) {
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
                     runtime::jit_direct_call as *const () as usize,
