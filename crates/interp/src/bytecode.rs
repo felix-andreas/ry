@@ -3945,7 +3945,7 @@ impl Compiler {
         self.constant(if worth_compiling { unbound() } else { nil() });
         let eager = arguments
             .iter()
-            .any(|(_, value)| value.kind() == SexpType::Symbol)
+            .any(|(_, value)| matches!(value.kind(), SexpType::Symbol | SexpType::Language))
             && arguments
                 .iter()
                 .all(|(_, value)| self.cannot_assign(*value, 0));
@@ -9249,14 +9249,7 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
         Some(frame) if frame.slots as usize == header => frame.function.raw(),
         _ => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
     };
-    if code.has_gp(SIMPLE_ARGUMENT)
-        && *register_address(header) == known.nil
-        && let Some(value) = simple_value(code, function, header)
-    {
-        if activity::enabled() {
-            activity::record(Counter::PromisesForced);
-        }
-        (*state.heap).settle_promise_value(promise, value);
+    if let Some(value) = settle_simple_reference(promise, code, function, header) {
         (*state.interp).visible = true;
         state.record(at, value);
         *state.registers.add(*state.code.add(at + 1) as usize) = value;
@@ -9307,6 +9300,76 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
     machine.mark = (*state.heap).handle_mark();
     reload(state);
     dispatch!(state, 0);
+}
+
+/// The value [`simple_value`] computes for the argument `code` on the slots of the calling
+/// frame whose header register is `header`, rooted, because the arguments bound after it
+/// allocate. `None` when the code is not simple or declines.
+#[inline(always)]
+unsafe fn simple_argument(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
+    if !code.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
+        return None;
+    }
+    let value = simple_value(code, function, header)?;
+    crate::heap().root(value);
+    Some(value)
+}
+
+/// Settles the unforced argument reference `promise` to its compiled argument `code` run by
+/// [`simple_value`] on the slots of its caller's frame, whose header register is `header`.
+/// `None` leaves the promise unforced, and its code must run as usual.
+#[inline(always)]
+unsafe fn settle_simple_reference(
+    promise: Sexp,
+    code: Sexp,
+    function: Sexp,
+    header: usize,
+) -> Option<Sexp> {
+    if !code.has_gp(SIMPLE_ARGUMENT) || *register_address(header) != nil() {
+        return None;
+    }
+    let value = simple_value(code, function, header)?;
+    if activity::enabled() {
+        activity::record(Counter::PromisesForced);
+    }
+    crate::heap().settle_promise_value(promise, value);
+    Some(value)
+}
+
+/// The value of the argument the `GetVar` or `Argument` at `pc` reads from a slot of the
+/// running frame when the slot holds `promise`, an unforced reference to its caller's compiled
+/// argument code, and that code is simple ([`simple_value`]): the read [`force_code_reference`]
+/// makes for tier 0, which runs no R code and so changes nothing compiled code holds. The read
+/// is recorded as the generic load records it. `None` leaves everything as it was.
+pub unsafe fn read_simple_argument(
+    machine: &Machine<'_>,
+    pc: usize,
+    promise: Sexp,
+) -> Option<Sexp> {
+    let heap = crate::heap();
+    if activity::observers() != 0 || crate::moves::tracking() {
+        return None;
+    }
+    if promise.kind() != SexpType::Promise
+        || promise.gp() & UNFORCEABLE != gp::ARGUMENT_REFERENCE
+        || promise.car() != heap.known().unbound
+    {
+        return None;
+    }
+    let code = promise.tag();
+    if code.kind() != SexpType::Bytecode {
+        return None;
+    }
+    let &[owner, _, header] = values::ints(promise.attrib()) else {
+        return None;
+    };
+    let function = match interp().frames.get(owner as usize) {
+        Some(frame) if frame.slots == header as u32 => frame.function.raw(),
+        _ => return None,
+    };
+    let value = settle_simple_reference(promise, code, function, header as usize)?;
+    record_feedback(machine.code.cdr(), pc, value);
+    Some(value)
 }
 
 /// The fast handler of `CallGeneric`. Unlike the other fast paths, [`call_fast`] can end the
@@ -9794,8 +9857,16 @@ unsafe fn push_planned_frame<
         let value = if kind == ARGUMENT_VALUE {
             expression
         } else {
-            let eager_value = if !eager || kind <= ARGUMENT_CODE {
+            let eager_value = if !eager || kind < ARGUMENT_CODE {
                 None
+            } else if kind == ARGUMENT_CODE {
+                // Code that reads only the caller's slots computes the value the callee would
+                // force, since neither the callee nor the site's other arguments can assign.
+                if BY_NAME {
+                    None
+                } else {
+                    simple_argument(expression, state.machine.function, state.machine.header)
+                }
             } else if BY_NAME {
                 effects::eager_argument(expression, caller_env)
             } else if kind >= 0 {

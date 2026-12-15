@@ -1043,6 +1043,16 @@ pub unsafe extern "C" fn jit_fused(activation: *mut Activation, pc: i64) -> i32 
 /// [`outcome::LOAD_FAILED`] and no error, which hands the instruction to tier 0.
 pub unsafe extern "C" fn jit_load(activation: *mut Activation, pc: i64, slot: i64) -> i32 {
     unsafe {
+        // Most loads that reach the runtime read an argument whose code is a plain value, which
+        // settles without running R code, so they skip the guard and the general load.
+        if (*(*activation).parked).pending.is_none()
+            && let machine = machine(&*activation)
+            && let Some(cell) = frame_slot(&*activation, machine, slot)
+            && let Some(value) = bytecode::read_simple_argument(machine, pc as usize, *cell)
+        {
+            *slot_cell(&*activation, slot) = value;
+            return 2;
+        }
         checked(activation, outcome::LOAD_FAILED, |activation| {
             let machine = machine(activation);
             match scoped(|| bytecode::load_declines(machine, pc as usize)) {

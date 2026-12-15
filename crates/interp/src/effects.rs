@@ -132,6 +132,9 @@ pub const EFFECT_FREE_BUILTINS: &[&str] = &[
     "range",
     "pmin",
     "pmax",
+    "$",
+    "list",
+    "switch",
 ];
 
 /// The deepest chain of effect-free closures calling each other that the resolved half follows.
