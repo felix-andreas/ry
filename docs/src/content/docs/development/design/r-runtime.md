@@ -1315,8 +1315,13 @@ planning. A plan exists only when matching cannot depend on the values: the call
 formal, the site passes no `...` or `..N`, and every formal the site leaves out has a literal
 default. Everything else binds through the matcher (`bind_slots`, with its per-body match cache),
 still into a slot frame. Arguments go in as values when they are constants, or variables passed
-to an effect-free callee; otherwise as argument references, which name the caller's slot or the
-argument's compiled code and come from a pool, so they allocate nothing and need no environment.
+to an effect-free callee whose formal's first read no R code can precede; otherwise as argument
+references, which name the caller's slot or the argument's compiled code and come from a pool, so
+they allocate nothing and need no environment. R code can run before a first read when the body
+first forces another formal's promise or a builtin dispatches on an object or environment
+argument (`$` calling an S3 method or an active binding), so each summary records, per formal,
+which formals the body reads and dispatches on before its first read (`effects::order`), and the
+call checks those against the arguments it was given (`effects::demoted`).
 A reference becomes a promise object only when something keeps the argument past the call. A call
 that passes `...` on appends the arguments the caller's `...` slot collected.
 

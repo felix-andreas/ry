@@ -289,8 +289,11 @@ fn order(formals: &[Sexp], body: Gc<'_>) -> SmallVec<[u32; 16]> {
     };
     walk_expression(&mut walk, &mut flow, body);
     let exhausted = walk.budget == 0;
+    let dots = values::symbols().dots;
     for (index, pair) in words.chunks_mut(2).enumerate() {
-        if exhausted || index >= ORDERED_FORMALS {
+        // The elements of `...` are forced one at a time (`late(..2, ..1)`), so forcing one
+        // can change what a later one reads, and no read of `...` itself marks when.
+        if exhausted || index >= ORDERED_FORMALS || formals[index] == dots {
             pair[1] |= BLOCKED;
         }
     }
