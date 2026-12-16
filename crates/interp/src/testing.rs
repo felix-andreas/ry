@@ -14,6 +14,7 @@ use {
         Heap,
         object::{CARD_ELEMENTS, LARGEST_SMALL_BYTES, Sexp, SexpType, VECTOR_DATA_OFFSET},
     },
+    smallvec::SmallVec,
     std::sync::{Mutex, Once},
     syntax::testing::Entropy,
 };
@@ -774,6 +775,129 @@ pub fn check_shadowing_agreement(entropy: &mut impl Entropy) {
     });
 }
 
+/// A call of a generated closure answers the same, and leaves the same state, whether calls
+/// bind arguments to their values where the callee's order of evaluation allows
+/// ([`crate::effects::demoted`]) or bind every argument to a promise. The callee reads its
+/// formals around `$`, `[` and `[[` on S3 objects whose methods assign what other arguments
+/// read, an environment with an active binding, branches, loops and assignments to formals; the
+/// caller passes variables, objects and code that assigns. Each program runs its caller through
+/// the AST evaluator first and tier 0 afterwards.
+pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
+    const FORMALS: [&str; 3] = ["p", "q", "w"];
+    const NUMBERS: [&str; 6] = [
+        "g1",
+        "g2",
+        "cnt",
+        "3",
+        "{ g1 <<- g1 + 7; g1 }",
+        "{ cnt <<- cnt + 1; cnt }",
+    ];
+    const OBJECTS: [&str; 3] = ["o", "pl", "e"];
+    // Each formal is a number or an object for the whole program, so most reads succeed.
+    let objects: [bool; 3] = std::array::from_fn(|_| entropy.chance(1, 3));
+    fn read(entropy: &mut impl Entropy, objects: &[bool; 3], assigned: bool) -> String {
+        let index = entropy.below(FORMALS.len());
+        let formal = FORMALS[index];
+        if !objects[index] || assigned {
+            return match entropy.below(3) {
+                0 => format!("length({formal})"),
+                _ => formal.to_owned(),
+            };
+        }
+        match entropy.below(5) {
+            0 => format!("{formal}$f"),
+            1 => format!("{formal}[[\"f\"]]"),
+            2 => format!("{formal}[[1]]"),
+            3 => format!("length({formal})"),
+            _ => format!("{formal}$f + {formal}[[\"f\"]]"),
+        }
+    }
+    fn statement(entropy: &mut impl Entropy, objects: &[bool; 3], depth: usize) -> String {
+        match entropy.below(if depth == 0 { 3 } else { 7 }) {
+            0 | 1 => format!("s <- s + {}", read(entropy, objects, false)),
+            2 => {
+                let numbers: SmallVec<[&str; 3]> = (0..FORMALS.len())
+                    .filter(|&index| !objects[index])
+                    .map(|index| FORMALS[index])
+                    .collect();
+                match numbers.get(entropy.below(numbers.len().max(1))) {
+                    Some(formal) => format!("{formal} <- {}", read(entropy, objects, true)),
+                    None => format!("s <- s + {}", read(entropy, objects, false)),
+                }
+            }
+            3 => format!(
+                "if (s > {}) {{ {} }} else {{ {} }}",
+                entropy.below(4),
+                statement(entropy, objects, depth - 1),
+                statement(entropy, objects, depth - 1)
+            ),
+            4 => format!(
+                "for (k in 1:2) {{ {} }}",
+                statement(entropy, objects, depth - 1)
+            ),
+            5 => format!(
+                "if (s > 500) return(s); {}",
+                statement(entropy, objects, depth - 1)
+            ),
+            _ => format!(
+                "{}; {}",
+                statement(entropy, objects, depth - 1),
+                statement(entropy, objects, depth - 1)
+            ),
+        }
+    }
+    let statements: Vec<String> = (0..entropy.below(3) + 1)
+        .map(|_| statement(entropy, &objects, 2))
+        .collect();
+    let defaulted = !objects[2] && entropy.chance(1, 2);
+    let default = if defaulted {
+        [" = 5", " = g1"][entropy.below(2)]
+    } else {
+        ""
+    };
+    let mut passed: Vec<&str> = objects
+        .iter()
+        .map(|&object| {
+            if object {
+                OBJECTS[entropy.below(OBJECTS.len())]
+            } else {
+                NUMBERS[entropy.below(NUMBERS.len())]
+            }
+        })
+        .collect();
+    if defaulted && entropy.chance(1, 2) {
+        passed.pop();
+    }
+    let program = format!(
+        "g1 <- 1; g2 <- 2; cnt <- 0
+         `$.spy` <- function(x, name) {{ g1 <<- g1 + 100; 1 }}
+         `[[.spy` <- function(x, i) {{ g2 <<- g2 + 1000; 3 }}
+         length.spy <- function(x) {{ g1 <<- -g1; 4L }}
+         o <- list(f = 1); class(o) <- \"spy\"
+         pl <- list(f = 10)
+         e <- .Internal(new.env(TRUE, globalenv(), 29L))
+         .Internal(makeActiveBinding(quote(f), function() {{ cnt <<- cnt + 1; 0 }}, e))
+         callee <- function(p, q, w{default}) {{ s <- 0; {}; s }}
+         caller <- function(n) {{ r <- 0; for (i in 1:n) {{ g2 <<- g2 + i; r <- c(r, callee({})) }}; r }}
+         list(caller(1), caller(2), caller(3), caller(2), g1, g2, cnt)",
+        statements.join("; "),
+        passed.join(", ")
+    );
+    with_interpreter(|| {
+        // SAFETY: the interpreter is installed.
+        unsafe {
+            let eager = run(&program);
+            crate::effects::set_summaries(false);
+            let lazy = run(&program);
+            crate::effects::set_summaries(true);
+            assert_eq!(
+                eager, lazy,
+                "eager binding changes the answer of\n{program}"
+            );
+        }
+    });
+}
+
 /// S3 dispatch finds the method a full walk of the scope finds while the method names are bound,
 /// rebound and unbound by every route a program has: in the global frame, a function frame, an
 /// argument, a child environment, a methods table attached to base or detached from it, base
@@ -1019,47 +1143,45 @@ fn fused_expression(entropy: &mut impl Entropy, depth: usize) -> String {
 }
 
 unsafe fn outcomes(body: &str, a: &str, b: &str) -> (String, Vec<String>) {
-    unsafe {
-        // The direct run assigns its locals globally, which the closure would then read, so
-        // every run starts from the same globals.
-        let reset = format!("a <- {a}\nb <- {b}\ns <- 7L\nk <- 0L\ni <- 0L");
-        // A reset that errors part way would leave the previous case's globals behind.
-        assert_ne!(
-            run(&reset),
-            "error",
-            "the operands do not evaluate: {reset}"
-        );
-        let direct = run(&format!("local_value <- {{ {body} }}\nlocal_value"));
-        run(&format!("f <- function(a, b) {{ {body} }}"));
-        // Each observer asks more of its caller's environment: `named` only makes it, `read`
-        // looks one variable up in it, which moves that variable out of its slot, and `listed`
-        // reads its bindings as a whole, which moves them all.
-        run("parent <- function(n) .Internal(parent.frame(n))");
-        run("named <- function() parent(1L)");
-        run("read <- function() .Internal(exists(\"b\", parent(1L), \"any\", FALSE))");
-        run("listed <- function() .Internal(ls(parent(1L), TRUE, TRUE))");
-        let mut compiled: Vec<String> = (0..3)
-            .map(|_| {
+    // The direct run assigns its locals globally, which the closure would then read, so
+    // every run starts from the same globals.
+    let reset = format!("a <- {a}\nb <- {b}\ns <- 7L\nk <- 0L\ni <- 0L");
+    // A reset that errors part way would leave the previous case's globals behind.
+    assert_ne!(
+        run(&reset),
+        "error",
+        "the operands do not evaluate: {reset}"
+    );
+    let direct = run(&format!("local_value <- {{ {body} }}\nlocal_value"));
+    run(&format!("f <- function(a, b) {{ {body} }}"));
+    // Each observer asks more of its caller's environment: `named` only makes it, `read`
+    // looks one variable up in it, which moves that variable out of its slot, and `listed`
+    // reads its bindings as a whole, which moves them all.
+    run("parent <- function(n) .Internal(parent.frame(n))");
+    run("named <- function() parent(1L)");
+    run("read <- function() .Internal(exists(\"b\", parent(1L), \"any\", FALSE))");
+    run("listed <- function() .Internal(ls(parent(1L), TRUE, TRUE))");
+    let mut compiled: Vec<String> = (0..3)
+        .map(|_| {
+            run(&reset);
+            run(&format!("f({a}, {b})"))
+        })
+        .collect();
+    for observer in ["named", "read", "listed"] {
+        run(&format!(
+            "before <- function(a, b) {{ {observer}(); {body} }}"
+        ));
+        run(&format!(
+            "after <- function(a, b) {{ result <- {{ {body} }}; {observer}(); result }}"
+        ));
+        for function in ["before", "after"] {
+            for _ in 0..2 {
                 run(&reset);
-                run(&format!("f({a}, {b})"))
-            })
-            .collect();
-        for observer in ["named", "read", "listed"] {
-            run(&format!(
-                "before <- function(a, b) {{ {observer}(); {body} }}"
-            ));
-            run(&format!(
-                "after <- function(a, b) {{ result <- {{ {body} }}; {observer}(); result }}"
-            ));
-            for function in ["before", "after"] {
-                for _ in 0..2 {
-                    run(&reset);
-                    compiled.push(run(&format!("{function}({a}, {b})")));
-                }
+                compiled.push(run(&format!("{function}({a}, {b})")));
             }
         }
-        (direct, compiled)
     }
+    (direct, compiled)
 }
 
 /// `Sys.getenv`, `Sys.setenv` and `Sys.unsetenv` agree with the C library, compared by their

@@ -28,12 +28,12 @@ use {
         testing::{
             check_argument_reference_agreement, check_bytecode_agreement, check_bytecode_program,
             check_code_image_file, check_code_image_load, check_code_image_round_trip,
-            check_element_access_agreement, check_entry_record_agreement,
-            check_environment_agreement, check_frame_stack, check_fused_agreement,
-            check_image_bodies_round_trip, check_lowering_input, check_parse_verdict,
-            check_quickening_agreement, check_replacement_agreement, check_resume_at_every_pc,
-            check_s3_lookup_agreement, check_shadowing_agreement, check_unserialize_input,
-            with_interpreter,
+            check_eager_binding_agreement, check_element_access_agreement,
+            check_entry_record_agreement, check_environment_agreement, check_frame_stack,
+            check_fused_agreement, check_image_bodies_round_trip, check_lowering_input,
+            check_parse_verdict, check_quickening_agreement, check_replacement_agreement,
+            check_resume_at_every_pc, check_s3_lookup_agreement, check_shadowing_agreement,
+            check_unserialize_input, with_interpreter,
         },
         values,
     },
@@ -468,6 +468,13 @@ fn fuzz_frame_stack_agrees_with_a_vector_model() {
 #[test]
 fn fuzz_shadowed_guards_agree_with_the_ast_evaluator() {
     for_each_seed(600, |seed| check_shadowing_agreement(&mut SplitMix64(seed)));
+}
+
+#[test]
+fn fuzz_eager_binding_agrees_with_promises() {
+    for_each_seed(400, |seed| {
+        check_eager_binding_agreement(&mut SplitMix64(seed))
+    });
 }
 
 #[test]

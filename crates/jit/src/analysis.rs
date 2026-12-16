@@ -29,13 +29,17 @@ use {
         runtime::{NO_FRAMES, UNFORCED_FORMALS, elidable},
     },
     bumpalo::Bump,
-    heap::object::{Header, Sexp, SexpType, gp},
+    heap::{
+        handle::Gc,
+        object::{Header, Sexp, SexpType, gp},
+    },
     interp::{
         annotations::{self, Declared},
         builtins::Arg,
         bytecode::{
             self, ARITHS, Arith, FEEDBACK, Op, PROFILE, TIER1, feedback, operand_count, profile,
         },
+        element_access,
         eval::{self, DOTS_SOURCE, LITERAL_DEFAULT, MATCH_PER_CALL, direct_sources},
         values,
     },
@@ -3230,10 +3234,8 @@ impl<'a> Builder<'a> {
                                 .filter(|&register| !state.registers[register].is_plain()),
                         );
                         let name = self.constant(operand(2)).car();
-                        let fast = if name != values::na_string()
-                            && name.has_gp(gp::ASCII)
-                            && name.length() != 0
-                        {
+                        // SAFETY: a code constant lives as long as its code.
+                        let fast = if element_access::exact_field_name(unsafe { Gc::adopt(name) }) {
                             Fast::Field { name }
                         } else {
                             Fast::Read

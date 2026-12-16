@@ -3930,8 +3930,9 @@ impl Compiler {
     /// The constant for a call that may call a closure, followed by the arguments its promises
     /// are made from: the unbound marker when an argument is worth compiling, which
     /// [`Op::CallGeneric`] replaces with the compiled arguments the first time it calls a
-    /// closure here, or `NULL` when none is. A third constant is `TRUE` when a call of an
-    /// effect-free closure may bind symbol arguments to their values (see [`eager_site`]). The
+    /// closure here, or `NULL` when none is. A third constant is `TRUE` when an argument reads a
+    /// variable, which a call of an effect-free closure may bind to its value instead of a
+    /// promise when the callee's order of evaluation allows ([`effects::demoted`]). The
     /// site's direct-call plan lives outside the code ([`CallPlans`]).
     unsafe fn call_site(&mut self, call: Sexp) -> R<u32> {
         let index = self.constant(call);
@@ -3942,10 +3943,7 @@ impl Compiler {
         self.constant(if worth_compiling { unbound() } else { nil() });
         let eager = arguments
             .iter()
-            .any(|(_, value)| matches!(value.kind(), SexpType::Symbol | SexpType::Language))
-            && arguments
-                .iter()
-                .all(|(_, value)| self.cannot_assign(*value, 0));
+            .any(|(_, value)| matches!(value.kind(), SexpType::Symbol | SexpType::Language));
         let flag = if eager {
             values::scalar_logical(1)?
         } else {
@@ -3953,31 +3951,6 @@ impl Compiler {
         };
         self.constant(flag);
         Ok(index)
-    }
-
-    /// Whether evaluating the argument `expression` in this frame can assign no variable, so
-    /// that reading another argument's variable when the call starts gives what reading it when
-    /// the callee forces it would: a variable, a constant, or base builtins that touch nothing
-    /// but their arguments, called on those, with no name this frame could rebind.
-    unsafe fn cannot_assign(&self, expression: Sexp, depth: u32) -> bool {
-        match expression.kind() {
-            SexpType::Symbol => {
-                expression != symbols().dots
-                    && expression != missing_arg()
-                    && eval::dot_dot_index(expression).is_none()
-            }
-            SexpType::Language if depth < 8 && expression.car().kind() == SexpType::Symbol => {
-                let head = expression.car();
-                !matches!(&*symbol_name(head), "<-" | "=" | "[<-" | "[[<-")
-                    && effects::EFFECT_FREE_BUILTINS.contains(&&*symbol_name(head))
-                    && !self.frame_may_bind(head)
-                    && values::pairlist_items(expression.cdr())
-                        .iter()
-                        .all(|(_, argument)| self.cannot_assign(*argument, depth + 1))
-            }
-            SexpType::Language | SexpType::Promise | SexpType::Bytecode => false,
-            _ => true,
-        }
     }
 
     fn frame_may_bind(&self, symbol: Sexp) -> bool {
@@ -6951,7 +6924,7 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
         && (summary.kind() != SexpType::List
             || length(summary) == 0
             || summary.element(0).kind() != SexpType::Integer
-            || length(summary.element(0)) != 1
+            || length(summary.element(0)) % 2 != 1
             || !(0..caches as i64).contains(&i64::from(values::ints(summary.element(0))[0]))
             || (1..length(summary)).any(|index| summary.element(index).kind() != SexpType::Symbol))
     {
@@ -9847,7 +9820,11 @@ unsafe fn push_planned_frame<
     } else {
         compiled
     };
+    let first = cell;
     let mut written = 0;
+    // The positions of the arguments bound to values read now, which the callee's order of
+    // evaluation may still want as references.
+    let mut eager_args = 0u64;
     for index in 0..site_count {
         let expression = cell.car();
         let kind = *kinds.add(index);
@@ -9867,7 +9844,7 @@ unsafe fn push_planned_frame<
         let value = if kind == ARGUMENT_VALUE {
             expression
         } else {
-            let eager_value = if !eager || kind < ARGUMENT_CODE {
+            let eager_value = if !eager || kind < ARGUMENT_CODE || written >= 64 {
                 None
             } else if kind == ARGUMENT_CODE {
                 // Code that reads only the caller's slots computes the value the callee would
@@ -9902,7 +9879,10 @@ unsafe fn push_planned_frame<
             // A spread plan was matched for arguments that are all given, and a variable
             // whose value is the empty argument reads as left out unless it stays a reference.
             match eager_value.filter(|&value| !SPREAD || value != missing_value) {
-                Some(value) => value,
+                Some(value) => {
+                    eager_args |= 1 << written;
+                    value
+                }
                 None => {
                     let reference = if BY_NAME {
                         if expression.kind() == SexpType::Bytecode {
@@ -9995,6 +9975,56 @@ unsafe fn push_planned_frame<
         );
     }
     let formals = (shape.formals as usize).min(sources_len);
+    if eager_args != 0 {
+        // A formal's first read can follow R code (`effects::demoted`), and an argument
+        // that goes into `...` is read later, so either is demoted back to a reference.
+        let formal_sources = std::slice::from_raw_parts(sources, sources_len);
+        let demote = {
+            let read_now =
+                |source: i32| (0..64).contains(&source) && eager_args & (1 << source) != 0;
+            let (mut eager, mut lazy, mut objects, mut demote) = (0u32, 0u32, 0u32, 0u64);
+            for (index, &source) in formal_sources.iter().enumerate() {
+                if index >= formals || index >= effects::ORDERED_FORMALS {
+                    if read_now(source) {
+                        demote |= 1 << source;
+                    }
+                    continue;
+                }
+                let bit = 1 << index;
+                if source < 0 {
+                    if source != eval::LITERAL_DEFAULT {
+                        lazy |= bit;
+                    }
+                    continue;
+                }
+                if read_now(source) {
+                    eager |= bit;
+                }
+                let value = (*args.add(source as usize)).value;
+                if value.kind() == SexpType::Promise || value == missing_value {
+                    lazy |= bit;
+                } else if value.kind() == SexpType::Environment || value.is_object() {
+                    objects |= bit;
+                }
+            }
+            let mut demoted =
+                effects::demoted(effects::order_words(function), eager, lazy, objects);
+            while demoted != 0 {
+                let index = demoted.trailing_zeros() as usize;
+                demoted &= demoted - 1;
+                demote |= 1 << formal_sources[index];
+            }
+            demote
+        };
+        if demote != 0
+            && let Err(unwind) = demote_arguments::<BY_NAME, SPREAD>(
+                args, demote, first, kinds, site_count, dots_count, caller_env, owner,
+            )
+        {
+            interp.frame_args.truncate(args_start);
+            return Planned::Left(references, Err(unwind));
+        }
+    }
     let mut dots = missing_value;
     for index in (formals..sources_len).rev() {
         let arg = *args.add(*sources.add(index) as usize);
@@ -10093,12 +10123,69 @@ unsafe fn push_planned_frame<
     })
 }
 
+/// Binds the arguments at the positions `demote` names to references, as a call that binds
+/// none to values does (`effects::demoted`). `first` is the site's first argument cell.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn demote_arguments<const BY_NAME: bool, const SPREAD: bool>(
+    args: *mut Arg,
+    demote: u64,
+    first: Sexp,
+    kinds: *const i32,
+    site_count: usize,
+    dots_count: usize,
+    caller_env: Sexp,
+    owner: usize,
+) -> R<()> {
+    let mut cell = first;
+    let mut written = 0;
+    for index in 0..site_count {
+        let kind = *kinds.add(index);
+        if SPREAD && kind == ARGUMENT_DOTS {
+            written += dots_count;
+            cell = cell.cdr();
+            continue;
+        }
+        if written < 64 && demote & (1 << written) != 0 {
+            let expression = cell.car();
+            (*args.add(written)).value = if BY_NAME {
+                if expression.kind() == SexpType::Bytecode {
+                    eval::env_code_reference(caller_env, expression)?
+                } else {
+                    eval::env_reference(caller_env, expression)?
+                }
+            } else if kind == ARGUMENT_CODE {
+                eval::code_reference(owner, expression)?
+            } else {
+                let slot = if kind >= 0 {
+                    kind as u32
+                } else {
+                    eval::NO_REFERENCE_SLOT
+                };
+                eval::argument_reference(owner, slot, expression)?
+            };
+        }
+        written += 1;
+        cell = cell.cdr();
+    }
+    Ok(())
+}
+
 /// [`effects::effect_free`] for a call of `function` at the site of `row`, which keeps the
 /// answer for the next call of the same closure ([`PlanRow::effects_env`]).
 #[cold]
 #[inline(never)]
 unsafe fn site_effect_free(row: *mut PlanRow, function: Sexp) -> R<bool> {
-    let (holds, keeps) = effects::effect_free_for_epoch(function)?;
+    let holds = effects::effect_free(function)?;
+    // The answer holds for every later call of a closure with the same body and enclosure
+    // while the binding epoch stays: the body has no summary, or its proof is kept for that
+    // enclosure. A proof kept for the enclosure's home holds for the enclosure only while no
+    // function frame between them binds a name the body calls, which moves no epoch.
+    let summary = function.cdr().cdr().element(SUMMARY);
+    let keeps = summary == nil()
+        || CacheSlot::of(function.cdr(), values::ints(summary.element(0))[0] as usize).key()
+            == function.tag();
     // Answering can collect, which frees a plan whose keys died, but not this one: its keys
     // are the running code and the closure being called.
     (*row).effects_env = if keeps { function.tag() } else { nil() };
@@ -11795,11 +11882,14 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
             return Ok(Flow::Goto(next));
         }
         // Binding a variable's value instead of a promise for it is invisible when the callee
-        // cannot assign anything before forcing it, nor look at the promise (`substitute`,
-        // `missing`), and no handler can run R code in between.
+        // cannot assign anything nor run R code before forcing it, nor look at the promise
+        // (`substitute`, `missing`), and no handler can run R code in between. This path does
+        // not match arguments to formals before binding them, so it takes only a callee whose
+        // formals need no plain arguments ([`effects::settles_alone`]).
         let eager = state.constants.element(instruction.operand(2) + 2) != nil()
             && !effects::calling_handler_established()
-            && effects::effect_free(function)?;
+            && effects::effect_free(function)?
+            && effects::settles_alone(effects::order_words(function));
         let plan = direct_plan(state, instruction, function, call)?;
         let plans = &(*state.interp).bytecode.call_plans;
         let generation = plans.generation;
@@ -12362,7 +12452,7 @@ struct PlanRow {
     /// with the binding epoch it answered at ([`PlanRow::effects_epoch`]) and the answer
     /// ([`PLAN_EFFECT_FREE`]): a closure with the same enclosure called again under the same
     /// epoch gets the same answer without reading the proof
-    /// ([`effects::effect_free_for_epoch`]). `NULL` when no answer is kept. Any collection
+    /// ([`site_effect_free`]). `NULL` when no answer is kept. Any collection
     /// drops it, because the row does not keep the enclosure alive and its address can be
     /// reused.
     effects_env: Sexp,
