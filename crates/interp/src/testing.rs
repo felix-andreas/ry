@@ -779,36 +779,41 @@ pub fn check_shadowing_agreement(entropy: &mut impl Entropy) {
 /// bind arguments to their values where the callee's order of evaluation allows
 /// ([`crate::effects::demoted`]) or bind every argument to a promise. The callee reads its
 /// formals around `$`, `[` and `[[` on S3 objects whose methods assign what other arguments
-/// read, an environment with an active binding, branches, loops and assignments to formals; the
-/// caller passes variables, objects and code that assigns. Each program runs its caller through
-/// the AST evaluator first and tier 0 afterwards.
+/// read, a plain list holding such an object, an environment with an active binding, branches,
+/// loops and assignments to formals; the caller passes variables, objects and code that assigns.
+/// Each program runs its caller through the AST evaluator first and tier 0 afterwards.
 pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
     const FORMALS: [&str; 3] = ["p", "q", "w"];
-    const NUMBERS: [&str; 6] = [
+    const NUMBERS: [&str; 8] = [
+        "a1",
+        "a2",
+        "a3",
         "g1",
-        "g2",
-        "cnt",
         "3",
         "{ g1 <<- g1 + 7; g1 }",
         "{ cnt <<- cnt + 1; cnt }",
+        "{ a3 <- a3 + 1; a3 }",
     ];
-    const OBJECTS: [&str; 3] = ["o", "pl", "e"];
+    // `nl` holds an object as an element, the one shape only element reads reach, so it comes twice.
+    const OBJECTS: [&str; 5] = ["o", "pl", "e", "nl", "nl"];
     // Each formal is a number or an object for the whole program, so most reads succeed.
     let objects: [bool; 3] = std::array::from_fn(|_| entropy.chance(1, 3));
     fn read(entropy: &mut impl Entropy, objects: &[bool; 3], assigned: bool) -> String {
         let index = entropy.below(FORMALS.len());
         let formal = FORMALS[index];
         if !objects[index] || assigned {
-            return match entropy.below(3) {
+            return match entropy.below(6) {
                 0 => format!("length({formal})"),
                 _ => formal.to_owned(),
             };
         }
-        match entropy.below(5) {
+        match entropy.below(7) {
             0 => format!("{formal}$f"),
             1 => format!("{formal}[[\"f\"]]"),
             2 => format!("{formal}[[1]]"),
             3 => format!("length({formal})"),
+            4 => format!("length({formal}[[1]][[1]])"),
+            5 => format!("{{ for (v in {formal}) s <- s + length(v); 0 }}"),
             _ => format!("{formal}$f + {formal}[[\"f\"]]"),
         }
     }
@@ -870,32 +875,60 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
     }
     let program = format!(
         "g1 <- 1; g2 <- 2; cnt <- 0
-         `$.spy` <- function(x, name) {{ g1 <<- g1 + 100; 1 }}
-         `[[.spy` <- function(x, i) {{ g2 <<- g2 + 1000; 3 }}
-         length.spy <- function(x) {{ g1 <<- -g1; 4L }}
+         touch <- function(value) {{
+           frame <- .Internal(parent.frame(2L))
+           for (name in c(\"a1\", \"a2\", \"a3\")) .Internal(assign(name, value, frame, FALSE))
+         }}
+         `$.spy` <- function(x, name) {{ g1 <<- g1 + 100; touch(-7); 1 }}
+         `[[.spy` <- function(x, i) {{ g2 <<- g2 + 1000; touch(-9); 3 }}
+         length.spy <- function(x) {{ g1 <<- -g1; touch(50); 4L }}
          o <- list(f = 1); class(o) <- \"spy\"
          pl <- list(f = 10)
+         nl <- list(f = o)
          e <- .Internal(new.env(TRUE, globalenv(), 29L))
          .Internal(makeActiveBinding(quote(f), function() {{ cnt <<- cnt + 1; 0 }}, e))
          callee <- function(p, q, w{default}) {{ s <- 0; {}; s }}
-         caller <- function(n) {{ r <- 0; for (i in 1:n) {{ g2 <<- g2 + i; r <- c(r, callee({})) }}; r }}
-         list(caller(1), caller(2), caller(3), caller(2), g1, g2, cnt)",
+         caller <- function(n) {{
+           r <- 0
+           for (i in 1:n) {{ g2 <<- g2 + i; a1 <- g1; a2 <- i; a3 <- cnt; r <- c(r, callee({})) }}
+           r
+         }}
+         list(caller(1), caller(3), caller(6), caller(2), g1, g2, cnt)",
         statements.join("; "),
         passed.join(", ")
     );
+    let (eager, lazy) = eager_and_lazy(&program);
+    assert_eq!(
+        eager, lazy,
+        "eager binding changes the answer of\n{program}"
+    );
+}
+
+/// `program` answers `expected`, GNU R's answer, both when calls bind arguments to their values
+/// where the callee's order of evaluation allows and when they bind every argument to a promise.
+pub fn check_eager_binding_program(program: &str, expected: &str) {
+    let (eager, lazy) = eager_and_lazy(program);
+    assert_eq!(lazy, expected, "promises answer wrongly for\n{program}");
+    assert_eq!(
+        eager, expected,
+        "eager binding changes the answer of\n{program}"
+    );
+}
+
+/// `program`'s answers with eager binding and with every argument a promise, with the order
+/// check's shortcut cross-checked against its fixpoint.
+fn eager_and_lazy(program: &str) -> (String, String) {
+    syntax::testing::enable_invariants();
     with_interpreter(|| {
         // SAFETY: the interpreter is installed.
         unsafe {
-            let eager = run(&program);
+            let eager = run(program);
             crate::effects::set_summaries(false);
-            let lazy = run(&program);
+            let lazy = run(program);
             crate::effects::set_summaries(true);
-            assert_eq!(
-                eager, lazy,
-                "eager binding changes the answer of\n{program}"
-            );
+            (eager, lazy)
         }
-    });
+    })
 }
 
 /// S3 dispatch finds the method a full walk of the scope finds while the method names are bound,

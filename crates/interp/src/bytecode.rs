@@ -6924,7 +6924,8 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
         && (summary.kind() != SexpType::List
             || length(summary) == 0
             || summary.element(0).kind() != SexpType::Integer
-            || length(summary.element(0)) % 2 != 1
+            || length(summary.element(0)) < 3
+            || length(summary.element(0)) % 3 != 0
             || !(0..caches as i64).contains(&i64::from(values::ints(summary.element(0))[0]))
             || (1..length(summary)).any(|index| summary.element(index).kind() != SexpType::Symbol))
     {
@@ -9982,7 +9983,8 @@ unsafe fn push_planned_frame<
         let demote = {
             let read_now =
                 |source: i32| (0..64).contains(&source) && eager_args & (1 << source) != 0;
-            let (mut eager, mut lazy, mut objects, mut demote) = (0u32, 0u32, 0u32, 0u64);
+            let (mut eager, mut lazy, mut objects, mut lists) = (0u32, 0u32, 0u32, 0u32);
+            let mut demote = 0u64;
             for (index, &source) in formal_sources.iter().enumerate() {
                 if index >= formals || index >= effects::ORDERED_FORMALS {
                     if read_now(source) {
@@ -10005,10 +10007,20 @@ unsafe fn push_planned_frame<
                     lazy |= bit;
                 } else if value.kind() == SexpType::Environment || value.is_object() {
                     objects |= bit;
+                } else if !matches!(
+                    value.kind(),
+                    SexpType::Logical
+                        | SexpType::Integer
+                        | SexpType::Real
+                        | SexpType::Complex
+                        | SexpType::String
+                        | SexpType::Raw
+                ) {
+                    lists |= bit;
                 }
             }
             let mut demoted =
-                effects::demoted(effects::order_words(function), eager, lazy, objects);
+                effects::demoted(effects::order_words(function), eager, lazy, objects, lists);
             while demoted != 0 {
                 let index = demoted.trailing_zeros() as usize;
                 demoted &= demoted - 1;
