@@ -307,23 +307,28 @@ pub(crate) unsafe fn enter_direct(
             && enclosure == caller.enclosure
             && tier1 != values::nil()
             && tier1.external_address().cast_const() == caller.compiled.cast();
+        // The caller's code is proven for the caller's enclosure at the current epoch, because
+        // the caller validates after every step that could change a binding.
         let (compiled, hints) = if own {
             (&*caller.compiled, caller.hints)
         } else {
             match specialized(&machine) {
-                Some((compiled, true)) => (compiled, bytecode::lookup_hints(code)),
+                Some((compiled, true)) if runtime::proven_for(compiled, enclosure) => {
+                    (compiled, bytecode::lookup_hints(code))
+                }
                 _ => return direct(caller, function, header, base),
             }
         };
-        let [body] = &*compiled.frames else {
+        let ([body], true) = (&*compiled.frames, compiled.enters_directly) else {
             return direct(caller, function, header, base);
         };
         let cells = base + body.registers;
         let root_top = cells + body.slots.len();
-        if bytecode::loop_count(code) != 0
-            || heap.binding_epoch() != compiled.epoch.get()
-            || !runtime::proven_for(compiled, enclosure)
-            || !bytecode::clear_window(cells, root_top + compiled.extent)
+        // The frame's push filled tier 0's registers, so the window above them is all that
+        // needs clearing.
+        debug_assert_eq!(bytecode::register_top(), cells);
+        if heap.binding_epoch() != compiled.epoch.get()
+            || !bytecode::extend_window(root_top + compiled.extent)
         {
             return direct(caller, function, header, base);
         }
@@ -1283,6 +1288,7 @@ unsafe fn compile_in<'a>(
             checked: Cell::new(values::nil()),
             rooted,
             extent: frames.iter().map(runtime::Layout::top).max().unwrap_or(0),
+            enters_directly: frames.len() == 1 && bytecode::loop_count(machine.code) == 0,
             frames,
             loops: plan.loops,
             // No epoch or stamp matches, so the first run checks the compiling activation's own
@@ -1619,7 +1625,12 @@ unsafe fn run<const DIRECT: bool>(
             result
         };
         machine.mark = frame_mark;
-        ran(result, activation.resume_pc, machine.base + body.registers, parked)
+        ran(
+            result,
+            activation.resume_pc,
+            machine.base + body.registers,
+            parked,
+        )
     }
 }
 
