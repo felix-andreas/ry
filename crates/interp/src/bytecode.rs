@@ -72,7 +72,7 @@ use {
     rustc_hash::{FxHashMap, FxHashSet},
     smallvec::{SmallVec, smallvec},
     std::{
-            hash::{Hash, Hasher},
+        hash::{Hash, Hasher},
         marker::PhantomData,
         mem::MaybeUninit,
         ops::Range,
@@ -951,6 +951,31 @@ fn grow_registers(length: usize) -> R<()> {
 #[inline(always)]
 pub fn clear_window(start: usize, end: usize) -> bool {
     fill_registers(start, end)
+}
+
+/// Grows the register file from its length to `end`, setting the new registers to `NULL`: the
+/// part of a compiled body's window above tier 0's registers, right after the frame's push
+/// filled those ([`clear_window`] for a window that starts below the length). Answers false
+/// when the file cannot hold `end`.
+#[inline(always)]
+pub fn extend_window(end: usize) -> bool {
+    let registers = &mut interp().bytecode.registers;
+    let start = registers.len();
+    if end > registers.capacity() {
+        return false;
+    }
+    if end > start {
+        // SAFETY: the capacity covers `end`, and the next line writes every new register
+        // before anything reads it.
+        unsafe {
+            registers.set_len(end);
+            let cells = registers.as_mut_ptr();
+            for index in start..end {
+                cells.add(index).write(nil());
+            }
+        }
+    }
+    true
 }
 
 /// Sets the registers from `start` (or the file's length, when that is lower) to `length` to
@@ -7795,6 +7820,10 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 /// record, reload or dispatch on either side. `enter` enters the callee's compiled code
 /// directly, and [`run_direct`] runs a body it cannot enter. A call the plan does not take runs
 /// as [`step_one`] runs it.
+///
+/// Unlike a stepped call, the call records no type feedback for its result: compiled code that
+/// speculates on the result records the type that breaks the speculation itself. The caller
+/// releases the handles the call leaves.
 #[inline(always)]
 pub unsafe fn call_compiled(
     stepper: &mut Stepper,
@@ -7852,16 +7881,9 @@ pub unsafe fn call_compiled(
             }
         }
     };
-    // The callee may have grown the register file.
-    state.registers = register_address(state.machine.base);
-    state.header = register_address(state.machine.header);
     match returned {
         Ok(value) => {
-            // A failed speculation on the call saw this result, as for a stepped call.
-            state.feedback = pool_ints(state.constants, FEEDBACK);
-            state.record(pc, value);
             *state.registers.add(*state.code.add(pc + 1) as usize) = value;
-            release(state);
             StepEnd::Next
         }
         Err(unwind) => {
