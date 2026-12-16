@@ -32,8 +32,8 @@ use {
     interp::{
         annotations,
         bytecode::{self, FEEDBACK, Machine, Op, PROFILE, Stepper, TIER1, Tier, TierExit, profile},
-        heap, interp,
-        unwind::{R, error},
+        conditions, heap, interp,
+        unwind::{R, Unwind, error},
         values,
     },
     runtime::{Activation, Child, Compiled, MAX_COLD_REFUSALS, MAX_COMPILES, Parked},
@@ -108,7 +108,11 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// A closure call whose callee has compiled code enters that code directly, through the frame
 /// tier 0 pushes for its own calls, and costs about [`DIRECT_CALL_COST`] more than tier 0's
 /// call: the step helper's guard and the compiled entry's activation, less the dispatch tier 0
-/// pays around its call. A body's own call counts as direct before its code exists.
+/// pays around its call. A body's call of itself, direct before its code exists, costs
+/// [`OWN_CALL_COST`] more than tier 0's call of the body, but its entry skips tier 0's, so a
+/// loop-free body pays [`ENTRY_COST`] only for the share of its calls its own calls do not
+/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path cost 1051
+/// instructions a call against tier 0's 766 for the call and return.
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation
@@ -139,6 +143,7 @@ const FAST_READ_COST: u64 = 30;
 const FAST_STORE_COST: u64 = 130;
 const DIRECT_ENTRY_COST: u64 = 155;
 const DIRECT_CALL_COST: u64 = 140;
+const OWN_CALL_COST: u64 = 285;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
@@ -226,6 +231,7 @@ pub fn install_mode(mode: Mode) {
     MODE.with(|current| current.set(mode));
     bytecode::set_tier(Some(Tier {
         enter,
+        direct,
         entry_threshold: entries,
         worth_recording,
         back_edge,
@@ -253,11 +259,91 @@ unsafe fn enter(machine: &mut Machine<'_>) -> Option<TierExit> {
     unsafe {
         // Almost every entry finds the code it compiled earlier, so that path makes one
         // call, into the code.
-        let compiled = match specialized(machine) {
-            Some(compiled) => compiled,
-            None => compile_at_entry(machine)?,
+        let (compiled, proven) = match specialized(machine) {
+            Some(found) => found,
+            None => (compile_at_entry(machine)?, false),
         };
-        run(machine, compiled, 0)
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(machine, compiled, 0, proven, &mut parked);
+        tier_exit(ran, &mut parked)
+    }
+}
+
+/// [`Tier::direct`]: [`enter`] for a call that compiled code makes to a body without loops,
+/// without the activation tier 0 builds around [`enter`] ([`bytecode::run_at`]). A body with
+/// loops goes through that activation, because a deoptimization inside a loop resumes with the
+/// loop's state.
+unsafe fn direct(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>> {
+    unsafe {
+        let code = function.cdr();
+        if bytecode::loop_count(code) != 0 {
+            return None;
+        }
+        let mut machine = Machine {
+            function,
+            code,
+            header,
+            base,
+            mark: 0,
+            loops: &mut [],
+        };
+        let (compiled, proven) = specialized(&machine)?;
+        let heap = heap();
+        heap.root(code);
+        machine.mark = heap.handle_mark();
+        let profile = values::ints_mut(code.cdr().element(PROFILE));
+        profile[profile::ENTRIES] = profile[profile::ENTRIES].saturating_add(1);
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(&mut machine, compiled, 0, proven, &mut parked);
+        let clean = match ran {
+            Ran::Returned(result) if parked.pending.is_none() => Sexp::from_raw(result),
+            _ => None,
+        };
+        let result = match clean {
+            Some(value) => {
+                bytecode::release_registers(base);
+                Ok(value)
+            }
+            // Code that declined to run leaves the entry to tier 0's activation, which
+            // reschedules the tiers when the code was invalidated.
+            None => finish_direct(function, header, base, tier_exit(ran, &mut parked)?),
+        };
+        // Every path above took what the helpers parked, and `run` re-raised a panic, so
+        // this skips only the drop's tests.
+        std::mem::forget(parked);
+        // A frame's environment made while the body ran is marked as a compiled frame's.
+        let env = *bytecode::register_address(header);
+        if env != values::nil() {
+            env.set_gp_bits(gp::COMPILED_FRAME, false);
+        }
+        Some(result)
+    }
+}
+
+/// [`direct`]'s end for an activation that did not return a value cleanly: an error or an exit
+/// to tier 0.
+#[cold]
+#[inline(never)]
+unsafe fn finish_direct(function: Sexp, header: usize, base: usize, exit: TierExit) -> R<Sexp> {
+    unsafe {
+        match exit {
+            TierExit::Finished(result) => {
+                bytecode::release_registers(base);
+                match result {
+                    Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
+                    other => other,
+                }
+            }
+            TierExit::Resume { pc, pending } => {
+                bytecode::resume_slots(function, header, pc, pending)
+            }
+        }
     }
 }
 
@@ -281,8 +367,10 @@ unsafe fn compile_at_entry<'a>(machine: &mut Machine<'_>) -> Option<&'a Compiled
 /// The code compiled for the activation's own enclosure, or portable code last proven for it,
 /// which almost every entry of a compiled body finds: [`compiled_for`]'s answer without the
 /// cases that change the body's state.
+/// The second answer says whether the code's last proof covers the enclosure, which leaves
+/// [`run`] only the epoch to check.
 #[inline(always)]
-unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
+unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<(&'a Compiled, bool)> {
     unsafe {
         let constants = machine.code.cdr();
         let tier1 = constants.element(TIER1);
@@ -294,13 +382,19 @@ unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
             return None;
         }
         let enclosure = machine.enclosure();
-        let entered = if (*address).portable {
-            runtime::proven_for(&*address, enclosure)
-                || runtime::sibling_of_checked(&*address, enclosure)
+        let (entered, proven) = if (*address).portable {
+            let proven = runtime::proven_for(&*address, enclosure);
+            (
+                proven || runtime::sibling_of_checked(&*address, enclosure),
+                proven,
+            )
         } else {
             // A dead enclosure's address may be reused by the live one, so the weak key decides.
-            (*address).enclosure == enclosure
-                && tier1.external_protected().weak_key() != values::nil()
+            (
+                (*address).enclosure == enclosure
+                    && tier1.external_protected().weak_key() != values::nil(),
+                true,
+            )
         };
         if !entered {
             return None;
@@ -309,7 +403,7 @@ unsafe fn specialized<'a>(machine: &Machine<'_>) -> Option<&'a Compiled> {
         if state >= 0 && state & runtime::LOOPS_ONLY != 0 {
             return None;
         }
-        Some(&*address)
+        Some((&*address, proven))
     }
 }
 
@@ -365,6 +459,7 @@ fn handed_back(work: Work) -> u64 {
         + FAST_STORE_COST * work.fast_stores as u64
         + DIRECT_ENTRY_COST * work.direct_entries as u64
         + DIRECT_CALL_COST * work.direct_calls as u64
+        + OWN_CALL_COST * work.own_calls as u64
         + WRITE_BACK_COST * work.writes as u64
         + REWRITE_COST * work.rewrites as u64
 }
@@ -394,6 +489,17 @@ unsafe fn saving_per_call_with_loops(
 /// entering costs more than the body's work saves.
 fn saving_per_call(work: Work) -> u64 {
     saving(work).saturating_sub(ENTRY_COST + LOAD_COST * work.loads as u64)
+}
+
+/// What a mean call of a body without loops is expected to save when its compiled code is
+/// entered, by the branch-weighted counts of [`analysis::BodyWork::per_call`]. The body's own
+/// calls enter its code without tier 0's entry, so only the share of its calls they leave to
+/// tier 0 pays [`ENTRY_COST`].
+fn saving_per_entry(per_call: Work) -> u64 {
+    let shares = analysis::CALL_SHARES as u64;
+    let from_tier0 = shares.saturating_sub(per_call.own_calls as u64);
+    let entry = ENTRY_COST * from_tier0 + LOAD_COST * per_call.loads as u64;
+    saving(per_call).saturating_sub(entry) / shares
 }
 
 /// What compiling the body costs, in the tier-0 instructions the savings are counted in.
@@ -588,7 +694,12 @@ unsafe fn back_edge(machine: &mut Machine<'_>, target: usize) -> Option<TierExit
         if !compiled.osr.contains(&target) {
             return None;
         }
-        run(machine, compiled, target)
+        let mut parked = Parked {
+            pending: None,
+            panic: None,
+        };
+        let ran = run(machine, compiled, target, false, &mut parked);
+        tier_exit(ran, &mut parked)
     }
 }
 
@@ -899,7 +1010,7 @@ unsafe fn compile_in<'a>(
                 Some(analysis::NOTHING_NATIVE)
             } else if plan.loop_headers.is_empty() {
                 (trigger == Trigger::HotEntry)
-                    .then(|| unpaid(machine, saving_per_call(work.whole)))
+                    .then(|| unpaid(machine, saving_per_entry(work.per_call)))
                     .flatten()
             } else if saving(work.looped) == 0 {
                 Some(analysis::STEPPING_LOOP)
@@ -933,7 +1044,8 @@ unsafe fn compile_in<'a>(
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
                          {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
-                         {} direct entries, {} steps, {} call steps, {} direct calls, {} writes): {}",
+                         {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes; \
+                         saving {} a call): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
                         work.whole.comparisons,
@@ -947,7 +1059,9 @@ unsafe fn compile_in<'a>(
                         work.whole.steps,
                         work.whole.call_steps,
                         work.whole.direct_calls,
+                        work.whole.own_calls,
                         work.whole.writes,
+                        saving_per_entry(work.per_call),
                         tier0_steps(&plan, machine.code)
                     );
                 }
@@ -999,7 +1113,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -1018,6 +1132,7 @@ unsafe fn compile_in<'a>(
                 work.whole.steps,
                 work.whole.call_steps,
                 work.whole.direct_calls,
+                work.whole.own_calls,
                 work.whole.writes,
                 plan.actions
                     .iter()
@@ -1227,24 +1342,65 @@ fn inlined_plans<'a>(plan: &'a Plan<'a>, found: &mut Vec<(Sexp, &'a Plan<'a>)>) 
     }
 }
 
-/// Runs compiled code for the activation from `entry_pc`. `None` hands the activation to the
-/// interpreter unchanged.
+/// How compiled code ended an activation ([`run`]). What a helper raised waits in the caller's
+/// [`Parked`], so the common end moves nothing larger than a pointer.
+#[derive(Clone, Copy)]
+enum Ran {
+    /// The code did not run, or gave up before it changed anything: tier 0 runs the
+    /// activation unchanged.
+    Declined,
+    /// The code left for tier 0 at this pc.
+    Deoptimized(usize),
+    /// The code returned this result, null when it failed.
+    Returned(*mut Header),
+}
+
+/// [`run`]'s end as tier 0 takes it.
+unsafe fn tier_exit(ran: Ran, parked: &mut Parked) -> Option<TierExit> {
+    let pending = parked.pending.take();
+    match ran {
+        Ran::Declined => None,
+        Ran::Deoptimized(pc) => Some(TierExit::Resume { pc, pending }),
+        Ran::Returned(result) => Some(TierExit::Finished(
+            match (unsafe { Sexp::from_raw(result) }, pending) {
+                // An error parked by a helper whose failure compiled code does not branch on.
+                (_, Some(unwind)) => Err(unwind),
+                (Some(value), None) => Ok(value),
+                (None, None) => Err(error("compiled code failed without an error")),
+            },
+        )),
+    }
+}
+
+/// Runs compiled code for the activation from `entry_pc`, with `parked` holding what its
+/// helpers raise. `proven` says the code's last proof covers the activation's enclosure
+/// ([`specialized`]).
 #[inline(always)]
-unsafe fn run(machine: &mut Machine<'_>, compiled: &Compiled, entry_pc: usize) -> Option<TierExit> {
+unsafe fn run(
+    machine: &mut Machine<'_>,
+    compiled: &Compiled,
+    entry_pc: usize,
+    proven: bool,
+    parked: &mut Parked,
+) -> Ran {
     unsafe {
         // A loop entry resumes an activation whose frame may have bound a name before the
         // compiler started watching it, which no epoch change records.
-        if !runtime::valid(compiled, machine, entry_pc != 0) {
+        if !(proven && entry_pc == 0 && heap().binding_epoch() == compiled.epoch.get())
+            && !runtime::valid(compiled, machine, entry_pc != 0)
+        {
             runtime::invalidate(machine.code);
-            return None;
+            return Ran::Declined;
         }
-        let body = compiled.frames.first()?;
+        let Some(body) = compiled.frames.first() else {
+            return Ran::Declined;
+        };
         let cells = machine.base + body.registers;
         // The slot root cells, then the windows of the inlined calls, which start as `NULL`
         // like any register.
         let root_top = cells + body.slots.len();
         if !bytecode::clear_window(cells, root_top + compiled.extent) {
-            return None;
+            return Ran::Declined;
         }
         // Most compiled bodies have at most a few loops, so their state lives in a stack array.
         // A `SmallVec` here would be built by value and moved, copying its whole inline buffer
@@ -1281,11 +1437,7 @@ unsafe fn run(machine: &mut Machine<'_>, compiled: &Compiled, entry_pc: usize) -
             }
             loops.as_mut_ptr()
         };
-        let mut parked = Parked {
-            pending: None,
-            panic: None,
-        };
-        let parked: *mut Parked = &mut parked;
+        let parked: *mut Parked = parked;
         // An inlined call's activation is written by the call's first start in this entry,
         // which a null `compiled` asks for, so the storage costs a body that inlines nothing
         // only the stack space.
@@ -1338,29 +1490,17 @@ unsafe fn run(machine: &mut Machine<'_>, compiled: &Compiled, entry_pc: usize) -
         if let Some(payload) = (*parked).panic.take() {
             resume_unwind(payload);
         }
-        let pending = (*parked).pending.take();
         match result as usize {
             runtime::DECLINED => {
                 bytecode::release_registers(machine.base + body.registers);
-                return None;
+                Ran::Declined
             }
             runtime::DEOPTIMIZED => {
                 bytecode::release_registers(machine.base + body.registers);
                 activity::count(Counter::JitDeoptimizations);
-                return Some(TierExit::Resume {
-                    pc: activation.resume_pc,
-                    pending,
-                });
+                Ran::Deoptimized(activation.resume_pc)
             }
-            _ => {}
+            _ => Ran::Returned(result),
         }
-        Some(TierExit::Finished(
-            match (Sexp::from_raw(result), pending) {
-                // An error parked by a helper whose failure compiled code does not branch on.
-                (_, Some(unwind)) => Err(unwind),
-                (Some(value), None) => Ok(value),
-                (None, None) => Err(error("compiled code failed without an error")),
-            },
-        ))
     }
 }

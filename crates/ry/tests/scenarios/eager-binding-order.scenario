@@ -1,0 +1,59 @@
+# A call binds an argument to its value instead of a promise only where the callee provably reads
+# it before any R code can run. A method that `+`, `[[` or an active binding reaches through a list,
+# a classed default and a classed constant in the body all run R code, so the caller's `a` is read
+# after the method assigned it, under every tier.
+
+requires ry-runtime
+
+file order.R
+| `+.bump` <- function(e1, e2) { a <<- 100; 1 }
+| o <- structure(1, class = "bump")
+| k1 <- function(x, y) { l <- list(x); l[[1]] + 1; y }
+| k2 <- function(x, y) { l <- list(1); l[[1]] <- x; l[[1]] + 1; y }
+| k3 <- function(x, y) { for (e in list(x)) e + 1; y }
+| k4 <- function(x, z, y = x) { z + 1; y }
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k1(o, a)) }; cat("k1", r, "\n")
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k2(o, a)) }; cat("k2", r, "\n")
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k3(o, a)) }; cat("k3", r, "\n")
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k4(a, o)) }; cat("k4", r, "\n")
+| setClass("Bump", representation(v = "numeric"))
+| setMethod("+", signature("Bump", "numeric"), function(e1, e2) { a <<- 100; 1 })
+| s4 <- new("Bump", v = 1)
+| k5 <- function(x, y) { list(x)[[1]] + 1; y }
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k5(s4, a)) }; cat("S4", r, "\n")
+| e <- new.env()
+| makeActiveBinding("z", function() { a <<- 100; 1 }, e)
+| k6 <- function(x, y) { list(x)[[1]][["z"]]; y }
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k6(e, a)) }; cat("active binding", r, "\n")
+| k7 <- function(x, y, w = 0) { w + 1; y }
+| formals(k7)$w <- o
+| r <- NULL; for (i in 1:4) { a <- 1; r <- c(r, k7(1, a)) }; cat("classed default", r, "\n")
+| k8 <- function(y) NULL
+| body(k8) <- bquote({ .(o) + 1; y })
+| r <- NULL; for (i in 1:2) { a <- 1; r <- c(r, k8(a)) }; cat("classed constant", r, "\n")
+
+env RY_JIT off
+run ry run --runtime ry order.R
+expect exit 0
+expect stdout "k1 100 100 100 100"
+expect stdout "k2 100 100 100 100"
+expect stdout "k3 100 100 100 100"
+expect stdout "k4 100 100 100 100"
+expect stdout "S4 100 100 100 100"
+expect stdout "active binding 100 100 100 100"
+expect stdout "classed default 100 100 100 100"
+expect stdout "classed constant 100 100"
+
+env RY_JIT stress
+run ry run --runtime ry order.R
+expect exit 0
+expect stdout "k1 100 100 100 100"
+expect stdout "k2 100 100 100 100"
+expect stdout "k3 100 100 100 100"
+expect stdout "k4 100 100 100 100"
+expect stdout "S4 100 100 100 100"
+expect stdout "active binding 100 100 100 100"
+expect stdout "classed default 100 100 100 100"
+expect stdout "classed constant 100 100"
+
+unset RY_JIT

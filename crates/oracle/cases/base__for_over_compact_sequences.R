@@ -8,8 +8,10 @@ for (x in 1.5:4) cat(x, class(x), "")
 cat("\n")
 for (i in seq_len(0)) cat("never")
 print(i)
+# A long loop shows the sequence is stepped, not expanded, at any length; 300,000 iterations keep
+# a run under collection stress, which collects at every iteration's allocation, within minutes.
 s <- 0
-for (i in 1:3000000) s <- s + i
+for (i in 1:300000) s <- s + i
 print(s)
 print(i)
 n <- 0L

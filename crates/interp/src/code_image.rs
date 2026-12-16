@@ -40,7 +40,7 @@
 //!
 //! | Field | Content |
 //! |---|---|
-//! | magic | `RYCODE\0\x03` |
+//! | magic | `RYCODE\0\x04` |
 //! | build | the runtime's identity, as a length-prefixed blob |
 //! | flags | `u32`, bit 0 set when the image was trained |
 //! | database length | `u64`, the size of the `.rdb` file the image was written for |
@@ -81,7 +81,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryCodeImageWrite", 2, do_write),
 ];
 
-const MAGIC: &[u8; 8] = b"RYCODE\x00\x03";
+const MAGIC: &[u8; 8] = b"RYCODE\x00\x04";
 
 /// The bytes of one record table entry.
 const ENTRY_SIZE: usize = 52;

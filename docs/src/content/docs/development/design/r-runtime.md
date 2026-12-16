@@ -867,9 +867,11 @@ The IR represents environments, promises and boxed values explicitly, so they ca
 - **Environment elision.** A function whose body never reflects on its frame needs no environment
   object. Reflection is visible statically (`environment()`, `sys.function`, `eval`, `assign`,
   `parent.frame` in a callee that the compiler cannot see) and dynamically through the callee check.
-- **Promise elision.** An argument that is always forced, and whose expression has no effects,
-  is evaluated eagerly, which removes the promise. This is where ry's static analysis helps most,
-  because effects and strictness are facts the checker can compute per function.
+- **Promise elision.** An argument whose expression has no effects is evaluated eagerly, which
+  removes the promise, when no R code can run before its formal's first read. A walk of the callee
+  proves that order and fails closed: a value counts as plain only by proof, so a construct the walk
+  does not model keeps the promise. This is where ry's static analysis helps most, because effects
+  and strictness are facts the checker can compute per function.
 - **Unboxing and scalar replacement.** Length-one vectors without attributes become machine
   integers and doubles. `NA_integer_` is `INT_MIN`, so integer NA checks are a compare and overflow
   checks are the hardware flag.
@@ -1315,8 +1317,13 @@ planning. A plan exists only when matching cannot depend on the values: the call
 formal, the site passes no `...` or `..N`, and every formal the site leaves out has a literal
 default. Everything else binds through the matcher (`bind_slots`, with its per-body match cache),
 still into a slot frame. Arguments go in as values when they are constants, or variables passed
-to an effect-free callee; otherwise as argument references, which name the caller's slot or the
-argument's compiled code and come from a pool, so they allocate nothing and need no environment.
+to an effect-free callee whose formal's first read no R code can precede; otherwise as argument
+references, which name the caller's slot or the argument's compiled code and come from a pool, so
+they allocate nothing and need no environment. R code can run before a first read when the body
+first forces another formal's promise or a builtin dispatches on an object or environment
+argument (`$` calling an S3 method or an active binding), so each summary records, per formal,
+which formals the body reads and dispatches on before its first read (`effects::order`), and the
+call checks those against the arguments it was given (`effects::demoted`).
 A reference becomes a promise object only when something keeps the argument past the call. A call
 that passes `...` on appends the arguments the caller's `...` slot collected.
 

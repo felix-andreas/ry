@@ -967,6 +967,59 @@ impl<'p> Translator<'p> {
                 self.store_register(dst, value);
                 self.set_visible(&before, true);
             }
+            Action::List { dst, call, args } => {
+                let buffer = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    (16 * args.len().max(1)) as u32,
+                    3,
+                ));
+                for (index, &register) in args.iter().enumerate() {
+                    let ty = before.registers[register];
+                    let (kind, bits) = match ty {
+                        Ty::Dbl => {
+                            let value = self.use_register(register, ty);
+                            (
+                                representation::DOUBLE,
+                                self.builder.ins().bitcast(I64, MemFlagsData::new(), value),
+                            )
+                        }
+                        Ty::Int | Ty::Lgl => {
+                            let value = self.use_register(register, ty);
+                            let kind = if ty == Ty::Int {
+                                representation::INTEGER
+                            } else {
+                                representation::LOGICAL
+                            };
+                            (kind, self.builder.ins().sextend(I64, value))
+                        }
+                        Ty::Num => (
+                            representation::BOXED,
+                            self.box_for_tier0(position, register, ty, &before),
+                        ),
+                        _ => (representation::BOXED, self.load_register(register)),
+                    };
+                    let kind = self.builder.ins().iconst(I64, kind as i64);
+                    self.builder
+                        .ins()
+                        .stack_store(I64, kind, buffer, (16 * index) as i32);
+                    self.builder
+                        .ins()
+                        .stack_store(I64, bits, buffer, (16 * index + 8) as i32);
+                }
+                let pointer = self.builder.ins().stack_addr(I64, buffer, 0);
+                let call = self.builder.ins().iconst(I64, call.as_ptr() as i64);
+                let count = iconst(&mut self.builder, args.len());
+                let value = self
+                    .call(
+                        runtime::jit_list as *const () as usize,
+                        &[I64, I64, I64, I64],
+                        Some(I64),
+                        &[self.frame.activation, call, pointer, count],
+                    )
+                    .ok_or(Refusal("the list helper returned nothing"))?;
+                self.store_register(dst, value);
+                self.set_visible(&before, true);
+            }
             Action::Move { dst, src, ty } => {
                 // Only a scalar lives in a variable; any other value lives in the window.
                 if ty.in_variables() {
@@ -1621,11 +1674,21 @@ impl<'p> Translator<'p> {
             self.builder.ins().jump(done, &[]);
             self.builder.switch_to_block(stepped);
         }
+        let refining = self.builder.create_block();
+        if let (Fast::Field { name }, Some((register, _))) = (fast, dst) {
+            let stepped = self.builder.create_block();
+            self.builder.set_cold_block(stepped);
+            let subject = self.frame.plan.insts[position].operand(1);
+            let element = self.field(subject, name, stepped);
+            self.store_register(register, element);
+            self.set_visible(before, true);
+            self.builder.ins().jump(refining, &[]);
+            self.builder.switch_to_block(stepped);
+        }
         // Tier 0's fast handler runs no R code, so where it applies the step needs none of the
         // write-back, validation and reload below, and the compiled op costs no more than
         // tier 0's.
-        let refining = self.builder.create_block();
-        if matches!(fast, Fast::Read | Fast::Store(_)) {
+        if matches!(fast, Fast::Read | Fast::Store(_) | Fast::Field { .. }) {
             if let Fast::Store(slot) = fast {
                 self.flush_slot(before, slot, failed);
             }
@@ -1739,7 +1802,7 @@ impl<'p> Translator<'p> {
             }
         };
         if let Some((mode, forget)) = step {
-            let result = if fast == Fast::Direct {
+            let result = if matches!(fast, Fast::Direct { .. }) {
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
                     runtime::jit_direct_call as *const () as usize,
@@ -2049,6 +2112,103 @@ impl<'p> Translator<'p> {
         self.builder.ins().jump(stepped, &[]);
         self.builder.switch_to_block(answered);
         self.builder.block_params(answered)[0]
+    }
+
+    /// The first element of the list in register `subject` whose name is `name`, an interned
+    /// ASCII `CHARSXP`, compared by identity. A subject that is not a list, is an object or
+    /// ALTREP, or has no such name goes to `stepped`.
+    fn field(&mut self, subject: usize, name: Sexp, stepped: Label) -> Value {
+        let value = self.load_register(subject);
+        let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+        let list = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, SexpType::List as i64);
+        let list = self.builder.ins().uextend(I32, list);
+        let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+        let observed = self
+            .builder
+            .ins()
+            .band_imm_u(bits, OBJECT_FLAG | ALTREP_FLAG);
+        // `list` is 1 or 0, so it exceeds the flag bits only for a plain list.
+        let plain = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, list, observed);
+        let walk = self.builder.create_block();
+        self.builder.append_block_param(walk, I64);
+        let attributes = self.builder.ins().load(I64, flags(), value, ATTRIB);
+        self.builder
+            .ins()
+            .brif(plain, walk, &[attributes], stepped, &[]);
+
+        // The attributes are a pairlist ending in `NULL`.
+        self.builder.switch_to_block(walk);
+        let attribute = self.builder.block_params(walk)[0];
+        let ended = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, attribute, self.nil);
+        let tagged = self.builder.create_block();
+        self.builder.ins().brif(ended, stepped, &[], tagged, &[]);
+        self.builder.switch_to_block(tagged);
+        let tag = self.builder.ins().load(I64, flags(), attribute, TAG);
+        let named = self.builder.ins().icmp_imm_s(
+            IntCC::Equal,
+            tag,
+            values::symbols().names.as_ptr() as i64,
+        );
+        let next = self.builder.ins().load(I64, flags(), attribute, CDR);
+        let found = self.builder.create_block();
+        self.builder.ins().brif(named, found, &[], walk, &[next]);
+
+        self.builder.switch_to_block(found);
+        let names = self.builder.ins().load(I64, flags(), attribute, CAR);
+        let kind = self.builder.ins().uload8(I32, flags(), names, KIND);
+        let strings = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, SexpType::String as i64);
+        let strings = self.builder.ins().uextend(I32, strings);
+        let bits = self.builder.ins().uload8(I32, flags(), names, FLAGS);
+        let altrep = self.builder.ins().band_imm_u(bits, ALTREP_FLAG);
+        let plain = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThan, strings, altrep);
+        let search = self.builder.create_block();
+        self.builder.append_block_param(search, I64);
+        let zero = self.builder.ins().iconst(I64, 0);
+        self.builder
+            .ins()
+            .brif(plain, search, &[zero], stepped, &[]);
+
+        self.builder.switch_to_block(search);
+        let index = self.builder.block_params(search)[0];
+        let length = self.builder.ins().load(I64, flags(), names, LENGTH);
+        let inside = self
+            .builder
+            .ins()
+            .icmp(IntCC::SignedLessThan, index, length);
+        let compare = self.builder.create_block();
+        self.builder.ins().brif(inside, compare, &[], stepped, &[]);
+        self.builder.switch_to_block(compare);
+        let offset = self.builder.ins().imul_imm_s(index, 8);
+        let address = self.builder.ins().iadd(names, offset);
+        let candidate = self.builder.ins().load(I64, flags(), address, DATA);
+        let matched = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, candidate, name.as_ptr() as i64);
+        let following = self.builder.ins().iadd_imm_s(index, 1);
+        let read = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(matched, read, &[], search, &[following]);
+
+        self.builder.switch_to_block(read);
+        let address = self.builder.ins().iadd(value, offset);
+        self.builder.ins().load(I64, flags(), address, DATA)
     }
 
     /// Whether a `for` loop of unknown element type can step through `value` with
@@ -3596,6 +3756,45 @@ impl<'p> Translator<'p> {
                         &[a, b],
                     )
                     .ok_or(Refusal("a helper without a result"))?;
+                self.builder.def_var(self.frame.doubles[dst], result);
+            }
+            Intrinsic::Extreme {
+                max,
+                numeric: Numeric::Int,
+            } => {
+                let a = self.use_register(args[0], types[0]);
+                let b = self.use_register(args[1], types[1]);
+                let condition = if max {
+                    IntCC::SignedGreaterThan
+                } else {
+                    IntCC::SignedLessThan
+                };
+                let beats = self.builder.ins().icmp(condition, b, a);
+                let extreme = self.builder.ins().select(beats, b, a);
+                let first_missing = self.builder.ins().icmp(IntCC::Equal, a, na);
+                let second_missing = self.builder.ins().icmp(IntCC::Equal, b, na);
+                let missing = self.builder.ins().bor(first_missing, second_missing);
+                let result = self.builder.ins().select(missing, na, extreme);
+                self.builder.def_var(self.frame.integers[dst], result);
+            }
+            Intrinsic::Extreme {
+                max,
+                numeric: Numeric::Dbl,
+            } => {
+                let a = self.as_double(args[0], types[0]);
+                let b = self.as_double(args[1], types[1]);
+                // An NA beats a NaN, which compiled code does not tell apart, so tier 0 answers
+                // for either.
+                let ordered = self.builder.ins().fcmp(FloatCC::Ordered, a, b);
+                self.hand_off_unless(position, before, ordered);
+                let condition = if max {
+                    FloatCC::GreaterThan
+                } else {
+                    FloatCC::LessThan
+                };
+                // The first of two equal values wins, so `max(-0, 0)` is `-0`.
+                let beats = self.builder.ins().fcmp(condition, b, a);
+                let result = self.builder.ins().select(beats, b, a);
                 self.builder.def_var(self.frame.doubles[dst], result);
             }
             Intrinsic::IntegerDivide(Numeric::Dbl) => {
