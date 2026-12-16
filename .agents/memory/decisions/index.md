@@ -329,6 +329,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Tier 0 forces argument code in place, and a prologue's answer leaves through the fast return (settled)
 - A call from Rust binds by position from the closure's entry record (settled)
 - Simple argument code is computed directly when forced (settled)
+- An argument is bound to its value only when no R code can precede its formal's first read
 
 ## Builtins and base R
 
