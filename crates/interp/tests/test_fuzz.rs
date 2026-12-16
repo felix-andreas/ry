@@ -28,13 +28,13 @@ use {
         testing::{
             check_argument_reference_agreement, check_bytecode_agreement, check_bytecode_program,
             check_code_image_file, check_code_image_load, check_code_image_round_trip,
-            check_eager_binding_agreement, check_eager_binding_program,
-            check_element_access_agreement, check_entry_record_agreement,
-            check_environment_agreement, check_frame_stack, check_fused_agreement,
-            check_image_bodies_round_trip, check_lowering_input, check_parse_verdict,
-            check_quickening_agreement, check_replacement_agreement, check_resume_at_every_pc,
-            check_s3_lookup_agreement, check_shadowing_agreement, check_unserialize_input,
-            with_interpreter,
+            check_eager_binding_agreement, check_eager_binding_grammar,
+            check_eager_binding_program, check_element_access_agreement,
+            check_entry_record_agreement, check_environment_agreement, check_frame_stack,
+            check_fused_agreement, check_image_bodies_round_trip, check_lowering_input,
+            check_parse_verdict, check_quickening_agreement, check_replacement_agreement,
+            check_resume_at_every_pc, check_s3_lookup_agreement, check_shadowing_agreement,
+            check_unserialize_input, with_interpreter,
         },
         values,
     },
@@ -478,6 +478,13 @@ fn fuzz_eager_binding_agrees_with_promises() {
     });
 }
 
+#[test]
+fn fuzz_eager_binding_grammar_agrees_with_promises() {
+    for_each_seed(1000, |seed| {
+        check_eager_binding_grammar(&mut SplitMix64(seed))
+    });
+}
+
 /// Programs whose callee would read a stale argument if it were bound to its value when the call
 /// started, each with GNU R's answer. The oracle cannot pin these: its driver establishes calling
 /// handlers, and tier 0 binds no argument to its value while one is established.
@@ -557,6 +564,56 @@ const EAGER_BINDING_REGRESSIONS: &[(&str, &str)] = &[
          }
          g(2); g(30)",
         "6525",
+    ),
+    // A list built from an argument holds it as an element, and so does a list that `[[<-`
+    // stores it into, so `+` on that element dispatches.
+    (
+        "`+.bump` <- function(e1, e2) { a <<- 100; 1 }
+         o <- 1; class(o) <- \"bump\"
+         k1 <- function(x, y) { l <- list(x); l[[1]] + 1; y }
+         k2 <- function(x, y) { l <- list(1); l[[1]] <- x; l[[1]] + 1; y }
+         k3 <- function(x, y) { for (e in list(x)) e + 1; y }
+         g <- function(n) {
+           r <- 0
+           for (i in 1:n) {
+             a <<- i; r <- c(r, k1(o, a))
+             a <<- i; r <- c(r, k2(o, a))
+             a <<- i; r <- c(r, k3(o, a))
+           }
+           sum(r)
+         }
+         g(2); g(30)",
+        "9000",
+    ),
+    // A default runs where its formal is first read, after the method assigned `a`.
+    (
+        "`+.bump` <- function(e1, e2) { a <<- 100; 1 }
+         o <- 1; class(o) <- \"bump\"
+         k4 <- function(x, z, y = x) { z + 1; y }
+         k6 <- function(x, z, w = list(x), y = w[[1]]) { z + 1; y }
+         g <- function(n) {
+           r <- 0
+           for (i in 1:n) {
+             a <<- i; r <- c(r, k4(a, o))
+             a <<- i; r <- c(r, k6(a, o))
+           }
+           sum(r)
+         }
+         g(2); g(30)",
+        "6000",
+    ),
+    // An environment held in a list reads its active binding through `[[`.
+    (
+        "e <- .Internal(new.env(TRUE, globalenv(), 29L))
+         .Internal(makeActiveBinding(quote(z), function() { a <<- 100; 1 }, e))
+         k5 <- function(x, y) { list(x)[[1]][[\"z\"]]; y }
+         g <- function(n) {
+           r <- 0
+           for (i in 1:n) { a <<- i; r <- c(r, k5(e, a)) }
+           sum(r)
+         }
+         g(2); g(30)",
+        "3000",
     ),
     // `late` forces `..2` before `..1`, and forcing it assigns the caller's `x`.
     (

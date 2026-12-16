@@ -904,6 +904,267 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
     );
 }
 
+/// A generated callee answers the same, and leaves the same state, whether calls bind arguments
+/// to their values where its order of evaluation allows or bind every argument to a promise.
+/// Its body and defaults come from a grammar over what the order check follows (`list`, `rep`,
+/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, defaults that read other formals, an inner
+/// closure) applied to formals whose arguments are numbers the caller reads from `a`, an S3
+/// object whose `+`, `$` and `[[` methods assign `a`, an environment whose active binding
+/// assigns it, or lists of those.
+pub fn check_eager_binding_grammar(entropy: &mut impl Entropy) {
+    const FORMALS: [&str; 3] = ["x", "y", "z"];
+    // A focused callee dispatches on `x` first and passes `y` the caller's `a`, the order a wrong
+    // eager binding shows in; the rest of the grammar would hit that order only rarely.
+    let focused = entropy.chance(1, 2);
+    let mut scope: Vec<(String, Shape)> = Vec::new();
+    let mut formals = Vec::new();
+    let mut arguments = Vec::new();
+    for name in FORMALS {
+        let defaulted = !scope.is_empty() && !(focused && name == "y") && entropy.chance(1, 2);
+        let shape = if defaulted {
+            let (default, shape) = grammar_value(entropy, &scope, 3);
+            formals.push(format!("{name} = {default}"));
+            shape
+        } else {
+            formals.push(name.to_owned());
+            let leaf = match (focused, name) {
+                (true, "x") => [Leaf::Object, Leaf::Object, Leaf::Environment][entropy.below(3)],
+                (true, "y") => Leaf::Number,
+                _ => {
+                    [Leaf::Number, Leaf::Number, Leaf::Object, Leaf::Environment][entropy.below(4)]
+                }
+            };
+            Shape {
+                depth: u8::from(entropy.chance(1, 3)) * u8::from(!(focused && name == "y")),
+                leaf,
+            }
+        };
+        if !defaulted || entropy.chance(1, 2) {
+            let leaf = match shape.leaf {
+                Leaf::Number if focused && name == "y" => "a",
+                Leaf::Number => ["a", "a", "a", "3", "{ cnt <<- cnt + 1; a }"][entropy.below(5)],
+                Leaf::Object => "o",
+                Leaf::Environment => "e",
+            };
+            let argument = match (shape.depth, shape.leaf) {
+                (0, _) => leaf.to_owned(),
+                (1, Leaf::Number) => "pn".to_owned(),
+                (1, Leaf::Object) => "pl".to_owned(),
+                (1, Leaf::Environment) => "pe".to_owned(),
+                (depth, _) => format!(
+                    "{}{leaf}{}",
+                    "list(".repeat(depth.into()),
+                    ")".repeat(depth.into())
+                ),
+            };
+            arguments.push(format!("{name} = {argument}"));
+        }
+        scope.push((name.to_owned(), shape));
+    }
+    let mut locals = 0;
+    let mut statements = Vec::new();
+    if focused {
+        let mut first = vec![scope[0].clone()];
+        statements.push(grammar_statement(entropy, &mut first, 2, &mut locals));
+        scope.extend(first.into_iter().skip(1));
+    }
+    for _ in 0..entropy.below(4) + usize::from(!focused) {
+        statements.push(grammar_statement(entropy, &mut scope, 2, &mut locals));
+    }
+    // A formal left out of the result is read only where the body or a default reads it.
+    let mut returned: Vec<&str> = FORMALS
+        .into_iter()
+        .filter(|name| (focused && *name == "y") || entropy.chance(2, 3))
+        .collect();
+    if entropy.chance(1, 2) {
+        returned.reverse();
+    }
+    returned.insert(0, "s");
+    let program = format!(
+        "a <- 1; cnt <- 0
+         `+.bump` <- function(e1, e2) {{ a <<- a + 100; cnt <<- cnt + 1; 1 }}
+         `$.bump` <- function(x, name) {{ a <<- a + 200; cnt <<- cnt + 1; 1 }}
+         `[[.bump` <- function(x, i) {{ a <<- a + 300; cnt <<- cnt + 1; 1 }}
+         o <- list(f = 1); class(o) <- \"bump\"
+         e <- .Internal(new.env(TRUE, globalenv(), 29L))
+         .Internal(makeActiveBinding(quote(z), function() {{ a <<- a + 1000; cnt <<- cnt + 1; 1 }}, e))
+         pl <- list(o); pe <- list(e); pn <- list(5)
+         callee <- function({}) {{ s <- 0; {}; list({}) }}
+         caller <- function(n) {{
+           r <- list()
+           for (i in 1:n) {{ a <<- i; r <- c(r, list(callee({}))) }}
+           r
+         }}
+         list(caller(1), caller(3), caller(6), caller(2), a, cnt)",
+        formals.join(", "),
+        statements.join("; "),
+        returned.join(", "),
+        arguments.join(", ")
+    );
+    let (eager, lazy) = eager_and_lazy(&program);
+    assert_eq!(
+        eager, lazy,
+        "eager binding changes the answer of\n{program}"
+    );
+}
+
+/// What a value of [`check_eager_binding_grammar`] is: `depth` lists around a leaf.
+#[derive(Clone, Copy)]
+struct Shape {
+    depth: u8,
+    leaf: Leaf,
+}
+
+#[derive(Clone, Copy)]
+enum Leaf {
+    Number,
+    Object,
+    Environment,
+}
+
+/// A statement of [`check_eager_binding_grammar`]'s callee over the variables in `scope`, to
+/// which an assignment at the top level (`depth` 2) adds a local.
+fn grammar_statement(
+    entropy: &mut impl Entropy,
+    scope: &mut Vec<(String, Shape)>,
+    depth: usize,
+    locals: &mut usize,
+) -> String {
+    let top = depth == 2;
+    match entropy.below(if depth == 0 { 2 } else { 7 }) {
+        0 | 1 => {
+            let (value, shape) = grammar_value(entropy, scope, 3);
+            match (shape.depth, shape.leaf) {
+                (0, Leaf::Number) => format!("s <- s + {value}[[1]]"),
+                _ => format!("s <- s + length({value})"),
+            }
+        }
+        2 | 3 if top => {
+            let (value, shape) = grammar_value(entropy, scope, 3);
+            let local = format!("t{locals}");
+            *locals += 1;
+            let (text, shape) = if entropy.chance(1, 2) {
+                (format!("{local} <- {value}"), shape)
+            } else {
+                let stored = Shape {
+                    depth: shape.depth + 1,
+                    ..shape
+                };
+                (
+                    format!("{local} <- list(1); {local}[[1]] <- {value}"),
+                    stored,
+                )
+            };
+            scope.push((local, shape));
+            text
+        }
+        4 => {
+            let (value, shape) = grammar_value(entropy, scope, 2);
+            let element = match (shape.depth, shape.leaf) {
+                (0, Leaf::Environment) => return format!("s <- s + length({value})"),
+                (0, _) => Shape {
+                    depth: 0,
+                    leaf: Leaf::Number,
+                },
+                (depth, leaf) => Shape {
+                    depth: depth - 1,
+                    leaf,
+                },
+            };
+            // The body reads the element first, the one read its order of evaluation hinges on.
+            let body = match entropy.chance(1, 2) {
+                true => {
+                    grammar_statement(entropy, &mut vec![("el".to_owned(), element)], 0, locals)
+                }
+                false => {
+                    let mut inner = scope.clone();
+                    inner.push(("el".to_owned(), element));
+                    grammar_statement(entropy, &mut inner, depth - 1, locals)
+                }
+            };
+            format!("for (el in {value}) {{ {body} }}")
+        }
+        _ => format!(
+            "if (s > {}) {{ {} }} else {{ {} }}",
+            entropy.below(3),
+            grammar_statement(entropy, &mut scope.clone(), depth - 1, locals),
+            grammar_statement(entropy, &mut scope.clone(), depth - 1, locals)
+        ),
+    }
+}
+
+/// A value of [`check_eager_binding_grammar`]'s callee: a variable from `scope` under up to
+/// `steps` builtins, and the shape of the result.
+fn grammar_value(
+    entropy: &mut impl Entropy,
+    scope: &[(String, Shape)],
+    steps: usize,
+) -> (String, Shape) {
+    let (mut text, mut shape) = scope[entropy.below(scope.len())].clone();
+    for _ in 0..entropy.below(steps + 1) {
+        // An inner closure makes the callee lazy for every argument, so it stays rare.
+        let choice = if entropy.chance(1, 30) {
+            7
+        } else {
+            entropy.below(7)
+        };
+        let number = Shape {
+            depth: 0,
+            leaf: Leaf::Number,
+        };
+        (text, shape) = match (shape.depth, shape.leaf, choice) {
+            (_, _, 0) => (
+                format!("list({text})"),
+                Shape {
+                    depth: shape.depth + 1,
+                    ..shape
+                },
+            ),
+            (_, _, 7) => (format!("(function(v) v)({text})"), shape),
+            (1.., _, 1..=3) => (
+                format!("{text}[[1]]"),
+                Shape {
+                    depth: shape.depth - 1,
+                    ..shape
+                },
+            ),
+            (1.., _, _) => (
+                [
+                    format!("rep({text}, 2)"),
+                    format!("c({text}, {text})"),
+                    format!("{text}[1]"),
+                ][entropy.below(3)]
+                .clone(),
+                shape,
+            ),
+            (0, Leaf::Number, _) => (
+                [
+                    format!("({text} + 1)"),
+                    format!("rep({text}, 2)[[2]]"),
+                    format!("c({text}, 1)[1]"),
+                    format!("{text}[[1]]"),
+                ][entropy.below(4)]
+                .clone(),
+                number,
+            ),
+            (0, Leaf::Object, _) => (
+                [
+                    format!("{text}$f"),
+                    format!("{text}[[\"f\"]]"),
+                    format!("({text} + 1)"),
+                ][entropy.below(3)]
+                .clone(),
+                number,
+            ),
+            (0, Leaf::Environment, _) => (
+                [format!("{text}$z"), format!("{text}[[\"z\"]]")][entropy.below(2)].clone(),
+                number,
+            ),
+        };
+    }
+    (text, shape)
+}
+
 /// `program` answers `expected`, GNU R's answer, both when calls bind arguments to their values
 /// where the callee's order of evaluation allows and when they bind every argument to a promise.
 pub fn check_eager_binding_program(program: &str, expected: &str) {

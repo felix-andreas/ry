@@ -170,8 +170,11 @@ pub(crate) unsafe fn summarize(
     if !syntactic {
         return Ok(nil());
     }
-    let names: SmallVec<[Sexp; 8]> = defaults.iter().map(|&(name, _)| name).collect();
-    let order = order(&names, Gc::adopt(body));
+    let formals: SmallVec<[(Sexp, Gc<'_>); 8]> = defaults
+        .iter()
+        .map(|&(name, default)| (name, Gc::adopt(default)))
+        .collect();
+    let order = order(&formals, Gc::adopt(body));
     let summary = values::alloc(SexpType::List, 1 + calls.len())?;
     crate::heap().root(summary);
     let words = values::alloc(SexpType::Integer, 3 + order.len())?;
@@ -313,33 +316,53 @@ pub fn settles_alone(order: &[i32]) -> bool {
 /// A builtin evaluates its first argument, may dispatch on it, evaluates the rest and may
 /// dispatch on any of them, which covers both the builtins that evaluate every argument before
 /// dispatching (`+`, `c`) and those that dispatch on their first before evaluating the rest
-/// (`[`). A loop's body is walked until what flows around it stops changing.
-fn order(formals: &[Sexp], body: Gc<'_>) -> SmallVec<[u32; 24]> {
+/// (`[`). A loop's body is walked until what flows around it stops changing, and a formal's
+/// default where its first read forces it.
+///
+/// The walk fails closed: a [`Value`] is plain or atomic only by proof, from a literal, a
+/// formal the call checks, or a builtin whose result is plain or atomic whenever its arguments
+/// are, and anything else it meets is unknown.
+fn order(formals: &[(Sexp, Gc<'_>)], body: Gc<'_>) -> SmallVec<[u32; 24]> {
     let mut words: SmallVec<[u32; 24]> = SmallVec::from_elem(0, 3 * formals.len());
+    let dots = values::symbols().dots;
     let mut walk = Order {
         formals,
         words: &mut words,
         budget: ORDER_BUDGET,
+        forcing: 0,
     };
     let mut flow = Flow {
         forced: 0,
         plain: 0,
         read: 0,
         assigned: 0,
+        // `...` stays out, so reading it, which forces its promises, reads an unknown value.
         values: formals
             .iter()
             .take(ORDERED_FORMALS)
             .enumerate()
-            .map(|(index, &name)| (name, 1 << index))
+            .filter(|&(_, &(name, _))| name != dots)
+            .map(|(index, &(name, default))| {
+                let bit = 1 << index;
+                let formal = Value {
+                    plain: bit,
+                    atomic: bit | bit << 32,
+                };
+                // A literal default goes into the slot as it is, unchecked by the call.
+                let value = match default.r_type() {
+                    SexpType::Symbol | SexpType::Language => formal,
+                    _ => join(formal, constant(default)),
+                };
+                (name, value)
+            })
             .collect(),
     };
     walk_expression(&mut walk, &mut flow, body);
     let exhausted = walk.budget == 0;
-    let dots = values::symbols().dots;
     for (index, triple) in words.chunks_mut(3).enumerate() {
         // The elements of `...` are forced one at a time (`late(..2, ..1)`), so forcing one
         // can change what a later one reads, and no read of `...` itself marks when.
-        if exhausted || index >= ORDERED_FORMALS || formals[index] == dots {
+        if exhausted || index >= ORDERED_FORMALS || formals[index].0 == dots {
             triple[1] |= BLOCKED;
         }
     }
@@ -352,9 +375,13 @@ const ORDER_BUDGET: u32 = 20_000;
 
 /// The walk [`order`] makes.
 struct Order<'w> {
-    formals: &'w [Sexp],
+    /// Each formal's name and default.
+    formals: &'w [(Sexp, Gc<'w>)],
     words: &'w mut SmallVec<[u32; 24]>,
     budget: u32,
+    /// The formals whose defaults are being walked, a read of which is a promise under
+    /// evaluation.
+    forcing: u32,
 }
 
 /// What [`order`] knows at a point of the body, over every path that reaches it.
@@ -362,22 +389,47 @@ struct Order<'w> {
 struct Flow {
     /// Formals read on some path so far: forcing their promises can have run R code.
     forced: u32,
-    /// Formals a builtin dispatched on on some path so far, halved as [`Flow::values`] are, and
+    /// Formals a builtin dispatched on on some path so far, halved as [`Value::plain`] is, and
     /// [`OPAQUE`] when R code can have run regardless.
     plain: u64,
     /// Formals read on every path so far.
     read: u32,
     /// Formals assigned on every path so far, whose reads read the new value.
     assigned: u32,
-    /// For each variable assigned so far, and each formal, the formals whose being plain makes
-    /// its value plain: neither an object nor an environment. The lower half names formals that
-    /// must be plain, the upper half formals that must also be atomic vectors ([`element_of`]).
-    /// [`OPAQUE`] when the walk cannot tell, and [`MAYBE_FREE`] when some path has not assigned
-    /// it, so a read can find a variable outside the frame.
-    values: SmallVec<[(Sexp, u64); 8]>,
+    /// The value of each variable assigned so far, and of each formal but `...`.
+    values: SmallVec<[(Sexp, Value); 8]>,
 }
 
-/// See [`Flow::values`].
+/// What a value is proven to be, as the formals the proof needs. In each word the lower half
+/// names formals that must be plain and the upper half formals that must be atomic vectors;
+/// [`OPAQUE`] means no arguments make the proof hold, and [`MAYBE_FREE`], in a variable's
+/// value, that some path has not assigned it, so a read can find a variable outside the frame.
+#[derive(Clone, Copy, PartialEq)]
+struct Value {
+    /// What makes the value plain: neither an object nor an environment, so a builtin given it
+    /// runs no R code.
+    plain: u64,
+    /// What makes the value a plain atomic vector or `NULL`, whose elements are plain. It
+    /// includes [`Value::plain`].
+    atomic: u64,
+}
+
+const UNKNOWN: Value = Value {
+    plain: OPAQUE,
+    atomic: OPAQUE,
+};
+
+const PLAIN_ATOMIC: Value = Value {
+    plain: 0,
+    atomic: 0,
+};
+
+const PLAIN_LIST: Value = Value {
+    plain: 0,
+    atomic: OPAQUE,
+};
+
+/// See [`Value`].
 const MAYBE_FREE: u64 = 1 << 30;
 
 /// [`BLOCKED`] as a value [`order`] tracks.
@@ -386,14 +438,35 @@ const OPAQUE: u64 = BLOCKED as u64;
 /// The formals' bits of a value's lower half.
 const FORMALS: u64 = (1 << ORDERED_FORMALS) - 1;
 
-/// What an element of a vector plain under `vector` is plain under: an element of a plain
-/// atomic vector is plain, but an element of a list can be anything, so every formal `vector`
-/// names must also be atomic.
-fn element_of(vector: u64) -> u64 {
-    if vector & (OPAQUE | MAYBE_FREE) != 0 {
-        return OPAQUE;
+fn join(left: Value, right: Value) -> Value {
+    Value {
+        plain: left.plain | right.plain,
+        atomic: left.atomic | right.atomic,
     }
-    ((vector | vector >> 32) & FORMALS) << 32
+}
+
+/// What an element of `vector` is: an element of a plain atomic vector is plain and atomic,
+/// but an element of a list can be anything.
+fn element_of(vector: Value) -> Value {
+    if vector.atomic & (OPAQUE | MAYBE_FREE) != 0 {
+        return UNKNOWN;
+    }
+    Value {
+        plain: vector.atomic,
+        atomic: vector.atomic,
+    }
+}
+
+/// What a constant in the code is: R code puts any value there (`bquote`, `body<-`).
+fn constant(value: Gc<'_>) -> Value {
+    if handles::is_object(value) {
+        return UNKNOWN;
+    }
+    match value.r_type() {
+        kind if kind.is_atomic() || kind == SexpType::Nil => PLAIN_ATOMIC,
+        SexpType::List | SexpType::Expression => PLAIN_LIST,
+        _ => UNKNOWN,
+    }
 }
 
 fn merge(into: &mut Flow, other: &Flow) {
@@ -401,25 +474,32 @@ fn merge(into: &mut Flow, other: &Flow) {
     into.plain |= other.plain;
     into.read &= other.read;
     into.assigned &= other.assigned;
+    let unassigned = Value {
+        plain: OPAQUE | MAYBE_FREE,
+        atomic: OPAQUE,
+    };
     for (symbol, value) in into.values.iter_mut() {
-        *value |= match other.values.iter().find(|(name, _)| name == symbol) {
-            Some(&(_, theirs)) => theirs,
-            None => OPAQUE | MAYBE_FREE,
-        };
+        *value = join(
+            *value,
+            match other.values.iter().find(|(name, _)| name == symbol) {
+                Some(&(_, theirs)) => theirs,
+                None => unassigned,
+            },
+        );
     }
     for &(symbol, value) in &other.values {
         if !into.values.iter().any(|(name, _)| *name == symbol) {
-            into.values.push((symbol, value | OPAQUE | MAYBE_FREE));
+            into.values.push((symbol, join(value, unassigned)));
         }
     }
 }
 
 /// Walks the evaluation of `expression`, recording each formal's first read, and returns what
-/// its value is plain under (see [`Flow::values`]).
-fn walk_expression(walk: &mut Order<'_>, flow: &mut Flow, expression: Gc<'_>) -> u64 {
+/// its value is.
+fn walk_expression(walk: &mut Order<'_>, flow: &mut Flow, expression: Gc<'_>) -> Value {
     if walk.budget == 0 {
         flow.plain |= OPAQUE;
-        return OPAQUE;
+        return UNKNOWN;
     }
     walk.budget -= 1;
     if let Some(call) = expression.downcast::<Language>() {
@@ -427,50 +507,74 @@ fn walk_expression(walk: &mut Order<'_>, flow: &mut Flow, expression: Gc<'_>) ->
     }
     match expression.downcast::<Symbol>() {
         Some(symbol) => read_variable(walk, flow, symbol),
-        None => 0,
+        None => constant(expression),
     }
 }
 
-fn read_variable(walk: &mut Order<'_>, flow: &mut Flow, symbol: Gc<'_, Symbol>) -> u64 {
+fn read_variable(walk: &mut Order<'_>, flow: &mut Flow, symbol: Gc<'_, Symbol>) -> Value {
     if handles::is_missing_argument(symbol.value()) {
-        return 0;
+        return PLAIN_ATOMIC;
     }
     let symbol = symbol.raw();
-    if let Some(index) = walk.formals.iter().position(|&formal| formal == symbol) {
-        if index >= ORDERED_FORMALS {
+    if let Some(index) = walk
+        .formals
+        .iter()
+        .position(|&(formal, _)| formal == symbol)
+    {
+        // A default that reads its own formal reads a promise under evaluation, an error.
+        if index >= ORDERED_FORMALS || walk.forcing & (1 << index) != 0 {
             flow.plain |= OPAQUE;
-            return OPAQUE;
+            return UNKNOWN;
         }
         let bit = 1 << index;
         if flow.read & bit == 0 && flow.assigned & bit == 0 {
             walk.words[3 * index] |= flow.forced;
             walk.words[3 * index + 1] |= flow.plain as u32;
             walk.words[3 * index + 2] |= (flow.plain >> 32) as u32;
+            let default = walk.formals[index].1;
+            let code = default.downcast::<Language>().is_some()
+                || default
+                    .downcast::<Symbol>()
+                    .is_some_and(|name| !handles::is_missing_argument(name.value()));
+            // The read forces either the caller's argument or, when the call left it out, the
+            // default, whose code runs here.
+            let missing = code.then(|| {
+                let mut missing = flow.clone();
+                walk.forcing |= bit;
+                walk_expression(walk, &mut missing, default);
+                walk.forcing &= !bit;
+                missing
+            });
             flow.forced |= bit;
             flow.read |= bit;
+            if let Some(mut missing) = missing {
+                missing.forced |= bit;
+                missing.read |= bit;
+                merge(flow, &missing);
+            }
         }
     }
     match flow.values.iter().find(|(name, _)| *name == symbol) {
-        Some(&(_, value)) if value & MAYBE_FREE == 0 => value,
+        Some(&(_, value)) if value.plain & MAYBE_FREE == 0 => value,
         // A variable the frame has not bound on some path, `...` and `..1` included, reads
         // what can be an active binding or a promise.
         _ => {
             flow.plain |= OPAQUE;
-            OPAQUE
+            UNKNOWN
         }
     }
 }
 
-fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) -> u64 {
+fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) -> Value {
     let arguments = call_arguments(call.rest());
     let Some(head) = call.head().downcast::<Symbol>() else {
         flow.plain |= OPAQUE;
-        return OPAQUE;
+        return UNKNOWN;
     };
     let name = head.name().bytes();
     match name {
         b"{" | b"(" | b"invisible" | b"return" => {
-            let mut last = 0;
+            let mut last = PLAIN_ATOMIC;
             for &argument in &arguments {
                 last = walk_expression(walk, flow, argument);
             }
@@ -481,15 +585,16 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 walk_expression(walk, flow, condition);
             }
             let mut otherwise = flow.clone();
-            let mut value = match arguments.get(1) {
+            let value = match arguments.get(1) {
                 Some(&then) => walk_expression(walk, flow, then),
-                None => 0,
+                None => PLAIN_ATOMIC,
             };
-            if let Some(&alternative) = arguments.get(2) {
-                value |= walk_expression(walk, &mut otherwise, alternative);
-            }
+            let alternative = match arguments.get(2) {
+                Some(&alternative) => walk_expression(walk, &mut otherwise, alternative),
+                None => PLAIN_ATOMIC,
+            };
             merge(flow, &otherwise);
-            value
+            join(value, alternative)
         }
         b"&&" | b"||" => {
             if let Some(&left) = arguments.first() {
@@ -500,18 +605,18 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 walk_expression(walk, &mut taken, right);
                 merge(flow, &taken);
             }
-            0
+            PLAIN_ATOMIC
         }
         b"switch" => {
             let Some((&selector, alternatives)) = arguments.split_first() else {
-                return 0;
+                return PLAIN_ATOMIC;
             };
             walk_expression(walk, flow, selector);
             let unmatched = flow.clone();
-            let mut value = 0;
+            let mut value = PLAIN_ATOMIC;
             for &alternative in alternatives {
                 let mut taken = unmatched.clone();
-                value |= walk_expression(walk, &mut taken, alternative);
+                value = join(value, walk_expression(walk, &mut taken, alternative));
                 merge(flow, &taken);
             }
             value
@@ -519,24 +624,14 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
         b"for" => {
             let [variable, sequence, body] = arguments[..] else {
                 flow.plain |= OPAQUE;
-                return OPAQUE;
+                return UNKNOWN;
             };
-            let elements = walk_expression(walk, flow, sequence);
-            // An integer sequence's elements are plain; any other vector's are its elements.
-            let element = if sequence
-                .downcast::<Language>()
-                .and_then(|sequence| sequence.head().downcast::<Symbol>())
-                .is_some_and(|head| matches!(head.name().bytes(), b":" | b"seq_len" | b"seq_along"))
-            {
-                0
-            } else {
-                element_of(elements)
-            };
+            let element = element_of(walk_expression(walk, flow, sequence));
             walk_loop(walk, flow, |walk, flow| {
                 assign_variable(walk, flow, variable.raw(), element);
                 walk_expression(walk, flow, body);
             });
-            0
+            PLAIN_ATOMIC
         }
         b"while" | b"repeat" => {
             walk_loop(walk, flow, |walk, flow| {
@@ -544,13 +639,13 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                     walk_expression(walk, flow, argument);
                 }
             });
-            0
+            PLAIN_ATOMIC
         }
-        b"break" | b"next" => 0,
+        b"break" | b"next" => PLAIN_ATOMIC,
         b"<-" | b"=" => {
             let [target, value] = arguments[..] else {
                 flow.plain |= OPAQUE;
-                return OPAQUE;
+                return UNKNOWN;
             };
             let assigned = walk_expression(walk, flow, value);
             if let Some(target) = target.downcast::<Symbol>() {
@@ -558,7 +653,7 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 return assigned;
             }
             // `x[i] <- value` reads `x` after the value, dispatches on it, then evaluates the
-            // indices (`collect_calls` admits no other target).
+            // indices (`collect_calls` admits no other target). The result holds the value.
             let target_arguments = match target.downcast::<Language>() {
                 Some(target) => call_arguments(target.rest()),
                 None => SmallVec::new(),
@@ -568,31 +663,31 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 .and_then(|(variable, indices)| Some((variable.downcast::<Symbol>()?, indices)))
             else {
                 flow.plain |= OPAQUE;
-                return OPAQUE;
+                return UNKNOWN;
             };
             let subject = read_variable(walk, flow, variable);
-            flow.plain |= subject;
+            flow.plain |= subject.plain;
             for &index in indices {
                 walk_expression(walk, flow, index);
             }
-            assign_variable(walk, flow, variable.raw(), subject);
+            assign_variable(walk, flow, variable.raw(), join(subject, assigned));
             assigned
         }
         b"$" => {
             let subject = match arguments.first() {
                 Some(&subject) => walk_expression(walk, flow, subject),
-                None => OPAQUE,
+                None => UNKNOWN,
             };
-            flow.plain |= subject;
-            OPAQUE
+            flow.plain |= subject.plain;
+            UNKNOWN
         }
         b"[" | b"[[" => {
             let Some((&subject, rest)) = arguments.split_first() else {
                 flow.plain |= OPAQUE;
-                return OPAQUE;
+                return UNKNOWN;
             };
             let subject = walk_expression(walk, flow, subject);
-            flow.plain |= subject;
+            flow.plain |= subject.plain;
             for &argument in rest {
                 walk_expression(walk, flow, argument);
             }
@@ -602,28 +697,49 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 element_of(subject)
             }
         }
-        // Builtins that never dispatch and return a value without attributes.
-        b"list" | b"is.null" | b"identical" | b"seq_len" | b"vector" | b"numeric" | b"integer"
-        | b"double" | b"logical" | b"character" | b"rep.int" | b"rep_len" | b"is.character"
-        | b"is.logical" | b":" => {
+        // Builtins that never dispatch.
+        b"list" | b"vector" | b"is.null" | b"identical" | b"is.character" | b"is.logical"
+        | b"seq_len" | b"numeric" | b"integer" | b"double" | b"logical" | b"character" | b":"
+        | b"rep.int" | b"rep_len" => {
+            let mut values = SmallVec::<[Value; 4]>::new();
             for &argument in &arguments {
-                walk_expression(walk, flow, argument);
+                values.push(walk_expression(walk, flow, argument));
             }
-            0
+            match name {
+                b"list" | b"vector" => PLAIN_LIST,
+                // A factor's interaction, and a factor repeated.
+                b":" => {
+                    let plain = values.iter().fold(0, |union, value| union | value.plain);
+                    Value {
+                        plain,
+                        atomic: plain,
+                    }
+                }
+                b"rep.int" | b"rep_len" => values.first().copied().unwrap_or(PLAIN_ATOMIC),
+                _ => PLAIN_ATOMIC,
+            }
         }
         name if EFFECT_FREE_BUILTINS
             .iter()
             .any(|listed| listed.as_bytes() == name) =>
         {
-            let mut value = 0;
+            let mut value = PLAIN_ATOMIC;
             for (index, &argument) in arguments.iter().enumerate() {
-                value |= walk_expression(walk, flow, argument);
+                value = join(value, walk_expression(walk, flow, argument));
                 if index == 0 {
-                    flow.plain |= value;
+                    flow.plain |= value.plain;
                 }
             }
-            flow.plain |= value;
-            value
+            flow.plain |= value.plain;
+            // With no argument dispatched on, `c` and `rep` give a list when any argument is
+            // one, and the other builtins an atomic vector or an error.
+            match name {
+                b"c" | b"rep" | b"rev" => value,
+                _ => Value {
+                    plain: value.plain,
+                    atomic: value.plain,
+                },
+            }
         }
         // A closure, which can run R code before it forces any argument.
         _ => {
@@ -631,7 +747,7 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
             for &argument in &arguments {
                 walk_expression(walk, flow, argument);
             }
-            OPAQUE
+            UNKNOWN
         }
     }
 }
@@ -666,8 +782,11 @@ fn walk_loop(
     }
 }
 
-fn assign_variable(walk: &Order<'_>, flow: &mut Flow, variable: Sexp, value: u64) {
-    if let Some(index) = walk.formals.iter().position(|&formal| formal == variable)
+fn assign_variable(walk: &Order<'_>, flow: &mut Flow, variable: Sexp, value: Value) {
+    if let Some(index) = walk
+        .formals
+        .iter()
+        .position(|&(formal, _)| formal == variable)
         && index < ORDERED_FORMALS
     {
         flow.assigned |= 1 << index;
