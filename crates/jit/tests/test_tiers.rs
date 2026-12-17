@@ -1859,7 +1859,9 @@ fn a_rare_hand_off_in_a_loop_keeps_its_native_form() {
 /// a superassignment, a local that changes type). The calls first stay below the threshold,
 /// so the compiled caller runs the callee without a frame, then cross it, change an
 /// argument's type, rebind a global, and pass the caller a promise with an effect, a missing
-/// argument, and its own caller's formal.
+/// argument, and its own caller's formal. In half the programs the caller and `outer` take
+/// `...` and the caller passes it on: to the callee, to a wrapper that collects and forwards
+/// `...`, or to a wrapper whose formals receive it and pass them on by name.
 #[test]
 fn fuzz_inlined_frames_agree_with_tier_zero() {
     with_interpreter(|| {
@@ -2028,11 +2030,26 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
         2 => format!("y = {second}, x = {first}"),
         3 => format!("{first}, z = {third}"),
         4 => format!("z = {third}, {first}, {second}"),
-        5 => first,
+        5 => first.clone(),
         6 => format!("{first}, , {third}"),
         _ => format!("{first}, {second}, {third}"),
     };
     let formals = pick(rng, FORMALS);
+    // An element of the compiled caller's `...` reaches the callee as its own argument, inside
+    // a wrapper's `...`, or through a wrapper's formal that an inlined frame passes by name.
+    const DOTS_ARGUMENTS: &[&str] = &[
+        "2",
+        "2, 3L",
+        "scale, 4L",
+        "{ seen <- seen + 1L; 2 }, offset",
+        "2.5, z = stop('z forced')",
+    ];
+    let (dots, target) = match rng.below(6) {
+        0 => (pick(rng, DOTS_ARGUMENTS), format!("callee({first}, ...)")),
+        1 => (pick(rng, DOTS_ARGUMENTS), format!("gather({first}, ...)")),
+        2 => (pick(rng, DOTS_ARGUMENTS), format!("via({first}, ...)")),
+        _ => (String::new(), format!("callee({arguments})")),
+    };
     let beside = match rng.below(3) {
         0 => "",
         1 => "s <- s + beside(i)\n",
@@ -2050,9 +2067,11 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
          inner <- function(a, b) {{\nif (a > {}L) return(b)\na\n}}\n\
          beside <- function(a) {{\nb <- a + 1L\nif (b > 1000000L) b <- 0L\nb * 2L\n}}\n\
          callee <- function({formals}) {{\n{}\n}}\n\
-         caller <- function(n, k) {{\ns <- 0\ni <- 0L\nwhile (i < n) {{\ni <- i + 1L\n{retype}{beside}\
-         r <- callee({arguments})\nif (is.list(r)) return(r)\ns <- s + r\n}}\ns\n}}\n\
-         outer <- function(n, k) caller(n, k)\nbeside(1L)\nbeside(2L)",
+         gather <- function(a, ...) callee(a, ...)\n\
+         via <- function(a, b, c) callee(a, b, c)\n\
+         caller <- function(n, k, ...) {{\ns <- 0\ni <- 0L\nwhile (i < n) {{\ni <- i + 1L\n{retype}{beside}\
+         r <- {target}\nif (is.list(r)) return(r)\ns <- s + r\n}}\ns\n}}\n\
+         outer <- function(n, k, ...) caller(n, k, ...)\nbeside(1L)\nbeside(2L)",
         threshold + 1,
         body.join("\n")
     );
@@ -2086,7 +2105,17 @@ fn inlined_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
         "caller(3L)",
         "outer(40L)",
     ];
-    (setup, calls.iter().map(|&call| call.to_owned()).collect())
+    let calls = calls.iter().map(|&call| match call.strip_suffix(')') {
+        Some(head)
+            if !dots.is_empty() && (call.starts_with("caller(") || call.starts_with("outer(")) =>
+        {
+            // The dots follow `k`, which a call of only `n` leaves empty.
+            let gap = if head.contains(',') { "" } else { ", " };
+            format!("{head}, {gap}{dots})")
+        }
+        _ => call.to_owned(),
+    });
+    (setup, calls.collect())
 }
 
 /// A loop that calls a function argument named like a global function compiles once. The call's
@@ -5946,4 +5975,125 @@ fn element_ops_cost_no_more_than_tier_zero() {
             "`{body}` costs {force} instructions per iteration compiled but {off} in tier 0"
         );
     }
+}
+
+/// Recursive closures that compiled code calls directly, with a frame record and a native call,
+/// must behave as tier 0's calls do: the same values, the same `sys.call`, `sys.function` and
+/// `sys.nframe` inside the callee, `on.exit` handlers run in the same order, `<<-` and errors
+/// unwinding through compiled frames, and arms whose result type changes mid-recursion so that
+/// compiled callees deoptimize while compiled callers wait on them.
+#[test]
+fn direct_calls_agree_with_tier_zero() {
+    with_interpreter(|| {
+        let (mut runs, mut errors) = (0, 0);
+        for_each_seed(40, |seed| {
+            let mut rng = SplitMix64(seed);
+            let (setup, calls) = recursive_program(&mut rng);
+            let mut outcomes = Vec::new();
+            // SAFETY: the interpreter is installed.
+            unsafe {
+                for mode in [Mode::Off, Mode::Stress] {
+                    jit::install_mode(mode);
+                    run(&setup);
+                    let mut results: Vec<String> = calls.iter().map(|call| run(call)).collect();
+                    interp::heap()
+                        .update_policy(|policy| policy.stress = GcStress::EveryAllocation);
+                    results.push(run(&calls[0]));
+                    interp::heap().update_policy(|policy| policy.stress = GcStress::Off);
+                    outcomes.push(results);
+                }
+                jit::install_mode(Mode::Off);
+            }
+            assert_eq!(
+                outcomes[0], outcomes[1],
+                "seed {seed}: tier 0 first, the JIT second, for\n{setup}\ncalls {calls:?}"
+            );
+            runs += outcomes[0].len();
+            errors += outcomes[0]
+                .iter()
+                .filter(|outcome| outcome.starts_with("error"))
+                .count();
+        });
+        eprintln!("{errors} of {runs} calls failed");
+        assert!(
+            runs < 50 || errors * 4 < runs,
+            "{errors} of {runs} calls failed"
+        );
+    });
+}
+
+/// A tree builder and a recursive evaluator that dispatches on each node's kind with `switch`
+/// and reads the node with `$`, with a random set of arms and an optional `on.exit` counter.
+fn recursive_program(rng: &mut SplitMix64) -> (String, Vec<String>) {
+    const ARMS: &[(&str, &str)] = &[
+        ("add", "evaluate(node$left) + evaluate(node$right)"),
+        ("mul", "(evaluate(node$left) * evaluate(node$right)) %% 97L"),
+        ("neg", "-evaluate(node$left)"),
+        ("half", "evaluate(node$left) / 2"),
+        (
+            "fail",
+            "if (node$value %% 5L == 0L) .Internal(stop(FALSE, 'bad node')) else evaluate(node$right)",
+        ),
+        (
+            "call",
+            "length(sys.call()) + sys.function()(list(kind = 'leaf', value = 3L)) + evaluate(node$left)",
+        ),
+        ("depth", "sys.nframe() - base + evaluate(node$right)"),
+        ("count", "{ visits <<- visits + 1L; evaluate(node$left) }"),
+        (
+            "leave",
+            "{ on.exit(trail <<- c(trail, node$value)); evaluate(node$left) - 1L }",
+        ),
+        ("leaf", "node$value"),
+    ];
+    let mut kinds = Vec::new();
+    let mut arms = Vec::new();
+    for (kind, arm) in ARMS {
+        if rng.chance(2, 3) {
+            kinds.push(format!("'{kind}'"));
+            arms.push(format!("{kind} = {arm}"));
+        }
+    }
+    // An unknown kind falls to the default arm.
+    kinds.push("'other'".to_owned());
+    let exit = if rng.chance(1, 3) {
+        "on.exit(exits <<- exits + 1L); "
+    } else {
+        ""
+    };
+    // The test interpreter has no base R, so the setup defines the frame functions as base R
+    // does, and compiled code calls them as closures.
+    let setup = format!(
+        "sys.call <- function(which = 0L) .Internal(sys.call(which))
+         sys.function <- function(which = 0L) .Internal(sys.function(which))
+         sys.nframe <- function() .Internal(sys.nframe())
+         kinds <- c({kinds})
+         build <- function(depth, seed) {{
+           if (depth == 0L) return(list(kind = 'leaf', value = seed %% 7L))
+           list(kind = kinds[[seed %% {count}L + 1L]], value = seed,
+                left = build(depth - 1L, (seed * 31L + 7L) %% 1009L),
+                right = build(depth - 1L, (seed * 17L + 3L) %% 1013L))
+         }}
+         evaluate <- function(node) {{ {exit}switch(node$kind, {arms}, 0L) }}
+         drive <- function(depth, seed) {{
+           exits <<- 0L; visits <<- 0L; trail <<- NULL; base <<- sys.nframe() + 1L
+           tree <- build(depth, seed)
+           list(evaluate(tree), exits, visits, trail)
+         }}",
+        kinds = kinds.join(", "),
+        count = kinds.len(),
+        arms = arms.join(", "),
+    );
+    // The test interpreter has no `tryCatch`, so an error ends the call, and the next call reads
+    // what the unwinding left behind.
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        calls.push(format!(
+            "drive({}L, {}L)",
+            rng.below(5) + 1,
+            rng.below(1000)
+        ));
+        calls.push("list(exits, visits, trail)".to_owned());
+    }
+    (setup, calls)
 }

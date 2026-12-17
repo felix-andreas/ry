@@ -450,6 +450,55 @@ hint @15: T
 hint @18: T
 hint @23 -> T
 
+#---- partial_named_claims_formal
+f <- function(alpha, beta = 2) alpha + beta
+g <- function() f(al = 1, $0)
+#++++
+hover 60..71: double
+definition: none
+references: none
+rename: none
+signature: fn(alpha: double, beta: double = 2) -> double
+parameters: alpha: double | [beta: double = 2]
+action: Add inferred type annotation for `g`
+  edit 59..59 -> " -> double"
+action: Add inferred type annotations for the whole file
+  edit 13..13 -> "<T: num>"
+  edit 19..19 -> ": T"
+  edit 25..25 -> ": T"
+  edit 30..30 -> " -> T"
+  edit 59..59 -> " -> double"
+completion (128+): beta = , f, g, function, beta, break, else, FALSE
+hint @13<T: num>
+hint @19: T
+hint @25: T
+hint @30 -> T
+hint @59 -> double
+
+#---- unknown_named_falls_back_to_first_open_formal
+f <- function(alpha, beta = 2, gamma = 3) alpha + beta + gamma
+g <- function() f(bogus = $0)
+#++++
+hover 79..90: double
+definition: none
+references: none
+rename: none
+signature: fn(alpha: double, beta: double = 2, gamma: double = 3) -> double
+parameters: [alpha: double] | beta: double = 2 | gamma: double = 3
+action: Add inferred type annotations for the whole file
+  edit 13..13 -> "<T: num>"
+  edit 19..19 -> ": T"
+  edit 25..25 -> ": T"
+  edit 36..36 -> ": T"
+  edit 41..41 -> " -> T"
+completion (128+): f, g, function, beta, gamma, break, else, FALSE
+hint @13<T: num>
+hint @19: T
+hint @25: T
+hint @36: T
+hint @41 -> T
+
+
 #---- stub_with_dots
 h <- function() paste("a", $0"b")
 #++++

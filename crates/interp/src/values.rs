@@ -323,6 +323,9 @@ pub struct Globals {
     /// The call `FUN(X[[i]], ...)` that `lapply` and `vapply` run for each element, built by the
     /// first of them ([`crate::envir::element_call`]); nil before.
     pub element_call: Sexp,
+    /// The call's argument `X[[i]]`, which every element's argument reference names, so a
+    /// released reference keeps it ([`crate::eval::return_references`]); nil before.
+    pub element_argument: Sexp,
 }
 
 impl Globals {
@@ -341,6 +344,7 @@ impl Globals {
             deferred_definitions: Vec::new(),
             host_environment: Sexp::dangling(),
             element_call: Sexp::dangling(),
+            element_argument: Sexp::dangling(),
         }
     }
 
@@ -353,6 +357,7 @@ impl Globals {
         globals.answered_slot_check = nil;
         globals.host_environment = nil;
         globals.element_call = nil;
+        globals.element_argument = nil;
     }
 
     pub(crate) unsafe fn trace(&self, marker: &mut Marker<'_>) {
@@ -362,6 +367,7 @@ impl Globals {
         marker.mark(self.answered_slot_check);
         marker.mark(self.host_environment);
         marker.mark(self.element_call);
+        marker.mark(self.element_argument);
         for methods in self.primitive_methods.values() {
             marker.mark(methods.generic);
             marker.mark(methods.methods);
@@ -651,10 +657,6 @@ pub unsafe fn scalar_real(value: f64) -> R<Sexp> {
 
 pub unsafe fn scalar_complex(value: Rcomplex) -> R<Sexp> {
     scalar(SexpType::Complex, [value.r.to_bits(), value.i.to_bits()])
-}
-
-pub unsafe fn scalar_raw(value: u8) -> R<Sexp> {
-    scalar(SexpType::Raw, [value as u64, 0])
 }
 
 #[inline]
@@ -1586,23 +1588,11 @@ pub unsafe fn shallow_duplicate(object: Sexp) -> R<Sexp> {
     })
 }
 
-/// GNU R's `R_shallow_duplicate_attr`: a copy of `object` for a caller that changes only its
-/// attributes, which for a long vector (atomic, character or list) is a wrapper that shares the
-/// data until something writes to it through the ALTREP interface. Its storage must never be
-/// written directly (`slice_mut`, `reals_mut`). Like [`shallow_duplicate`], it drops the Array
-/// bit.
-pub unsafe fn shallow_duplicate_attr(object: Sexp) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        let object = handles::held(context, object);
-        Ok(handles::attribute_copy(context, object)?.finish().raw())
-    })
-}
-
 /// The copy a replacement function such as `attr<-` or `[<-` works on when its target is shared:
-/// [`shallow_duplicate_attr`], except that an ALTREP instance only a variable holds becomes a new
-/// instance of its class over the same data ([`handles::replacement_copy`] says why). A caller that writes elements into the copy itself must use
-/// [`shallow_duplicate`], because the wrapper `shallow_duplicate_attr` makes of a long vector
-/// has no storage to write into.
+/// [`handles::attribute_copy`], except that an ALTREP instance only a variable holds becomes a new
+/// instance of its class over the same data ([`handles::replacement_copy`] says why). A caller
+/// that writes elements into the copy itself must use [`shallow_duplicate`], because the wrapper
+/// `handles::attribute_copy` makes of a long vector has no storage to write into.
 pub unsafe fn replacement_copy(object: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let object = handles::held(context, object);
@@ -1630,7 +1620,7 @@ pub unsafe fn compact_sequence(object: Sexp) -> Option<(usize, f64, f64)> {
 }
 
 /// Whether a complex assignment binds the data under `value` instead of `value`: a wrapper
-/// [`shallow_duplicate_attr`] introduced is dropped for its data once the replacement has copied
+/// [`handles::attribute_copy`] introduced is dropped for its data once the replacement has copied
 /// that data, as GNU R's `try_assign_unwrap` does. `bound` says whether the variable's binding
 /// is the one reference the value has.
 #[inline]

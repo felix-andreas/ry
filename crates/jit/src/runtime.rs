@@ -24,7 +24,7 @@ use {
         },
         coerce,
         eval::{self, Entering},
-        heap, long_double, moves,
+        handles, heap, long_double, moves,
         standard_library::{self, CompiledKey},
         subset,
         unwind::{R, Unwind, error},
@@ -320,13 +320,17 @@ pub struct Inlined {
     pub call_pc: u32,
     /// The parent's register that receives the result.
     pub dst: u32,
-    /// Where an exit of the call finds each formal's argument, by position. An exit saves a
-    /// bitset of the formals the call has forced, then one cell per [`ArgumentSource::Saved`]
-    /// formal, in order.
+    /// Where an exit of the call finds the argument of each target, by position: the targets
+    /// are the closure's formals, then the arguments its `...` collects. An exit saves a
+    /// bitset of the targets the call has forced, then one cell per [`ArgumentSource::Saved`]
+    /// target, in order.
     pub formals: Box<[ArgumentSource]>,
-    /// For each formal, the position of its argument in the call, or a negative number when
-    /// the call leaves the formal out ([`ArgumentSource::Omitted`]).
+    /// For each target, the position of its argument in the call with the caller's `...`
+    /// spread out, or a negative number when the call leaves the formal out
+    /// ([`ArgumentSource::Omitted`]) or it is the `...` formal ([`ArgumentSource::Dots`]).
     pub positions: Box<[i32]>,
+    /// What the caller's `...` holds where the call passes it on.
+    pub spread: Option<SpreadArguments>,
     /// How often the call started without a frame or tried to.
     pub entries: Cell<u32>,
     /// How often the call needed its real frame because of what the callee is or does: it
@@ -334,6 +338,17 @@ pub struct Inlined {
     /// the closure is being debugged or has another body by now. When that is frequent ([`frequent`]) the code is discarded and the callee is
     /// no longer inlined ([`NO_ELISION`]).
     pub handoffs: Cell<u32>,
+}
+
+/// The arguments of an inlined call that passes its caller's `...` on: the call's argument at
+/// `at` stands for as many arguments as there are `names`, with those names (a symbol or
+/// `NULL`). A `guarded` call is made from the compiled body itself, and each start checks
+/// that its `...` holds exactly those arguments, none of them empty; an inlined caller's
+/// `...` holds them by construction.
+pub struct SpreadArguments {
+    pub at: usize,
+    pub names: Box<[Sexp]>,
+    pub guarded: bool,
 }
 
 /// Where the argument of a formal that an inlined call has forced is found when the call gets
@@ -353,6 +368,15 @@ pub enum ArgumentSource {
     /// Nowhere, because the call leaves the formal out: the frame binds the formal's default
     /// or the missing argument, as tier 0 binds it.
     Omitted,
+    /// Nowhere: the formal is `...`, which the frame binds to the arguments of the targets
+    /// after the formals.
+    Dots,
+    /// In the caller's `...`, whose element the argument is: the frame binds that element,
+    /// the caller's own promise, as tier 0 binds it.
+    Spread,
+    /// In the element at this index of the compiled body's `...`, which an inlined caller
+    /// passed on through one of its formals; the read forced that element's promise.
+    RootDots(u32),
 }
 
 /// How many times something about a compiled body's inlined calls may go wrong before the
@@ -849,6 +873,19 @@ fn step_unsignalled<T>(deferred: bool, step: impl FnOnce() -> T) -> Option<T> {
 
 /// Runs the tier-0 instruction at `pc` as `mode` says, one of [`stepping`]'s.
 pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i32) -> i32 {
+    unsafe { step_validated(activation, pc, mode, false) }
+}
+
+/// Runs the closure call at `pc`, whose callee has compiled code, as [`jit_step`] runs it in
+/// [`stepping::VALIDATED`] mode, but with the callee's compiled code entered directly
+/// ([`bytecode::call_compiled`]). A call from an inlined body, which has no frame of its own
+/// for the callee's to sit on, is stepped.
+pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
+    unsafe { step_validated(activation, pc, stepping::VALIDATED, true) }
+}
+
+#[inline(always)]
+unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct: bool) -> i32 {
     unsafe {
         checked(activation, outcome::FAILED, |activation| {
             let machine = machine(activation);
@@ -859,7 +896,11 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
             let validate = mode == stepping::VALIDATED;
             let stepper = &mut activation.stepper;
             let stepped = step_unsignalled(deferred, || {
-                bytecode::step_one(stepper, machine, pc as usize)
+                if direct && !deferred {
+                    bytecode::call_compiled(stepper, machine, pc as usize)
+                } else {
+                    bytecode::step_one(stepper, machine, pc as usize)
+                }
             });
             if heap.handle_mark() < mark {
                 handles_released_below(mark);
@@ -1045,7 +1086,7 @@ pub unsafe extern "C" fn jit_load(activation: *mut Activation, pc: i64, slot: i6
 pub unsafe extern "C" fn jit_record(activation: *mut Activation, pc: i64, value: *mut Header) {
     unsafe {
         if let Some(value) = Sexp::from_raw(value) {
-            bytecode::record_value(machine(&*activation).code, pc as usize, value);
+            bytecode::record_feedback(machine(&*activation).code.cdr(), pc as usize, value);
         }
     }
 }
@@ -1554,8 +1595,28 @@ unsafe fn materialize(
                         .header
                 }
             };
+            // The caller's `...` is bound already: the frames are pushed outermost first.
+            let caller_dots = match inlined.parent {
+                _ if inlined.spread.is_none() => values::nil(),
+                0 => passed_binding(&*root, values::symbols().dots).unwrap_or(values::nil()),
+                parent => {
+                    let frame = (*root).children.add(parent as usize - 1);
+                    let formals = values::pairlist_items((*(*frame).inlined).function.car());
+                    match formals
+                        .iter()
+                        .position(|&(symbol, _)| symbol == values::symbols().dots)
+                    {
+                        Some(index) => {
+                            *bytecode::register_address((*frame).machine.header + 1 + index)
+                        }
+                        None => {
+                            panic!("an inlined call passes on the `...` of a caller without one")
+                        }
+                    }
+                }
+            };
             let (slots, arguments) = restore(activation, exit, scratch);
-            match enter_inlined(&*root, child, inlined, caller, arguments) {
+            match enter_inlined(&*root, child, inlined, caller, caller_dots, arguments) {
                 Ok(depth) => {
                     entered.push((position, depth));
                     flush_dirty(activation, &slots);
@@ -1626,17 +1687,21 @@ unsafe fn materialize(
 /// Gives the inlined call `child` ran without a frame its real one: binds each formal in the
 /// frame's slots as the call would have, and pushes the frame, whose depth is the result.
 /// `caller` is the calling frame's environment, or `NULL` while that frame, which is then the
-/// slot owner, has none. `arguments` is the part of the call's exit that says what it forced:
-/// a bitset of formals, then the arguments the caller evaluated ([`Inlined::formals`]).
+/// slot owner, has none, and `caller_dots` is what the calling frame's `...` is bound to.
+/// `arguments` is the part of the call's exit that says what it forced: a bitset of targets,
+/// then the arguments the caller evaluated ([`Inlined::formals`]).
 ///
-/// A formal the call has not forced is bound to a promise of its argument over the caller, as
-/// tier 0 binds it, so reading it later evaluates the argument then. A formal it has forced
-/// is bound to a forced promise of the argument's value.
+/// A target the call has not forced is bound to a promise of its argument over the caller, as
+/// tier 0 binds it, so reading it later evaluates the argument then. A target it has forced
+/// is bound to a forced promise of the argument's value. A target whose argument is in the
+/// caller's `...` is bound to that element, the caller's own promise, which a read forced in
+/// place, and the `...` formal to the targets after the formals.
 unsafe fn enter_inlined(
     root: &Activation,
     child: *mut Child,
     inlined: &Inlined,
     caller: Sexp,
+    caller_dots: Sexp,
     arguments: *const i64,
 ) -> R<usize> {
     unsafe {
@@ -1653,27 +1718,67 @@ unsafe fn enter_inlined(
             .fill(values::unbound());
         let forced = arguments.read() as u64;
         let mut saved = arguments.add(1);
-        let passed = values::pairlist_items(inlined.call.cdr());
-        let mut args: SmallVec<[Arg; 4]> = passed
-            .iter()
-            .map(|&(tag, value)| Arg { tag, value })
-            .collect();
+        // The call's arguments with the caller's `...` spread out, as tier 0 matches them.
+        let mut args: SmallVec<[Arg; 8]> = SmallVec::new();
+        let mut spread = 0..0;
+        for (index, (tag, value)) in values::pairlist_items(inlined.call.cdr())
+            .into_iter()
+            .enumerate()
+        {
+            match &inlined.spread {
+                Some(dots) if dots.at == index => {
+                    spread = args.len()..args.len() + dots.names.len();
+                    let mut element = caller_dots;
+                    for _ in 0..dots.names.len() {
+                        if element.kind() != SexpType::Dots {
+                            panic!(
+                                "an inlined call's caller has fewer arguments in `...` than the call passed on"
+                            );
+                        }
+                        args.push(Arg {
+                            tag: element.tag(),
+                            value: element.car(),
+                        });
+                        element = element.cdr();
+                    }
+                }
+                _ => args.push(Arg { tag, value }),
+            }
+        }
+        let formal_count = values::length(inlined.function.car());
+        let mut collected: SmallVec<[Arg; 8]> = SmallVec::new();
+        let mut dots_slot = None;
         let (mut missing, mut promised) = (0u64, 0u64);
         let mut formal = inlined.function.car();
         for (index, (&source, &position)) in
             inlined.formals.iter().zip(&inlined.positions).enumerate()
         {
-            let default = formal.car();
-            formal = formal.cdr();
+            let default = if index < formal_count {
+                let default = formal.car();
+                formal = formal.cdr();
+                default
+            } else {
+                values::missing_arg()
+            };
             let cell = saved;
             if matches!(source, ArgumentSource::Saved(_)) {
                 saved = saved.add(1);
             }
-            let argument = passed.get(position as usize).filter(|_| position >= 0);
+            if matches!(source, ArgumentSource::Dots) {
+                dots_slot = Some(index);
+                continue;
+            }
+            let argument = usize::try_from(position)
+                .ok()
+                .filter(|&position| position < args.len());
             let bound = (|| {
-                let Some(&(_, expression)) = argument else {
+                let Some(position) = argument else {
                     return Ok(default);
                 };
+                let expression = args[position].value;
+                if spread.contains(&position) {
+                    return Ok(expression);
+                }
                 // Tier 0 binds a constant argument as the object the call holds.
                 if !matches!(
                     expression.kind(),
@@ -1707,8 +1812,21 @@ unsafe fn enter_inlined(
                         Some(held) => held,
                         None => panic!("an inlined call forced a formal its caller does not bind"),
                     },
+                    ArgumentSource::RootDots(element) => {
+                        let dots = passed_binding(root, values::symbols().dots);
+                        match dots.and_then(|dots| dots_element(dots, element as usize)) {
+                            Some(held) if held.kind() == SexpType::Promise => held.car(),
+                            Some(held) => held,
+                            None => panic!(
+                                "an inlined call forced an element of `...` its caller does not bind"
+                            ),
+                        }
+                    }
                     ArgumentSource::Literal(value) => value,
-                    ArgumentSource::Unread | ArgumentSource::Omitted => {
+                    ArgumentSource::Unread
+                    | ArgumentSource::Omitted
+                    | ArgumentSource::Dots
+                    | ArgumentSource::Spread => {
                         panic!("an inlined call forced an argument compiled code never reads")
                     }
                 };
@@ -1723,24 +1841,48 @@ unsafe fn enter_inlined(
                     return Err(unwind);
                 }
             };
+            if let Some(position) = argument
+                && let Some(arg) = args.get_mut(position)
+            {
+                arg.value = value;
+            }
+            if index >= formal_count {
+                heap().root(value);
+                let tag = argument
+                    .and_then(|position| args.get(position))
+                    .map_or(values::nil(), |arg| arg.tag);
+                collected.push(Arg { tag, value });
+                continue;
+            }
             value.increment_refcount();
             *bytecode::register_address(header + 1 + index) = value;
-            match argument {
-                Some(_) => {
-                    if let Some(arg) = args.get_mut(position as usize) {
-                        arg.value = value;
-                    }
+            // Tier 0 marks a formal that takes its default as missing, and makes the promise
+            // of a default that is code once the frame is pushed.
+            if argument.is_none() && default != values::missing_arg() {
+                missing |= 1 << index;
+                if !(default.kind().is_atomic() || default == values::nil()) {
+                    promised |= 1 << index;
                 }
-                // Tier 0 marks a formal that takes its default as missing, and makes the
-                // promise of a default that is code once the frame is pushed.
-                None if default != values::missing_arg() => {
-                    missing |= 1 << index;
-                    if !(default.kind().is_atomic() || default == values::nil()) {
-                        promised |= 1 << index;
-                    }
-                }
-                None => {}
             }
+        }
+        if let Some(index) = dots_slot {
+            let dots = if collected.is_empty() {
+                Ok(values::missing_arg())
+            } else {
+                handles::with(|context| {
+                    let items = handles::tagged(context, &collected);
+                    handles::dots(context, items).map(|dots| dots.raw())
+                })
+            };
+            let dots = match dots {
+                Ok(dots) => dots,
+                Err(unwind) => {
+                    bytecode::release_registers(header);
+                    return Err(unwind);
+                }
+            };
+            dots.increment_refcount();
+            *bytecode::register_address(header + 1 + index) = dots;
         }
         heap().release_handles(mark);
         let entered = eval::enter(
@@ -1993,6 +2135,10 @@ unsafe fn start(parent: *mut Activation, child: *mut Child) -> *mut Activation {
         let hooks = activity::hooks();
         if needs_frame
             || (*(*parent).parked).pending.is_some()
+            || inlined
+                .spread
+                .as_ref()
+                .is_some_and(|spread| spread.guarded && !spread_holds(&*parent, spread))
             || hooks & activity::CAPTURE != 0
             || !state.object_systems
             || state.debugger.is_some()
@@ -2006,6 +2152,24 @@ unsafe fn start(parent: *mut Activation, child: *mut Child) -> *mut Activation {
         }
         debug_assert!((*child).machine.mark == heap().handle_mark());
         &raw mut (*child).activation
+    }
+}
+
+/// Whether the `...` of the compiled body `root` holds exactly the arguments `spread` was
+/// compiled for, with their names and none of them empty, as the inlined call's targets assume.
+unsafe fn spread_holds(root: &Activation, spread: &SpreadArguments) -> bool {
+    unsafe {
+        let mut dots = passed_binding(root, values::symbols().dots).unwrap_or(values::nil());
+        for &name in &spread.names {
+            if dots.kind() != SexpType::Dots
+                || dots.tag() != name
+                || dots.car() == values::missing_arg()
+            {
+                return false;
+            }
+            dots = dots.cdr();
+        }
+        dots.kind() != SexpType::Dots
     }
 }
 
@@ -2214,6 +2378,62 @@ pub unsafe extern "C" fn jit_load_passed(
                 }
             }
         })
+    }
+}
+
+/// [`jit_load_passed`] for an argument that is the element at `index` of the `...` of `caller`,
+/// the root activation, which the inlined call `callee` collects or binds to the formal of
+/// `slot` ([`crate::analysis::Passing::Dotted`]).
+pub unsafe extern "C" fn jit_load_dotted(
+    caller: *mut Activation,
+    index: i64,
+    callee: *mut Activation,
+    slot: i64,
+    forcing: i64,
+) -> i32 {
+    unsafe {
+        checked(caller, outcome::LOAD_FAILED, |caller| {
+            let dots = passed_binding(caller, values::symbols().dots).unwrap_or(values::nil());
+            let value = match dots_element(dots, index as usize) {
+                Some(value) if value.kind() == SexpType::Promise => {
+                    if forcing != 0 && value.car() == values::unbound() {
+                        match scoped(|| eval::settled_without_code(value)) {
+                            Ok(settled) => settled,
+                            Err(unwind) => {
+                                park(caller, unwind);
+                                return outcome::LOAD_FAILED;
+                            }
+                        }
+                    } else {
+                        Some(value.car())
+                    }
+                }
+                held => held,
+            };
+            match value {
+                Some(value) if value != values::missing_arg() && value != values::unbound() => {
+                    *slot_cell(&*callee, slot) = value;
+                    status::RUNTIME_ENCLOSING as i32
+                }
+                _ => {
+                    count_declined_load(compiled(caller));
+                    outcome::LOAD_FAILED
+                }
+            }
+        })
+    }
+}
+
+/// The element at `index` of the `...` list `dots`.
+unsafe fn dots_element(mut dots: Sexp, index: usize) -> Option<Sexp> {
+    unsafe {
+        for _ in 0..index {
+            if dots.kind() != SexpType::Dots {
+                return None;
+            }
+            dots = dots.cdr();
+        }
+        (dots.kind() == SexpType::Dots).then(|| dots.car())
     }
 }
 

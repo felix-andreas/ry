@@ -177,11 +177,22 @@ in `.github/pending/` and runs nothing until a maintainer accepts it
 The staged `release.yml` calls `test.yml`, and its `publish` job needs it, so once both files are
 accepted a release with a failing test publishes nothing.
 
-The full gate is `ci.yml`. It runs `just ci`, which
-builds base R and runs rustfmt, clippy and the tests with the CI runner's variables, inside the
-flake's `ci` dev shell. That shell pins everything the tests touch (the Rust toolchain, GNU R 4.6.2
-built as the oracle recorded it, GCC 13.3, glibc and the oracle's locales), so this command
-reproduces a CI run on any machine with nix:
+The full gate is `ci.yml`. Its `gate` job runs three recipes as parallel parts, each in the flake's
+`ci` dev shell with the CI runner's variables:
+
+| Part | Recipe | What it runs |
+| --- | --- | --- |
+| fmt + clippy | `just ci-lint` | rustfmt, the `unsafe` baseline (`tools/unsafe.py`) and clippy at `-D warnings` |
+| oracle tests | `just ci-oracle` | Builds base R, then every test of the `oracle` crate: each case against its recorded GNU R output, plain and under collection stress, the generated programs and the base packages' build |
+| workspace tests | `just ci-tests` | Builds base R, then every other test of the workspace |
+
+Until a maintainer accepts the staged `.github/pending/ci.yml` (`just accept`), `ci.yml` runs `just ci`
+as one job.
+
+`just ci` runs all three and builds base R once. The shell pins everything the tests touch (the Rust
+toolchain, GNU R 4.6.2 built as the oracle recorded it, GCC 13.3, glibc and the oracle's locales),
+so this command reproduces a CI run on any machine with nix, and naming one part's recipe in place
+of `ci` reproduces that part:
 
 ```sh
 nix develop .#ci -c just ci
@@ -805,7 +816,10 @@ The count is a close upper bound, because a name inside a string literal counts 
 
 Every fuzzed engine runs with at most 2 GiB of writable memory (`oracle::fuzz::MEMORY_LIMIT`,
 `RLIMIT_DATA`), so a call that asks for a huge vector gets R's "cannot allocate" error in GNU R
-and in ry instead of taking the machine's memory. `just fuzz-differential` runs the grammar,
+and in ry instead of taking the machine's memory. The harness holds what an engine prints in
+memory, so it kills an engine that prints more than 256 MiB to one stream (`OUTPUT_LIMIT` in
+`oracle.rs`), and a program that prints in a loop fails at once instead of at its timeout.
+`just fuzz-differential` runs the grammar,
 `just fuzz-kind KIND` any kind, and `just fuzz-long HOURS BASE` all ten for a time budget, under
 tier 0, the forced JIT and seeded collection stress.
 
@@ -870,9 +884,11 @@ it is a plain compatibility gap, listed in `target/fuzz-corpus/base-differs.txt`
 mutant that diverges while its snippet agrees is a finding. A diverging mutant runs under GNU R a
 second time and is dropped when GNU R disagrees with itself. `just fuzz-corpus SEED COUNT ENGINES`
 runs a range of seeds. The bounded pass, `fuzz_corpus_mutants_never_crash`, fails only when a
-mutant crashes ry and prints the other divergences, because the snippet a seed picks depends on
+mutant crashes ry or runs until the harness kills it for its time or its output, and prints the
+other divergences, because the snippet a seed picks depends on
 the corpus on disk: it changes whenever an oracle case is added, and with the R source and the
-packages a machine has. A corpus seed therefore replays only against the same corpus, and a
+packages a machine has (`.corpus/packages/library`, which CI lacks; `RY_CORPUS_DIR` pointing at an
+empty directory gives CI's corpus). A corpus seed therefore replays only against the same corpus, and a
 report carries the mutant's text for that reason.
 
 `crates/oracle/tests/test_gallery.rs` renders a seeded sample of the plot gallery under both

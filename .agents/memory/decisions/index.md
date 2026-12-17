@@ -224,6 +224,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - An item's syntax has a stamp, so an edit lowers only the items it changed
 - The analysis core's per-item and per-file tables after the type store
 - `item_links` resolves every name an item spells (settled)
+- One R argument matcher serves semantics, loading, lints, and editor features
 
 ## Editor and language server
 
@@ -241,7 +242,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Parameter hints and call hierarchy follow R's own call rules
 - The debugger lives inside the interpreter (built, with exceptions)
 - Range formatting is a cut of the whole-file format
-- Bug lints are on by default, style lints are opt-in
+- Bug lints are on by default, style lints are opt-in (built, with exceptions)
 - `ry check` keeps an on-disk record of its findings
 - The data-table lint is opt-in and marks only constructors
 - The language server reads the check record
@@ -265,6 +266,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A local typed by a signature's type parameter reads as that parameter
 - `# ry: expect(code)` reports when its finding is gone
 - A foreach iterator and a global-creating `<<-` are declarations
+- Style and object-system lints are opt-in
 
 ## Interpreter
 
@@ -324,6 +326,9 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `Tailcall` and `Exec` replace the frame through a continuation its popper runs
 - An argument reference forces on the caller's slots without the general path (settled)
 - A tier-0 call takes, forces and gives back a slot reference inline (settled)
+- Tier 0 forces argument code in place, and a prologue's answer leaves through the fast return (settled)
+- A call from Rust binds by position from the closure's entry record (settled)
+- Simple argument code is computed directly when forced (settled)
 
 ## Builtins and base R
 
@@ -460,6 +465,9 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Compiled code calls an active binding at every read
 - Compiled code binds GNU R's inlined base functions at compile time
 - Tier 1 leaves compiled code through frame states (built, with exceptions)
+- Inlined calls pass and collect `...`
+- Builtin and generic calls and element assignments in inlined frames wait for native work at the root (dropped)
+- `!`, `is.na` and `names` of boxed values answer inline
 - An inlined call starts with one leaf helper call
 - A body compiles only when its native work covers what compiled code costs
 - A compiled return writes locals back only when something can still read the frame
@@ -490,6 +498,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - The compiled entry boxes from free cells and clears its window inline
 - The cost model prices each kind of work at its measured cost
 - A stepped closure call keeps the stepper's view, and compiled code hands tier 0 the frame's own objects
+- Compiled code enters a compiled callee through tier 0's planned frame
 
 ## Heap and collector
 
@@ -613,6 +622,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `bin/R` and `Rscript` behave as GNU R's front ends
 - `.Call` reads its routine list in one pass, and takes named arguments directly (settled)
 - `SET_STRING_ELT` stores a string without a call or a frame (settled)
+- `file.access` and the user directory on Windows follow GNU R's front end
 
 ## Typed ry and the standard library
 
@@ -830,6 +840,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Analysis oracles compare two computations that must agree
 - `ry debug type FILE:LINE:COLUMN` prints the hover at a position
 - The VS Code extension of an existing release publishes alone
+- The gate runs as three parallel parts (recipes)
 
 ## Docs, process and positioning
 

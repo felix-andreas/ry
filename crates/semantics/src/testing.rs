@@ -2158,10 +2158,7 @@ fn with_fixture_settings<R>(
     })
 }
 
-/// Marks a log entry as a revalidated memo rather than an execution.
-const VALIDATED: &str = "validated ";
-
-/// Logs every query execution and revalidation, for asserting what an edit re-runs.
+/// Logs every query execution, for asserting what an edit re-runs.
 #[salsa::db]
 #[derive(Clone)]
 pub struct ProbeDatabase {
@@ -2177,14 +2174,12 @@ impl Default for ProbeDatabase {
         let log = executed.clone();
         ProbeDatabase {
             storage: salsa::Storage::new(Some(Box::new(move |event| {
-                let entry = match event.kind {
-                    salsa::EventKind::WillExecute { database_key } => format!("{database_key:?}"),
-                    salsa::EventKind::DidValidateMemoizedValue { database_key } => {
-                        format!("{VALIDATED}{database_key:?}")
-                    }
-                    _ => return,
+                let salsa::EventKind::WillExecute { database_key } = event.kind else {
+                    return;
                 };
-                log.lock().expect("probe log").push(entry);
+                log.lock()
+                    .expect("probe log")
+                    .push(format!("{database_key:?}"));
             }))),
             trees: Arc::default(),
             executed,
@@ -2239,22 +2234,6 @@ impl ProbeDatabase {
             .iter()
             .map(|query| {
                 let prefix = format!("{query}(");
-                executed
-                    .iter()
-                    .filter(|entry| entry.starts_with(&prefix))
-                    .count()
-            })
-            .collect()
-    }
-
-    /// How many memos of each query in `queries` were revalidated without running since the
-    /// previous drain; drains the log.
-    pub fn validations_since(&self, queries: &[&str]) -> Vec<usize> {
-        let executed = mem::take(&mut *self.executed.lock().expect("probe log"));
-        queries
-            .iter()
-            .map(|query| {
-                let prefix = format!("{VALIDATED}{query}(");
                 executed
                     .iter()
                     .filter(|entry| entry.starts_with(&prefix))

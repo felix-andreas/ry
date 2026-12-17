@@ -735,7 +735,7 @@ async fn burst_of_edits_settles_on_the_final_text() {
     context.recv_diagnostics(&uri).await;
     for version in 2..=6 {
         let text = if version == 6 {
-            "x = 1\n".to_owned()
+            "x <- T\n".to_owned()
         } else {
             format!("x <- {version}\n")
         };
@@ -744,7 +744,7 @@ async fn burst_of_edits_settles_on_the_final_text() {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let published = messages(context.recv_diagnostics(&uri).await);
-        if published.len() == 1 && published[0].contains("use <-, not =, for assignment") {
+        if published.len() == 1 && published[0].contains("use TRUE, not T, for Boolean values") {
             break;
         }
         assert!(
@@ -1146,7 +1146,7 @@ async fn on_type_formatting_keeps_the_line_breaks_just_typed() {
 #[tokio::test]
 async fn pull_diagnostics_report_known_diagnostics_and_unchanged_repeats() {
     let mut context = setup_with(&[], pull_capabilities(false)).await;
-    let uri = context.open("R/warn.R", "x = 1\n");
+    let uri = context.open("R/warn.R", "x <- T\n");
     let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) =
         context.document_diagnostic(&uri, None).await
     else {
@@ -1565,12 +1565,12 @@ async fn requests_for_unopened_non_file_uris_answer_gracefully() {
 async fn untitled_document_is_served_as_a_standalone_script() {
     let mut context = setup_test(&[]).await;
     let untitled = Url::parse("untitled:Untitled-1").expect("untitled uri should parse");
-    context.open_uri(&untitled, "answer <- 42L\nfinal = answer\n");
+    context.open_uri(&untitled, "answer <- 42L\nfinal <- answer == NA\n");
 
     let published = messages(context.recv_diagnostics(&untitled).await);
     assert!(
-        mentions(&published, "<-"),
-        "expected the `=` lint on the untitled buffer, got: {published:?}"
+        mentions(&published, "is.na()"),
+        "expected the equals-na lint on the untitled buffer, got: {published:?}"
     );
 
     let markdown = context.hover_markdown(&untitled, 1, 10).await;
@@ -1656,7 +1656,7 @@ async fn a_malformed_edit_suppresses_then_restores_semantic_diagnostics() {
 async fn pull_diagnostics_match_pushed_across_files() {
     let mut context = setup_test(&[]).await;
     let file_a = context.open("R/match_a.R", "x <- T\n");
-    let file_b = context.open("R/match_b.R", "y = 1\n");
+    let file_b = context.open("R/match_b.R", "y <- F\n");
 
     let pushed_a = messages(context.recv_diagnostics(&file_a).await);
     let pushed_b = messages(context.recv_diagnostics(&file_b).await);
@@ -1738,7 +1738,7 @@ async fn cancelled_pull_is_retryable_and_recovers() {
     })
     .await
     .expect("the server never started holding the pull");
-    context.change(&uri, 2, None, "y = 2\n");
+    context.change(&uri, 2, None, "y <- T\n");
 
     let result = pending.await;
     let Err(async_lsp::Error::Response(error)) = result else {
@@ -1755,8 +1755,8 @@ async fn cancelled_pull_is_retryable_and_recovers() {
 
     let retried = report_messages(context.document_diagnostic(&uri, None).await);
     assert!(
-        mentions(&retried, "<-"),
-        "expected the assignment-operator lint on the edited text: {retried:?}"
+        mentions(&retried, "TRUE"),
+        "expected the boolean-shorthand lint on the edited text: {retried:?}"
     );
     context.shutdown().await;
 }

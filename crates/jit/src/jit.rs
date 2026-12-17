@@ -105,6 +105,11 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// costs [`DIRECT_ENTRY_COST`]. A body whose saving does not exceed these costs never compiles
 /// on its own, however hot it is; its calls from compiled code can still be inlined there.
 ///
+/// A closure call whose callee has compiled code enters that code directly, through the frame
+/// tier 0 pushes for its own calls, and costs about [`DIRECT_CALL_COST`] more than tier 0's
+/// call: the step helper's guard and the compiled entry's activation, less the dispatch tier 0
+/// pays around its call. A body's own call counts as direct before its code exists.
+///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation
 /// record the frame's first start writes. The callee's instructions count as the callee's
@@ -133,6 +138,7 @@ const SAVING_PER_LOOP_START: u64 = 260;
 const FAST_READ_COST: u64 = 30;
 const FAST_STORE_COST: u64 = 130;
 const DIRECT_ENTRY_COST: u64 = 155;
+const DIRECT_CALL_COST: u64 = 140;
 const SAVING_PER_CALL: u64 = 1000;
 const SAVING_PER_FRAME: u64 = 600;
 const STEP_COST: u64 = 180;
@@ -358,6 +364,7 @@ fn handed_back(work: Work) -> u64 {
         + FAST_READ_COST * work.fast_reads as u64
         + FAST_STORE_COST * work.fast_stores as u64
         + DIRECT_ENTRY_COST * work.direct_entries as u64
+        + DIRECT_CALL_COST * work.direct_calls as u64
         + WRITE_BACK_COST * work.writes as u64
         + REWRITE_COST * work.rewrites as u64
 }
@@ -926,7 +933,7 @@ unsafe fn compile_in<'a>(
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
                          {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
-                         {} direct entries, {} steps, {} call steps, {} writes): {}",
+                         {} direct entries, {} steps, {} call steps, {} direct calls, {} writes): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
                         work.whole.comparisons,
@@ -939,6 +946,7 @@ unsafe fn compile_in<'a>(
                         work.whole.direct_entries,
                         work.whole.steps,
                         work.whole.call_steps,
+                        work.whole.direct_calls,
                         work.whole.writes,
                         tier0_steps(&plan, machine.code)
                     );
@@ -991,7 +999,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -1009,6 +1017,7 @@ unsafe fn compile_in<'a>(
                 work.whole.direct_entries,
                 work.whole.steps,
                 work.whole.call_steps,
+                work.whole.direct_calls,
                 work.whole.writes,
                 plan.actions
                     .iter()
@@ -1125,7 +1134,10 @@ unsafe fn tier0_steps(plan: &analysis::Plan<'_>, code: Sexp) -> String {
         .iter()
         .zip(&plan.actions)
         .enumerate()
-        .filter(|(_, (_, action))| matches!(action, analysis::Action::Step { .. }))
+        .filter(|(_, (_, action))| {
+            matches!(action, analysis::Action::Step { fast, .. }
+                if !matches!(fast, analysis::Fast::Inspect { .. }))
+        })
         .map(|(position, (inst, _))| {
             let arguments = match plan.before(position) {
                 Some(before) => {

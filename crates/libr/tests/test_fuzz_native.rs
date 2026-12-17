@@ -517,6 +517,55 @@ fn native_code_forces_a_kept_promise_after_its_slot_frame_returned() {
     r.stress(false);
 }
 
+/// A forced promise shows C code no environment (`PRENV` is `NULL`) and no gp bit beyond GNU R's
+/// `PRSEEN`, as in GNU R: an argument that compiled argument code fills, one passed in `...`, and
+/// one a callee of the argument's code looks up in the frame being called (`exists`), which
+/// detaches the reference while it is being forced.
+#[test]
+fn native_code_sees_a_forced_argument_as_gnu_r_does() {
+    let r = r_with_base();
+    rytest(&r);
+    r.eval_text(
+        "forced_fields_running <- function(x) { x; .Call(\"rytest_promise_fields\", environment(), \"x\") }\n\
+         forced_fields_caller <- function(i) forced_fields_running(i + 1L)\n\
+         forced_fields_dots <- function(...) { ..1; .Call(\"rytest_promise_fields\", environment(), \"...\") }\n\
+         forced_fields_dots_caller <- function(i) forced_fields_dots(i + 1L)\n\
+         forced_fields_frames <- NULL\n\
+         forced_fields_detached <- function(x) { y <- x; z <- x + 1L; NULL }\n\
+         forced_fields_frames_of <- function(i) {\n\
+             forced_fields_frames <<- sys.frames()\n\
+             stopifnot(exists(\"x\", forced_fields_frames[[length(forced_fields_frames) - 1L]], inherits = FALSE))\n\
+             i + 1L\n\
+         }\n\
+         forced_fields_detaching <- function(i) forced_fields_detached(forced_fields_frames_of(i))",
+    )
+    .expect("the case defines");
+    // The callers compile at their second call, so the later rounds take tier 0's paths.
+    for round in 0..4 {
+        let running = r
+            .eval("forced_fields_caller", &[(None, r.integer(round))])
+            .expect("the running case runs");
+        assert_eq!(r.integers(running), vec![5, 0, 0], "round {round}: running");
+        let dots = r
+            .eval("forced_fields_dots_caller", &[(None, r.integer(round))])
+            .expect("the dots case runs");
+        assert_eq!(r.integers(dots), vec![5, 0, 0], "round {round}: dots");
+        r.eval("forced_fields_detaching", &[(None, r.integer(round))])
+            .expect("the detaching case runs");
+        let detached = r
+            .eval_text(
+                "frames <- forced_fields_frames\n\
+                 .Call(\"rytest_promise_fields\", frames[[length(frames) - 1L]], \"x\")",
+            )
+            .expect("the detached promise reads");
+        assert_eq!(
+            r.integers(detached),
+            vec![5, 0, 0],
+            "round {round}: detached"
+        );
+    }
+}
+
 /// Native code evaluates one call object many times, as data.table evaluates a grouped `j`, and
 /// changes it in place between evaluations the ways C code can: `SETCADR` of an argument or of
 /// a nested call, a write through `INTEGER()` into a constant, an argument cell retyped to

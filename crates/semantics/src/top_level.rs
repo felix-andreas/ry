@@ -183,7 +183,7 @@ fn root_name(module: &Module, target: ExprId) -> Option<Symbol> {
 /// values. Such a value is never an environment, so replacing in a copy of it leaves the
 /// binding alone.
 #[salsa::tracked]
-pub fn item_binds_plain_value<'db>(db: &'db dyn Db, item: Item<'db>) -> bool {
+pub(crate) fn item_binds_plain_value<'db>(db: &'db dyn Db, item: Item<'db>) -> bool {
     let Some(module) = item_hir(db, item) else {
         return false;
     };

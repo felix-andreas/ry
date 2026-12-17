@@ -130,6 +130,9 @@ pub struct State {
     /// What the dispatch loop resumes as each callee it entered in place returns, innermost
     /// last ([`Resume`]).
     resumes: Vec<Resume>,
+    /// The argument references whose code the dispatch loop runs in place, innermost last,
+    /// one per [`Resume`] marked [`FORCING`].
+    forces: Vec<Forcing>,
     /// The `for` loop states of the bodies entered in place. Allocated once at
     /// [`LOOP_STATE_CAPACITY`] and never grown past it, so a running body's states stay where
     /// they are while deeper calls take and return theirs.
@@ -151,6 +154,7 @@ impl Default for State {
             tier: None,
             call_plans: CallPlans::default(),
             resumes: Vec::new(),
+            forces: Vec::new(),
             loop_states: Vec::with_capacity(LOOP_STATE_CAPACITY),
             jit_level: 3,
         }
@@ -161,6 +165,10 @@ impl State {
     pub(crate) unsafe fn trace(&self, marker: &mut Marker<'_>) {
         for &register in &self.registers {
             marker.mark(register);
+        }
+        for forcing in &self.forces {
+            marker.mark(forcing.promise);
+            marker.mark(forcing.srcref);
         }
     }
 
@@ -604,7 +612,7 @@ unsafe fn count_code_entry(code: Sexp) {
 /// Lists `code` as holding a count of entries, at its first one.
 #[cold]
 #[inline(never)]
-unsafe fn track_body_entries(code: Sexp) {
+fn track_body_entries(code: Sexp) {
     interp().bytecode.entries.codes.push(code);
 }
 
@@ -644,6 +652,21 @@ pub(crate) unsafe fn take_body_entries() -> FxHashMap<usize, u64> {
 /// the code holds the call's own cells and leaves for `sys.call()`, `match.call()` and the calls
 /// conditions report, and a leaf that is a different object must reach them too.
 unsafe fn call_shape(call: Sexp) -> u64 {
+    let hash_leaf = |node: Sexp, hasher: &mut rustc_hash::FxHasher| {
+        node.hash(hasher);
+        // Reading an ALTREP vector can run R code, so one hashes by identity alone.
+        if node.is_altrep() || !node.kind().is_atomic() || length(node) != 1 {
+            return;
+        }
+        node.attrib().hash(hasher);
+        match node.kind() {
+            SexpType::Integer | SexpType::Logical => values::ints(node)[0].hash(hasher),
+            SexpType::Real => values::reals(node)[0].to_bits().hash(hasher),
+            // The compiler reads a one-string constant's text (`x$"name"`, `x[["name"]]`).
+            SexpType::String => node.element(0).hash(hasher),
+            _ => {}
+        }
+    };
     let mut hasher = rustc_hash::FxHasher::default();
     let mut pending: SmallVec<[Sexp; 16]> = smallvec![call];
     while let Some(mut node) = pending.pop() {
@@ -655,29 +678,13 @@ unsafe fn call_shape(call: Sexp) -> u64 {
             if matches!(head.kind(), SexpType::Language | SexpType::Pairlist) {
                 pending.push(head);
             } else {
-                hash_call_leaf(head, &mut hasher);
+                hash_leaf(head, &mut hasher);
             }
             node = node.cdr();
         }
-        hash_call_leaf(node, &mut hasher);
+        hash_leaf(node, &mut hasher);
     }
     hasher.finish()
-}
-
-unsafe fn hash_call_leaf(node: Sexp, hasher: &mut rustc_hash::FxHasher) {
-    node.hash(hasher);
-    // Reading an ALTREP vector can run R code, so one hashes by identity alone.
-    if node.is_altrep() || !node.kind().is_atomic() || length(node) != 1 {
-        return;
-    }
-    node.attrib().hash(hasher);
-    match node.kind() {
-        SexpType::Integer | SexpType::Logical => values::ints(node)[0].hash(hasher),
-        SexpType::Real => values::reals(node)[0].to_bits().hash(hasher),
-        // The compiler reads a one-string constant's text (`x$"name"`, `x[["name"]]`).
-        SexpType::String => node.element(0).hash(hasher),
-        _ => {}
-    }
 }
 
 /// The register file holds this many registers across all active frames. Deep recursion runs
@@ -1618,15 +1625,6 @@ pub mod profile {
     pub const SERIALIZED: usize = 4;
 }
 
-/// The body `function` was defined with, which a compiled closure keeps beside its code.
-pub unsafe fn source_body(function: Sexp) -> Sexp {
-    if is_compiled(function) {
-        source_of(function.cdr())
-    } else {
-        function.cdr()
-    }
-}
-
 /// The source of a closure body, compiled or not.
 pub unsafe fn source_of_body(body: Sexp) -> Sexp {
     if body.kind() == SexpType::Bytecode {
@@ -2044,6 +2042,45 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
         binding: None,
         deferred_binding: function,
     };
+    // Whether compiled argument code is one [`SIMPLE_ARGUMENT`] marks: its instructions up to
+    // its `Return` are only the ones [`simple_value`] runs, each `GetVar` reads a slot, and each
+    // `Guard` is for a name the frame cannot bind. What a failed guard jumps to is never run
+    // there.
+    let simple_argument = |code: Sexp| {
+        let constants = code.cdr();
+        let slots = pool_entry(constants, SLOTS);
+        if slots == nil() || *pool_ints(constants, REGISTERS) as usize > SIMPLE_REGISTERS {
+            return false;
+        }
+        let words = values::ints(code.car());
+        let slot_map = values::ints(pool_entry(slots, 0));
+        let mut at = 0;
+        while let Some(&word) = words.get(at) {
+            let Some(op) = op_of(word as u32) else {
+                return false;
+            };
+            let operand = |index: usize| words.get(at + 1 + index).copied();
+            let admitted = match op {
+                Op::Return => return true,
+                Op::GetVar => operand(2)
+                    .and_then(|cache| slot_map.get(cache as usize))
+                    .is_some_and(|&slot| slot >= 0),
+                Op::Guard => operand(3) == Some(0),
+                Op::Arithmetic => operand(0)
+                    .and_then(|operator| ARITHS.get(operator as usize))
+                    .is_some_and(|&(operator, _)| {
+                        !matches!(operator, Arith::Power | Arith::IntegerDivide)
+                    }),
+                Op::Constant | Op::Field | Op::Visible | Op::Fused | Op::Unfused => true,
+                _ => false,
+            };
+            if !admitted {
+                return false;
+            }
+            at += 1 + operand_count(op);
+        }
+        false
+    };
     let items = values::pairlist_items(arguments);
     let heap = crate::heap();
     let mut list = nil();
@@ -2058,7 +2095,11 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
             compiler.next_register = 0;
             compiler.cold.clear();
             // An argument the compiler rejects still runs, as a promise of its expression.
-            compiler.assemble(*value).unwrap_or(*value)
+            let code = compiler.assemble(*value).unwrap_or(*value);
+            if code.kind() == SexpType::Bytecode && simple_argument(code) {
+                code.set_gp_bits(SIMPLE_ARGUMENT, true);
+            }
+            code
         } else {
             *value
         };
@@ -2070,22 +2111,76 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
     Ok(list)
 }
 
-/// The promise code of `function`'s formal defaults over its slot frame, one element per formal:
-/// a code object compiled against the body's slot table, a symbol, or `NULL` when the default
-/// is a literal or cannot run on the slots (so a call that leaves that formal out needs a heap
-/// frame), or `NULL` itself when there is nowhere to keep the list. `function`'s body must be
-/// compiled with a slot table. The list is built on the first
-/// call that needs it and kept in the table with the formals it was built for, because a closure
-/// whose formals were replaced keeps the body's code.
-pub unsafe fn slot_defaults(function: Sexp) -> R<Sexp> {
+/// The entry record of `function`'s formals, kept as entry 2 of its body's slot table: a cell
+/// whose head is the formals it describes, because a closure whose formals were replaced keeps
+/// the body's code; whose tag is their entry shape, the integer words [`ENTRY_FORMALS`] to
+/// [`ENTRY_DEFAULTED`]; and whose tail is the promise code of their defaults over the slot
+/// frame, or `NULL` until `with_defaults` asks for it, which a call that leaves out a formal
+/// whose default is code does. Each element of that list is a code object compiled against the
+/// body's slot table, a symbol, or `NULL` when the default is a literal or cannot run on the
+/// slots (so a call that leaves that formal out needs a heap frame). `function`'s body must be
+/// compiled with a slot table.
+pub unsafe fn entry_record(function: Sexp, with_defaults: bool) -> R<Sexp> {
     let table = function.cdr().cdr().element(SLOTS);
     let formals = function.car();
     let kept = table.element(2);
-    if kept != nil() && kept.car() == formals {
-        return Ok(kept.cdr());
+    let current = kept != nil() && kept.car() == formals;
+    if current && (!with_defaults || kept.cdr() != nil()) {
+        return Ok(kept);
     }
-    let compiled = compile_promise_arguments(function, formals)?;
     let heap = crate::heap();
+    let record = if current {
+        kept
+    } else {
+        let shape = values::alloc(SexpType::Integer, ENTRY_WORDS)?;
+        heap.root(shape);
+        // The formals bind into slots when each has the slot of its name, in order, which a
+        // table compiled for other formals does not give.
+        let names = table.element(1);
+        let (mut count, mut dots, mut literal, mut defaulted) = (0usize, -1i32, 0u64, 0u64);
+        let mut formal = formals;
+        while formal.kind() == SexpType::Pairlist {
+            if count >= MAX_SLOT_FORMALS
+                || count >= length(names)
+                || names.element(count) != formal.tag()
+            {
+                count = usize::MAX;
+                break;
+            }
+            if formal.tag() == symbols().dots {
+                dots = count as i32;
+            }
+            let default = formal.car();
+            if default != missing_arg() {
+                defaulted |= 1 << count;
+                if default.kind().is_atomic() || default == nil() {
+                    literal |= 1 << count;
+                }
+            }
+            count += 1;
+            formal = formal.cdr();
+        }
+        let words = values::ints_mut(shape);
+        words[ENTRY_FORMALS] = if count == usize::MAX {
+            -1
+        } else {
+            count as i32
+        };
+        words[ENTRY_DOTS] = dots;
+        words[ENTRY_LITERAL] = literal as u32 as i32;
+        words[ENTRY_LITERAL + 1] = (literal >> 32) as u32 as i32;
+        words[ENTRY_DEFAULTED] = defaulted as u32 as i32;
+        words[ENTRY_DEFAULTED + 1] = (defaulted >> 32) as u32 as i32;
+        let record = values::cons(formals, nil())?;
+        heap.set_tag(record, shape);
+        heap.set_element(table, 2, record);
+        record
+    };
+    if !with_defaults {
+        return Ok(record);
+    }
+    heap.root(record);
+    let compiled = compile_promise_arguments(function, formals)?;
     heap.root(compiled);
     let defaults = values::alloc(SexpType::List, length(formals))?;
     heap.root(defaults);
@@ -2103,10 +2198,19 @@ pub unsafe fn slot_defaults(function: Sexp) -> R<Sexp> {
             heap.set_element(defaults, index, *default);
         }
     }
-    let kept = values::cons(formals, defaults)?;
-    heap.set_element(table, 2, kept);
-    Ok(defaults)
+    heap.set_cdr(record, defaults);
+    Ok(record)
 }
+
+/// The words of an entry shape ([`entry_record`]): how many formals bind into slots, or -1 when
+/// they do not (the slot table names other formals, or more than [`MAX_SLOT_FORMALS`]); which
+/// is `...`, or -1; and two 64-bit masks, each as its low and high word, of the formals whose
+/// default is a literal and of those that have a default at all.
+pub const ENTRY_FORMALS: usize = 0;
+pub const ENTRY_DOTS: usize = 1;
+pub const ENTRY_LITERAL: usize = 2;
+pub const ENTRY_DEFAULTED: usize = 4;
+const ENTRY_WORDS: usize = 6;
 
 /// The slot table names of `body`, when it is compiled with one.
 unsafe fn slot_names(body: Sexp) -> Option<Vec<Sexp>> {
@@ -2124,6 +2228,14 @@ unsafe fn slot_names(body: Sexp) -> Option<Vec<Sexp>> {
             .collect(),
     )
 }
+
+/// The gp bit of argument code that [`simple_value`] computes when the argument is forced,
+/// without an activation: code that reads variables from its frame's slots, applies the base
+/// arithmetic and comparison operators to them and takes a list's element by name.
+pub const SIMPLE_ARGUMENT: u16 = 1 << 1;
+
+/// The most registers argument code [`simple_value`] computes may use.
+const SIMPLE_REGISTERS: usize = 8;
 
 /// Whether a call's argument becomes a promise of compiled code: a call, not a symbol or a
 /// constant, whose evaluation needs nothing of the code that made it. `break`, `next` and
@@ -2389,6 +2501,17 @@ pub enum ElementKind {
     Dollar = 2,
 }
 
+impl ElementKind {
+    #[inline(always)]
+    fn from_operand(operand: usize) -> Self {
+        match operand {
+            0 => Self::Single,
+            1 => Self::Double,
+            _ => Self::Dollar,
+        }
+    }
+}
+
 /// The name of the replacement function an element assignment of `kind` calls.
 fn replacement_name(kind: ElementKind) -> &'static str {
     match kind {
@@ -2533,15 +2656,6 @@ pub mod feedback {
     /// variable boxed. Compiled code records it, and the bit says nothing else about the
     /// value's type.
     pub const UNCOPIED_ALTREP: u32 = 1 << 18;
-}
-
-/// The feedback tier 0 recorded at `pc` of the byte code `code`: the [`feedback`] kinds of the
-/// values a value-producing instruction made, or the branch bits of a `JumpUnless`. Tier 0 only
-/// adds bits, so what it reports never shrinks until the optimizing tier clears the record.
-pub unsafe fn feedback_bits(code: Sexp, pc: usize) -> u32 {
-    values::ints(code.cdr().element(FEEDBACK))
-        .get(pc)
-        .map_or(0, |&bits| bits as u32)
 }
 
 /// The [`feedback`] bit for `value`.
@@ -3071,21 +3185,21 @@ unsafe fn switch_default(tag: Sexp) -> bool {
 }
 
 /// Where [`switch_table`] keeps the alternatives' names, as a character vector.
-const SWITCH_NAMES: usize = 0;
+pub const SWITCH_NAMES: usize = 0;
 /// Where it keeps, for each name, the arm that name runs (0 for none).
-const SWITCH_NAME_ARMS: usize = 1;
+pub const SWITCH_NAME_ARMS: usize = 1;
 /// Where it keeps the default's arm (first; 0 for none, -1 for an empty default and
 /// [`SWITCH_DUPLICATE_DEFAULTS`] for more than one, which are errors) and then, for each
 /// position, the arm a numeric selector runs (-1 for an empty alternative, which is an error).
-const SWITCH_POSITION_ARMS: usize = 2;
+pub const SWITCH_POSITION_ARMS: usize = 2;
 /// The default's arm when the call has two defaults, which a string selector rejects before it
 /// looks for a match and a numeric selector never consults.
-const SWITCH_DUPLICATE_DEFAULTS: i32 = -2;
+pub const SWITCH_DUPLICATE_DEFAULTS: i32 = -2;
 /// Where it keeps, for arms 0, 1, 2, ..., the constant pool index of the integer scalar
 /// [`Op::SwitchArm`] returns for that arm. The arm tests compare those scalars by identity, and a
 /// code image keeps each pool entry as one object but does not keep an object shared between two
 /// constants, so the table names the scalars by pool index rather than holding them.
-const SWITCH_NUMBERS: usize = 3;
+pub const SWITCH_NUMBERS: usize = 3;
 /// Where it keeps the `switch` call, which its errors name.
 const SWITCH_CALL: usize = 4;
 
@@ -3808,7 +3922,7 @@ impl Compiler {
         for (index, name) in names.iter().enumerate() {
             heap.set_element(symbols, index, *name);
         }
-        // The third element is filled by `slot_defaults` on the first call that needs it, and
+        // The third element is filled by `entry_record` on the first call that needs it, and
         // the fourth by `index_slots` once the constants are in place.
         let slots = values::alloc(SexpType::List, 4)?;
         heap.set_element(slots, 0, map);
@@ -4051,7 +4165,7 @@ impl Compiler {
     /// `dst`, after which execution continues here. The fallback goes out of line, so the inline
     /// path runs straight on instead of jumping over it: after the body's `Return`, or inside a
     /// loop after the loop's back edge (see [`Compiler::back_edge`]).
-    unsafe fn cold_fallback(&mut self, guards: &[usize], call: Sexp, dst: u32) -> R<()> {
+    fn cold_fallback(&mut self, guards: &[usize], call: Sexp, dst: u32) -> R<()> {
         // Code that binds its base functions has no guard to fail, so nothing reaches a fallback.
         if guards.is_empty() {
             return Ok(());
@@ -4834,15 +4948,9 @@ impl Compiler {
         if let Some(element_setter) = element_setter {
             guards.extend(self.guard(call, setter, element_setter)?);
         }
-        // The call the builtin sees, as GNU R builds it: `` `f<-`(`*tmp*`, ..., value = <rhs>) ``.
-        let mut items: SmallVec<[(Sexp, Sexp); 6]> =
-            smallvec![(nil(), setter), (nil(), symbols().tmp)];
-        items.extend(rest.iter().copied());
-        items.push((symbols().value, args[1].1));
-        let setter_call = values::pairlist(&items, SexpType::Language)?;
         let variable = self.constant(target.cdr().car());
         let setter_symbol = self.constant(setter);
-        let setter_call = self.constant(setter_call);
+        let setter_call = self.setter_call(setter, target, args[1].1)?;
         let whole = self.constant(call);
         let count = rest.len() as u32 + 2;
         let mark = self.next_register;
@@ -4902,10 +5010,7 @@ impl Compiler {
 
     /// Whether the compiled assignment to `target` can take `index` as an argument it evaluates
     /// into a register: anything but `...`, `..1` or an empty argument that assigns to `target`
-    /// nowhere in its code. Such an assignment rebinds the variable while the replacement holds
-    /// its old value, which [`eval::complex_assign`] handles by copying. The instruction that
-    /// takes the registers hands them to the builtin replacement as forced promises, so nothing
-    /// is evaluated twice.
+    /// nowhere in its code.
     unsafe fn lowerable_subscript(&self, index: Sexp, target: Sexp) -> bool {
         let symbol = index.kind() == SexpType::Symbol;
         !(symbol
@@ -4913,6 +5018,23 @@ impl Compiler {
                 || index == missing_arg()
                 || eval::dot_dot_index(index).is_some()))
             && !eval::assigns_to(Gc::adopt(index), Gc::adopt(target))
+    }
+
+    /// Guards both the assignment operator and the element replacement primitive.
+    unsafe fn guard_element_assignment(
+        &mut self,
+        call: Sexp,
+        head: Sexp,
+        primitive: Sexp,
+        kind: ElementKind,
+        replacement: Sexp,
+    ) -> R<(Sexp, SmallVec<[usize; 2]>)> {
+        let replacement_symbol = values::install(replacement_name(kind))?;
+        let mut guards = SmallVec::new();
+        for (symbol, expected) in [(head, primitive), (replacement_symbol, replacement)] {
+            guards.extend(self.guard(call, symbol, expected)?);
+        }
+        Ok((replacement_symbol, guards))
     }
 
     /// `x[i] <- value`, guarded by both `<-` and the replacement function.
@@ -4929,11 +5051,8 @@ impl Compiler {
         args: &[(Sexp, Sexp)],
     ) -> R<()> {
         let target = args[0].1;
-        let replacement_symbol = values::install(replacement_name(kind))?;
-        let mut guards = Vec::new();
-        for (symbol, expected) in [(head, primitive), (replacement_symbol, replacement)] {
-            guards.extend(self.guard(call, symbol, expected)?);
-        }
+        let (replacement_symbol, guards) =
+            self.guard_element_assignment(call, head, primitive, kind, replacement)?;
         let mark = self.next_register;
         let value = self.allocate();
         self.expression(args[1].1, value)?;
@@ -4964,7 +5083,7 @@ impl Compiler {
         for (&subscript, &register) in subscripts.iter().zip(&registers) {
             if self.formals.contains(&subscript) {
                 // A missing argument selects everything, which only the general assignment
-                // does, so the instruction looks the formal up itself (see `subscript_value`).
+                // does, so the instruction looks the formal up itself (see `resolve_subscript`).
                 let symbol = self.constant(subscript);
                 self.emit(Op::Constant, &[register, symbol]);
             } else if eager
@@ -5009,8 +5128,7 @@ impl Compiler {
         if let Some(branch) = dispatching {
             self.dispatching_fallback(branch, call, dst, value);
         }
-        self.cold_fallback(&guards, call, dst)?;
-        Ok(())
+        self.cold_fallback(&guards, call, dst)
     }
 
     /// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` with one subscript that is a
@@ -5032,11 +5150,8 @@ impl Compiler {
         args: &[(Sexp, Sexp)],
     ) -> R<()> {
         let target = args[0].1;
-        let replacement_symbol = values::install(replacement_name(kind))?;
-        let mut guards = Vec::new();
-        for (symbol, expected) in [(head, primitive), (replacement_symbol, replacement)] {
-            guards.extend(self.guard(call, symbol, expected)?);
-        }
+        let (replacement_symbol, guards) =
+            self.guard_element_assignment(call, head, primitive, kind, replacement)?;
         let mark = self.next_register;
         let value = self.allocate();
         self.expression(args[1].1, value)?;
@@ -7250,6 +7365,14 @@ pub unsafe fn run_promise_on_slots(
     header: usize,
 ) -> R<Sexp> {
     let heap = crate::heap();
+    if code.has_gp(SIMPLE_ARGUMENT)
+        && *register_address(header) == heap.known().nil
+        && activity::observers() == 0
+        && let Some(value) = simple_value(code, function, header)
+    {
+        interp().visible = true;
+        return Ok(value);
+    }
     heap.root(code);
     let mark = heap.handle_mark();
     let register_count = *pool_ints(code.cdr(), REGISTERS) as usize;
@@ -7278,11 +7401,119 @@ pub unsafe fn run_promise_on_slots(
     }
 }
 
+/// The value of argument `code` that [`SIMPLE_ARGUMENT`] marks, computed directly on the slots
+/// of a frame without an environment, whose header register is `header`, for a call of
+/// `function`. A forced argument otherwise costs an activation: a resume record, the code's
+/// registers and a return, several times what the code computes. `None` when running the code
+/// could do more than compute its value: a variable is unset, missing or an unforced promise, a
+/// guarded name finds another function, an operator has operands other than plain numbers
+/// (which may dispatch or warn), or a name is not exactly one of a plain list's. The code runs
+/// as usual then, and nothing here was observable. Results are allocated only where that never
+/// collects, so the registers need no roots. Operands or a name that refuse once usually refuse
+/// again, so they take the mark off the code.
+unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
+    let heap = crate::heap();
+    let known = *heap.known();
+    let words = code.car().data().cast::<i32>().cast_const();
+    let constants = code.cdr();
+    let slot_map = pool_ints(pool_entry(constants, SLOTS), 0).cast_const();
+    let slots = register_address(header + 1).cast_const();
+    let mut registers = [known.nil; SIMPLE_REGISTERS];
+    let mut at = 0;
+    loop {
+        let index = (*words.add(at) as u32 & OP_MASK) as usize;
+        let operand = |index: usize| *words.add(at + 1 + index) as usize;
+        // The compiler checked every instruction, and tier 0 rewrites only an `Arithmetic` (to
+        // its specialized forms), so the opcode alone names the instruction.
+        let op = match OPS.get(index) {
+            Some(&op) => op,
+            None if index < OPS.len() + QUICK_ARITHMETIC.len() => Op::Arithmetic,
+            None => return None,
+        };
+        match op {
+            Op::Constant => registers[operand(0)] = pool_entry(constants, operand(1)),
+            Op::GetVar => {
+                let mut value = *slots.add(*slot_map.add(operand(2)) as usize);
+                if value.kind() == SexpType::Promise {
+                    value = value.car();
+                }
+                if value == known.unbound || value == known.missing_arg {
+                    return None;
+                }
+                registers[operand(0)] = value;
+            }
+            Op::Arithmetic => {
+                let operator = ARITHS[operand(0)].0;
+                let (left, right) = (registers[operand(2)], registers[operand(3)]);
+                let real = if form_fits(left, right, false, known.nil) {
+                    operator == Arith::Divide
+                } else if form_fits(left, right, true, known.nil) && operator != Arith::Modulo {
+                    true
+                } else {
+                    code.set_gp_bits(SIMPLE_ARGUMENT, false);
+                    return None;
+                };
+                let number = |value: Sexp| {
+                    if value.kind() == SexpType::Integer {
+                        Number::Integer(*value.data().cast::<i32>())
+                    } else {
+                        Number::Real(*value.data().cast::<f64>())
+                    }
+                };
+                registers[operand(1)] =
+                    match scalar_arithmetic(operator, real, number(left), number(right)) {
+                        Scalar::Integer(value) => {
+                            heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0])?
+                        }
+                        Scalar::Real(value) => {
+                            heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0])?
+                        }
+                        Scalar::Logical(Some(true)) => known.true_value,
+                        Scalar::Logical(Some(false)) => known.false_value,
+                        Scalar::Logical(None) => known.logical_na_value,
+                        Scalar::Declined => return None,
+                    };
+            }
+            Op::Guard => {
+                let symbol = pool_entry(constants, operand(0));
+                let expected = pool_entry(constants, operand(1));
+                let base = symbol.cdr().cdr();
+                if symbol.has_gp(gp::BOUND_ELSEWHERE)
+                    || function.tag().has_gp(gp::DETACHED)
+                    || (base != expected
+                        && (base.kind() != SexpType::Promise || base.car() != expected))
+                {
+                    return None;
+                }
+            }
+            Op::Field => {
+                let subject = registers[operand(1)];
+                let name = pool_entry(constants, operand(2)).car();
+                let position = (subject.kind() == SexpType::List
+                    && !subject.is_object()
+                    && !subject.is_altrep())
+                .then(|| element_access::named_position(subject, name))
+                .flatten();
+                let Some(position) = position else {
+                    code.set_gp_bits(SIMPLE_ARGUMENT, false);
+                    return None;
+                };
+                registers[operand(0)] = *subject.data().cast::<Sexp>().add(position);
+            }
+            Op::Return => return Some(registers[operand(0)]),
+            // A fused program that declines goes on with the instructions it stands for.
+            Op::Visible | Op::Fused | Op::Unfused => {}
+            _ => return None,
+        }
+        at += INSTRUCTION_LENGTHS[index] as usize;
+    }
+}
+
 unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
     let header = interp().bytecode.registers.len();
     reserve_registers(header + 1)?;
     *register_address(header) = env;
-    let result = run_at(function, code, header, header + 1);
+    let result = run_at::<false>(function, code, header, header + 1);
     interp().bytecode.registers.truncate(header);
     result
 }
@@ -7290,7 +7521,7 @@ unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
 /// Runs the body of `function`, compiled to `code`, in the slot frame whose header register is
 /// `header` and whose `slots` slots follow it. The caller truncates the register file to the header.
 pub unsafe fn run_slots(function: Sexp, header: usize, slots: usize) -> R<Sexp> {
-    run_at(function, function.cdr(), header, header + 1 + slots)
+    run_at::<false>(function, function.cdr(), header, header + 1 + slots)
 }
 
 /// How many slots the frame of `code`, compiled with a slot table, has.
@@ -7307,13 +7538,22 @@ pub unsafe fn frame_slot_names<'a>(function: Sexp) -> &'a [Sexp] {
 
 /// Runs `code` in the activation whose header register is `header` and whose own registers
 /// start at `base`, after the header and any slots.
-unsafe fn run_at(function: Sexp, code: Sexp, header: usize, base: usize) -> R<Sexp> {
+///
+/// `DIRECT` is a call from compiled code whose planned frame reserved the registers
+/// ([`call_compiled`]): a body with optimized code enters it at once, without the schedule.
+unsafe fn run_at<const DIRECT: bool>(
+    function: Sexp,
+    code: Sexp,
+    header: usize,
+    base: usize,
+) -> R<Sexp> {
     let heap = crate::heap();
     heap.root(code);
     let mark = heap.handle_mark();
     let constants = code.cdr();
-    let register_count = *pool_ints(constants, REGISTERS) as usize;
-    reserve_registers(base + register_count)?;
+    if !DIRECT {
+        reserve_registers(base + *pool_ints(constants, REGISTERS) as usize)?;
+    }
     let profile = pool_ints(constants, PROFILE);
     let entries = (*profile.add(profile::ENTRIES)).saturating_add(1);
     *profile.add(profile::ENTRIES) = entries;
@@ -7340,8 +7580,17 @@ unsafe fn run_at(function: Sexp, code: Sexp, header: usize, base: usize) -> R<Se
     };
     // The tiers' schedule fires at a few entries of a body, so the common entry runs the code
     // here, in this frame, and the scheduled one goes out of line.
-    let result = if entries >= *profile.add(profile::NEXT) {
-        run_scheduled_entry(&mut machine, entries)
+    let result = if DIRECT
+        && let Some(tier) = tier()
+        && pool_entry(constants, TIER1) != nil()
+    {
+        match (tier.enter)(&mut machine) {
+            Some(TierExit::Finished(result)) => result,
+            exit => run_tier_exit(&mut machine, exit),
+        }
+    } else if entries >= *profile.add(profile::NEXT) {
+        let exit = entry_event(&mut machine, entries);
+        run_tier_exit(&mut machine, exit)
     } else {
         execute_code(&mut machine, 0)
     };
@@ -7396,11 +7645,11 @@ pub unsafe fn resume_slots(
     }
 }
 
-/// Runs an activation whose entry the tiers' schedule picked: the optimizing tier may run it,
-/// or hand it back to resume at a pc.
+/// Runs an activation the optimizing tier may have run, as its exit says: finished, handed
+/// back to resume at a pc, or not entered.
 #[inline(never)]
-unsafe fn run_scheduled_entry(machine: &mut Machine<'_>, entries: i32) -> R<Sexp> {
-    match entry_event(machine, entries) {
+unsafe fn run_tier_exit(machine: &mut Machine<'_>, exit: Option<TierExit>) -> R<Sexp> {
+    match exit {
         Some(TierExit::Finished(result)) => result,
         Some(TierExit::Resume { pc, pending }) => match pending {
             Some(unwind) => {
@@ -7561,6 +7810,87 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
     }
     (*STEP_HANDLERS.as_ptr().add(op_index(state.code, pc)))(state, pc);
     step_end(state)
+}
+
+/// The closure call at `pc` for the optimizing tier, when its callee has compiled code: the
+/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]) and the body runs in a
+/// nested activation ([`run_at`]), which enters the compiled code directly, with no resume
+/// record, reload or dispatch on either side. A deoptimized body goes on in tier 0 inside that
+/// activation. A call the plan does not take runs as [`step_one`] runs it.
+pub unsafe fn call_compiled(
+    stepper: &mut Stepper,
+    machine: &mut Machine<'_>,
+    pc: usize,
+) -> StepEnd {
+    let state = stepper.state(machine);
+    let planned = if *state.header == (*state.heap).known().nil {
+        push_planned_frame::<false, false, false, GUARDING>(state, pc)
+    } else {
+        push_planned_frame::<true, false, false, GUARDING>(state, pc)
+    };
+    let returned = match planned {
+        Planned::Declined => return step_call(stepper, pc),
+        Planned::Left(references, result) => {
+            if (*state.interp).references_used != references {
+                eval::release_references(references);
+            }
+            result
+        }
+        Planned::Pushed(frame) => {
+            let base = frame.header + 1 + frame.slots;
+            let result = eval::on_large_stack(|| {
+                run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
+            });
+            // The lean return when the frame has nothing to run or keep on the way out.
+            match result {
+                Ok(value)
+                    if *register_address(frame.header) == nil()
+                        && activity::hooks() == 0
+                        && (pop_planned_frame::<false, GUARDING>(
+                            state,
+                            frame.depth,
+                            frame.header,
+                            base,
+                            frame.references,
+                            value,
+                        ) || pop_planned_frame::<true, GUARDING>(
+                            state,
+                            frame.depth,
+                            frame.header,
+                            base,
+                            frame.references,
+                            value,
+                        )) =>
+                {
+                    Ok(value)
+                }
+                result => {
+                    let returned = eval::leave(frame.depth as usize, result);
+                    if (*state.interp).references_used != frame.references {
+                        eval::release_references(frame.references);
+                    }
+                    returned
+                }
+            }
+        }
+    };
+    // The callee may have grown the register file.
+    state.registers = register_address(state.machine.base);
+    state.header = register_address(state.machine.header);
+    match returned {
+        Ok(value) => {
+            // A failed speculation on the call saw this result, as for a stepped call.
+            state.feedback = pool_ints(state.constants, FEEDBACK);
+            state.record(pc, value);
+            *state.registers.add(*state.code.add(pc + 1) as usize) = value;
+            release(state);
+            StepEnd::Next
+        }
+        Err(unwind) => {
+            state.exit = Err(unwind);
+            StepEnd::Failed
+        }
+    }
 }
 
 /// How an instruction the optimizing tier stepped ended ([`step_one`]). A failure's unwind
@@ -7847,11 +8177,6 @@ pub unsafe fn lookup_hints(code: Sexp) -> *mut u32 {
     LookupCache::of(code).hints
 }
 
-/// Records `value`'s kind as type feedback for the instruction at `pc`.
-pub unsafe fn record_value(code: Sexp, pc: usize, value: Sexp) {
-    record_feedback(code.cdr(), pc, value);
-}
-
 /// Marks the `GetVar` at `pc` as one that called an active binding.
 pub unsafe fn record_active_binding(code: Sexp, pc: usize) {
     if let Some(bits) = values::ints_mut(code.cdr().element(FEEDBACK)).get_mut(pc) {
@@ -8091,6 +8416,9 @@ enum Flow {
     Goto(usize),
     /// Nowhere: the activation returns this value.
     Done(Sexp),
+    /// Nowhere: a prologue answered the call, and the activation returns this value without
+    /// running the rest of the body.
+    Answered(Sexp),
 }
 
 /// An op handler. Every instruction ends by tail-calling the handler of the next one, so the
@@ -8228,6 +8556,14 @@ unsafe fn reload(state: &mut Activation<'_, '_>) {
 /// Forgets the callers of bodies entered in place, for an unwind to top level that skipped
 /// their returns.
 pub fn forget_resumes(state: &mut State) {
+    // As a forcing that failed leaves it: the next force restarts the code with a warning.
+    for forcing in state.forces.drain(..) {
+        // SAFETY: the trace kept the promise alive.
+        unsafe {
+            forcing.promise.set_gp_bits(eval::PROMISE_SEEN, false);
+            forcing.promise.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
+        }
+    }
     state.resumes.clear();
     state.loop_states.clear();
 }
@@ -8252,6 +8588,19 @@ struct Resume {
     references: u32,
     /// How many [`State::loop_states`] were in use before the callee took its own.
     loop_mark: u32,
+}
+
+/// The [`Resume::depth`] of an argument reference's code that the dispatch loop runs in place
+/// ([`force_code_reference`]), which enters no frame; the instruction at [`Resume::call_at`] runs
+/// again once the reference holds its value.
+const FORCING: u32 = u32::MAX;
+
+/// An argument reference whose code the dispatch loop runs in place, with what forcing it on a
+/// nested loop ([`run_promise_on_slots`]) would restore once the code returns.
+struct Forcing {
+    promise: Sexp,
+    srcref: Sexp,
+    previous_owner: u32,
 }
 
 /// Continues the dispatch loop in the body of the call [`eval::enter`] set up as `entered`,
@@ -8342,7 +8691,7 @@ unsafe fn count_entry(state: &mut Activation<'_, '_>) -> usize {
     scheduled_entry_in_place(state, entries)
 }
 
-/// [`run_scheduled_entry`] for a body entered in place.
+/// [`run_at`]'s scheduled entry for a body entered in place.
 #[inline(never)]
 unsafe fn scheduled_entry_in_place(state: &mut Activation<'_, '_>, entries: i32) -> usize {
     // Compiled code runs on the native stack, and a call it hands to this loop may enter the
@@ -8363,7 +8712,14 @@ unsafe fn scheduled_entry_in_place(state: &mut Activation<'_, '_>, entries: i32)
     match event {
         Some(TierExit::Finished(Ok(value))) => leave_fast::<false, false, GUARDING>(state, value)
             .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
-            .or_else(|| (state.stepping && leave_stepped(state, value)).then_some(STOP))
+            .or_else(|| {
+                if state.stepping {
+                    leave_fast::<false, true, GUARDING>(state, value)
+                        .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
+                } else {
+                    None
+                }
+            })
             .or_else(|| {
                 if activity::summary_only() {
                     leave_summarized(state, value)
@@ -8411,6 +8767,19 @@ unsafe fn resume_caller(state: &mut Activation<'_, '_>, mut result: R<Sexp>) -> 
         if bytecode.resumes.len() <= state.resume_base {
             state.exit = result;
             return STOP;
+        }
+        if bytecode
+            .resumes
+            .last()
+            .is_some_and(|resume| resume.depth == FORCING)
+        {
+            match forced(state, result) {
+                Ok(pc) => return pc,
+                Err(unwind) => {
+                    result = Err(unwind);
+                    continue;
+                }
+            }
         }
         let Some(resume) = bytecode.resumes.pop() else {
             unreachable!("the dispatch loop's resume records are above its base");
@@ -8471,6 +8840,74 @@ unsafe fn resume_caller(state: &mut Activation<'_, '_>, mut result: R<Sexp>) -> 
                 Ok(pc) => return pc,
                 Err(unwind) => result = Err(unwind),
             },
+        }
+    }
+}
+
+/// Ends the in-place run of an argument reference's code ([`force_code_reference`]) with `result`,
+/// as [`run_promise_on_slots`] ends it: back in the activation that read the reference, whose
+/// reading instruction gets the value. A failure is where that activation's loop takes it, or
+/// an unwind further out.
+#[inline(never)]
+unsafe fn forced(state: &mut Activation<'_, '_>, result: R<Sexp>) -> R<usize> {
+    let interp = &mut *state.interp;
+    let bytecode = &mut interp.bytecode;
+    let (
+        Some(forcing),
+        Some(&Resume {
+            call_at: at,
+            references,
+            ..
+        }),
+    ) = (bytecode.forces.pop(), bytecode.resumes.last())
+    else {
+        unreachable!("a forcing resume record has its forcing");
+    };
+    bytecode.registers.truncate(state.machine.base);
+    interp.srcref = forcing.srcref;
+    interp.slot_owner = forcing.previous_owner;
+    let result = match result {
+        Err(Unwind::Error(failure)) => Err(conditions::signal_error(failure)),
+        other => other,
+    };
+    let interp = &mut *state.interp;
+    let resumes = &mut interp.bytecode.resumes;
+    let resume = resumes.as_ptr().add(resumes.len() - 1);
+    let machine = &mut *state.machine;
+    machine.function = (*resume).function;
+    machine.code = (*resume).code;
+    machine.header = (*resume).header;
+    machine.base = (*resume).base;
+    machine.mark = (*resume).mark;
+    machine.loops = &mut *(*resume).loops;
+    resumes.set_len(resumes.len() - 1);
+    reload(state);
+    if interp.references_used != references {
+        eval::release_references(references);
+    }
+    let promise = forcing.promise;
+    promise.set_gp_bits(eval::PROMISE_SEEN, false);
+    match result {
+        Ok(value) => {
+            // The code can detach the reference, which then holds its caller's environment and
+            // settles as any promise does.
+            if promise.has_gp(eval::CODE_REFERENCE) {
+                (*state.heap).settle_promise_value(promise, value);
+            } else {
+                (*state.heap).settle_promise(promise, value);
+            }
+            release(state);
+            // `Argument` passes on an empty argument, which `GetVar` reports.
+            if value == (*state.heap).known().missing_arg {
+                return Ok(at);
+            }
+            state.record(at, value);
+            *state.registers.add(*state.code.add(at + 1) as usize) = value;
+            Ok(at + 1 + operand_count(Op::GetVar))
+        }
+        Err(unwind) => {
+            promise.set_gp_bits(eval::PROMISE_INTERRUPTED, true);
+            continue_after(state.machine, at, unwind)
         }
     }
 }
@@ -8564,6 +9001,11 @@ unsafe fn advance<const SINGLE: bool>(
         Ok(Flow::Next) => next,
         Ok(Flow::Goto(pc)) => pc,
         Ok(Flow::Done(value)) => finished(state, Ok(value)),
+        // The frame ends as `Return` ends one with nothing to run or keep on the way out,
+        // which `finished` would leave to the generic path.
+        Ok(Flow::Answered(value)) => leave_fast::<false, false, GUARDING>(state, value)
+            .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
+            .unwrap_or_else(|| finished(state, Ok(value))),
         Err(unwind) => failed::<SINGLE>(state, at, unwind),
     }
 }
@@ -8706,21 +9148,40 @@ macro_rules! dispatch {
 /// The generic handlers, which the fast paths fall back to.
 const GENERIC_HANDLERS: [Handler; HANDLER_COUNT] = handler_table::<false>();
 
+/// Where a fast handler goes when its fast path declines: the op's generic handler, or the
+/// handler an entry of [`fast_paths`] names.
+macro_rules! declined {
+    ($state:ident, $at:ident, $op:ident) => {
+        become GENERIC_HANDLERS[Op::$op as usize]($state, $at)
+    };
+    ($state:ident, $at:ident, $op:ident, $declined:ident) => {
+        become $declined($state, $at)
+    };
+}
+
+/// The state bits of an argument reference that [`force_code_reference`] leaves to the generic
+/// handler, with `ARGUMENT_REFERENCE` itself, which it requires.
+const UNFORCEABLE: u16 =
+    eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED | gp::CHECKED_PROMISE | gp::ARGUMENT_REFERENCE;
+
 /// Defines a fast handler per op around a fast path, which answers the next pc or `None` to
-/// run the generic handler, and the table that puts them in place of the generic ones.
+/// run the generic handler (or the entry's own declined handler), and the table that puts them
+/// in place of the generic ones.
 macro_rules! fast_paths {
-    ($($name:ident: $op:ident, $fast:ident;)*) => {
+    ($($name:ident: $op:ident, $fast:ident $(, $declined:ident)?;)*) => {
         $(
             unsafe fn $name(state: &mut Activation<'_, '_>, at: usize) {
                 if let Some(next) = $fast(state, at) {
                     dispatch!(state, next);
                 }
-                become GENERIC_HANDLERS[Op::$op as usize](state, at)
+                declined!(state, at, $op $(, $declined)?)
             }
         )*
 
         const fn fast_path_table(mut table: [Handler; HANDLER_COUNT]) -> [Handler; HANDLER_COUNT] {
             $(table[Op::$op as usize] = $name;)*
+            table[Op::Argument as usize] = fast_get_var;
+            table[Op::Subscript as usize] = fast_get_var;
             table[Op::CallGeneric as usize] = fast_call_generic;
             table[Op::CallRebinding as usize] = fast_call_rebinding;
             table[Op::Return as usize] = fast_return;
@@ -8730,9 +9191,7 @@ macro_rules! fast_paths {
 }
 
 fast_paths! {
-    fast_get_var: GetVar, get_var_fast;
-    fast_argument: Argument, get_var_fast;
-    fast_subscript: Subscript, get_var_fast;
+    fast_get_var: GetVar, get_var_fast, get_var_declined;
     fast_get_fun: GetFun, get_fun_fast;
     fast_set_var: SetVar, set_var_fast;
     fast_guard: Guard, guard_fast;
@@ -8747,6 +9206,116 @@ fast_paths! {
     fast_sub_assign: SubAssign, sub_assign_fast;
     fast_field: Field, field_fast;
     fast_at_slot: At, at_fast;
+}
+
+/// `GetVar`, `Argument` or `Subscript` when [`get_var_fast`] declined. An unforced argument
+/// reference in a slot of the running frame, to its caller's compiled argument code
+/// ([`eval::code_reference`]), goes to [`force_code_reference`], and every other read to the
+/// generic handler. The test makes no call, so a declined read of a variable outside the slots
+/// saves no register.
+#[inline(never)]
+unsafe fn get_var_declined(state: &mut Activation<'_, '_>, at: usize) {
+    let slot = match state.slot_map.is_null() {
+        true => -1,
+        false => *state.slot_map.add(*state.code.add(at + 3) as usize),
+    };
+    if slot >= 0 && *state.header == (*state.heap).known().nil {
+        let promise = *state.header.add(1 + slot as usize);
+        if promise.kind() == SexpType::Promise
+            && promise.gp() & UNFORCEABLE == gp::ARGUMENT_REFERENCE
+            && promise.car() == (*state.heap).known().unbound
+            && promise.tag().kind() == SexpType::Bytecode
+        {
+            become force_code_reference(state, at);
+        }
+    }
+    become GENERIC_HANDLERS[op_index(state.code, at)](state, at)
+}
+
+/// Forces the code reference [`get_var_declined`] found in a slot of the running frame as the
+/// next activation of the dispatch loop: on the slots of the frame that made the reference, as
+/// [`run_promise_on_slots`] runs it on a nested loop, and the activation's `Return` ends it
+/// ([`forced`]). The generic handler takes a read while stepping or observed, below a nested
+/// loop that keeps no resume records, under a tracked move, or with no room for the code's
+/// registers.
+#[inline(never)]
+unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
+    let interp = &mut *state.interp;
+    let known = (*state.heap).known();
+    if state.stepping
+        || state.resume_base == NO_RESUMES
+        || activity::observers() != 0
+        || crate::moves::tracking()
+    {
+        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+    }
+    let slot = *state.slot_map.add(*state.code.add(at + 3) as usize);
+    let promise = *state.header.add(1 + slot as usize);
+    let code = promise.tag();
+    let target = promise.attrib().data().cast::<i32>();
+    let (owner, header) = (*target as usize, *target.add(2) as usize);
+    let function = match interp.frames.get(owner) {
+        Some(frame) if frame.slots as usize == header => frame.function.raw(),
+        _ => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
+    };
+    if code.has_gp(SIMPLE_ARGUMENT)
+        && *register_address(header) == known.nil
+        && let Some(value) = simple_value(code, function, header)
+    {
+        if activity::enabled() {
+            activity::record(Counter::PromisesForced);
+        }
+        (*state.heap).settle_promise_value(promise, value);
+        (*state.interp).visible = true;
+        state.record(at, value);
+        *state.registers.add(*state.code.add(at + 1) as usize) = value;
+        dispatch!(state, at + const { 1 + operand_count(Op::GetVar) });
+    }
+    let bytecode = &mut interp.bytecode;
+    let base = bytecode.registers.len();
+    let end = base + *pool_ints(code.cdr(), REGISTERS) as usize;
+    if end > bytecode.registers.capacity() {
+        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+    }
+    if activity::enabled() {
+        activity::record(Counter::PromisesForced);
+    }
+    promise.set_gp_bits(eval::PROMISE_SEEN, true);
+    // Visible before the code runs, as `op_get_var` is before it forces, so code that ends
+    // in an assignment leaves its value invisible (`withVisible(x)`).
+    interp.visible = true;
+    bytecode.forces.push(Forcing {
+        promise,
+        srcref: interp.srcref,
+        previous_owner: interp.slot_owner,
+    });
+    interp.slot_owner = owner as u32;
+    // The code's registers start as `NULL`, as a callee's do ([`call_fast`]).
+    let registers = bytecode.registers.as_mut_ptr();
+    for index in base..end {
+        registers.add(index).write(known.nil);
+    }
+    bytecode.registers.set_len(end);
+    let machine = &mut *state.machine;
+    bytecode.resumes.push(Resume {
+        function: machine.function,
+        code: machine.code,
+        header: machine.header,
+        base: machine.base,
+        mark: machine.mark,
+        loops: std::ptr::from_mut(std::mem::take(&mut machine.loops)),
+        call_at: at,
+        depth: FORCING,
+        references: interp.references_used,
+        loop_mark: bytecode.loop_states.len() as u32,
+    });
+    machine.function = function;
+    machine.code = code;
+    machine.header = header;
+    machine.base = base;
+    machine.mark = (*state.heap).handle_mark();
+    reload(state);
+    dispatch!(state, 0);
 }
 
 /// The fast handler of `CallGeneric`. Unlike the other fast paths, [`call_fast`] can end the
@@ -8981,23 +9550,82 @@ const SUMMARIZED: u8 = 2;
 #[inline(never)]
 unsafe fn return_stepped(state: &mut Activation<'_, '_>, at: usize) -> bool {
     let value = *state.registers.add(*state.code.add(at + 1) as usize);
-    leave_stepped(state, value)
-}
-
-/// Ends a stepped call's callee with `value` when the lean exit applies, as [`leave_fast`] does.
-#[inline(always)]
-unsafe fn leave_stepped(state: &mut Activation<'_, '_>, value: Sexp) -> bool {
     leave_fast::<false, true, GUARDING>(state, value)
         .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
         .is_some()
 }
 
 /// `CallGeneric` of a closure whose site has a prepared plan ([`prepare_plan`]), while nothing
-/// observes calls: the arguments are written once, onto the frame argument stack, the slots
-/// are filled from them by the plan's sources, the call's frame is pushed, and the dispatch
-/// loop goes on in the callee's body. Nothing is matched, no Rust frame is entered, and
-/// nothing is allocated unless the argument reference pool grows or the callee collects
-/// arguments in `...`.
+/// observes calls: the call's frame is pushed ([`push_planned_frame`]) and the dispatch loop
+/// goes on in the callee's body. No Rust frame is entered. The const parameters are
+/// [`push_planned_frame`]'s; under [`SUMMARIZED`] the copy also counts the call and the
+/// callee's entry.
+#[inline(always)]
+unsafe fn call_fast<
+    const BY_NAME: bool,
+    const SPREAD: bool,
+    const DECLINED: bool,
+    const HOOKS: u8,
+>(
+    state: &mut Activation<'_, '_>,
+    at: usize,
+) -> Option<usize> {
+    if state.resume_base == NO_RESUMES {
+        return None;
+    }
+    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS>(state, at) {
+        Planned::Declined => None,
+        Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
+        Planned::Pushed(frame) => {
+            switch_to_callee(
+                state,
+                at,
+                frame.function,
+                frame.header,
+                frame.slots,
+                frame.depth,
+                frame.references,
+                frame.loops,
+            );
+            if HOOKS == SUMMARIZED {
+                activity::record(Counter::ClosureCalls);
+                count_code_entry(state.machine.code);
+            }
+            Some(count_entry(state))
+        }
+    }
+}
+
+/// What [`push_planned_frame`] did with a call.
+enum Planned {
+    /// Nothing: the call needs the general path.
+    Declined,
+    Pushed(PlannedFrame),
+    /// The call ended with this result before its body started. The argument references it
+    /// took from the pool above the mark go back.
+    Left(u32, R<Sexp>),
+}
+
+/// The frame of a call [`push_planned_frame`] pushed, and what returning from it needs.
+#[derive(Clone, Copy)]
+struct PlannedFrame {
+    function: Sexp,
+    /// The callee's header register, just below its slots.
+    header: usize,
+    slots: usize,
+    /// How many frames the stack holds with the callee's, which [`eval::leave`] takes.
+    depth: u32,
+    /// [`Interp::references_used`] before the call collected its arguments.
+    references: u32,
+    /// How many loop states the callee's body takes.
+    loops: usize,
+}
+
+/// The first half of a closure call whose site has a prepared plan, which tier 0
+/// ([`call_fast`]) and the optimizing tier ([`call_compiled`]) share: the arguments are written
+/// once, onto the frame argument stack, the slots are filled from them by the plan's sources,
+/// and the call's frame is pushed. Nothing is matched and nothing is allocated unless the
+/// argument reference pool grows or the callee collects arguments in `...`.
 ///
 /// `BY_NAME` says where the arguments are read, and it must agree with the calling frame's
 /// header register. While the register is `NULL` the caller's code runs on its slots, an
@@ -9023,10 +9651,9 @@ unsafe fn leave_stepped(state: &mut Activation<'_, '_>, value: Sexp) -> bool {
 /// `DECLINED` takes a closure with a native entry, for the caller that has tried the entry
 /// ([`call_declined`]); every other copy leaves such a closure to the handler that tries it.
 ///
-/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it counts
-/// the call and the callee's entry.
+/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]).
 #[inline(always)]
-unsafe fn call_fast<
+unsafe fn push_planned_frame<
     const BY_NAME: bool,
     const SPREAD: bool,
     const DECLINED: bool,
@@ -9034,7 +9661,7 @@ unsafe fn call_fast<
 >(
     state: &mut Activation<'_, '_>,
     at: usize,
-) -> Option<usize> {
+) -> Planned {
     let interp = &mut *state.interp;
     let heap = state.heap;
     let known = (*heap).known();
@@ -9045,11 +9672,10 @@ unsafe fn call_fast<
     // read and the callee's caller.
     let caller_env = if BY_NAME { *state.header } else { nil };
     if at + 1 >= feedback.length() as usize
-        || state.resume_base == NO_RESUMES
         || BY_NAME != (*state.header != nil)
         || (HOOKS == GUARDING && activity::hooks() != 0)
     {
-        return None;
+        return Planned::Declined;
     }
     let fast = if BY_NAME {
         PLAN_FAST_BY_NAME
@@ -9060,7 +9686,7 @@ unsafe fn call_fast<
     let function = *state.registers.add(*code.add(at + 2) as usize);
     let plans = &mut interp.bytecode.call_plans;
     if word <= 0 || word as usize > plans.rows.len() || function.kind() != SexpType::Closure {
-        return None;
+        return Planned::Declined;
     }
     debug_assert_eq!(
         crate::observer_bits(),
@@ -9083,7 +9709,7 @@ unsafe fn call_fast<
         || function == interp.namespace_loader
         || function == interp.do_call
     {
-        return None;
+        return Planned::Declined;
     }
     let shape = (*row).shape;
     let (slots, loops) = (shape.slots as usize, (*row).loops as usize);
@@ -9095,7 +9721,7 @@ unsafe fn call_fast<
         || (loops != 0
             && interp.bytecode.loop_states.len() + loops > interp.bytecode.loop_states.capacity())
     {
-        return None;
+        return Planned::Declined;
     }
     let call_index = *code.add(at + 3) as usize;
     let references = interp.references_used;
@@ -9115,7 +9741,7 @@ unsafe fn call_fast<
                 || item.car() == missing_value
                 || tag_words(item.tag()) != [*tags.add(2 * index), *tags.add(2 * index + 1)]
             {
-                return None;
+                return Planned::Declined;
             }
             item = item.cdr();
         }
@@ -9123,7 +9749,7 @@ unsafe fn call_fast<
         // argument. A slot that was never set belongs to a function without the formal, whose
         // `...` is an enclosing function's.
         if item.kind() == SexpType::Dots || (dots_count == 0 && item != missing_value) {
-            return None;
+            return Planned::Declined;
         }
         (dots, dots_count)
     } else {
@@ -9139,7 +9765,7 @@ unsafe fn call_fast<
         } else {
             match site_effect_free(row, function) {
                 Ok(holds) => holds,
-                Err(unwind) => return Some(failed::<false>(state, at, unwind)),
+                Err(unwind) => return Planned::Left(interp.references_used, Err(unwind)),
             }
         };
     let count = site_count - usize::from(SPREAD) + dots_count;
@@ -9207,7 +9833,31 @@ unsafe fn call_fast<
                             eval::env_reference(caller_env, expression)
                         }
                     } else if kind == ARGUMENT_CODE {
-                        eval::code_reference(owner, expression)
+                        // The pool's next reference, given back by the last call from this
+                        // site with the same code, needs only its target aimed.
+                        let index = interp.references_used as usize;
+                        match interp.references.get(index) {
+                            Some(&PooledReference { promise, target })
+                                if promise.refcount() == 1
+                                    && promise.tag() == expression
+                                    && promise.attrib() == target
+                                    && promise.gp()
+                                        & (eval::CODE_REFERENCE
+                                            | eval::PROMISE_SEEN
+                                            | eval::PROMISE_INTERRUPTED)
+                                        == eval::CODE_REFERENCE =>
+                            {
+                                debug_assert!(promise.car() == unbound);
+                                let aim = target.data().cast::<i32>();
+                                aim.write(owner as i32);
+                                aim.add(1).write(eval::NO_REFERENCE_SLOT as i32);
+                                aim.add(2).write(interp.frames[owner].slots as i32);
+                                interp.references_used += 1;
+                                activity::count(Counter::ArgumentReferences);
+                                Ok(promise)
+                            }
+                            _ => eval::code_reference(owner, expression),
+                        }
                     } else {
                         let slot = if kind >= 0 {
                             kind as u32
@@ -9223,7 +9873,8 @@ unsafe fn call_fast<
                                     && promise.cdr() == expression
                                     && promise.tag() == nil
                                     && promise.attrib() == target
-                                    && !promise.has_gp(eval::PROMISE_INTERRUPTED) =>
+                                    && !promise
+                                        .has_gp(eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED) =>
                             {
                                 debug_assert!(promise.car() == unbound);
                                 let aim = target.data().cast::<i32>();
@@ -9240,7 +9891,7 @@ unsafe fn call_fast<
                     match reference {
                         Ok(reference) => reference,
                         Err(unwind) => {
-                            return Some(call_fast_left(state, at, references, Err(unwind)));
+                            return Planned::Left(references, Err(unwind));
                         }
                     }
                 }
@@ -9274,7 +9925,7 @@ unsafe fn call_fast<
             Ok(dots) => dots,
             Err(unwind) => {
                 interp.frame_args.truncate(args_start);
-                return Some(call_fast_left(state, at, references, Err(unwind)));
+                return Planned::Left(references, Err(unwind));
             }
         };
     }
@@ -9351,25 +10002,17 @@ unsafe fn call_fast<
     if promised != 0
         && let Err(unwind) = eval::default_promises(depth, promised)
     {
-        let result = eval::leave(depth + 1, Err(unwind));
-        return Some(call_fast_left(state, at, references, result));
+        return Planned::Left(references, eval::leave(depth + 1, Err(unwind)));
     }
     interp.slot_owner = depth as u32;
-    switch_to_callee(
-        state,
-        at,
+    Planned::Pushed(PlannedFrame {
         function,
         header,
         slots,
-        depth as u32 + 1,
+        depth: depth as u32 + 1,
         references,
         loops,
-    );
-    if HOOKS == SUMMARIZED {
-        activity::record(Counter::ClosureCalls);
-        count_code_entry(state.machine.code);
-    }
-    Some(count_entry(state))
+    })
 }
 
 /// [`effects::effect_free`] for a call of `function` at the site of `row`, which keeps the
@@ -9450,8 +10093,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     value: Sexp,
 ) -> Option<usize> {
     let interp = &mut *state.interp;
-    let heap = &mut *state.heap;
-    let nil = heap.known().nil;
+    let nil = (*state.heap).known().nil;
     let count = interp.bytecode.resumes.len();
     // A stepped call's callee returns to the optimizing tier, not to the caller's code.
     let returns_to_tier = state.stepping && count == state.resume_base + 1;
@@ -9462,16 +10104,91 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     {
         return None;
     }
-    let depth = interp.bytecode.resumes.get_unchecked(count - 1).depth as usize;
-    if depth != interp.frames.len() || crate::annotations::checks_pending() {
+    let resume = interp.bytecode.resumes.get_unchecked(count - 1);
+    let (depth, references) = (resume.depth, resume.references);
+    if depth == FORCING {
+        return forced(state, Ok(value)).ok();
+    }
+    if !pop_planned_frame::<DISCARD, HOOKS>(
+        state,
+        depth,
+        state.machine.header,
+        state.machine.base,
+        references,
+        value,
+    ) {
         return None;
     }
+    let interp = &mut *state.interp;
+    let Some(resume) = interp.bytecode.resumes.pop() else {
+        unreachable!("the dispatch loop's resume records are above its base");
+    };
+    interp
+        .bytecode
+        .loop_states
+        .truncate(resume.loop_mark as usize);
+    let machine = &mut *state.machine;
+    machine.function = resume.function;
+    machine.code = resume.code;
+    machine.header = resume.header;
+    machine.base = resume.base;
+    machine.mark = resume.mark;
+    machine.loops = &mut *resume.loops;
+    reload(state);
+    let call_at = resume.call_at;
+    if STEPPED {
+        // As in `resume_caller`: a failed speculation on the stepped call saw this result.
+        state.feedback = pool_ints(state.constants, FEEDBACK);
+    }
+    state.record(call_at, value);
+    *state.registers.add(*state.code.add(call_at + 1) as usize) = value;
+    release(state);
+    let next = after_instruction(state.code, call_at);
+    if STEPPED {
+        state.exit = Ok(nil);
+        state.stepped = next;
+        return Some(STOP);
+    }
+    Some(next)
+}
+
+/// The second half of a call's lean return, which tier 0 ([`leave_fast`]) and the optimizing
+/// tier ([`call_compiled`]) share: pops the frame [`push_planned_frame`] pushed, the `depth`th,
+/// whose header register is at `header` and whose body's registers start at `base`, and
+/// gives back the argument references above `references`. The caller has checked that the
+/// header register holds `NULL`. `false`, with nothing changed, when the frame has something
+/// to run or keep on the way out, which [`eval::leave`] does.
+///
+/// Without `DISCARD` it takes the frames that handed out no environment. With it, it takes
+/// the ones that did while their code stayed on the slots (a callee asked for its parent
+/// frame, or a promise or a closure was made over the frame): when nothing that outlives the
+/// frame names that environment ([`eval::outliving_cause`]) it dies here, as [`eval::leave`]
+/// would find.
+///
+/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it also
+/// takes the summary's census of package calls.
+#[inline(always)]
+unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
+    state: &Activation<'_, '_>,
+    depth: u32,
+    header: usize,
+    base: usize,
+    references: u32,
+    value: Sexp,
+) -> bool {
+    let interp = &mut *state.interp;
+    let heap = &mut *state.heap;
+    let nil = heap.known().nil;
+    if depth as usize != interp.frames.len() || crate::annotations::checks_pending() {
+        return false;
+    }
+    let depth = depth as usize;
     let frame = &interp.frames[depth - 1];
     let pending = frame.pending.raw();
     if !frame.on_exit.is_empty() || DISCARD == (pending == nil) {
-        return None;
+        return false;
     }
-    debug_assert!(frame.env.raw() == nil && frame.slots as usize == state.machine.header);
+    debug_assert!(frame.env.raw() == nil && frame.slots as usize == header);
     // A counted reference to the environment may be one that dies with the frame, such as a
     // closure only the frame's slots hold, which `outliving_cause` works out.
     let outlived = DISCARD
@@ -9484,9 +10201,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
                 heap.allow_collection();
                 // A failed lift leaves each variable in its slot or its cell and the frame
                 // on its slots, so the general return lifts again and raises the error.
-                if lifted.is_err() {
-                    return None;
-                }
+                let Ok(_) = lifted else { return false };
                 true
             }
             None => false,
@@ -9521,35 +10236,19 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
         heap.release_frame(pending, value, created);
     }
     interp.frame_closures.truncate(closures as usize);
-    let header = state.machine.header;
     let registers = &mut interp.bytecode.registers;
-    registers.truncate(state.machine.base);
+    registers.truncate(base);
     heap.release_slots(registers.get_unchecked_mut(header + 1..));
     registers.truncate(header);
-    let Some(resume) = interp.bytecode.resumes.pop() else {
-        unreachable!("the dispatch loop's resume records are above its base");
-    };
-    interp
-        .bytecode
-        .loop_states
-        .truncate(resume.loop_mark as usize);
-    let machine = &mut *state.machine;
-    machine.function = resume.function;
-    machine.code = resume.code;
-    machine.header = resume.header;
-    machine.base = resume.base;
-    machine.mark = resume.mark;
-    machine.loops = &mut *resume.loops;
-    reload(state);
     // A slot reference goes back to the pool by giving up its value; whatever else a reference
     // changed (its code, its environment, its target) the general release restores.
-    let mark = resume.references as usize;
+    let mark = references as usize;
     let mut used = interp.references_used as usize;
     while used > mark {
         let PooledReference { promise, target } = *interp.references.get_unchecked(used - 1);
-        if promise.cdr().kind() != SexpType::Symbol
-            || promise.tag() != nil
-            || promise.attrib() != target
+        if promise.attrib() != target
+            || !promise.has_gp(eval::CODE_REFERENCE)
+                && (promise.cdr().kind() != SexpType::Symbol || promise.tag() != nil)
         {
             break;
         }
@@ -9560,23 +10259,9 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     }
     interp.references_used = used as u32;
     if used != mark {
-        eval::release_references(resume.references);
+        eval::release_references(references);
     }
-    let call_at = resume.call_at;
-    if STEPPED {
-        // As in `resume_caller`: a failed speculation on the stepped call saw this result.
-        state.feedback = pool_ints(state.constants, FEEDBACK);
-    }
-    state.record(call_at, value);
-    *state.registers.add(*state.code.add(call_at + 1) as usize) = value;
-    release(state);
-    let next = after_instruction(state.code, call_at);
-    if STEPPED {
-        state.exit = Ok(nil);
-        state.stepped = next;
-        return Some(STOP);
-    }
-    Some(next)
+    true
 }
 
 /// The constant `index` of the activation's constant pool, read without the ALTREP check of
@@ -9648,6 +10333,9 @@ unsafe fn get_var_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usiz
                 if slot == eval::NO_REFERENCE_SLOT || *register_address(header) != known.nil {
                     return None;
                 }
+                // A reference is aimed at its caller's frame when its call starts, and reused or
+                // detached only once that call has returned, so the caller is still running
+                // here. A release-mode test would cost every argument read.
                 debug_assert!(
                     interp()
                         .frames
@@ -10115,7 +10803,7 @@ unsafe fn at_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
 /// ALTREP, at a plain numeric position within bounds or an existing ASCII name. The
 /// value is a plain scalar of the vector's own type, anything but `NULL` for a list's `[[` or
 /// `$`, and a one-element list or a plain scalar for a list's `[`. The element is written in
-/// place, which is what [`assign_slot_element`] does for that case, without its call. Owning
+/// place, which is what [`assign_element`] does for that case, without its call. Owning
 /// is [`slot_owns`]'s rule for the innermost frame's body, and no move may be in progress, since
 /// [`moves::modifying`] would end it.
 #[inline(always)]
@@ -10439,63 +11127,31 @@ unsafe fn quick_arithmetic<const FORM: usize>(state: &mut Activation<'_, '_>, at
     if !form_fits(left, right, real, known.nil) {
         become arithmetic_miss(state, at);
     }
-    let logical = |result: Option<bool>| match result {
-        Some(true) => Some(known.true_value),
-        Some(false) => Some(known.false_value),
-        None => Some(known.logical_na_value),
+    let number = |value: Sexp| {
+        if !real || value.kind() == SexpType::Integer {
+            Number::Integer(*value.data().cast::<i32>())
+        } else {
+            Number::Real(*value.data().cast::<f64>())
+        }
     };
-    let (value, kind) = if real {
-        let as_real = |value: Sexp| {
-            if value.kind() == SexpType::Integer {
-                let integer = *value.data().cast::<i32>();
-                if integer == NA_INTEGER {
-                    NA_REAL
-                } else {
-                    f64::from(integer)
-                }
-            } else {
-                *value.data().cast::<f64>()
-            }
-        };
-        let (a, b) = (as_real(left), as_real(right));
-        let nan = a.is_nan() || b.is_nan();
-        let mut number = |value: f64| heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0]);
-        match operator {
-            Arith::Add => (number(crate::arith::add(a, b)), feedback::DOUBLE_SCALAR),
-            Arith::Subtract => (number(a - b), feedback::DOUBLE_SCALAR),
-            Arith::Multiply => (
-                number(crate::arith::multiply(a, b)),
-                feedback::DOUBLE_SCALAR,
-            ),
-            Arith::Divide => (number(a / b), feedback::DOUBLE_SCALAR),
-            Arith::Equal => (logical((!nan).then_some(a == b)), feedback::LOGICAL_SCALAR),
-            Arith::NotEqual => (logical((!nan).then_some(a != b)), feedback::LOGICAL_SCALAR),
-            Arith::Less => (logical((!nan).then_some(a < b)), feedback::LOGICAL_SCALAR),
-            Arith::Greater => (logical((!nan).then_some(a > b)), feedback::LOGICAL_SCALAR),
-            Arith::LessEqual => (logical((!nan).then_some(a <= b)), feedback::LOGICAL_SCALAR),
-            _ => (logical((!nan).then_some(a >= b)), feedback::LOGICAL_SCALAR),
-        }
-    } else {
-        let a = *left.data().cast::<i32>();
-        let b = *right.data().cast::<i32>();
-        let na = a == NA_INTEGER || b == NA_INTEGER;
-        let mut integer = |result: Option<i32>| match result {
-            Some(value) if !na && value != NA_INTEGER => {
-                heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0])
-            }
-            _ => None,
-        };
-        match operator {
-            Arith::Add => (integer(a.checked_add(b)), feedback::INTEGER_SCALAR),
-            Arith::Subtract => (integer(a.checked_sub(b)), feedback::INTEGER_SCALAR),
-            Arith::Multiply => (integer(a.checked_mul(b)), feedback::INTEGER_SCALAR),
-            Arith::Equal => (logical((!na).then_some(a == b)), feedback::LOGICAL_SCALAR),
-            Arith::NotEqual => (logical((!na).then_some(a != b)), feedback::LOGICAL_SCALAR),
-            Arith::Less => (logical((!na).then_some(a < b)), feedback::LOGICAL_SCALAR),
-            Arith::Greater => (logical((!na).then_some(a > b)), feedback::LOGICAL_SCALAR),
-            Arith::LessEqual => (logical((!na).then_some(a <= b)), feedback::LOGICAL_SCALAR),
-            _ => (logical((!na).then_some(a >= b)), feedback::LOGICAL_SCALAR),
-        }
+    let (value, kind) = match scalar_arithmetic(operator, real, number(left), number(right)) {
+        Scalar::Integer(value) => (
+            heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0]),
+            feedback::INTEGER_SCALAR,
+        ),
+        Scalar::Real(value) => (
+            heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0]),
+            feedback::DOUBLE_SCALAR,
+        ),
+        Scalar::Logical(value) => (
+            Some(match value {
+                Some(true) => known.true_value,
+                Some(false) => known.false_value,
+                None => known.logical_na_value,
+            }),
+            feedback::LOGICAL_SCALAR,
+        ),
+        Scalar::Declined => (None, feedback::LOGICAL_SCALAR),
     };
     let Some(value) = value else {
         become run_arithmetic::<false>(state, at);
@@ -10522,6 +11178,85 @@ unsafe fn quick_arithmetic<const FORM: usize>(state: &mut Activation<'_, '_>, at
         }
     }
     dispatch!(state, next);
+}
+
+/// A plain scalar operand of an arithmetic operator.
+#[derive(Clone, Copy)]
+enum Number {
+    Integer(i32),
+    Real(f64),
+}
+
+/// What an arithmetic operator gives on two plain scalars, before it is allocated.
+enum Scalar {
+    Integer(i32),
+    Real(f64),
+    Logical(Option<bool>),
+    /// An integer result that is NA or overflows, or an operator the fast paths leave to the
+    /// builtin.
+    Declined,
+}
+
+/// `operator` on two integers or (`real`) doubles or integers, as [`fast_arithmetic`] computes
+/// it on the same operands.
+#[inline(always)]
+fn scalar_arithmetic(operator: Arith, real: bool, left: Number, right: Number) -> Scalar {
+    let compare = |unordered: bool, ordering: Option<std::cmp::Ordering>| {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let result = match operator {
+            Arith::Equal => ordering == Some(Equal),
+            Arith::NotEqual => ordering != Some(Equal),
+            Arith::Less => ordering == Some(Less),
+            Arith::Greater => ordering == Some(Greater),
+            Arith::LessEqual => matches!(ordering, Some(Less | Equal)),
+            _ => matches!(ordering, Some(Greater | Equal)),
+        };
+        Scalar::Logical((!unordered).then_some(result))
+    };
+    if real {
+        let as_real = |number: Number| match number {
+            Number::Integer(NA_INTEGER) => NA_REAL,
+            Number::Integer(integer) => f64::from(integer),
+            Number::Real(real) => real,
+        };
+        let (a, b) = (as_real(left), as_real(right));
+        match operator {
+            Arith::Add => Scalar::Real(crate::arith::add(a, b)),
+            Arith::Subtract => Scalar::Real(a - b),
+            Arith::Multiply => Scalar::Real(crate::arith::multiply(a, b)),
+            Arith::Divide => Scalar::Real(a / b),
+            Arith::Equal
+            | Arith::NotEqual
+            | Arith::Less
+            | Arith::Greater
+            | Arith::LessEqual
+            | Arith::GreaterEqual => compare(a.is_nan() || b.is_nan(), a.partial_cmp(&b)),
+            _ => Scalar::Declined,
+        }
+    } else {
+        let (Number::Integer(a), Number::Integer(b)) = (left, right) else {
+            return Scalar::Declined;
+        };
+        let na = a == NA_INTEGER || b == NA_INTEGER;
+        let integer = |result: Option<i32>| match result {
+            Some(value) if !na && value != NA_INTEGER => Scalar::Integer(value),
+            _ => Scalar::Declined,
+        };
+        match operator {
+            Arith::Add => integer(a.checked_add(b)),
+            Arith::Subtract => integer(a.checked_sub(b)),
+            Arith::Multiply => integer(a.checked_mul(b)),
+            // R's `%%` on integers is C's `%` when both are positive.
+            Arith::Modulo if a >= 0 && b > 0 => integer(Some(a % b)),
+            Arith::Equal
+            | Arith::NotEqual
+            | Arith::Less
+            | Arith::Greater
+            | Arith::LessEqual
+            | Arith::GreaterEqual => compare(na, Some(a.cmp(&b))),
+            _ => Scalar::Declined,
+        }
+    }
 }
 
 /// A specialized form whose operands are no longer of its kinds: the site goes back to the
@@ -10932,7 +11667,7 @@ unsafe fn op_prologue(state: &mut Activation<'_, '_>, instruction: Instruction) 
     let value = result?;
     instruction.output(0, value);
     Ok(if finished {
-        Flow::Done(value)
+        Flow::Answered(value)
     } else {
         Flow::Next
     })
@@ -11396,13 +12131,14 @@ unsafe fn after_call(
 unsafe fn after_instruction(code: *const i32, at: usize) -> usize {
     let word = *code.add(at) as u32;
     debug_assert!(op_of(word).is_some(), "a call instruction has an opcode");
-    at + *INSTRUCTION_LENGTHS.as_ptr().add((word & OP_MASK) as usize) as usize
+    at + INSTRUCTION_LENGTHS[(word & OP_MASK) as usize] as usize
 }
 
 /// The length in words of an instruction by its handler table position, quickened forms
-/// included, so the pc after a call is one load rather than a decode of its word.
-static INSTRUCTION_LENGTHS: [u8; HANDLER_COUNT] = {
-    let mut lengths = [0u8; HANDLER_COUNT];
+/// included, so the pc after a call is one load rather than a decode of its word. It covers
+/// every masked word, so even a word that is no instruction reads inside it.
+static INSTRUCTION_LENGTHS: [u8; 1 << OP_BITS] = {
+    let mut lengths = [0u8; 1 << OP_BITS];
     let mut index = 0;
     while index < HANDLER_COUNT {
         let op = if index < OPS.len() {
@@ -11777,6 +12513,34 @@ impl CallPlans {
             }
         }
     }
+}
+
+/// The names of the arguments `...` held at the last call from the site at `at` of the code
+/// whose constants are `owner`, as the site's spread plan ([`PLAN_SPREAD`]) for closures with
+/// `formals` and `body` keeps them: each name's address, a symbol's or `NULL`'s
+/// ([`tag_words`]). `word` is the site's feedback word that names its plan. `None` when the
+/// site has no such plan. Compiled code that inlines the call guards on these names, as
+/// [`call_fast`] does.
+pub fn spread_names(
+    word: i32,
+    owner: Sexp,
+    at: usize,
+    formals: Sexp,
+    body: Sexp,
+) -> Option<SmallVec<[u64; 8]>> {
+    let plans = &crate::interp().bytecode.call_plans;
+    let id = plans.owned(u32::try_from(word).ok()?.checked_sub(1)?, owner, at)?;
+    let row = &plans.rows[id];
+    if row.flags & PLAN_SPREAD == 0 || row.formals != formals || row.body != body {
+        return None;
+    }
+    let spread = plans.spread(id);
+    Some(
+        spread[SPREAD_TAGS..]
+            .chunks_exact(2)
+            .map(|words| words[0] as u32 as u64 | (words[1] as u32 as u64) << 32)
+            .collect(),
+    )
 }
 
 /// Works out how each of the `arguments` of the site with plan `id` binds ([`ARGUMENT_VALUE`]
@@ -12718,199 +13482,6 @@ fn bind_in_environment<'s>(
         return Err(error("internal error: a slot frame lost its environment"));
     };
     handles::assign_in_frame(context, variable, value, environment)
-}
-
-/// `x[i] <- value`, `x[[i]] <- value` or `x$name <- value` on a slot frame's slot, without
-/// making its environment, for any `x` that has no method for the replacement (a method may
-/// look at the frame). The compiler guarded the replacement function as the base
-/// primitive, so its own code runs here directly, reporting against the whole assignment as the
-/// complex assignment does. The slot's value changes in place when the slot alone holds it, as
-/// `complex_assign` updates a binding's; a value anything else holds, such as another
-/// variable's after `y <- x` or a formal's forced argument, is copied first, which keeps the
-/// copy semantics. Returns `false`, changing nothing, when the general assignment must run.
-fn assign_slot_element<'f, 's>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'f, '_, '_>,
-    (slot, variable): (Slot<'f>, Local<'s, Symbol>),
-    (index, value, kind): (Local<'s>, Local<'s>, ElementKind),
-    (whole, setter_call): (Local<'s>, Local<'s>),
-) -> R<bool> {
-    if assign_slot_element_in_place(context, frame, (slot, variable), index, value, kind)? {
-        return Ok(true);
-    }
-    // Forcing a formal's promise ran code that may have given the frame its environment.
-    if frame.has_environment() {
-        return Ok(false);
-    }
-    let current = frame.read(context, slot);
-    // Whether the slot holds the target itself, rather than a promise of it or nothing.
-    let direct = current.r_type() != SexpType::Promise && current.raw() != unbound();
-    let target = if let Some(promise) = current.downcast::<Promise>() {
-        context.root(promise.result())
-    } else if current.raw() == unbound() {
-        // A name the frame has not bound is read from the enclosure, and the assignment binds
-        // the changed value in the frame.
-        let enclosure = frame.enclosure(context);
-        let outer = eval::enclosed_value(context, variable, enclosure)?;
-        if frame.has_environment() {
-            return Ok(false);
-        }
-        outer
-    } else {
-        context.root(current)
-    };
-    // An environment is changed where it is, which only `[[<-` and `$<-` do.
-    let environment = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
-    if !(replaceable(target) || environment) || (kind == ElementKind::Dollar && !one_name(index)) {
-        return Ok(false);
-    }
-    // An object with a replacement method dispatches to it, which `complex_assign` does with
-    // the frame's environment. Without a method the builtin's own code replaces.
-    if handles::is_object(target) && may_dispatch_replacement(context, target, kind, None)? {
-        return Ok(false);
-    }
-    handles::modifying(context, target)?;
-    let object = if environment || (direct && frame.claim(context, slot, target).is_some()) {
-        target
-    } else {
-        handles::assignment_copy(context, target, AssignmentCopy::Wrapper)?
-    };
-    let result = replace_element(context, kind, object, (index, value), (whole, setter_call))?;
-    let result = handles::unwrap_assigned(context, result, direct && target.is(result));
-    frame.bind(context, (slot, variable), result)?;
-    Ok(true)
-}
-
-/// Whether the element replacements tier 0 runs itself may change `target`: `NULL`, an atomic
-/// vector or a list. An environment is the one other value, which `[[<-` and `$<-` change.
-fn replaceable(target: Local<'_>) -> bool {
-    matches!(
-        target.r_type(),
-        SexpType::Nil
-            | SexpType::Logical
-            | SexpType::Integer
-            | SexpType::Real
-            | SexpType::Complex
-            | SexpType::String
-            | SexpType::Raw
-            | SexpType::List
-            | SexpType::Expression
-    )
-}
-
-/// Whether `index` is the one name `$<-` takes.
-fn one_name(index: Local<'_>) -> bool {
-    index.standard::<Str>().is_some_and(|name| name.len() == 1)
-}
-
-/// The base primitive's own code for the element replacement `kind` of `object`, run as the
-/// call `setter_call` of the assignment `whole`, which an error it signals names.
-fn replace_element<'s>(
-    context: &mut Cx<'s>,
-    kind: ElementKind,
-    object: Local<'s>,
-    (index, value): (Local<'s>, Local<'s>),
-    (whole, setter_call): (Local<'s>, Local<'s>),
-) -> R<Local<'s>> {
-    let _call = handles::AssignmentCall::enter(context, setter_call, whole);
-    let result = match kind {
-        ElementKind::Single => subset::assign_subset(context, object, &[index], value, setter_call),
-        ElementKind::Double => {
-            subset::assign_subset2(context, object, &[index], value, setter_call)
-        }
-        ElementKind::Dollar => match index.standard::<Str>().filter(|name| name.len() == 1) {
-            Some(name) => {
-                let name = context.root(name.get(context, 0));
-                subset::assign_dollar(context, object, name, value, setter_call)
-            }
-            None => Err(error("internal error: `$<-` without one name")),
-        },
-    };
-    // An error is signalled while the assignment is the call it reports.
-    result.map_err(|unwind| handles::builtin_failure(context, unwind))
-}
-
-/// Whether the element replacement of `kind` on the object `target` could run a method in
-/// place of the base primitive's own code ([`dispatch::has_internal_method`]), called from the
-/// frame of `caller`, or from a slot frame that has none.
-fn may_dispatch_replacement(
-    context: &mut Cx<'_>,
-    target: Local<'_>,
-    kind: ElementKind,
-    caller: Option<Local<'_, Environment>>,
-) -> R<bool> {
-    let Some(function) = handles::primitive(replacement_name(kind)) else {
-        return Ok(true);
-    };
-    let definition = handles::builtin_definition(function)?;
-    handles::has_internal_method(context, definition, function, target, caller)
-}
-
-/// [`store_element`] on a slot's value: the slot's value changes in place when the slot owns
-/// it, under the rule `x <- f(x, ...)` follows (see [`slot_reusable`]); a value the slot shares,
-/// such as a formal's forced argument, is copied, and the copy (or a vector grown by an
-/// appended name) is stored in the slot.
-fn assign_slot_element_in_place<'f, 's>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'f, '_, '_>,
-    (slot, variable): (Slot<'f>, Local<'s, Symbol>),
-    index: Local<'s>,
-    value: Local<'s>,
-    kind: ElementKind,
-) -> R<bool> {
-    let Some(target) = slot_value(context, frame, slot)? else {
-        return Ok(false);
-    };
-    let claim = |context: &Cx<'s>, target| frame.claim(context, slot, target);
-    let Some(result) = store_element(context, target, index, value, kind, claim)? else {
-        return Ok(false);
-    };
-    frame.bind(context, (slot, variable), result)?;
-    Ok(true)
-}
-
-/// The value of the slot frame's variable in `slot`, its promise forced. `None` when the
-/// variable is unbound or a missing argument, or when forcing gave the frame its environment,
-/// which then holds the variable instead of the slot.
-#[inline(always)]
-fn slot_value<'f, 's>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'f, '_, '_>,
-    slot: Slot<'f>,
-) -> R<Option<Local<'s>>> {
-    let held = frame.read(context, slot);
-    let value = match held.downcast::<Promise>() {
-        Some(promise) => {
-            let promise = context.root(promise);
-            let value = handles::force(context, promise.value())?;
-            if frame.has_environment() {
-                return Ok(None);
-            }
-            value
-        }
-        None => context.root(held),
-    };
-    Ok((value.raw() != unbound()
-        && !handles::is_missing_argument(value)
-        && value.r_type() != SexpType::Promise)
-        .then_some(value))
-}
-
-/// The value of a compiled assignment's subscript register in a slot frame, read without
-/// making the environment. A formal's promise is forced. `None` when the formal is missing, or
-/// when forcing it gave the frame its environment.
-fn slot_subscript<'f, 's>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'f, '_, '_>,
-    index: Local<'s>,
-) -> R<Option<Local<'s>>> {
-    let Some(symbol) = index.downcast::<Symbol>() else {
-        return Ok(Some(index));
-    };
-    match frame.slot_named(symbol) {
-        Some(slot) => slot_value(context, frame, slot),
-        None => Ok(None),
-    }
 }
 
 /// The values of [`slot_builtin_call`]'s arguments, each counted as referenced and rooted.
@@ -13974,7 +14545,7 @@ unsafe fn op_fused(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
 }
 
 #[inline(always)]
-unsafe fn op_unfused(_state: &mut Activation<'_, '_>, _instruction: Instruction) -> R<Flow> {
+fn op_unfused(_state: &mut Activation<'_, '_>, _instruction: Instruction) -> R<Flow> {
     Ok(Flow::Next)
 }
 
@@ -14441,367 +15012,114 @@ unsafe fn op_closure(state: &mut Activation<'_, '_>, instruction: Instruction) -
 }
 
 #[inline(always)]
-unsafe fn op_sub_assign(state: &mut Activation<'_, '_>, instruction: Instruction) -> R<Flow> {
-    let call = state.constant(instruction, 4);
-    let value = instruction.input(3);
-    let variable = state.constant(instruction, 1);
-    let kind = match instruction.operand(5) {
-        0 => ElementKind::Single,
-        1 => ElementKind::Double,
-        _ => ElementKind::Dollar,
-    };
-    let index = instruction.input(2);
-    let target = call.cdr().car();
-    if index == unbound() {
-        let env = state.env(Reify::Site(Site::Subassignment))?;
-        eval::compiled_complex_assign(call, target, value, env, false, &[])?;
-        instruction.output(0, value);
-        (*state.interp).visible = false;
-        return Ok(Flow::Next);
-    }
-    // A symbol in the register is a formal left for lookup only when the subscript is that
-    // formal; any other symbol is a computed subscript, which `[<-` rejects.
-    if index.kind() == SexpType::Symbol && index != target.cdr().cdr().car() {
-        eval::compiled_complex_assign(
-            call,
-            target,
-            value,
-            state.env(Reify::Site(Site::Subassignment))?,
-            false,
-            &evaluated_arguments(target, &[index])?,
-        )?;
-        instruction.output(0, value);
-        (*state.interp).visible = false;
-        return Ok(Flow::Next);
-    }
-    let done = state.in_slots()
-        && handles::in_caller_scope_with(
-            (
-                RunningFrame { state: &*state },
-                instruction.operand(1),
-                (
-                    variable,
-                    [index, value, call, state.constant(instruction, 6)],
-                ),
-                kind,
-            ),
-            sub_assign_in_slots,
-        )?;
-    if done {
-        instruction.output(0, value);
-        (*state.interp).visible = false;
-        return Ok(Flow::Next);
-    }
-    let env = state.env(Reify::Site(Site::Subassignment))?;
-    let done =
-        handles::in_caller_scope_with((env, variable, [index, value], kind), sub_assign_in_place)?;
-    if !done {
-        let evaluated = evaluated_arguments(target, &[index])?;
-        eval::compiled_complex_assign(call, target, value, env, false, &evaluated)?;
-    }
+unsafe fn finish_assign(
+    state: &mut Activation<'_, '_>,
+    instruction: Instruction,
+    value: Sexp,
+) -> R<Flow> {
     instruction.output(0, value);
     (*state.interp).visible = false;
     Ok(Flow::Next)
 }
 
-/// `op_sub_assign` on the variable of the frame `env`, in place, with the raw operands
-/// `(env, variable, [index, value], kind)`.
+unsafe fn fallback_complex_assign(
+    state: &mut Activation<'_, '_>,
+    instruction: Instruction,
+    call: Sexp,
+    value: Sexp,
+    env: Sexp,
+    superassign: bool,
+    subscripts: &[Sexp],
+) -> R<Flow> {
+    let target = call.cdr().car();
+    let evaluated = if subscripts.is_empty() {
+        SmallVec::new()
+    } else {
+        evaluated_arguments(target, subscripts)?
+    };
+    eval::compiled_complex_assign(call, target, value, env, superassign, &evaluated)?;
+    finish_assign(state, instruction, value)
+}
+
 #[inline(always)]
-fn sub_assign_in_place<'s>(
-    context: &mut Cx<'s>,
-    (env, variable, operands, kind): (Sexp, Sexp, [Sexp; 2], ElementKind),
-) -> R<bool> {
-    // SAFETY: the frame's environment, the constants and the registers hold every operand
-    // until the instruction ends.
-    let (environment, variable, [index, value]) = unsafe {
-        (
-            Local::adopt(env),
-            Local::adopt(variable),
-            operands.map(|operand| handles::held(context, operand)),
-        )
-    };
-    let Some(index) = subscript_value(context, environment, index)? else {
-        return Ok(false);
-    };
-    if assign_element_in_place(context, environment, variable, (index, value, kind))? {
-        return Ok(true);
+unsafe fn op_sub_assign(state: &mut Activation<'_, '_>, instruction: Instruction) -> R<Flow> {
+    let call = state.constant(instruction, 4);
+    let value = instruction.input(3);
+    let variable = state.constant(instruction, 1);
+    let kind = ElementKind::from_operand(instruction.operand(5));
+    let index = instruction.input(2);
+    let target = call.cdr().car();
+    if index == unbound() {
+        let env = state.env(Reify::Site(Site::Subassignment))?;
+        return fallback_complex_assign(state, instruction, call, value, env, false, &[]);
     }
-    // SAFETY: every operand is rooted, and the store writes elements without a safepoint.
-    Ok(kind == ElementKind::Single
-        && unsafe {
-            element_access::assign_subset_in_place(env, variable.raw(), index.raw(), value.raw())?
+    // A symbol in the register is a formal left for lookup only when the subscript is that
+    // formal; any other symbol is a computed subscript, which `[<-` rejects.
+    if index.kind() == SexpType::Symbol && index != target.cdr().cdr().car() {
+        let env = state.env(Reify::Site(Site::Subassignment))?;
+        return fallback_complex_assign(state, instruction, call, value, env, false, &[index]);
+    }
+    let slot_const = instruction.operand(1);
+    let setter_call = state.constant(instruction, 6);
+    let run = |state: &Activation<'_, '_>, env: Option<Sexp>| {
+        handles::in_caller_scope(|context| {
+            // SAFETY: the frame's environment, the constants and the registers hold every operand
+            // until the instruction ends.
+            assign_element(
+                context,
+                (RunningFrame { state }, env.map(|env| Local::adopt(env))),
+                (slot_const, Local::adopt(variable)),
+                (
+                    handles::held(context, index),
+                    handles::held(context, value),
+                    kind,
+                ),
+                (
+                    handles::held(context, call),
+                    handles::held(context, setter_call),
+                ),
+            )
         })
-}
-
-/// `op_sub_assign` on the variable in a slot frame's slot `constant`, with the raw operands
-/// `(variable, [index, value, whole, setter_call])`.
-#[inline(always)]
-fn sub_assign_in_slots<'s>(
-    context: &mut Cx<'s>,
-    (frame, constant, (variable, operands), kind): (
-        RunningFrame<'_, '_, '_>,
-        usize,
-        (Sexp, [Sexp; 4]),
-        ElementKind,
-    ),
-) -> R<bool> {
-    let Some(slot) = frame.slot_at(constant) else {
-        return Ok(false);
     };
-    // SAFETY: the constants, the registers and the frame's environment hold every operand
-    // until the instruction ends.
-    let (variable, [index, value, whole, setter_call]) = unsafe {
-        (
-            Local::adopt(variable),
-            operands.map(|operand| handles::held(context, operand)),
-        )
-    };
-    let Some(index) = slot_subscript(context, frame, index)? else {
-        return Ok(false);
-    };
-    assign_slot_element(
-        context,
-        frame,
-        (slot, variable),
-        (index, value, kind),
-        (whole, setter_call),
-    )
-}
-
-/// `op_super_sub_assign` with the raw operands `(variable, [index, value, whole, setter_call])`: the
-/// subscript's value when the general assignment must take over.
-#[inline(always)]
-fn super_sub_assign<'s>(
-    context: &mut Cx<'s>,
-    (frame, variable, operands, kind): (RunningFrame<'_, '_, '_>, Sexp, [Sexp; 4], ElementKind),
-) -> R<Option<Sexp>> {
-    // SAFETY: the constants, the registers and the frame's environment hold every operand
-    // until the instruction ends.
-    let (variable, [mut index, value, whole, setter_call]) = unsafe {
-        (
-            Local::adopt(variable),
-            operands.map(|operand| handles::held(context, operand)),
-        )
-    };
-    let done = assign_enclosed_element(
-        context,
-        frame,
-        variable,
-        (&mut index, value, kind),
-        (whole, setter_call),
-    )?;
-    Ok((!done).then(|| index.raw()))
+    if state.in_slots() && run(state, None)? {
+        return finish_assign(state, instruction, value);
+    }
+    let env = state.env(Reify::Site(Site::Subassignment))?;
+    if run(state, Some(env))? {
+        return finish_assign(state, instruction, value);
+    }
+    fallback_complex_assign(state, instruction, call, value, env, false, &[index])
 }
 
 #[inline(always)]
 unsafe fn op_super_sub_assign(state: &mut Activation<'_, '_>, instruction: Instruction) -> R<Flow> {
     let call = state.constant(instruction, 4);
     let value = instruction.input(3);
-    let kind = match instruction.operand(5) {
-        0 => ElementKind::Single,
-        1 => ElementKind::Double,
-        _ => ElementKind::Dollar,
-    };
+    let kind = ElementKind::from_operand(instruction.operand(5));
     // The subscript's value once the assignment read it, which the general assignment then
     // takes instead of evaluating the subscript again. The handle stack roots it until the
     // instruction ends.
-    let declined = handles::in_caller_scope_with(
-        (
+    let declined = handles::in_caller_scope(|context| {
+        // SAFETY: the constants, the registers and the frame's environment hold every operand
+        // until the instruction ends.
+        let mut index = handles::held(context, state.constant(instruction, 2));
+        let done = assign_enclosed_element(
+            context,
             RunningFrame { state: &*state },
-            state.constant(instruction, 1),
-            [
-                state.constant(instruction, 2),
-                value,
-                call,
-                state.constant(instruction, 6),
-            ],
-            kind,
-        ),
-        super_sub_assign,
-    )?;
-    if let Some(index) = declined {
-        let target = call.cdr().car();
-        let evaluated = evaluated_arguments(target, &[index])?;
-        let env = state.env(Reify::Site(Site::EnclosedSubassignment))?;
-        eval::compiled_complex_assign(call, target, value, env, true, &evaluated)?;
-    }
-    instruction.output(0, value);
-    (*state.interp).visible = false;
-    Ok(Flow::Next)
-}
-
-/// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` on the variable `<<-` finds from
-/// the closure's enclosure, without making the running frame's environment, for any `x` that
-/// has no method for the replacement. The steps are GNU R's: `x` is read, then the subscript,
-/// then the base replacement's own code runs on `x`'s value, which changes in place when the
-/// binding alone holds it, and the result is bound as `x <<- result` binds it. `index` is a
-/// constant or the subscript's symbol, which is replaced by the variable's value once that is
-/// read. Returns `false`, having changed nothing, when the general assignment must run.
-fn assign_enclosed_element<'s>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'_, '_, '_>,
-    variable: Local<'s, Symbol>,
-    (index, value, kind): (&mut Local<'s>, Local<'s>, ElementKind),
-    (whole, setter_call): (Local<'s>, Local<'s>),
-) -> R<bool> {
-    let enclosure = frame.enclosure(context);
-    // A walk past the namespace registry fails in the general assignment.
-    let Ok(Some((home, binding))) =
-        eval::enclosing_binding(context, variable.read(context), enclosure.read(context))
-    else {
-        return Ok(false);
-    };
-    if binding.is_active() || binding.is_locked() {
-        return Ok(false);
-    }
-    let (home, binding) = (context.root(home), context.root(binding));
-    let current = context.root(binding.read(context).content());
-    // A forced promise holds a value its caller may also hold, so the update goes to a copy.
-    let through_promise = current.r_type() == SexpType::Promise;
-    let target = match current.downcast::<Promise>() {
-        Some(promise) => context.root(promise.read(context).result()),
-        None => current,
-    };
-    let environment = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
-    if !(replaceable(target) || environment) {
-        return Ok(false);
-    }
-    // A method takes the subscript unevaluated, so an object is asked before the subscript is
-    // read.
-    if handles::is_object(target)
-        && may_dispatch_replacement(context, target, kind, frame.environment(context))?
-    {
-        return Ok(false);
-    }
-    // Forcing the subscript's promise may rebind `x`. The replacement then works on a copy of
-    // the value read before, as GNU R's `*tmp*` holds it, and `<<-` finds the binding again.
-    let mut rebound = false;
-    if let Some(symbol) = index.downcast::<Symbol>() {
-        let (slot, from) = match frame.environment(context) {
-            None => (frame.slot_named(symbol), enclosure),
-            Some(environment) => (None, environment),
-        };
-        let held = match slot.map(|slot| frame.read(context, slot)) {
-            Some(held) if held.raw() != unbound() => held,
-            _ => match eval::visible_binding(context, symbol.read(context), from.read(context)) {
-                Ok(Some(cell)) if !cell.is_active() => cell.content(),
-                _ => return Ok(false),
-            },
-        };
-        let read = match held.downcast::<Promise>() {
-            Some(promise) => {
-                let forces = promise.result().raw() == unbound();
-                let promise = context.root(promise);
-                // GNU R keeps the value in `*tmp*` while the subscript runs, so a store the
-                // subscript's code makes into `x` goes to a copy, which this store then
-                // replaces.
-                let read = handles::force_holding(context, promise, target)?;
-                rebound = forces
-                    && (!eval::enclosing_binding(
-                        context,
-                        variable.read(context),
-                        enclosure.read(context),
-                    )
-                    .is_ok_and(|found| {
-                        found.is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
-                    }) || !binding.read(context).content().is(current));
-                read
-            }
-            None => context.root(held),
-        };
-        if read.raw() == unbound()
-            || handles::is_missing_argument(read)
-            || read.r_type() == SexpType::Promise
-        {
-            return Ok(false);
-        }
-        *index = read;
-    }
-    let index = *index;
-    let stored = store_element(context, target, index, value, kind, |context, target| {
-        if through_promise || rebound {
-            return None;
-        }
-        handles::claim_binding(context, home, binding, target)
+            Local::adopt(state.constant(instruction, 1)),
+            (&mut index, handles::held(context, value), kind),
+            (
+                handles::held(context, call),
+                handles::held(context, state.constant(instruction, 6)),
+            ),
+        )?;
+        Ok((!done).then(|| index.raw()))
     })?;
-    if let Some(result) = stored {
-        if rebound {
-            eval::assign_outward(context, variable, result, enclosure)?;
-        } else if !result.is(current) {
-            handles::assign_local(context, variable, result, home, Some(binding))?;
-        }
-        return Ok(true);
+    if let Some(index) = declined {
+        let env = state.env(Reify::Site(Site::EnclosedSubassignment))?;
+        return fallback_complex_assign(state, instruction, call, value, env, true, &[index]);
     }
-    if kind == ElementKind::Dollar && !one_name(index) {
-        return Ok(false);
-    }
-    handles::modifying(context, target)?;
-    let owned = environment
-        || !(through_promise
-            || rebound
-            || value.is(target)
-            || handles::claim_binding(context, home, binding, target).is_none());
-    let object = if owned {
-        target
-    } else {
-        handles::assignment_copy(context, target, AssignmentCopy::Storage)?
-    };
-    let result = replace_element(context, kind, object, (index, value), (whole, setter_call))?;
-    // A warning's calling handler may have rebound the variable, so `<<-` finds it again.
-    eval::assign_outward(context, variable, result, enclosure)?;
-    Ok(true)
-}
-
-/// `op_sub_assign_matrix` on the variable of the frame `env`, in place, with the raw operands
-/// `(env, variable, [row, column, value])`.
-#[inline(always)]
-fn sub_assign_matrix_in_place<'s>(
-    context: &mut Cx<'s>,
-    (env, variable, operands): (Sexp, Sexp, [Sexp; 3]),
-) -> R<bool> {
-    // SAFETY: the frame's environment, the constants and the registers hold every operand
-    // until the instruction ends.
-    let (environment, variable, [row, column, value]) = unsafe {
-        (
-            Local::adopt(env),
-            Local::adopt(variable),
-            operands.map(|operand| handles::held(context, operand)),
-        )
-    };
-    let Some(row) = subscript_value(context, environment, row)? else {
-        return Ok(false);
-    };
-    let Some(column) = subscript_value(context, environment, column)? else {
-        return Ok(false);
-    };
-    assign_matrix_element_in_place(context, environment, variable, (row, column), value)
-}
-
-/// `op_sub_assign_matrix` on the variable in a slot frame's slot `constant`, with the raw
-/// operands `(variable, [row, column, value])`.
-#[inline(always)]
-fn sub_assign_matrix_in_slots<'s>(
-    context: &mut Cx<'s>,
-    (frame, constant, (variable, operands)): (RunningFrame<'_, '_, '_>, usize, (Sexp, [Sexp; 3])),
-) -> R<bool> {
-    let Some(slot) = frame.slot_at(constant) else {
-        return Ok(false);
-    };
-    // SAFETY: the registers and the frame's environment hold every operand until the
-    // instruction ends.
-    let (variable, [row, column, value]) = unsafe {
-        (
-            Local::adopt(variable),
-            operands.map(|operand| handles::held(context, operand)),
-        )
-    };
-    let Some(row) = slot_subscript(context, frame, row)? else {
-        return Ok(false);
-    };
-    let Some(column) = slot_subscript(context, frame, column)? else {
-        return Ok(false);
-    };
-    assign_slot_matrix_element(context, frame, (slot, variable), (row, column), value)
+    finish_assign(state, instruction, value)
 }
 
 #[inline(always)]
@@ -14816,10 +15134,7 @@ unsafe fn op_sub_assign_matrix(
     let subscripts = [instruction.input(2), instruction.input(3)];
     if subscripts.contains(&unbound()) {
         let env = state.env(Reify::Site(Site::MatrixSubassignment))?;
-        eval::compiled_complex_assign(call, target, value, env, false, &[])?;
-        instruction.output(0, value);
-        (*state.interp).visible = false;
-        return Ok(Flow::Next);
+        return fallback_complex_assign(state, instruction, call, value, env, false, &[]);
     }
     let codes = [target.cdr().cdr().car(), target.cdr().cdr().cdr().car()];
     // As in `op_sub_assign`, a symbol other than the subscript's own is a computed one.
@@ -14827,34 +15142,31 @@ unsafe fn op_sub_assign_matrix(
         .iter()
         .zip(codes)
         .all(|(subscript, code)| subscript.kind() != SexpType::Symbol || *subscript == code);
-    let done = lookups
-        && state.in_slots()
-        && handles::in_caller_scope_with(
-            (
-                RunningFrame { state: &*state },
-                instruction.operand(1),
-                (variable, [subscripts[0], subscripts[1], value]),
-            ),
-            sub_assign_matrix_in_slots,
-        )?;
-    if done {
-        instruction.output(0, value);
-        (*state.interp).visible = false;
-        return Ok(Flow::Next);
+    let slot_const = instruction.operand(1);
+    let run = |state: &Activation<'_, '_>, env: Option<Sexp>| {
+        handles::in_caller_scope(|context| {
+            // SAFETY: the frame's environment, the constants and the registers hold every operand
+            // until the instruction ends.
+            assign_matrix_element(
+                context,
+                (RunningFrame { state }, env.map(|env| Local::adopt(env))),
+                (slot_const, Local::adopt(variable)),
+                (
+                    handles::held(context, subscripts[0]),
+                    handles::held(context, subscripts[1]),
+                ),
+                handles::held(context, value),
+            )
+        })
+    };
+    if lookups && state.in_slots() && run(state, None)? {
+        return finish_assign(state, instruction, value);
     }
     let env = state.env(Reify::Site(Site::MatrixSubassignment))?;
-    let done = lookups
-        && handles::in_caller_scope_with(
-            (env, variable, [subscripts[0], subscripts[1], value]),
-            sub_assign_matrix_in_place,
-        )?;
-    if !done {
-        let evaluated = evaluated_arguments(target, &subscripts)?;
-        eval::compiled_complex_assign(call, target, value, env, false, &evaluated)?;
+    if lookups && run(state, Some(env))? {
+        return finish_assign(state, instruction, value);
     }
-    instruction.output(0, value);
-    (*state.interp).visible = false;
-    Ok(Flow::Next)
+    fallback_complex_assign(state, instruction, call, value, env, false, &subscripts)
 }
 
 #[inline(always)]
@@ -14867,6 +15179,8 @@ unsafe fn op_replace(state: &mut Activation<'_, '_>, instruction: Instruction) -
     // time with a value the handle stack roots.
     let replace = |state: &Activation<'_, '_>, env: Option<Sexp>| {
         handles::in_caller_scope(|context| {
+            // SAFETY: the constants, the frame's environment and the argument registers hold
+            // every operand until the instruction ends.
             replace_variable(
                 context,
                 (RunningFrame { state }, env.map(|env| Local::adopt(env))),
@@ -14883,19 +15197,15 @@ unsafe fn op_replace(state: &mut Activation<'_, '_>, instruction: Instruction) -
             )
         })
     };
-    if !(state.in_slots() && replace(state, None)?) {
-        let env = state.env(Reify::Site(Site::ReplacementCall))?;
-        if !replace(state, Some(env))? {
-            let target = whole.cdr().car();
-            let subscripts =
-                std::slice::from_raw_parts(instruction.registers.add(first + 1), count - 2);
-            let evaluated = evaluated_arguments(target, subscripts)?;
-            eval::compiled_complex_assign(whole, target, value, env, false, &evaluated)?;
-        }
+    if state.in_slots() && replace(state, None)? {
+        return finish_assign(state, instruction, value);
     }
-    instruction.output(0, value);
-    (*state.interp).visible = false;
-    Ok(Flow::Next)
+    let env = state.env(Reify::Site(Site::ReplacementCall))?;
+    if replace(state, Some(env))? {
+        return finish_assign(state, instruction, value);
+    }
+    let subscripts = std::slice::from_raw_parts(instruction.registers.add(first + 1), count - 2);
+    fallback_complex_assign(state, instruction, whole, value, env, false, subscripts)
 }
 
 #[inline(always)]
@@ -14906,9 +15216,7 @@ unsafe fn op_complex_assign(state: &mut Activation<'_, '_>, instruction: Instruc
     eval::compiled_complex_assign(whole, whole.cdr().car(), value, env, false, &[])?;
     // The optimizing tier speculates past a site that has never run.
     state.record(instruction.at, value);
-    instruction.output(0, value);
-    (*state.interp).visible = false;
-    Ok(Flow::Next)
+    finish_assign(state, instruction, value)
 }
 
 /// Where a backward jump leaves interpretation once the optimizing tier has counted it.
@@ -14992,57 +15300,467 @@ pub fn logic_result(is_and: bool, left: i32, right: i32) -> i32 {
     }
 }
 
-/// `x[[i]] <- value`, `x[i] <- value` or `x$name <- value` done in place, without
-/// `complex_assign`'s replacement calls, when the result is certain to equal what the replacement
-/// function would return: `x` is a local, unshared, classless vector, `i` a scalar position inside
-/// it (or a name `x` has, for `$`), and `value` either any non-`NULL` element of a list under
-/// `[[` or `$`, or an attribute-free scalar of `x`'s own atomic type. Returns whether it did the
-/// assignment; otherwise the variable is unchanged.
-fn assign_element_in_place<'s>(
+/// Where a local variable updated in place lives: its binding in the frame's environment, or a
+/// slot of a frame that has none.
+#[derive(Clone, Copy)]
+enum Home<'f, 's> {
+    Binding(Local<'s, Environment>, Local<'s, Binding>),
+    Slot(Slot<'f>),
+}
+
+impl<'f, 's> Home<'f, 's> {
+    fn resolve(
+        context: &Cx<'s>,
+        frame: RunningFrame<'f, '_, '_>,
+        environment: Option<Local<'s, Environment>>,
+        slot_constant: Option<usize>,
+        variable: Local<'s, Symbol>,
+    ) -> Option<Self> {
+        match environment {
+            None => slot_constant
+                .map_or_else(
+                    || frame.slot_named(variable),
+                    |constant| frame.slot_at(constant),
+                )
+                .map(Self::Slot),
+            Some(environment) => handles::frame_binding(context, environment, variable)
+                .filter(|binding| !binding.is_locked() && !binding.is_active())
+                .map(|binding| Self::Binding(environment, context.root(binding))),
+        }
+    }
+
+    fn read<'c>(self, context: &'c Cx<'_>, frame: RunningFrame<'f, '_, '_>) -> Gc<'c>
+    where
+        's: 'c,
+    {
+        match self {
+            Self::Binding(_, binding) => binding.read(context).content(),
+            Self::Slot(slot) => frame.read(context, slot),
+        }
+    }
+
+    fn claim(
+        self,
+        context: &Cx<'s>,
+        frame: RunningFrame<'f, '_, '_>,
+        target: Local<'s>,
+    ) -> Option<Owned<'s>> {
+        match self {
+            Self::Binding(environment, binding) => {
+                handles::claim_binding(context, environment, binding, target)
+            }
+            Self::Slot(slot) => frame.claim(context, slot, target),
+        }
+    }
+}
+
+/// The value of the slot frame's variable in `slot`, its promise forced. `None` when the
+/// variable is unbound or missing, or when forcing gave the frame its environment.
+#[inline(always)]
+fn slot_value<'f, 's>(
     context: &mut Cx<'s>,
-    environment: Local<'s, Environment>,
-    variable: Local<'s, Symbol>,
-    (index, value, kind): (Local<'s>, Local<'s>, ElementKind),
+    frame: RunningFrame<'f, '_, '_>,
+    slot: Slot<'f>,
+) -> R<Option<Local<'s>>> {
+    let held = frame.read(context, slot);
+    let value = match held.downcast::<Promise>() {
+        Some(promise) => {
+            let promise = context.root(promise);
+            let value = handles::force(context, promise.value())?;
+            if frame.has_environment() {
+                return Ok(None);
+            }
+            value
+        }
+        None => context.root(held),
+    };
+    Ok((value.raw() != unbound()
+        && !handles::is_missing_argument(value)
+        && value.r_type() != SexpType::Promise)
+        .then_some(value))
+}
+
+/// Resolves a compiled assignment's subscript register without running R code: a symbol holds a
+/// formal left for lookup, and returns `None` when missing, an active binding, or an unforced
+/// promise so `complex_assign` runs in GNU R's order (target read before subscript forced).
+fn resolve_subscript<'f, 's>(
+    context: &Cx<'s>,
+    frame: RunningFrame<'f, '_, '_>,
+    environment: Option<Local<'s, Environment>>,
+    index: Local<'s>,
+) -> Option<Local<'s>> {
+    let Some(symbol) = index.downcast::<Symbol>() else {
+        return Some(index);
+    };
+    let held = match environment {
+        None => frame.read(context, frame.slot_named(symbol)?),
+        Some(environment) => {
+            match eval::visible_binding(context, symbol.read(context), environment.read(context)) {
+                Ok(Some(cell)) if !cell.is_active() => cell.content(),
+                _ => return None,
+            }
+        }
+    };
+    let value = match held.downcast::<Promise>() {
+        Some(promise) => promise.result(),
+        None => held,
+    };
+    let value = context.root(value);
+    (value.raw() != unbound()
+        && !handles::is_missing_argument(value)
+        && value.r_type() != SexpType::Promise)
+        .then_some(value)
+}
+
+/// Whether the element replacements tier 0 runs itself may change `target`: `NULL`, an atomic
+/// vector or a list. An environment is the one other value, which `[[<-` and `$<-` change.
+fn replaceable(target: Local<'_>) -> bool {
+    matches!(
+        target.r_type(),
+        SexpType::Nil
+            | SexpType::Logical
+            | SexpType::Integer
+            | SexpType::Real
+            | SexpType::Complex
+            | SexpType::String
+            | SexpType::Raw
+            | SexpType::List
+            | SexpType::Expression
+    )
+}
+
+/// Whether `index` is the one name `$<-` takes.
+fn one_name(index: Local<'_>) -> bool {
+    index.standard::<Str>().is_some_and(|name| name.len() == 1)
+}
+
+/// Whether the element replacement of `kind` on the object `target` could run a method in
+/// place of the base primitive's own code ([`dispatch::has_internal_method`]), called from the
+/// frame of `caller`, or from a slot frame that has none.
+fn may_dispatch_replacement(
+    context: &mut Cx<'_>,
+    target: Local<'_>,
+    kind: ElementKind,
+    caller: Option<Local<'_, Environment>>,
 ) -> R<bool> {
-    let Some(binding) = handles::frame_binding(context, environment, variable) else {
+    let Some(function) = handles::primitive(replacement_name(kind)) else {
+        return Ok(true);
+    };
+    let definition = handles::builtin_definition(function)?;
+    handles::has_internal_method(context, definition, function, target, caller)
+}
+
+/// The base primitive's own code for the element replacement `kind` of `object`, run as the
+/// call `setter_call` of the assignment `whole`, which an error it signals names.
+fn replace_element<'s>(
+    context: &mut Cx<'s>,
+    kind: ElementKind,
+    object: Local<'s>,
+    (index, value): (Local<'s>, Local<'s>),
+    (whole, setter_call): (Local<'s>, Local<'s>),
+) -> R<Local<'s>> {
+    let _call = handles::AssignmentCall::enter(context, setter_call, whole);
+    let result = match kind {
+        ElementKind::Single => subset::assign_subset(context, object, &[index], value, setter_call),
+        ElementKind::Double => {
+            subset::assign_subset2(context, object, &[index], value, setter_call)
+        }
+        ElementKind::Dollar => match index.standard::<Str>().filter(|name| name.len() == 1) {
+            Some(name) => {
+                let name = context.root(name.get(context, 0));
+                subset::assign_dollar(context, object, name, value, setter_call)
+            }
+            None => Err(error("internal error: `$<-` without one name")),
+        },
+    };
+    // An error is signalled while the assignment is the call it reports.
+    result.map_err(|unwind| handles::builtin_failure(context, unwind))
+}
+
+/// `x[i] <- value`, `x[[i]] <- value` or `x$name <- value` on a slot or local binding, without
+/// making a slot frame's environment for any `x` that has no replacement method. A value the
+/// variable alone holds changes in place; a shared value (such as another variable's after
+/// `y <- x` or a formal's forced argument) is copied first. Returns `false`, changing nothing,
+/// when the general assignment must run.
+fn assign_element<'f, 's>(
+    context: &mut Cx<'s>,
+    (frame, environment): (RunningFrame<'f, '_, '_>, Option<Local<'s, Environment>>),
+    (slot_constant, variable): (usize, Local<'s, Symbol>),
+    (index, value, kind): (Local<'s>, Local<'s>, ElementKind),
+    (whole, setter_call): (Local<'s>, Local<'s>),
+) -> R<bool> {
+    let Some(index) = resolve_subscript(context, frame, environment, index) else {
+        return Ok(false);
+    };
+    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
+    else {
+        return Ok(false);
+    };
+    let claim = |context: &Cx<'s>, target| home.claim(context, frame, target);
+    match home {
+        Home::Binding(environment, binding) => {
+            let current = binding.read(context).content();
+            let through_promise = current.r_type() == SexpType::Promise;
+            let target = match current.downcast::<Promise>() {
+                Some(promise) => promise.result(),
+                None => current,
+            };
+            if target.raw() != unbound() {
+                let target = context.root(target);
+                if let Some(result) = store_element(context, target, index, value, kind, claim)? {
+                    if through_promise || !result.is(target) {
+                        handles::assign_local(
+                            context,
+                            variable,
+                            result,
+                            environment,
+                            Some(binding),
+                        )?;
+                    }
+                    handles::mark_assigned(context, binding);
+                    return Ok(true);
+                }
+            }
+            // SAFETY: every operand is rooted, and the store writes elements without a safepoint.
+            Ok(kind == ElementKind::Single
+                && unsafe {
+                    element_access::assign_subset_in_place(
+                        environment.raw(),
+                        variable.raw(),
+                        index.raw(),
+                        value.raw(),
+                    )?
+                })
+        }
+        Home::Slot(slot) => {
+            if let Some(target) = slot_value(context, frame, slot)?
+                && let Some(result) = store_element(context, target, index, value, kind, claim)?
+            {
+                frame.bind(context, (slot, variable), result)?;
+                return Ok(true);
+            }
+            // Forcing a formal's promise ran code that may have given the frame its environment.
+            if frame.has_environment() {
+                return Ok(false);
+            }
+            let current = frame.read(context, slot);
+            // Whether the slot holds the target itself, rather than a promise of it or nothing.
+            let direct = current.r_type() != SexpType::Promise && current.raw() != unbound();
+            let target = if let Some(promise) = current.downcast::<Promise>() {
+                context.root(promise.result())
+            } else if current.raw() == unbound() {
+                // A name the frame has not bound is read from the enclosure, and the assignment
+                // binds the changed value in the frame.
+                let enclosure = frame.enclosure(context);
+                let outer = eval::enclosed_value(context, variable, enclosure)?;
+                if frame.has_environment() {
+                    return Ok(false);
+                }
+                outer
+            } else {
+                context.root(current)
+            };
+            // An environment is changed where it is, which only `[[<-` and `$<-` do.
+            let is_env = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
+            // An object with a replacement method dispatches to it, which `complex_assign` does
+            // with the frame's environment. Without a method the builtin's own code replaces.
+            if !(replaceable(target) || is_env)
+                || (kind == ElementKind::Dollar && !one_name(index))
+                || (handles::is_object(target)
+                    && may_dispatch_replacement(context, target, kind, None)?)
+            {
+                return Ok(false);
+            }
+            handles::modifying(context, target)?;
+            let object = if is_env || (direct && frame.claim(context, slot, target).is_some()) {
+                target
+            } else {
+                handles::assignment_copy(context, target, AssignmentCopy::Wrapper)?
+            };
+            let result =
+                replace_element(context, kind, object, (index, value), (whole, setter_call))?;
+            let result = handles::unwrap_assigned(context, result, direct && target.is(result));
+            frame.bind(context, (slot, variable), result)?;
+            Ok(true)
+        }
+    }
+}
+
+/// `x[i] <<- value`, `x[[i]] <<- value` or `x$name <<- value` on the variable `<<-` finds from
+/// the closure's enclosure, without making the running frame's environment, for any `x` that
+/// has no method for the replacement. The steps are GNU R's: `x` is read, then the subscript,
+/// then the base replacement's own code runs on `x`'s value, which changes in place when the
+/// binding alone holds it, and the result is bound as `x <<- result` binds it. `index` is a
+/// constant or the subscript's symbol, which is replaced by the variable's value once that is
+/// read. Returns `false`, having changed nothing, when the general assignment must run.
+fn assign_enclosed_element<'s>(
+    context: &mut Cx<'s>,
+    frame: RunningFrame<'_, '_, '_>,
+    variable: Local<'s, Symbol>,
+    (index, value, kind): (&mut Local<'s>, Local<'s>, ElementKind),
+    (whole, setter_call): (Local<'s>, Local<'s>),
+) -> R<bool> {
+    let enclosure = frame.enclosure(context);
+    // A walk past the namespace registry fails in the general assignment.
+    let Ok(Some((home, binding))) =
+        eval::enclosing_binding(context, variable.read(context), enclosure.read(context))
+    else {
         return Ok(false);
     };
     if binding.is_active() || binding.is_locked() {
         return Ok(false);
     }
-    let current = binding.content();
-    // An argument's forced promise holds a value the caller may also hold, so the update goes
-    // to a copy bound in place of the promise, as GNU R does for any value read through one.
+    let (home, binding) = (context.root(home), context.root(binding));
+    let current = context.root(binding.read(context).content());
+    // A forced promise holds a value its caller may also hold, so the update goes to a copy.
     let through_promise = current.r_type() == SexpType::Promise;
     let target = match current.downcast::<Promise>() {
-        Some(promise) => promise.result(),
+        Some(promise) => context.root(promise.read(context).result()),
         None => current,
     };
-    if target.raw() == unbound() {
+    let is_env = target.r_type() == SexpType::Environment && kind != ElementKind::Single;
+    // A method takes the subscript unevaluated, so an object is asked before the subscript is
+    // read.
+    if !(replaceable(target) || is_env)
+        || (handles::is_object(target)
+            && may_dispatch_replacement(context, target, kind, frame.environment(context))?)
+    {
         return Ok(false);
     }
-    let (binding, target) = (context.root(binding), context.root(target));
-    let claim =
-        |context: &Cx<'s>, target| handles::claim_binding(context, environment, binding, target);
-    let Some(result) = store_element(context, target, index, value, kind, claim)? else {
+    // Forcing the subscript's promise may rebind `x`. The replacement then works on a copy of
+    // the value read before, as GNU R's `*tmp*` holds it, and `<<-` finds the binding again.
+    let mut rebound = false;
+    if let Some(symbol) = index.downcast::<Symbol>() {
+        let (slot, from) = match frame.environment(context) {
+            None => (frame.slot_named(symbol), enclosure),
+            Some(environment) => (None, environment),
+        };
+        let held = match slot.map(|slot| frame.read(context, slot)) {
+            Some(held) if held.raw() != unbound() => held,
+            _ => match eval::visible_binding(context, symbol.read(context), from.read(context)) {
+                Ok(Some(cell)) if !cell.is_active() => cell.content(),
+                _ => return Ok(false),
+            },
+        };
+        let read = match held.downcast::<Promise>() {
+            Some(promise) => {
+                let forces = promise.result().raw() == unbound();
+                let promise = context.root(promise);
+                // GNU R keeps the value in `*tmp*` while the subscript runs, so a store the
+                // subscript's code makes into `x` goes to a copy, which this store then
+                // replaces.
+                let read = handles::force_holding(context, promise, target)?;
+                rebound = forces
+                    && (!eval::enclosing_binding(
+                        context,
+                        variable.read(context),
+                        enclosure.read(context),
+                    )
+                    .is_ok_and(|found| {
+                        found.is_some_and(|(found, cell)| found.is(home) && cell.is(binding))
+                    }) || !binding.read(context).content().is(current));
+                read
+            }
+            None => context.root(held),
+        };
+        if read.raw() == unbound()
+            || handles::is_missing_argument(read)
+            || read.r_type() == SexpType::Promise
+        {
+            return Ok(false);
+        }
+        *index = read;
+    }
+    let index = *index;
+    let stored = store_element(context, target, index, value, kind, |context, target| {
+        if through_promise || rebound {
+            return None;
+        }
+        handles::claim_binding(context, home, binding, target)
+    })?;
+    if let Some(result) = stored {
+        if rebound {
+            eval::assign_outward(context, variable, result, enclosure)?;
+        } else if !result.is(current) {
+            handles::assign_local(context, variable, result, home, Some(binding))?;
+        }
+        return Ok(true);
+    }
+    if kind == ElementKind::Dollar && !one_name(index) {
+        return Ok(false);
+    }
+    handles::modifying(context, target)?;
+    let owned = is_env
+        || !(through_promise
+            || rebound
+            || value.is(target)
+            || handles::claim_binding(context, home, binding, target).is_none());
+    let object = if owned {
+        target
+    } else {
+        handles::assignment_copy(context, target, AssignmentCopy::Storage)?
+    };
+    let result = replace_element(context, kind, object, (index, value), (whole, setter_call))?;
+    // A warning's calling handler may have rebound the variable, so `<<-` finds it again.
+    eval::assign_outward(context, variable, result, enclosure)?;
+    Ok(true)
+}
+
+/// `variable[row, column] <- value` on a plain atomic matrix in a slot or local binding, done
+/// in place when the variable owns the matrix, `value` is one element of its type, and both
+/// subscripts are in bounds. A shared matrix in a slot (such as a formal's forced argument) is
+/// copied first and the copy is bound in the slot; a shared local binding declines to
+/// `complex_assign`.
+fn assign_matrix_element<'f, 's>(
+    context: &mut Cx<'s>,
+    (frame, environment): (RunningFrame<'f, '_, '_>, Option<Local<'s, Environment>>),
+    (slot_constant, variable): (usize, Local<'s, Symbol>),
+    (row, column): (Local<'s>, Local<'s>),
+    value: Local<'s>,
+) -> R<bool> {
+    let (Some(row), Some(column)) = (
+        resolve_subscript(context, frame, environment, row),
+        resolve_subscript(context, frame, environment, column),
+    ) else {
         return Ok(false);
     };
-    if through_promise || !result.is(target) {
-        handles::assign_local(context, variable, result, environment, Some(binding))?;
+    let Some(home) = Home::resolve(context, frame, environment, Some(slot_constant), variable)
+    else {
+        return Ok(false);
+    };
+    let target = match home {
+        Home::Binding(_, binding) => context.root(binding.read(context).content()),
+        Home::Slot(slot) => match slot_value(context, frame, slot)? {
+            Some(target) => target,
+            None => return Ok(false),
+        },
+    };
+    let shared = match home {
+        Home::Binding(_, _) => Shared::Declined,
+        Home::Slot(_) => Shared::Copied,
+    };
+    let Some(object) = store_matrix_element(
+        context,
+        target,
+        (row, column),
+        value,
+        shared,
+        |context, target| home.claim(context, frame, target),
+    )?
+    else {
+        return Ok(false);
+    };
+    match home {
+        Home::Binding(_, binding) => handles::mark_assigned(context, binding),
+        Home::Slot(slot) => frame.bind(context, (slot, variable), object)?,
     }
-    handles::mark_assigned(context, binding);
     Ok(true)
 }
 
 /// A vector kind whose elements tier 0 stores without the replacement function.
 trait Stored: Vector + Sized {
-    /// One element, as its storage holds it.
     type Item<'s>: Copy;
 
-    /// The element `x[[i]] <- value`, `x[i] <- value` or `x$name <- value` stores when the
-    /// assignment changes no type and no attribute: any non-`NULL` value for a list under `[[`
-    /// or `$`, and for an atomic vector a scalar without attributes of its type, or of a lower
-    /// type where `converts` allows the conversion `[<-` would do.
     fn item<'s>(
         context: &Cx<'_>,
         value: Local<'s>,
@@ -15053,7 +15771,6 @@ trait Stored: Vector + Sized {
     fn put<'s>(context: &mut Cx<'s>, vector: &mut Owned<'s, Self>, at: usize, item: Self::Item<'s>);
 }
 
-/// The one element of an atomic vector that has no attributes.
 #[inline]
 fn bare_scalar<'a, 's: 'a, T: Atomic>(context: &'a Cx<'_>, value: Local<'s>) -> Option<T::Element> {
     let vector = value.standard::<T>()?;
@@ -15061,88 +15778,65 @@ fn bare_scalar<'a, 's: 'a, T: Atomic>(context: &'a Cx<'_>, value: Local<'s>) -> 
         .then(|| vector.as_slice(context)[0])
 }
 
-impl Stored for Real {
-    type Item<'s> = f64;
+macro_rules! impl_atomic_stored {
+    ($kind:ty, $elem:ty, |$context:ident, $value:ident, $converts:ident| $extract:expr) => {
+        impl Stored for $kind {
+            type Item<'s> = $elem;
 
-    #[inline]
-    fn item<'s>(
-        context: &Cx<'_>,
-        value: Local<'s>,
-        kind: ElementKind,
-        converts: bool,
-    ) -> Option<f64> {
-        if kind == ElementKind::Dollar {
-            return None;
-        }
-        if let Some(real) = bare_scalar::<Real>(context, value) {
-            return Some(real);
-        }
-        if !converts {
-            return None;
-        }
-        let integer = bare_scalar::<Integer>(context, value)
-            .or_else(|| bare_scalar::<Logical>(context, value))?;
-        Some(if integer == NA_INTEGER {
-            NA_REAL
-        } else {
-            f64::from(integer)
-        })
-    }
+            #[inline]
+            fn item<'s>(
+                $context: &Cx<'_>,
+                $value: Local<'s>,
+                kind: ElementKind,
+                $converts: bool,
+            ) -> Option<$elem> {
+                if kind == ElementKind::Dollar {
+                    return None;
+                }
+                $extract
+            }
 
-    #[inline]
-    fn put<'s>(context: &mut Cx<'s>, vector: &mut Owned<'s, Real>, at: usize, item: f64) {
-        vector.write(context).split().0[at] = item;
-    }
+            #[inline]
+            fn put<'s>(
+                context: &mut Cx<'s>,
+                vector: &mut Owned<'s, $kind>,
+                at: usize,
+                item: $elem,
+            ) {
+                vector.write(context).split().0[at] = item;
+            }
+        }
+    };
 }
 
-impl Stored for Integer {
-    type Item<'s> = i32;
-
-    #[inline]
-    fn item<'s>(
-        context: &Cx<'_>,
-        value: Local<'s>,
-        kind: ElementKind,
-        converts: bool,
-    ) -> Option<i32> {
-        if kind == ElementKind::Dollar {
-            return None;
-        }
-        // A logical's `NA` is the integer's.
-        bare_scalar::<Integer>(context, value).or_else(|| {
-            converts
-                .then(|| bare_scalar::<Logical>(context, value))
-                .flatten()
-        })
+impl_atomic_stored!(Real, f64, |context, value, converts| {
+    if let Some(real) = bare_scalar::<Real>(context, value) {
+        return Some(real);
     }
-
-    #[inline]
-    fn put<'s>(context: &mut Cx<'s>, vector: &mut Owned<'s, Integer>, at: usize, item: i32) {
-        vector.write(context).split().0[at] = item;
+    if !converts {
+        return None;
     }
-}
+    let integer = bare_scalar::<Integer>(context, value)
+        .or_else(|| bare_scalar::<Logical>(context, value))?;
+    Some(if integer == NA_INTEGER {
+        NA_REAL
+    } else {
+        f64::from(integer)
+    })
+});
 
-impl Stored for Logical {
-    type Item<'s> = i32;
+impl_atomic_stored!(Integer, i32, |context, value, converts| {
+    // A logical's `NA` is the integer's.
+    bare_scalar::<Integer>(context, value).or_else(|| {
+        converts
+            .then(|| bare_scalar::<Logical>(context, value))
+            .flatten()
+    })
+});
 
-    #[inline]
-    fn item<'s>(
-        context: &Cx<'_>,
-        value: Local<'s>,
-        kind: ElementKind,
-        _converts: bool,
-    ) -> Option<i32> {
-        if kind == ElementKind::Dollar {
-            return None;
-        }
-        bare_scalar::<Logical>(context, value)
-    }
-
-    #[inline]
-    fn put<'s>(context: &mut Cx<'s>, vector: &mut Owned<'s, Logical>, at: usize, item: i32) {
-        vector.write(context).split().0[at] = item;
-    }
-}
+impl_atomic_stored!(Logical, i32, |context, value, _converts| {
+    bare_scalar::<Logical>(context, value)
+});
 
 impl Stored for Str {
     type Item<'s> = Local<'s, Str>;
@@ -15188,8 +15882,24 @@ impl Stored for List {
     }
 }
 
-/// [`assign_element`] on rooted values. A target in a form without element storage, such as an
-/// ALTREP vector, is no kind this stores into, so it declines.
+macro_rules! dispatch_stored {
+    ($context:expr, $target:expr, $call:ident($($arg:expr),*), $kind:ty) => {
+        if let Some(vector) = $target.standard::<$kind>() {
+            $call($context, vector, $($arg),*)
+        } else {
+            Ok(None)
+        }
+    };
+    ($context:expr, $target:expr, $call:ident($($arg:expr),*), $kind:ty, $($rest:ty),+) => {
+        if let Some(vector) = $target.standard::<$kind>() {
+            $call($context, vector, $($arg),*)
+        } else {
+            dispatch_stored!($context, $target, $call($($arg),*), $($rest),+)
+        }
+    };
+}
+
+/// Element store on rooted values; declines objects, arrays, and ALTREP storage.
 fn store_element<'s>(
     context: &mut Cx<'s>,
     target: Local<'s>,
@@ -15202,25 +15912,20 @@ fn store_element<'s>(
         return Ok(None);
     }
     if let Some(environment) = target.downcast::<Environment>() {
-        Ok(bind_named(context, environment, index, value, kind)?.then_some(target))
-    } else if let Some(vector) = target.standard::<Real>() {
-        store_element_of(context, vector, index, value, kind, claim)
-    } else if let Some(vector) = target.standard::<List>() {
-        store_element_of(context, vector, index, value, kind, claim)
-    } else if let Some(vector) = target.standard::<Integer>() {
-        store_element_of(context, vector, index, value, kind, claim)
-    } else if let Some(vector) = target.standard::<Str>() {
-        store_element_of(context, vector, index, value, kind, claim)
-    } else if let Some(vector) = target.standard::<Logical>() {
-        store_element_of(context, vector, index, value, kind, claim)
-    } else {
-        Ok(None)
+        return Ok(bind_named(context, environment, index, value, kind)?.then_some(target));
     }
+    dispatch_stored!(
+        context,
+        target,
+        store_element_of(index, value, kind, claim),
+        Real,
+        List,
+        Integer,
+        Str,
+        Logical
+    )
 }
 
-/// `environment$name <- value` on a plain environment binds the name there, as the primitive
-/// would, without building the `*tmp*` call. A locked or active binding takes that call, which
-/// names it in the error or runs the binding's function.
 #[inline(always)]
 fn bind_named<'s>(
     context: &mut Cx<'s>,
@@ -15232,12 +15937,9 @@ fn bind_named<'s>(
     if kind != ElementKind::Dollar {
         return Ok(false);
     }
-    let Some(text) = index.standard::<Str>() else {
+    let Some(text) = index.standard::<Str>().filter(|text| text.len() == 1) else {
         return Ok(false);
     };
-    if text.len() != 1 {
-        return Ok(false);
-    }
     let symbol = handles::install_element(context, text, 0)?;
     handles::bind(context, environment, symbol, value)
 }
@@ -15258,10 +15960,10 @@ fn store_element_of<'s, T: Stored + Growable>(
     let bare = vector.value().attributes(context).r_type() == SexpType::Nil;
     let position = match element_position(context, vector, index) {
         Some(Position::At(position)) => position,
-        // Appending a name: `x` grows in place where it has room when nothing else sees it, as
-        // the replacement call would extend `x` itself, and is otherwise copied with room to
-        // grow, so repeated appends are amortized.
         Some(Position::Named(name)) => {
+            // Appending a name: `x` grows in place where it has room when nothing else sees it,
+            // as the replacement call would extend `x` itself, and is otherwise copied with room
+            // to grow, so repeated appends are amortized.
             handles::modifying(context, vector.value())?;
             let owned = claim(context, vector.value());
             return subset::append(context, vector, owned, Some(name), |context, vector, at| {
@@ -15305,6 +16007,24 @@ enum Position<'s> {
     Named(Local<'s, Chars>),
 }
 
+/// The one-based numeric value of a plain attribute-free scalar integer or double subscript.
+#[inline(always)]
+fn plain_number_position(context: &Cx<'_>, index: Local<'_>) -> Option<f64> {
+    if index.attributes(context).r_type() != SexpType::Nil {
+        return None;
+    }
+    if let Some(integer) = index.standard::<Integer>() {
+        let &[position] = integer.as_slice(context) else {
+            return None;
+        };
+        return (position != NA_INTEGER).then(|| f64::from(position));
+    }
+    let &[position] = index.standard::<Real>()?.as_slice(context) else {
+        return None;
+    };
+    Some(position)
+}
+
 /// The position `index` names in `vector`, or `None` for a subscript the replacement function
 /// has to interpret: anything but one plain number, or one name that is neither empty nor `NA`.
 #[inline(always)]
@@ -15316,16 +16036,7 @@ fn element_position<'s, T: Vector>(
     if index.attributes(context).r_type() != SexpType::Nil {
         return None;
     }
-    if let Some(integer) = index.standard::<Integer>() {
-        let &[position] = integer.as_slice(context) else {
-            return None;
-        };
-        return (position != NA_INTEGER).then(|| Position::At(f64::from(position)));
-    }
-    if let Some(real) = index.standard::<Real>() {
-        let &[position] = real.as_slice(context) else {
-            return None;
-        };
+    if let Some(position) = plain_number_position(context, index) {
         return Some(Position::At(position));
     }
     named_position(context, vector, index.standard::<Str>()?)
@@ -15360,10 +16071,87 @@ fn named_position<'s, T: Vector>(
     }
 }
 
-/// The arguments after the variable of the one-level assignment target `target`, as compiled
-/// code evaluated them into `registers`, for [`eval::complex_assign`]: each a forced promise of
-/// the argument's code, or the code itself where the register holds it (a formal left for
-/// lookup, an empty argument or a constant), so no argument is evaluated a second time.
+/// What a matrix element store does with a matrix its variable does not own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shared {
+    /// The store goes to a copy, which the caller binds.
+    Copied,
+    /// The store declines to `complex_assign`.
+    Declined,
+}
+
+/// `target[row, column] <- value` on a plain atomic matrix when the store changes no type,
+/// length or attribute: the matrix the caller's variable holds afterwards, or `None` for any
+/// other assignment.
+fn store_matrix_element<'s>(
+    context: &mut Cx<'s>,
+    target: Local<'s>,
+    subscripts: (Local<'s>, Local<'s>),
+    value: Local<'s>,
+    shared: Shared,
+    claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
+) -> R<Option<Local<'s>>> {
+    if target.is(value) || handles::is_object(target) {
+        return Ok(None);
+    }
+    dispatch_stored!(
+        context,
+        target,
+        store_matrix_element_of(subscripts, value, shared, claim),
+        Real,
+        Integer,
+        Logical,
+        Str
+    )
+}
+
+fn store_matrix_element_of<'s, T: Stored>(
+    context: &mut Cx<'s>,
+    matrix: Local<'s, T>,
+    (row, column): (Local<'s>, Local<'s>),
+    value: Local<'s>,
+    shared: Shared,
+    claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
+) -> R<Option<Local<'s>>> {
+    let Some(item) = T::item(context, value, ElementKind::Single, false) else {
+        return Ok(None);
+    };
+    let Some((rows, columns)) = handles::matrix_extent(context, matrix) else {
+        return Ok(None);
+    };
+    let (Some(row), Some(column)) = (
+        matrix_subscript(context, row, rows),
+        matrix_subscript(context, column, columns),
+    ) else {
+        return Ok(None);
+    };
+    let position = row + column * rows as usize;
+    // A `dim` attribute that does not describe the storage is some other code's error to report.
+    if position >= matrix.len() {
+        return Ok(None);
+    }
+    handles::modifying(context, matrix.value())?;
+    let owned = claim(context, matrix.value());
+    if owned.is_none() && shared == Shared::Declined {
+        return Ok(None);
+    }
+    // The copy has storage of its own: `writable` copies a vector known to have storage with
+    // the copy that keeps it, never with the wrapper an attribute change may use.
+    let mut matrix = handles::writable(context, matrix, owned)?;
+    T::put(context, &mut matrix, position, item);
+    Ok(Some(matrix.finish().value()))
+}
+
+/// The zero-based position a one-element numeric matrix subscript selects in a dimension of
+/// `extent`, or `None` when it is out of bounds, NA, or anything but a plain number.
+fn matrix_subscript(context: &Cx<'_>, index: Local<'_>, extent: i32) -> Option<usize> {
+    let position = plain_number_position(context, index)?;
+    // NaN fails both comparisons, and `x[2.7, 1]` truncates to the second row.
+    (position >= 1.0 && position < f64::from(extent) + 1.0).then(|| position as usize - 1)
+}
+
+/// The arguments after the variable of `target` as forced promises (or original code where the
+/// register still holds it) so `eval::complex_assign` evaluates none a second time.
 unsafe fn evaluated_arguments(target: Sexp, registers: &[Sexp]) -> R<SmallVec<[Sexp; 4]>> {
     let heap = crate::heap();
     let mut arguments = SmallVec::new();
@@ -15380,34 +16168,6 @@ unsafe fn evaluated_arguments(target: Sexp, registers: &[Sexp]) -> R<SmallVec<[S
         rest = rest.cdr();
     }
     Ok(arguments)
-}
-
-/// The value of a compiled assignment's subscript register. A register holding a symbol holds a
-/// formal the compiler left for this lookup, and `None` means the formal is missing.
-fn subscript_value<'s>(
-    context: &mut Cx<'s>,
-    environment: Local<'s, Environment>,
-    index: Local<'s>,
-) -> R<Option<Local<'s>>> {
-    let Some(symbol) = index.downcast::<Symbol>() else {
-        return Ok(Some(index));
-    };
-    if eval::expression_is_missing(
-        context,
-        symbol.read(context).value(),
-        environment.read(context),
-    )? {
-        return Ok(None);
-    }
-    Ok(Some(eval::symbol_value(context, symbol, environment)?))
-}
-
-/// Where [`replace_variable`]'s variable lives: its binding in the frame's environment, or a
-/// slot of a frame that has none.
-#[derive(Clone, Copy)]
-enum Home<'f, 's> {
-    Binding(Local<'s, Environment>, Local<'s, Binding>),
-    Slot(Slot<'f>),
 }
 
 /// [`Op::Replace`]'s one-level update of a local variable, as `complex_assign` runs it, through
@@ -15428,22 +16188,10 @@ fn replace_variable<'f, 's>(
     (setter_call, whole): (Local<'s>, Local<'s>),
     args: &mut [Local<'s>],
 ) -> R<bool> {
-    let home = match environment {
-        None => match frame.slot_named(variable) {
-            Some(slot) => Home::Slot(slot),
-            None => return Ok(false),
-        },
-        Some(environment) => match handles::frame_binding(context, environment, variable) {
-            Some(binding) if !binding.is_locked() && !binding.is_active() => {
-                Home::Binding(environment, context.root(binding))
-            }
-            _ => return Ok(false),
-        },
+    let Some(home) = Home::resolve(context, frame, environment, None, variable) else {
+        return Ok(false);
     };
-    let held = match home {
-        Home::Binding(_, binding) => binding.read(context).content(),
-        Home::Slot(slot) => frame.read(context, slot),
-    };
+    let held = home.read(context, frame);
     let promise = held.downcast::<Promise>();
     // Whether the variable holds the target itself, rather than a promise of it.
     let mut direct = promise.is_none();
@@ -15467,21 +16215,21 @@ fn replace_variable<'f, 's>(
             return Ok(false);
         }
     }
+    // `complex_assign` reads the variable before it looks the replacement up, so a missing
+    // variable is the error both report.
     if target.raw() == unbound() || handles::is_missing_argument(target) {
         return Ok(false);
     }
-    // `complex_assign` reads the variable before it looks the replacement up, so a missing
-    // variable is the error both report.
     let function = frame.function(context, setter, lookup, environment)?;
     // Looking the replacement up may have forced a promise that gave the frame its environment.
     if matches!(home, Home::Slot(_)) && frame.has_environment() {
         return Ok(false);
     }
     let builtin = match function.r_type() {
-        // An object with a replacement method dispatches to it, and `complex_assign` calls the
-        // method with the `*tmp*` and value promises it expects. Without a method the builtin
-        // replaces as it does for any other value.
         SexpType::Builtin => {
+            // An object with a replacement method dispatches to it, and `complex_assign` calls
+            // the method with the `*tmp*` and value promises it expects. Without a method the
+            // builtin replaces as it does for any other value.
             let definition = handles::builtin_definition(function)?;
             // A group generic dispatches on any operand, so on the value too.
             if definition.generic != Generic::None
@@ -15498,9 +16246,9 @@ fn replace_variable<'f, 's>(
             }
             Some(definition)
         }
-        // A special such as `[<-` evaluates its own arguments, so only its direct entry can take
-        // the registers; anything that entry declines goes to `complex_assign`.
         SexpType::Special => {
+            // A special such as `[<-` evaluates its own arguments, so only its direct entry can
+            // take the registers; anything that entry declines goes to `complex_assign`.
             let definition = handles::builtin_definition(function)?;
             // `@<-` dispatches only for an S3 object, which its direct entry declines.
             let slot_of_s4 =
@@ -15520,20 +16268,16 @@ fn replace_variable<'f, 's>(
     };
     let special = function.r_type() == SexpType::Special;
     handles::modifying(context, target)?;
+    if matches!(home, Home::Slot(_)) {
+        // The first argument register still holds the value the previous run of this
+        // instruction replaced, which is no reason to copy (`slot_owns`).
+        args[0] = handles::null();
+    }
+    let shared =
+        (!direct && matches!(home, Home::Slot(_))) || home.claim(context, frame, target).is_none();
     // Registers count no reference, so an argument that is the target itself, as in
-    // `names(x) <- x`, must not watch the replacement change it.
-    let shared = match home {
-        Home::Binding(environment, binding) => {
-            handles::claim_binding(context, environment, binding, target).is_none()
-        }
-        Home::Slot(slot) => {
-            // The first argument register still holds the value the previous run of this
-            // instruction replaced, which is no reason to copy.
-            args[0] = handles::null();
-            !direct || frame.claim(context, slot, target).is_none()
-        }
-    };
-    // An environment is changed where it is, whoever else holds it.
+    // `names(x) <- x`, must not watch the replacement change it. An environment is changed
+    // where it is, whoever else holds it.
     if (shared || args[1..].iter().any(|argument| argument.is(target)))
         && target.r_type() != SexpType::Environment
     {
@@ -15546,7 +16290,7 @@ fn replace_variable<'f, 's>(
         Home::Slot(_) => None,
     };
     let tmp_value = handles::bind_tmp_value(context, tmp_environment, target);
-    let direct = match builtin {
+    let direct_result = match builtin {
         Some(definition)
             if definition.direct.is_some()
                 && replacement_arguments(context, setter_call, special) =>
@@ -15555,14 +16299,14 @@ fn replace_variable<'f, 's>(
         }
         _ => Ok(None),
     };
-    if special && matches!(direct, Ok(None)) {
+    if special && matches!(direct_result, Ok(None)) {
         handles::unbind_tmp_value(tmp_value);
         return Ok(false);
     }
     if let Some(environment) = environment {
         handles::count_tmp_binding(context, environment);
     }
-    let result = match (direct, builtin) {
+    let result = match (direct_result, builtin) {
         (Ok(Some(value)), _) => Ok(value),
         (Err(unwind), _) => Err(unwind),
         (Ok(None), Some(definition)) => {
@@ -15581,10 +16325,7 @@ fn replace_variable<'f, 's>(
     };
     handles::unbind_tmp_value(tmp_value);
     let result = result?;
-    let bound = match home {
-        Home::Binding(_, binding) => binding.read(context).content().is(result),
-        Home::Slot(slot) => frame.read(context, slot).is(result),
-    };
+    let bound = home.read(context, frame).is(result);
     let result = handles::unwrap_assigned(context, result, bound);
     match home {
         Home::Binding(environment, binding) => {
@@ -15605,11 +16346,10 @@ fn replacement_arguments(context: &Cx<'_>, setter_call: Local<'_>, empty_allowed
     let value = handles::symbol(|symbols| symbols.value);
     let mut cell = call.rest();
     while let Some(item) = cell.downcast::<Pairlist>() {
-        let tag = item.tag();
         let expected = if item.rest().r_type() == SexpType::Nil {
-            tag.is(value)
+            item.tag().is(value)
         } else {
-            tag.r_type() == SexpType::Nil
+            item.tag().r_type() == SexpType::Nil
         };
         if !expected || (!empty_allowed && item.head().raw() == missing_arg()) {
             return false;
@@ -15694,155 +16434,6 @@ fn replace_with_closure<'s>(
     handles::apply_closure(context, call, function, arguments, environment)
 }
 
-/// `variable[row, column] <- value` on an atomic matrix, done in place when the matrix is the
-/// frame's own unshared value, `value` is one element of its type and both subscripts are in
-/// bounds. Returns false, having changed nothing, when the general assignment must run, which
-/// it does for a matrix read through an argument's promise: the caller may hold it too.
-fn assign_matrix_element_in_place<'s>(
-    context: &mut Cx<'s>,
-    environment: Local<'s, Environment>,
-    variable: Local<'s, Symbol>,
-    subscripts: (Local<'s>, Local<'s>),
-    value: Local<'s>,
-) -> R<bool> {
-    let Some(binding) = handles::frame_binding(context, environment, variable) else {
-        return Ok(false);
-    };
-    if binding.is_active() || binding.is_locked() {
-        return Ok(false);
-    }
-    let (binding, target) = (context.root(binding), context.root(binding.content()));
-    let claim =
-        |context: &Cx<'s>, target| handles::claim_binding(context, environment, binding, target);
-    let stored = store_matrix_element(context, target, subscripts, value, Shared::Declined, claim)?;
-    if stored.is_some() {
-        handles::mark_assigned(context, binding);
-    }
-    Ok(stored.is_some())
-}
-
-/// [`assign_matrix_element_in_place`] on a slot's value. A matrix the slot does not own, such
-/// as a formal's forced argument, is copied first and the copy is stored in the slot, as
-/// [`assign_slot_element`] does.
-fn assign_slot_matrix_element<'f, 's>(
-    context: &mut Cx<'s>,
-    frame: RunningFrame<'f, '_, '_>,
-    (slot, variable): (Slot<'f>, Local<'s, Symbol>),
-    subscripts: (Local<'s>, Local<'s>),
-    value: Local<'s>,
-) -> R<bool> {
-    let Some(target) = slot_value(context, frame, slot)? else {
-        return Ok(false);
-    };
-    let claim = |context: &Cx<'s>, target| frame.claim(context, slot, target);
-    let stored = store_matrix_element(context, target, subscripts, value, Shared::Copied, claim)?;
-    let Some(object) = stored else {
-        return Ok(false);
-    };
-    frame.bind(context, (slot, variable), object)?;
-    Ok(true)
-}
-
-/// What a matrix element store does with a matrix its variable does not own.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shared {
-    /// The store goes to a copy, which the caller binds.
-    Copied,
-    /// The store declines to `complex_assign`.
-    Declined,
-}
-
-/// `target[row, column] <- value` on a plain atomic matrix when the store changes no type,
-/// length or attribute: the matrix the caller's variable holds afterwards, or `None` for any
-/// other assignment.
-fn store_matrix_element<'s>(
-    context: &mut Cx<'s>,
-    target: Local<'s>,
-    subscripts: (Local<'s>, Local<'s>),
-    value: Local<'s>,
-    shared: Shared,
-    claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
-) -> R<Option<Local<'s>>> {
-    if target.is(value) || handles::is_object(target) {
-        return Ok(None);
-    }
-    if let Some(matrix) = target.standard::<Real>() {
-        store_matrix_element_of(context, matrix, subscripts, value, shared, claim)
-    } else if let Some(matrix) = target.standard::<Integer>() {
-        store_matrix_element_of(context, matrix, subscripts, value, shared, claim)
-    } else if let Some(matrix) = target.standard::<Logical>() {
-        store_matrix_element_of(context, matrix, subscripts, value, shared, claim)
-    } else if let Some(matrix) = target.standard::<Str>() {
-        store_matrix_element_of(context, matrix, subscripts, value, shared, claim)
-    } else {
-        Ok(None)
-    }
-}
-
-fn store_matrix_element_of<'s, T: Stored>(
-    context: &mut Cx<'s>,
-    matrix: Local<'s, T>,
-    (row, column): (Local<'s>, Local<'s>),
-    value: Local<'s>,
-    shared: Shared,
-    claim: impl FnOnce(&Cx<'s>, Local<'s>) -> Option<Owned<'s>>,
-) -> R<Option<Local<'s>>> {
-    let Some(item) = T::item(context, value, ElementKind::Single, false) else {
-        return Ok(None);
-    };
-    let Some((rows, columns)) = handles::matrix_extent(context, matrix) else {
-        return Ok(None);
-    };
-    let (Some(row), Some(column)) = (
-        matrix_subscript(context, row, rows),
-        matrix_subscript(context, column, columns),
-    ) else {
-        return Ok(None);
-    };
-    let position = row + column * rows as usize;
-    // A `dim` attribute that does not describe the storage is some other code's error to report.
-    if position >= matrix.len() {
-        return Ok(None);
-    }
-    handles::modifying(context, matrix.value())?;
-    let owned = claim(context, matrix.value());
-    if owned.is_none() && shared == Shared::Declined {
-        return Ok(None);
-    }
-    // The copy has storage of its own: `writable` copies a vector known to have storage with
-    // the copy that keeps it, never with the wrapper an attribute change may use.
-    let mut matrix = handles::writable(context, matrix, owned)?;
-    T::put(context, &mut matrix, position, item);
-    Ok(Some(matrix.finish().value()))
-}
-
-/// The zero-based position a one-element numeric matrix subscript selects in a dimension of
-/// `extent`, or `None` when it is out of bounds, NA, or anything but a plain number.
-fn matrix_subscript(context: &Cx<'_>, index: Local<'_>, extent: i32) -> Option<usize> {
-    if index.attributes(context).r_type() != SexpType::Nil {
-        return None;
-    }
-    let position = if let Some(integer) = index.standard::<Integer>() {
-        let &[position] = integer.as_slice(context) else {
-            return None;
-        };
-        if position == NA_INTEGER {
-            return None;
-        }
-        f64::from(position)
-    } else {
-        let &[position] = index.standard::<Real>()?.as_slice(context) else {
-            return None;
-        };
-        position
-    };
-    // NaN fails both comparisons, and `x[2.7, 1]` truncates to the second row.
-    if !(position >= 1.0 && position < f64::from(extent) + 1.0) {
-        return None;
-    }
-    Some(position as usize - 1)
-}
-
 pub(crate) unsafe fn call_builtin(
     definition: &'static BuiltinDef,
     call: Sexp,
@@ -15885,7 +16476,9 @@ unsafe fn slot_call_dispatches(definition: &BuiltinDef, function: Sexp, args: &[
     }
 }
 
-unsafe fn record_feedback(constants: Sexp, pc: usize, value: Sexp) {
+/// Records `value`'s kind as type feedback for the instruction at `pc` of the code whose
+/// constant pool is `constants`.
+pub unsafe fn record_feedback(constants: Sexp, pc: usize, value: Sexp) {
     let feedback = constants.element(FEEDBACK);
     values::ints_mut(feedback)[pc] |= value_kind(value) as i32;
 }

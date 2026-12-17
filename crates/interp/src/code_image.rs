@@ -1220,7 +1220,7 @@ unsafe fn compiled_code(closure: Sexp, body: Sexp, trained: bool) -> Result<Vec<
     if closure.kind() != SexpType::Closure {
         return Err(Unencodable("not a closure"));
     }
-    if bytecode::source_body(closure) != body {
+    if bytecode::closure_body(closure) != body {
         return Err(Unencodable("a body replaced after loading"));
     }
     let code = match bytecode::compiled_body(closure) {

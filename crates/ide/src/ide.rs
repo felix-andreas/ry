@@ -67,6 +67,16 @@ pub struct Hover {
     pub definition: Option<HoverDefinition>,
 }
 
+impl Hover {
+    fn line(range: TextRange, line: impl Into<String>) -> Self {
+        Self {
+            range,
+            lines: vec![line.into()],
+            definition: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverDefinition {
     /// `maybe_undefined` marks reads not dominated by a write.
@@ -165,14 +175,8 @@ pub fn hover(
         }
         _ => return typed,
     };
-    let mut hover = typed.unwrap_or_else(|| {
-        let range = name_range_at(file.text(db), offset);
-        Hover {
-            range,
-            lines: vec![package.name.clone()],
-            definition: None,
-        }
-    });
+    let mut hover = typed
+        .unwrap_or_else(|| Hover::line(name_range_at(file.text(db), offset), package.name.clone()));
     // The help page says more than an `Unknown` type does.
     let unknown = format!("{}: Unknown", package.name);
     if hover
@@ -207,11 +211,10 @@ fn typed_hover(
     offset: TextSize,
 ) -> Option<Hover> {
     if let Some(cursor) = type_parameter_at(db, file, offset) {
-        return Some(Hover {
-            range: cursor.range,
-            lines: vec![format!("type parameter {}", cursor.name)],
-            definition: None,
-        });
+        return Some(Hover::line(
+            cursor.range,
+            format!("type parameter {}", cursor.name),
+        ));
     }
     if let Some(cursor) = annotation_type_at(db, file, offset) {
         return Some(annotation_type_hover(db, file, &cursor));
@@ -229,11 +232,7 @@ fn typed_hover(
             Some(name) => format!("{name}: {}", renderer.render(db, member.ty)),
             None => renderer.render(db, member.ty),
         };
-        return Some(Hover {
-            range: member.range + position.item_offset,
-            lines: vec![line],
-            definition: None,
-        });
+        return Some(Hover::line(member.range + position.item_offset, line));
     }
     // An argument name is no expression; it shows the parameter it fills, as signature help
     // renders it, rather than widening to the whole call. A callee with no known signature,
@@ -252,69 +251,59 @@ fn typed_hover(
                 None => argument.name.to_string(),
             }
         });
-        return Some(Hover {
-            range: argument.range + position.item_offset,
-            lines: vec![line],
-            definition: None,
-        });
+        return Some(Hover::line(argument.range + position.item_offset, line));
     }
     // A callee the checker types through a special rule (`c`, `lapply`) or an overload it could
     // not settle records no type of its own; its declared signature still says what it takes,
-    // which beats widening to the call's result.
+    // which beats widening to the call's result. `pkg::name` as a call head behaves likewise.
     if let Some(innermost) = position.expression_at()
         && check.editor().expression_types.get(&innermost).is_none()
-        && let ExpressionKind::NameRef(name) = &hir.kind(innermost)
-        && item_naming(db, position.item)
-            .as_ref()
-            .is_some_and(|naming| naming.non_locals.contains_key(&innermost))
     {
-        // With neither a project nor a stub declaration, the caller attaches the installed
-        // package's documentation instead.
-        let (lines, definition) =
-            match referenced_scheme(db, files, name, (position.item, check), innermost) {
+        let fallback = match &hir.kind(innermost) {
+            ExpressionKind::NameRef(name)
+                if item_naming(db, position.item)
+                    .as_ref()
+                    .is_some_and(|naming| naming.non_locals.contains_key(&innermost)) =>
+            {
+                // With neither a project nor a stub declaration, the caller attaches the
+                // installed package's documentation instead.
+                Some((
+                    *name,
+                    referenced_scheme(db, files, name, (position.item, check), innermost),
+                ))
+            }
+            ExpressionKind::Namespace {
+                package: Some(package),
+                name: Some(name),
+                ..
+            } => Some((
+                *name,
+                declaring_namespace(db, name)
+                    .filter(|namespace| *namespace == package.as_str())
+                    .and_then(|_| stubs(db)?.schemes.get(name.as_str())?.last().cloned()),
+            )),
+            _ => None,
+        };
+        if let Some((name, scheme)) = fallback {
+            let (lines, definition) = match scheme {
                 Some(mut scheme) => {
                     scheme.body = without_impossible_vectors(db, scheme.body);
                     (
-                        hover_lines(db, name, &scheme, &[]),
+                        hover_lines(db, &name, &scheme, &[]),
                         hover_definition(db, files, position.item, innermost),
                     )
                 }
                 None => (vec![name.to_string()], None),
             };
-        return Some(Hover {
-            range: trim_trailing_trivia(file.text(db), hir.range(innermost) + position.item_offset),
-            lines,
-            definition,
-        });
-    }
-    // `pkg::name` as a call head likewise: its stub signature when that package's stub declares
-    // it, else the bare name, which the caller documents from the installed package.
-    if let Some(innermost) = position.expression_at()
-        && check.editor().expression_types.get(&innermost).is_none()
-        && let ExpressionKind::Namespace {
-            package: Some(package),
-            name: Some(name),
-            ..
-        } = &hir.kind(innermost)
-    {
-        let stubbed = declaring_namespace(db, name)
-            .filter(|namespace| *namespace == package.as_str())
-            .and_then(|_| stubs(db)?.schemes.get(name.as_str())?.last().cloned());
-        let (lines, definition) = match stubbed {
-            Some(mut scheme) => {
-                scheme.body = without_impossible_vectors(db, scheme.body);
-                (
-                    hover_lines(db, name, &scheme, &[]),
-                    hover_definition(db, files, position.item, innermost),
-                )
-            }
-            None => (vec![name.to_string()], None),
-        };
-        return Some(Hover {
-            range: trim_trailing_trivia(file.text(db), hir.range(innermost) + position.item_offset),
-            lines,
-            definition,
-        });
+            return Some(Hover {
+                range: trim_trailing_trivia(
+                    file.text(db),
+                    hir.range(innermost) + position.item_offset,
+                ),
+                lines,
+                definition,
+            });
+        }
     }
     // Write targets and operators record no type, so the hover widens to the enclosing typed
     // expression.
@@ -1832,7 +1821,7 @@ pub fn signature_help_with(
             if name == "." && is_query_list(db, position.item, hir, *id, *callee) {
                 "list".to_owned()
             } else {
-                name
+                name.to_string()
             }
         });
         let bare = matches!(hir.kind(*callee), ExpressionKind::NameRef(_));
@@ -1926,7 +1915,7 @@ pub fn signature_help_with(
     if let Some(name) = callee_name(hir, callee)
         && naming.is_some_and(|naming| naming.non_locals.contains_key(&callee))
         && let Some(files) = ProjectFiles::try_get(db)
-        && let Some(&definition) = package_definitions(db, files).get(&Symbol::new(&name))
+        && let Some(&definition) = package_definitions(db, files).get(&name)
         && let Some(node) = item_node(db, definition)
     {
         show_defaults(&mut signature, &formals_of(&node).unwrap_or_default());
@@ -2082,52 +2071,58 @@ fn formals_signature(
     }
 }
 
-/// R's matching for the cursor's argument: every exactly named argument takes its formal first,
-/// then positional arguments fill the open formals before `...` in order, and whatever is left
-/// goes to `...`.
+/// R's matching for the cursor's argument: exact names first, then unique partial names and
+/// unnamed arguments into open formals before `...`, with leftovers going to `...`.
+fn active_parameter_for_formals(
+    formal_names: &[&str],
+    arguments: &[Argument],
+    hir: &Module,
+    cursor_index: usize,
+) -> Option<usize> {
+    if formal_names.is_empty() {
+        return None;
+    }
+    let dots = formal_names.iter().position(|formal| *formal == "...");
+    let before_dots = dots.unwrap_or(formal_names.len());
+    let arg_count = arguments.len().max(cursor_index + 1);
+    let arg_names: Vec<Option<Symbol>> = (0..arg_count)
+        .map(|index| {
+            arguments
+                .get(index)
+                .and_then(|argument| hir.argument_name(argument))
+        })
+        .collect();
+    let matched = semantics::match_r_arguments(
+        formal_names,
+        arg_names.iter().map(|name| name.map(Symbol::as_str)),
+        semantics::MatchMode::Partial,
+    );
+    let first_open = || (0..before_dots).find(|&slot| matched.formals[slot].is_none());
+    let target = match matched.targets.get(cursor_index).copied() {
+        Some(semantics::MatchedTarget::Formal(slot)) => Some(slot),
+        Some(semantics::MatchedTarget::Dots) => dots,
+        Some(semantics::MatchedTarget::Unmatched) | None => arg_names
+            .get(cursor_index)
+            .and_then(|name| *name)
+            .and_then(|name| {
+                formal_names
+                    .iter()
+                    .position(|formal| *formal == name.as_str() && *formal != "...")
+            })
+            .or_else(first_open)
+            .or(dots),
+    };
+    Some(target.unwrap_or(formal_names.len() - 1))
+}
+
 fn formals_active_parameter(
     formals: &[Formal],
     arguments: &[Argument],
     hir: &Module,
     cursor_index: usize,
 ) -> Option<usize> {
-    if formals.is_empty() {
-        return None;
-    }
-    let dots = formals.iter().position(|formal| formal.name == "...");
-    let positional_end = dots.unwrap_or(formals.len());
-    let slot_for_name = |name: &str| {
-        formals
-            .iter()
-            .position(|formal| formal.name == name && formal.name != "...")
-    };
-    let mut consumed = vec![false; formals.len()];
-    for (index, argument) in arguments.iter().enumerate() {
-        if index != cursor_index
-            && let Some(name) = hir.argument_name(argument)
-            && let Some(slot) = slot_for_name(name.as_str())
-        {
-            consumed[slot] = true;
-        }
-    }
-    let first_open = |consumed: &mut [bool]| {
-        let slot = (0..positional_end).find(|slot| !consumed[*slot])?;
-        consumed[slot] = true;
-        Some(slot)
-    };
-    for argument in arguments.iter().take(cursor_index) {
-        if hir.argument_name(argument).is_none() {
-            first_open(&mut consumed);
-        }
-    }
-    let target = match arguments
-        .get(cursor_index)
-        .and_then(|argument| hir.argument_name(argument))
-    {
-        Some(name) => slot_for_name(name.as_str()).or(dots),
-        None => first_open(&mut consumed).or(dots),
-    };
-    Some(target.unwrap_or(formals.len() - 1))
+    let formal_names: Vec<&str> = formals.iter().map(|formal| formal.name.as_str()).collect();
+    active_parameter_for_formals(&formal_names, arguments, hir, cursor_index)
 }
 
 /// The formals of the first function definition in `node`.
@@ -2211,10 +2206,10 @@ fn show_defaults(signature: &mut SignatureData, defaults: &[Formal]) {
     signature.parameters = parameters;
 }
 
-fn callee_name(hir: &Module, callee: ExprId) -> Option<String> {
-    match &hir.kind(callee) {
-        ExpressionKind::NameRef(name) => Some(name.to_string()),
-        ExpressionKind::Namespace { name, .. } => name.map(|name| name.to_string()),
+pub(crate) fn callee_name(hir: &Module, callee: ExprId) -> Option<Symbol> {
+    match hir.kind(callee) {
+        ExpressionKind::NameRef(name) => Some(*name),
+        ExpressionKind::Namespace { name, .. } => *name,
         _ => None,
     }
 }
@@ -2355,6 +2350,16 @@ impl CompletionItem {
             documentation: None,
             takes_arguments: None,
         }
+    }
+
+    fn with_detail(mut self, detail: Option<String>) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    fn with_doc(mut self, documentation: Option<String>) -> Self {
+        self.documentation = documentation;
+        self
     }
 }
 
@@ -2520,10 +2525,10 @@ pub fn completion_with(
                                 && !outside_prelude(db, library, name)
                         })
                         .filter_map(|(name, schemes)| {
-                            Some(CompletionItem {
-                                documentation: documentation(name),
-                                ..scheme_completion(db, name.as_str().to_owned(), schemes.first()?)
-                            })
+                            Some(
+                                scheme_completion(db, name.as_str().to_owned(), schemes.first()?)
+                                    .with_doc(documentation(name)),
+                            )
                         }),
                 );
                 // Manifest-only exports complete untyped. Non-syntactic names are skipped: a bare
@@ -2538,13 +2543,13 @@ pub fn completion_with(
                                 && search_match(name, &query).is_some()
                                 && !outside_prelude(db, library, name)
                         })
-                        .map(|name| CompletionItem {
-                            documentation: documentation(name),
-                            ..CompletionItem::new(
+                        .map(|name| {
+                            CompletionItem::new(
                                 name.as_str().to_owned(),
                                 CompletionKind::Variable,
                                 CompletionSource::Stdlib,
                             )
+                            .with_doc(documentation(name))
                         }),
                 );
             }
@@ -2675,6 +2680,36 @@ pub struct CodeAction {
     pub edits: Vec<TextEdit>,
 }
 
+impl CodeAction {
+    pub(crate) fn new(
+        title: impl Into<String>,
+        kind: CodeActionKind,
+        edits: Vec<TextEdit>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            kind,
+            edits,
+        }
+    }
+
+    pub(crate) fn single(
+        title: impl Into<String>,
+        kind: CodeActionKind,
+        range: TextRange,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            title,
+            kind,
+            vec![TextEdit {
+                range,
+                replacement: replacement.into(),
+            }],
+        )
+    }
+}
+
 /// All edits are computed eagerly, with no resolve round-trip.
 pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<CodeAction> {
     let text = file.text(db);
@@ -2692,14 +2727,12 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             if directive_name(&directive).as_deref() == Some("if-unknown")
                 && let Some(at) = child_token(&directive, AT)
             {
-                actions.push(CodeAction {
-                    title: "Replace `@if-unknown` with `@trust`".to_owned(),
-                    kind: CodeActionKind::IfUnknownToTrust,
-                    edits: vec![TextEdit {
-                        range: TextRange::at(at.text_range().start(), TextSize::of("@if-unknown")),
-                        replacement: "@trust".to_owned(),
-                    }],
-                });
+                actions.push(CodeAction::single(
+                    "Replace `@if-unknown` with `@trust`",
+                    CodeActionKind::IfUnknownToTrust,
+                    TextRange::at(at.text_range().start(), TextSize::of("@if-unknown")),
+                    "@trust",
+                ));
             }
         }
     }
@@ -2730,22 +2763,18 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             }) else {
                 continue;
             };
-            actions.push(CodeAction {
-                title: format!("Remove unused assignment of `{}`", unused.name),
-                kind: CodeActionKind::RemoveUnusedAssignment,
-                edits: vec![TextEdit {
-                    range: removal_range(text, assign_range),
-                    replacement: String::new(),
-                }],
-            });
-            actions.push(CodeAction {
-                title: format!("Prefix `{}` with `.` to keep it", unused.name),
-                kind: CodeActionKind::PrefixDot,
-                edits: vec![TextEdit {
-                    range: TextRange::empty(target_range.start()),
-                    replacement: ".".to_owned(),
-                }],
-            });
+            actions.push(CodeAction::single(
+                format!("Remove unused assignment of `{}`", unused.name),
+                CodeActionKind::RemoveUnusedAssignment,
+                removal_range(text, assign_range),
+                "",
+            ));
+            actions.push(CodeAction::single(
+                format!("Prefix `{}` with `.` to keep it", unused.name),
+                CodeActionKind::PrefixDot,
+                TextRange::empty(target_range.start()),
+                ".",
+            ));
         }
     }
     let annotations = inferred_annotations(db, file);
@@ -2753,11 +2782,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .iter()
         .filter(|annotation| ranges_overlap(annotation.range, viewport))
     {
-        actions.push(CodeAction {
-            title: annotation.title(),
-            kind: CodeActionKind::InsertInferredAnnotation,
-            edits: annotation.edits.clone(),
-        });
+        actions.push(CodeAction::new(
+            annotation.title(),
+            CodeActionKind::InsertInferredAnnotation,
+            annotation.edits.clone(),
+        ));
     }
     let all_annotation_edits: Vec<TextEdit> = annotations
         .into_iter()
@@ -2765,11 +2794,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .flat_map(|annotation| annotation.edits)
         .collect();
     if !all_annotation_edits.is_empty() {
-        actions.push(CodeAction {
-            title: "Add inferred type annotations for the whole file".to_owned(),
-            kind: CodeActionKind::AddMissingAnnotations,
-            edits: all_annotation_edits,
-        });
+        actions.push(CodeAction::new(
+            "Add inferred type annotations for the whole file",
+            CodeActionKind::AddMissingAnnotations,
+            all_annotation_edits,
+        ));
     }
 
     let rewrites = data_table_rewrites(db, file);
@@ -2777,14 +2806,12 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
         .iter()
         .filter(|rewrite| ranges_overlap(rewrite.range, viewport))
     {
-        actions.push(CodeAction {
-            title: rewrite.title.to_owned(),
-            kind: CodeActionKind::MigrateDataTable,
-            edits: vec![TextEdit {
-                range: rewrite.range,
-                replacement: rewrite.standalone.clone(),
-            }],
-        });
+        actions.push(CodeAction::single(
+            rewrite.title,
+            CodeActionKind::MigrateDataTable,
+            rewrite.range,
+            rewrite.standalone.clone(),
+        ));
     }
     // Listed only where the cursor offers a rewrite, and only when it does more than that one.
     let file_edits: Vec<TextEdit> = rewrites
@@ -2801,11 +2828,11 @@ pub fn code_actions(db: &dyn Db, file: SourceFile, viewport: TextRange) -> Vec<C
             .iter()
             .any(|rewrite| ranges_overlap(rewrite.range, viewport))
     {
-        actions.push(CodeAction {
-            title: "Rewrite all data.table code in the file as DataFrame code".to_owned(),
-            kind: CodeActionKind::MigrateDataTableFile,
-            edits: file_edits,
-        });
+        actions.push(CodeAction::new(
+            "Rewrite all data.table code in the file as DataFrame code",
+            CodeActionKind::MigrateDataTableFile,
+            file_edits,
+        ));
     }
 
     actions
@@ -2819,14 +2846,12 @@ pub fn diagnostic_fixes(diagnostics: &[Diagnostic], viewport: TextRange) -> Vec<
         .filter(|diagnostic| ranges_overlap(diagnostic.range, viewport))
         .filter_map(|diagnostic| {
             let fix = diagnostic.fix.as_ref()?;
-            Some(CodeAction {
-                title: fix.title.clone(),
-                kind: CodeActionKind::DiagnosticFix(fix.applicability),
-                edits: vec![TextEdit {
-                    range: fix.range,
-                    replacement: fix.replacement.clone(),
-                }],
-            })
+            Some(CodeAction::single(
+                fix.title.clone(),
+                CodeActionKind::DiagnosticFix(fix.applicability),
+                fix.range,
+                fix.replacement.clone(),
+            ))
         })
         .collect()
 }
@@ -2890,26 +2915,22 @@ pub fn import_fixes(
                 .collect(),
         };
         for package in &packages {
-            actions.push(CodeAction {
-                title: format!("Qualify as `{package}::{name}`"),
-                kind: CodeActionKind::ImportName,
-                edits: vec![TextEdit {
-                    range: TextRange::empty(diagnostic.range.start()),
-                    replacement: format!("{package}::"),
-                }],
-            });
+            actions.push(CodeAction::single(
+                format!("Qualify as `{package}::{name}`"),
+                CodeActionKind::ImportName,
+                TextRange::empty(diagnostic.range.start()),
+                format!("{package}::"),
+            ));
             // A package declares its imports in NAMESPACE, which a `library` call would bypass.
             if *file.kind(db) != DocumentKind::Package {
                 let (position, line_break) =
                     library_call_position(db, file, diagnostic.range.start());
-                actions.push(CodeAction {
-                    title: format!("Add `library({package})`"),
-                    kind: CodeActionKind::ImportName,
-                    edits: vec![TextEdit {
-                        range: TextRange::empty(position),
-                        replacement: format!("{line_break}library({package})\n"),
-                    }],
-                });
+                actions.push(CodeAction::single(
+                    format!("Add `library({package})`"),
+                    CodeActionKind::ImportName,
+                    TextRange::empty(position),
+                    format!("{line_break}library({package})\n"),
+                ));
             }
         }
     }
@@ -3420,6 +3441,25 @@ pub struct DocumentSymbol {
     pub children: Vec<DocumentSymbol>,
 }
 
+impl DocumentSymbol {
+    fn leaf(
+        name: String,
+        kind: DocumentSymbolKind,
+        detail: Option<String>,
+        range: TextRange,
+        selection: TextRange,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            detail,
+            range,
+            selection,
+            children: Vec::new(),
+        }
+    }
+}
+
 /// Includes `@type`/`@alias` declarations, which live in `#:` comments outside the item tree.
 pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
     let mut symbols = Vec::new();
@@ -3530,14 +3570,13 @@ pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
         else {
             continue;
         };
-        symbols.push(DocumentSymbol {
-            name: name_token.text().to_owned(),
+        symbols.push(DocumentSymbol::leaf(
+            name_token.text().to_owned(),
             kind,
-            detail: Some(detail.to_owned()),
-            range: directive.text_range(),
-            selection: name_token.text_range(),
-            children: Vec::new(),
-        });
+            Some(detail.to_owned()),
+            directive.text_range(),
+            name_token.text_range(),
+        ));
     }
     let text = file.text(db);
     let lines = Lines::new(text);
@@ -3547,14 +3586,13 @@ pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
         if header.title.is_empty() {
             continue;
         }
-        let section = DocumentSymbol {
-            name: header.title,
-            kind: DocumentSymbolKind::Section,
-            detail: None,
-            range: TextRange::new(header.range.start(), lines.end_of(text, header.end_line)),
-            selection: header.range,
-            children: Vec::new(),
-        };
+        let section = DocumentSymbol::leaf(
+            header.title,
+            DocumentSymbolKind::Section,
+            None,
+            TextRange::new(header.range.start(), lines.end_of(text, header.end_line)),
+            header.range,
+        );
         match header.scope {
             None => symbols.push(section),
             Some(_) => scoped.push(section),
@@ -4011,24 +4049,66 @@ struct SymbolCall {
     children: Vec<DocumentSymbol>,
 }
 
+const R6_CLASS_FORMALS: &[&str] = &[
+    "classname",
+    "public",
+    "private",
+    "active",
+    "inherit",
+    "lock_objects",
+    "class",
+    "portable",
+    "lock_class",
+    "cloneable",
+    "parent_env",
+    "lock",
+];
+
+const TEST_THAT_FORMALS: &[&str] = &["desc", "code"];
+
+fn matched_call_argument<'a>(
+    arguments: &'a [semantics::metadata::CallArgument],
+    formals: &[&str],
+    name: &str,
+) -> Option<&'a SyntaxNode> {
+    let matched = semantics::match_r_arguments(
+        formals,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
+    );
+    matched
+        .formal_at(formals, name, arguments)
+        .and_then(|argument| argument.value.as_ref())
+}
+
 fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
-    let callee = s4_callee_name(call)?;
-    let arguments = child_node(call, ARGUMENT_LIST)?;
-    let (kind, name_parameter, detail, children) = match callee.as_str() {
+    let call = semantics::metadata::call_parts(call)?;
+    let (kind, formals, name_parameter, detail, children) = match call.callee.as_str() {
         "setClass" => (
             DocumentSymbolKind::S4Class,
+            semantics::s4::SET_CLASS_FORMALS,
             "Class",
             None,
-            s4_slots(&arguments),
+            s4_slots(&call.arguments),
         ),
-        "setGeneric" => (DocumentSymbolKind::S4Generic, "name", None, Vec::new()),
+        "setGeneric" => (
+            DocumentSymbolKind::S4Generic,
+            semantics::s4::SET_GENERIC_FORMALS,
+            "name",
+            None,
+            Vec::new(),
+        ),
         "setMethod" => {
-            let classes: Vec<String> = s4_argument(&arguments, "signature", 1)
-                .iter()
-                .flat_map(s4_signature_strings)
-                .filter_map(|class| string_argument_content(Some(class)))
-                .map(|(name, _)| name)
-                .collect();
+            let classes: Vec<String> = matched_call_argument(
+                &call.arguments,
+                semantics::s4::SET_METHOD_FORMALS,
+                "signature",
+            )
+            .into_iter()
+            .flat_map(s4_signature_strings)
+            .filter_map(|class| semantics::s4::string_literal(&class))
+            .map(|(name, _)| name)
+            .collect();
             let signature = if classes.is_empty() {
                 "Unknown".to_owned()
             } else {
@@ -4036,6 +4116,7 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
             };
             (
                 DocumentSymbolKind::S4Method,
+                semantics::s4::SET_METHOD_FORMALS,
                 "f",
                 Some(signature),
                 Vec::new(),
@@ -4043,15 +4124,17 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
         }
         "R6Class" => (
             DocumentSymbolKind::R6Class,
+            R6_CLASS_FORMALS,
             "classname",
             None,
-            r6_members(&arguments),
+            r6_members(&call.arguments),
         ),
         _ => return None,
     };
     Some(SymbolCall {
         kind,
-        name: string_argument_content(s4_argument(&arguments, name_parameter, 0)),
+        name: matched_call_argument(&call.arguments, formals, name_parameter)
+            .and_then(semantics::s4::string_literal),
         detail,
         children,
     })
@@ -4059,64 +4142,67 @@ fn classify_symbol_call(call: &SyntaxNode) -> Option<SymbolCall> {
 
 /// The named slots of `setClass`'s `representation(...)` or `slots = c(...)`. An unnamed
 /// `representation` argument is a superclass, not a slot.
-fn s4_slots(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
+fn s4_slots(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymbol> {
+    let matched = semantics::match_r_arguments(
+        semantics::s4::SET_CLASS_FORMALS,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
+    );
     let is_named = |argument: &SyntaxNode| {
         argument
             .children_with_tokens()
             .any(|element| element.kind() == EQ)
     };
-    let argument_nodes = || {
-        arguments
-            .children()
-            .filter(|child| child.kind() == ARGUMENT)
-    };
-    let named_value = |name: &str| {
-        argument_nodes()
-            .filter(|argument| is_named(argument))
-            .find(|argument| child_node(argument, NAME).is_some_and(|tag| tag.text() == name))
-            .and_then(|argument| argument.children().find(|child| child.kind() != NAME))
-    };
-    // R matches named arguments first and fills the rest in order, so `representation` is the
-    // unnamed argument after `Class` whatever named arguments come between.
-    let representation = named_value("representation")
-        .or_else(|| {
-            let skipped = usize::from(named_value("Class").is_none());
-            argument_nodes()
-                .filter(|argument| !is_named(argument))
-                .nth(skipped)
-                .and_then(|argument| argument.children().next())
-        })
+    let representation = matched
+        .formal_at(
+            semantics::s4::SET_CLASS_FORMALS,
+            "representation",
+            arguments,
+        )
+        .and_then(|argument| argument.value.as_ref())
         .filter(|call| {
-            call.kind() == CALL_EXPR && s4_callee_name(call).as_deref() == Some("representation")
+            semantics::metadata::call_parts(call)
+                .is_some_and(|parts| parts.callee == "representation")
         });
-    let slots = named_value("slots").filter(|call| call.kind() == CALL_EXPR);
+    let slots = matched
+        .formal_at(semantics::s4::SET_CLASS_FORMALS, "slots", arguments)
+        .and_then(|argument| argument.value.as_ref())
+        .filter(|call| call.kind() == CALL_EXPR);
     representation
         .into_iter()
         .chain(slots)
-        .filter_map(|call| child_node(&call, ARGUMENT_LIST))
+        .filter_map(|call| child_node(call, ARGUMENT_LIST))
         .flat_map(|list| list.children().filter(|child| child.kind() == ARGUMENT))
         .filter(|slot| is_named(slot))
         .filter_map(|slot| {
             let name = child_node(&slot, NAME)?;
-            Some(DocumentSymbol {
-                name: name.text().to_string(),
-                kind: DocumentSymbolKind::S4Slot,
-                detail: string_argument_content(slot.children().find(|child| child.kind() != NAME))
+            Some(DocumentSymbol::leaf(
+                name.text().to_string(),
+                DocumentSymbolKind::S4Slot,
+                slot.children()
+                    .find(|child| child.kind() != NAME)
+                    .and_then(|value| semantics::s4::string_literal(&value))
                     .map(|(class, _)| class),
-                range: slot.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            })
+                slot.text_range(),
+                name.text_range(),
+            ))
         })
         .collect()
 }
 
-fn r6_members(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
+fn r6_members(arguments: &[semantics::metadata::CallArgument]) -> Vec<DocumentSymbol> {
+    let matched = semantics::match_r_arguments(
+        R6_CLASS_FORMALS,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+        semantics::MatchMode::Partial,
+    );
     let mut members = Vec::new();
-    for (field, position) in [("public", 1), ("private", 2), ("active", 3)] {
-        let Some(list_arguments) = s4_argument(arguments, field, position)
+    for field in ["public", "private", "active"] {
+        let Some(list_arguments) = matched
+            .formal_at(R6_CLASS_FORMALS, field, arguments)
+            .and_then(|argument| argument.value.as_ref())
             .filter(|list| list.kind() == CALL_EXPR)
-            .and_then(|list| child_node(&list, ARGUMENT_LIST))
+            .and_then(|list| child_node(list, ARGUMENT_LIST))
         else {
             continue;
         };
@@ -4140,14 +4226,13 @@ fn r6_members(arguments: &SyntaxNode) -> Vec<DocumentSymbol> {
                 .as_ref()
                 .filter(|_| is_function)
                 .and_then(function_detail);
-            members.push(DocumentSymbol {
-                name: name.text().to_string(),
+            members.push(DocumentSymbol::leaf(
+                name.text().to_string(),
                 kind,
                 detail,
-                range: member.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            });
+                member.text_range(),
+                name.text_range(),
+            ));
         }
     }
     members
@@ -4169,14 +4254,13 @@ fn definition_tags(definition: &SyntaxNode) -> Vec<DocumentSymbol> {
     tags.into_iter()
         .filter_map(|tag| {
             let name = child_node(&tag, NAME)?;
-            Some(DocumentSymbol {
-                name: name.text().to_string(),
-                kind: DocumentSymbolKind::Tag,
-                detail: None,
-                range: tag.text_range(),
-                selection: name.text_range(),
-                children: Vec::new(),
-            })
+            Some(DocumentSymbol::leaf(
+                name.text().to_string(),
+                DocumentSymbolKind::Tag,
+                None,
+                tag.text_range(),
+                name.text_range(),
+            ))
         })
         .collect()
 }
@@ -4198,25 +4282,6 @@ fn function_detail(node: &SyntaxNode) -> Option<String> {
         })
         .collect();
     Some(format!("fn({})", names.join(", ")))
-}
-
-/// The content and range inside the quotes of a string-literal node.
-fn string_argument_content(node: Option<SyntaxNode>) -> Option<(String, TextRange)> {
-    let token = child_token(&node?, STRING)?;
-    let text = token.text();
-    if !text.starts_with(['"', '\'']) {
-        return None;
-    }
-    let name = text
-        .get(1..text.len() - 1)
-        .filter(|name| !name.is_empty())?;
-    Some((
-        name.to_owned(),
-        TextRange::at(
-            token.text_range().start() + TextSize::from(1),
-            TextSize::of(name),
-        ),
-    ))
 }
 
 /// An action an editor shows above a line. A reference count is only a place here: counting
@@ -4262,13 +4327,12 @@ pub fn code_lenses(db: &dyn Db, file: SourceFile) -> Vec<CodeLens> {
                         range: node.text_range(),
                     });
                 }
-                if node.kind() == CALL_EXPR
-                    && s4_callee_name(&node).as_deref() == Some("test_that")
-                    && let Some((name, _)) = child_node(&node, ARGUMENT_LIST)
-                        .and_then(|arguments| {
-                            string_argument_content(s4_argument(&arguments, "desc", 0))
-                        })
-                        .filter(|(name, _)| !name.contains('\\'))
+                if let Some(call) = semantics::metadata::call_parts(&node)
+                    && call.callee == "test_that"
+                    && let Some((name, _)) =
+                        matched_call_argument(&call.arguments, TEST_THAT_FORMALS, "desc")
+                            .and_then(semantics::s4::string_literal)
+                            .filter(|(name, _)| !name.contains('\\'))
                 {
                     lenses.push(CodeLens {
                         kind: CodeLensKind::Test { name },
@@ -4400,98 +4464,69 @@ struct S4Occurrence {
 }
 
 fn s4_occurrences_in(db: &dyn Db, file: SourceFile) -> Vec<S4Occurrence> {
+    use semantics::s4;
     let root = semantics::parse(db, file).syntax_node();
     let mut occurrences = Vec::new();
-    for call in root.descendants().filter(|node| node.kind() == CALL_EXPR) {
-        let (Some(callee), Some(arguments)) =
-            (s4_callee_name(&call), child_node(&call, ARGUMENT_LIST))
-        else {
+    let mut push = |node: Option<&SyntaxNode>, kind: S4Kind, is_declaration: bool| {
+        if let Some((name, range)) = node.and_then(s4::string_literal) {
+            occurrences.push(S4Occurrence {
+                name,
+                kind,
+                range,
+                is_declaration,
+            });
+        }
+    };
+    for node in root.descendants().filter(|node| node.kind() == CALL_EXPR) {
+        let Some(call) = semantics::metadata::call_parts(&node) else {
             continue;
         };
-        let strings: Vec<(Option<SyntaxNode>, S4Kind, bool)> = match callee.as_str() {
-            "setClass" => vec![(s4_argument(&arguments, "Class", 0), S4Kind::Class, true)],
-            "setGeneric" => vec![(s4_argument(&arguments, "name", 0), S4Kind::Generic, true)],
+        let arg = |formals, name| matched_call_argument(&call.arguments, formals, name);
+        match call.callee.as_str() {
+            "setClass" => push(arg(s4::SET_CLASS_FORMALS, "Class"), S4Kind::Class, true),
+            "setGeneric" => push(arg(s4::SET_GENERIC_FORMALS, "name"), S4Kind::Generic, true),
             // The generic's body dispatches by name, so a rename must cover it.
-            "standardGeneric" => vec![(s4_argument(&arguments, "f", 0), S4Kind::Generic, false)],
-            "setMethod" => once((s4_argument(&arguments, "f", 0), S4Kind::Generic, false))
-                .chain(
-                    s4_argument(&arguments, "signature", 1)
-                        .iter()
-                        .flat_map(s4_signature_strings)
-                        .map(|class| (Some(class), S4Kind::Class, false)),
-                )
-                .collect(),
-            "new" => vec![(s4_argument(&arguments, "Class", 0), S4Kind::Class, false)],
-            _ => continue,
-        };
-        // Raw strings never carry S4 names.
-        occurrences.extend(
-            strings
-                .into_iter()
-                .filter_map(|(node, kind, is_declaration)| {
-                    let (name, range) = string_argument_content(node)?;
-                    Some(S4Occurrence {
-                        name,
-                        kind,
-                        range,
-                        is_declaration,
-                    })
-                }),
-        );
+            "standardGeneric" => push(
+                arg(s4::STANDARD_GENERIC_FORMALS, "f"),
+                S4Kind::Generic,
+                false,
+            ),
+            "setMethod" => {
+                let matched = semantics::match_r_arguments(
+                    s4::SET_METHOD_FORMALS,
+                    call.arguments.iter().map(|a| a.name.as_deref()),
+                    semantics::MatchMode::Partial,
+                );
+                let get = |name| {
+                    matched
+                        .formal_at(s4::SET_METHOD_FORMALS, name, &call.arguments)
+                        .and_then(|a| a.value.as_ref())
+                };
+                push(get("f"), S4Kind::Generic, false);
+                for class in get("signature").into_iter().flat_map(s4_signature_strings) {
+                    push(Some(&class), S4Kind::Class, false);
+                }
+            }
+            "new" => push(arg(s4::NEW_FORMALS, "Class"), S4Kind::Class, false),
+            _ => {}
+        }
     }
     occurrences
-}
-
-fn s4_callee_name(call: &SyntaxNode) -> Option<String> {
-    let callee = call.children().next()?;
-    match callee.kind() {
-        NAME => Some(callee.text().to_string()),
-        NAMESPACE_EXPR => callee
-            .children()
-            .filter(|child| child.kind() == NAME)
-            .last()
-            .map(|name| name.text().to_string()),
-        _ => None,
-    }
-}
-
-/// By name, else the unnamed argument at `index`.
-fn s4_argument(arguments: &SyntaxNode, name: &str, index: usize) -> Option<SyntaxNode> {
-    let argument_nodes = || {
-        arguments
-            .children()
-            .filter(|child| child.kind() == ARGUMENT)
-    };
-    if let Some(named) = argument_nodes().find(|argument| {
-        child_node(argument, NAME).is_some_and(|argument_name| argument_name.text() == name)
-    }) {
-        return named.children().find(|child| child.kind() != NAME);
-    }
-    argument_nodes()
-        .nth(index)
-        .filter(|argument| {
-            // A NAME child followed by EQ is a `name =` tag; a bare NAME child is the value.
-            !argument
-                .children_with_tokens()
-                .any(|element| element.kind() == EQ)
-        })
-        .and_then(|argument| argument.children().next())
 }
 
 fn s4_signature_strings(signature: &SyntaxNode) -> Vec<SyntaxNode> {
     if is_string_literal(signature) {
         return vec![signature.clone()];
     }
-    if signature.kind() != CALL_EXPR {
-        return Vec::new();
-    }
-    child_node(signature, ARGUMENT_LIST)
-        .into_iter()
-        .flat_map(|arguments| arguments.children())
-        .filter(|child| child.kind() == ARGUMENT)
-        .filter_map(|argument| argument.children().last())
-        .filter(is_string_literal)
-        .collect()
+    semantics::metadata::call_parts(signature)
+        .map(|call| {
+            call.arguments
+                .into_iter()
+                .filter_map(|argument| argument.value)
+                .filter(is_string_literal)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_string_literal(node: &SyntaxNode) -> bool {
@@ -5057,13 +5092,13 @@ fn string_subscript_completion(
     let items = fields
         .iter()
         .filter(|field| search_match(field.name.text(db), query).is_some())
-        .map(|field| CompletionItem {
-            detail: Some(renderer.render(db, field.ty)),
-            ..CompletionItem::new(
+        .map(|field| {
+            CompletionItem::new(
                 field.name.text(db).to_owned(),
                 CompletionKind::Field,
                 CompletionSource::Field,
             )
+            .with_detail(Some(renderer.render(db, field.ty)))
         })
         .collect();
     finish_completions(items, query, &Usage::none(), false, &|_| false)
@@ -5213,9 +5248,9 @@ fn annotation_completion(
         definitions
             .into_iter()
             .filter(|(label, _, _)| search_match(label, query).is_some())
-            .map(|(label, body, source)| CompletionItem {
-                detail: Some(TypeRenderer::default().render(db, body)),
-                ..CompletionItem::new(label, CompletionKind::Variable, source)
+            .map(|(label, body, source)| {
+                CompletionItem::new(label, CompletionKind::Variable, source)
+                    .with_detail(Some(TypeRenderer::default().render(db, body)))
             }),
     );
     finish_completions(items, query, &Usage::none(), false, &|_| false)
@@ -5683,13 +5718,13 @@ fn dollar_completions(
         Some(
             fields
                 .into_iter()
-                .map(|(name, ty)| CompletionItem {
-                    detail: Some(renderer.render(db, ty)),
-                    ..CompletionItem::new(
+                .map(|(name, ty)| {
+                    CompletionItem::new(
                         insertable_name(name),
                         CompletionKind::Field,
                         CompletionSource::Field,
                     )
+                    .with_detail(Some(renderer.render(db, ty)))
                 })
                 .filter(|item| search_match(&item.label, query).is_some())
                 .collect::<Vec<_>>(),
@@ -5789,14 +5824,14 @@ fn tag_completions(
                 let TyKind::Tag(name, _) = member.kind(db) else {
                     return None;
                 };
-                Some(CompletionItem {
-                    detail: Some(renderer.render(db, member)),
-                    ..CompletionItem::new(
+                Some(
+                    CompletionItem::new(
                         name.text(db).to_owned(),
                         CompletionKind::Tag,
                         CompletionSource::Field,
                     )
-                })
+                    .with_detail(Some(renderer.render(db, member))),
+                )
             })
             .filter(|item| search_match(&item.label, query).is_some())
             .collect();
@@ -5908,14 +5943,14 @@ fn pattern_completions(
             if named.iter().any(|used| used == name) {
                 continue;
             }
-            items.push(CompletionItem {
-                detail: Some(renderer.render(db, field.ty)),
-                ..CompletionItem::new(
+            items.push(
+                CompletionItem::new(
                     insertable_name(name),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
-            });
+                .with_detail(Some(renderer.render(db, field.ty))),
+            );
         }
     }
     Some(
@@ -6276,14 +6311,14 @@ fn literal_expected_fields(
             if items.iter().any(|item: &CompletionItem| item.label == name) {
                 continue;
             }
-            items.push(CompletionItem {
-                detail: Some(renderer.render(db, field.ty)),
-                ..CompletionItem::new(
+            items.push(
+                CompletionItem::new(
                     insertable_name(name),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
-            });
+                .with_detail(Some(renderer.render(db, field.ty))),
+            );
         }
     }
     items
@@ -6326,13 +6361,13 @@ fn frame_query_completions(
         Some(
             columns
                 .iter()
-                .map(|column| CompletionItem {
-                    detail: Some(renderer.render(db, column.ty)),
-                    ..CompletionItem::new(
+                .map(|column| {
+                    CompletionItem::new(
                         insertable_name(column.name.text(db)),
                         CompletionKind::Field,
                         CompletionSource::Local,
                     )
+                    .with_detail(Some(renderer.render(db, column.ty)))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -6340,18 +6375,14 @@ fn frame_query_completions(
     let Some(mut items) = columns else {
         return Vec::new();
     };
-    items.extend(
-        FRAME_QUERY_SYMBOLS
-            .iter()
-            .map(|(name, detail)| CompletionItem {
-                detail: Some((*detail).to_owned()),
-                ..CompletionItem::new(
-                    (*name).to_owned(),
-                    CompletionKind::Variable,
-                    CompletionSource::Local,
-                )
-            }),
-    );
+    items.extend(FRAME_QUERY_SYMBOLS.iter().map(|(name, detail)| {
+        CompletionItem::new(
+            (*name).to_owned(),
+            CompletionKind::Variable,
+            CompletionSource::Local,
+        )
+        .with_detail(Some((*detail).to_owned()))
+    }));
     items.retain(|item| search_match(&item.label, query).is_some());
     items
 }
@@ -6393,10 +6424,8 @@ fn namespace_completions(
                         .get(name)
                         .and_then(|schemes| schemes.first())
                     {
-                        Some(scheme) => CompletionItem {
-                            documentation: library.documentation.get(name).cloned(),
-                            ..scheme_completion(db, label, scheme)
-                        },
+                        Some(scheme) => scheme_completion(db, label, scheme)
+                            .with_doc(library.documentation.get(name).cloned()),
                         None => CompletionItem::new(
                             label,
                             CompletionKind::Variable,
@@ -6438,13 +6467,13 @@ fn installed_completions(package: &str, exports: &[String], query: &str) -> Vec<
     exports
         .iter()
         .filter(|name| is_syntactic_name(name) && search_match(name, query).is_some())
-        .map(|name| CompletionItem {
-            documentation: Some(format!("From the installed `{package}` package.")),
-            ..CompletionItem::new(
+        .map(|name| {
+            CompletionItem::new(
                 name.clone(),
                 CompletionKind::Variable,
                 CompletionSource::Stdlib,
             )
+            .with_doc(Some(format!("From the installed `{package}` package.")))
         })
         .collect()
 }
@@ -6982,7 +7011,7 @@ fn argument_name_completions(
         .or_else(|| {
             // A call the checker types specially still has the one signature its stub declares.
             let name = callee_name(hir, callee)?;
-            match stubs(db)?.schemes.get(&name)?.as_slice() {
+            match stubs(db)?.schemes.get(name.as_str())?.as_slice() {
                 [scheme] => Some(scheme.body),
                 _ => None,
             }
@@ -7032,36 +7061,50 @@ fn argument_name_completions(
                 )
             }
         };
-    let claimed: HashSet<&str> = arguments
+    let has_dots = positional_slots < parameters.len();
+    let mut formal_names: Vec<&str> = Vec::with_capacity(parameters.len() + usize::from(has_dots));
+    formal_names.extend(
+        parameters[..positional_slots]
+            .iter()
+            .map(|(name, _)| name.as_str()),
+    );
+    if has_dots {
+        formal_names.push("...");
+        formal_names.extend(
+            parameters[positional_slots..]
+                .iter()
+                .map(|(name, _)| name.as_str()),
+        );
+    }
+    let supplied: Vec<Option<Symbol>> = arguments
         .iter()
         .enumerate()
-        .filter(|(index, _)| renaming != Some(*index))
-        .filter_map(|(_, argument)| hir.argument_name(argument).map(Symbol::as_str))
-        .collect();
-    let positional = arguments
-        .iter()
-        .enumerate()
-        .filter(|(index, argument)| {
-            argument.name.is_none() && argument.value.is_some() && typed != Some(*index)
+        .filter_map(|(index, argument)| {
+            if let Some(name) = hir.argument_name(argument) {
+                (renaming != Some(index)).then_some(Some(name))
+            } else {
+                (argument.value.is_some() && typed != Some(index)).then_some(None)
+            }
         })
-        .count();
-    let mut skipped = 0;
+        .collect();
+    let matched = semantics::match_r_arguments(
+        &formal_names,
+        supplied.iter().map(|name| name.map(Symbol::as_str)),
+        semantics::MatchMode::Partial,
+    );
     parameters
         .into_iter()
         .enumerate()
         .filter(|(index, (name, _))| {
-            if claimed.contains(name.as_str()) {
-                return false;
-            }
-            if *index < positional_slots && skipped < positional {
-                skipped += 1;
-                return false;
-            }
-            search_match(name, query).is_some()
+            let slot = if has_dots && *index >= positional_slots {
+                index + 1
+            } else {
+                *index
+            };
+            matched.formals[slot].is_none() && search_match(name, query).is_some()
         })
-        .map(|(_, (name, detail))| CompletionItem {
-            detail,
-            ..CompletionItem::new(
+        .map(|(_, (name, detail))| {
+            CompletionItem::new(
                 match renaming {
                     Some(_) => insertable_name(&name),
                     None => format!("{} = ", insertable_name(&name)),
@@ -7069,6 +7112,7 @@ fn argument_name_completions(
                 CompletionKind::Variable,
                 CompletionSource::Argument,
             )
+            .with_detail(detail)
         })
         .collect()
 }
@@ -7267,72 +7311,31 @@ fn active_parameter(
     if rendered_count == 0 {
         return None;
     }
-
-    let positional_count = function.positional.len();
-    let matchable_count = positional_count + function.named.len();
     let preceding_named = function
         .variadic
         .as_ref()
-        .map(|variadic| variadic.preceding_named.min(function.named.len()));
-    let variadic_slot = function.variadic.is_some().then_some(matchable_count);
-    let display_index = |slot: usize| match preceding_named {
-        Some(preceding) if slot == matchable_count => positional_count + preceding,
-        Some(preceding) if slot >= positional_count + preceding => slot + 1,
-        _ => slot,
-    };
-    let slot_for_name = |name: &str| {
-        function
-            .named
+        .map_or(function.named.len(), |variadic| {
+            variadic.preceding_named.min(function.named.len())
+        });
+    let mut formal_names: Vec<&str> = Vec::with_capacity(
+        function.positional.len() + function.named.len() + usize::from(function.variadic.is_some()),
+    );
+    formal_names.resize(function.positional.len(), "");
+    formal_names.extend(
+        function.named[..preceding_named]
             .iter()
-            .position(|field| field.name.text(db) == name)
-            .map(|index| positional_count + index)
-    };
-    let positionally_fillable = |slot: usize| {
-        slot < positional_count
-            || match preceding_named {
-                Some(preceding) => slot - positional_count < preceding,
-                None => true,
-            }
-    };
-    let first_open_slot = |consumed: &[bool]| {
-        consumed
-            .iter()
-            .enumerate()
-            .find(|(slot, taken)| !**taken && positionally_fillable(*slot))
-            .map(|(slot, _)| slot)
-    };
-
-    let mut consumed = vec![false; matchable_count];
-    for argument in arguments.iter().take(cursor_index) {
-        match hir.argument_name(argument) {
-            // Named arguments are never routed into `...`, so an unmatched name consumes no slot.
-            Some(name) => {
-                if let Some(slot) = slot_for_name(&name) {
-                    consumed[slot] = true;
-                }
-            }
-            None => {
-                if let Some(slot) = first_open_slot(&consumed) {
-                    consumed[slot] = true;
-                }
-            }
-        }
+            .map(|field| field.name.text(db)),
+    );
+    if function.variadic.is_some() {
+        formal_names.push("...");
     }
-
-    // The cursor's own named argument targets the parameter it names, else `...`.
-    let named_target = arguments
-        .get(cursor_index)
-        .and_then(|argument| hir.argument_name(argument))
-        .and_then(|name| slot_for_name(&name).or(variadic_slot));
-
-    Some(
-        named_target
-            .or_else(|| first_open_slot(&consumed))
-            .or(variadic_slot)
-            .map(display_index)
-            .unwrap_or(rendered_count - 1)
-            .min(rendered_count - 1),
-    )
+    formal_names.extend(
+        function.named[preceding_named..]
+            .iter()
+            .map(|field| field.name.text(db)),
+    );
+    active_parameter_for_formals(&formal_names, arguments, hir, cursor_index)
+        .map(|slot| slot.min(rendered_count - 1))
 }
 
 /// Variables are presentable only under a top-level function type, whose label generalizes them

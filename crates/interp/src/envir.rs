@@ -2723,6 +2723,7 @@ unsafe fn element_call() -> R<Sexp> {
         }
     }
     interp().globals.element_call = call;
+    interp().globals.element_argument = element;
     Ok(call)
 }
 
@@ -2786,8 +2787,66 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     } else {
         lengths.iter().copied().max().unwrap_or(0)
     };
+    let mut tags: SmallVec<[Local<'s>; 4]> = SmallVec::new();
+    for position in 0..lists.len() {
+        tags.push(match names {
+            Some(names) if !names.get(context, position).bytes().is_empty() => {
+                let name = context.root(names.get(context, position));
+                let symbol = handles::install_interned(context, name)?;
+                handles::root_unless_permanent(context, symbol.value())
+            }
+            _ => handles::null(),
+        });
+    }
+    let mut constants: SmallVec<[Tagged<'s>; 4]> = SmallVec::new();
+    if let Some(more) = more {
+        for position in 0..more.len() {
+            let tag = match more_names {
+                Some(names) => {
+                    let name = context.root(names.get(context, position));
+                    let symbol = handles::install_interned(context, name)?;
+                    handles::root_unless_permanent(context, symbol.value())
+                }
+                None => handles::null(),
+            };
+            let value = handles::root_unless_permanent(context, more.get(context, position));
+            constants.push(Tagged { tag, value });
+        }
+    }
+    // GNU R applies `FUN` through one call, `FUN(dots[[1L]][[i]], ...)`, whose index vectors it
+    // writes in place, so `sys.call()` shows that call and a call `FUN` keeps shows the index
+    // of the last element.
+    let mut indexes: SmallVec<[Owned<'s, Integer>; 4]> = SmallVec::new();
+    let mut tail = handles::chain(context, &constants, handles::null())?;
+    let bracket2 = context.root(handles::symbol(|symbols| symbols.bracket2).value());
+    let dots_symbol = handles::install_bytes(context, b"dots")?;
+    let dots_symbol = context.root(dots_symbol.value());
+    for position in (0..lists.len()).rev() {
+        let list_index = handles::integer(context, position as i32 + 1)?;
+        let list_items = [dots_symbol, list_index].map(|value| Tagged {
+            tag: handles::null(),
+            value,
+        });
+        let list_items = handles::chain(context, &list_items, handles::null())?;
+        let list = handles::language(context, bracket2, list_items)?;
+        let index = context.scalar::<Integer>(0)?.owned();
+        let element_items = [list.value(), index.get().value()].map(|value| Tagged {
+            tag: handles::null(),
+            value,
+        });
+        let element_items = handles::chain(context, &element_items, handles::null())?;
+        let element = handles::language(context, bracket2, element_items)?;
+        tail = handles::cons(context, tags[position], element.value(), tail)?;
+        indexes.push(index);
+    }
+    indexes.reverse();
+    let applied = handles::language(context, function, tail)?.value();
     let mut result = context.alloc::<List>(longest)?;
     for index in 0..longest {
+        for (position, element_index) in indexes.iter_mut().enumerate() {
+            let at = index % lengths[position];
+            element_index.write(context).split().0[0] = i32::try_from(at + 1).unwrap_or(i32::MAX);
+        }
         let value = context.scope_enclosed(|context, outer| {
             let caller = outer.pass(caller);
             let mut items: SmallVec<[Tagged<'_>; 4]> = SmallVec::new();
@@ -2811,35 +2870,20 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                 } else {
                     list_element(context, list, at)?
                 };
-                let tag = match names {
-                    Some(names) if !names.get(context, position).bytes().is_empty() => {
-                        let name = context.root(names.get(context, position));
-                        let symbol = handles::install_interned(context, name)?;
-                        handles::root_unless_permanent(context, symbol.value())
-                    }
-                    _ => handles::null(),
-                };
-                items.push(Tagged { tag, value });
+                items.push(Tagged {
+                    tag: outer.pass(tags[position]),
+                    value,
+                });
             }
-            if let Some(more) = more {
-                let more = outer.pass(more);
-                for position in 0..more.len() {
-                    let tag = match more_names {
-                        Some(names) => {
-                            let name = context.root(names.get(context, position));
-                            let symbol = handles::install_interned(context, name)?;
-                            handles::root_unless_permanent(context, symbol.value())
-                        }
-                        None => handles::null(),
-                    };
-                    let value =
-                        handles::root_unless_permanent(context, more.get(context, position));
-                    items.push(Tagged { tag, value });
-                }
+            for constant in &constants {
+                items.push(Tagged {
+                    tag: outer.pass(constant.tag),
+                    value: outer.pass(constant.value),
+                });
             }
             handles::apply(
                 context,
-                handles::null(),
+                outer.pass(applied),
                 outer.pass(function),
                 &items,
                 caller,

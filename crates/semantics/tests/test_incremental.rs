@@ -7,7 +7,7 @@ use {
         global_scheme,
         hir::Symbol,
         item_group, item_naming, item_tree,
-        lints::{LintConfig, lint_file},
+        lints::{LintConfig, LintLevel, lint_file},
         load_index::{PackageFile, PackageSources, package_index},
         metadata::{PackageMetadata, attached_union},
         package_definitions, parse, session,
@@ -765,7 +765,10 @@ fn report(db: &mut ProbeDatabase, files: &[SourceFile], lints: &LintConfig) {
 fn a_cold_check_parses_each_file_once_on_either_host() {
     let mut bounded = ProbeDatabase::diagnostics_only();
     let files = wide_project(&bounded);
-    let lints = LintConfig::default();
+    let lints = LintConfig {
+        object_system: LintLevel::Warn,
+        ..LintConfig::default()
+    };
     cold_check(&mut bounded, &files, &lints);
     assert!(bounded.trees().stored() <= 2);
     assert_eq!(bounded.trees().parses(), files.len() as u64);

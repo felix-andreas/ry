@@ -891,6 +891,84 @@ pub fn check_s3_lookup_agreement(entropy: &mut impl Entropy) {
     });
 }
 
+/// Calls closures whose formals change under one shared body, with invariants on, so every entry
+/// record a call reads is checked against the formals it is keyed on
+/// (`eval::kept_shape`). Each call is made directly, through `do.call`, through `lapply` and
+/// through S3 dispatch, and all four must agree.
+pub fn check_entry_record_agreement(entropy: &mut impl Entropy) {
+    syntax::testing::enable_invariants();
+    let shapes = [
+        "function(a, b = 2) NULL",
+        "function(a, b = a + 1) NULL",
+        "function(a = 1, b, c = NULL) NULL",
+        "function(b, a) NULL",
+        "function(a, ...) NULL",
+        "function(a, b = \"x\", c = b) NULL",
+        "function(a) NULL",
+        "function(a, b, c, d = 4L) NULL",
+    ];
+    let values = ["1", "2L", "\"p\"", "NULL", "er_obj"];
+    let setup = "{ a <- \"ga\"; b <- \"gb\"
+           er_f <- function(a, b) c(if (missing(a)) \"-\" else a, if (missing(b)) \"-\" else b)
+           er_g <- er_f
+           er_lapply <- function(X, FUN, ...) .Internal(lapply(X, FUN))
+           er_gen <- function(x, ...) UseMethod(\"er_gen\")
+           er_obj <- 1
+           class(er_obj) <- \"er\"
+           NULL }";
+    with_interpreter(|| {
+        // SAFETY: the interpreter is installed.
+        unsafe {
+            assert_ne!(run(setup), "error", "the setup fails: {setup}");
+            let mut log = vec![setup.to_owned()];
+            for _ in 0..24 {
+                if entropy.below(3) == 0 {
+                    let shape = shapes[entropy.below(shapes.len())];
+                    let target = ["er_g", "er_f"][entropy.below(2)];
+                    let statement = format!(
+                        "{target} <- .Internal(as.function.default(c(.Internal(formals({shape})), \
+                         list(.Internal(body(er_f)))), globalenv()))"
+                    );
+                    log.push(statement.clone());
+                    assert_ne!(run(&statement), "error", "after:\n{}", log.join("\n"));
+                    continue;
+                }
+                let count = entropy.below(4);
+                let arguments: Vec<&str> = (0..count)
+                    .map(|_| values[entropy.below(values.len())])
+                    .collect();
+                let all = arguments.join(", ");
+                let direct = format!("er_g({all})");
+                log.push(direct.clone());
+                let expected = run(&direct);
+                let mut paths = vec![format!(
+                    ".Internal(do.call(er_g, list({all}), globalenv()))"
+                )];
+                if let Some((first, rest)) = arguments.split_first() {
+                    let rest: String = rest.iter().map(|value| format!(", {value}")).collect();
+                    paths.push(format!("er_lapply(list({first}), er_g{rest})[[1L]]"));
+                    if *first == "er_obj" {
+                        paths.push(format!("{{ er_gen.er <- er_g; er_gen({all}) }}"));
+                    }
+                }
+                for path in paths {
+                    let outcome = run(&path);
+                    assert_eq!(
+                        outcome,
+                        expected,
+                        "{path} disagrees with the direct call after:\n{}",
+                        log.join("\n")
+                    );
+                }
+            }
+            run(
+                "{ .Internal(remove(c(\"a\", \"b\", \"er_f\", \"er_g\", \"er_lapply\", \
+                 \"er_gen\", \"er_gen.er\", \"er_obj\"), globalenv(), FALSE)) }",
+            );
+        }
+    });
+}
+
 fn fused_expression(entropy: &mut impl Entropy, depth: usize) -> String {
     if depth == 0 || entropy.below(4) == 0 {
         let leaves = ["a", "b", "a", "b", "2", "1L", "0.5", "NA", "TRUE"];
@@ -1174,7 +1252,7 @@ fn code_image_round_trip(body: &str, a: &str, b: &str, mutations: &[(usize, u8)]
                 let Ok(code) = bytecode::compiled_body(function)? else {
                     return Ok(None);
                 };
-                Ok(Some((function, code, bytecode::source_body(function))))
+                Ok(Some((function, code, bytecode::closure_body(function))))
             })();
             let Ok(Some((function, code, source))) = compiled else {
                 crate::heap().release_handles(mark);
@@ -1381,7 +1459,7 @@ pub fn check_code_image_load(entropy: &mut impl Entropy) {
             for word in [3 | 1 << 10, 253] {
                 stream.extend_from_slice(&i32::to_be_bytes(word));
             }
-            let source = bytecode::source_body(function);
+            let source = bytecode::closure_body(function);
             if !(xdr_item(&mut stream, function.car()) && xdr_item(&mut stream, source)) {
                 crate::heap().release_handles(mark);
                 return;
@@ -1408,7 +1486,7 @@ pub fn check_code_image_load(entropy: &mut impl Entropy) {
             }
             let pairs: Vec<(Sexp, Sexp)> = closures
                 .iter()
-                .map(|&closure| (closure, bytecode::source_body(closure)))
+                .map(|&closure| (closure, bytecode::closure_body(closure)))
                 .collect();
             let mut summary = code_image::Summary::default();
             let mut payload = code_image::record_payload(&pairs, trained, &mut summary);
@@ -1539,73 +1617,71 @@ pub fn check_code_image_load(entropy: &mut impl Entropy) {
 /// Writes `object` to `out` in R's XDR serialization, for the plain values a function's formals
 /// and body hold. Returns `false`, leaving `out` partly written, for anything else.
 unsafe fn xdr_item(out: &mut Vec<u8>, object: Sexp) -> bool {
-    unsafe {
-        let word = |out: &mut Vec<u8>, value: i32| out.extend_from_slice(&value.to_be_bytes());
-        let string = |out: &mut Vec<u8>, charsxp: Sexp| {
-            if charsxp == values::na_string() {
-                word(out, 9);
-                word(out, -1);
-            } else {
-                let bytes = charsxp.bytes();
-                word(out, 9 | 1 << 3 << 12);
-                word(out, bytes.len() as i32);
-                out.extend_from_slice(bytes);
-            }
-        };
-        if object == values::nil() {
-            word(out, 254);
-            return true;
+    let word = |out: &mut Vec<u8>, value: i32| out.extend_from_slice(&value.to_be_bytes());
+    let string = |out: &mut Vec<u8>, charsxp: Sexp| {
+        if charsxp == values::na_string() {
+            word(out, 9);
+            word(out, -1);
+        } else {
+            let bytes = charsxp.bytes();
+            word(out, 9 | 1 << 3 << 12);
+            word(out, bytes.len() as i32);
+            out.extend_from_slice(bytes);
         }
-        if object == values::global_env() {
-            word(out, 253);
-            return true;
+    };
+    if object == values::nil() {
+        word(out, 254);
+        return true;
+    }
+    if object == values::global_env() {
+        word(out, 253);
+        return true;
+    }
+    if object == crate::heap().known().missing_arg {
+        word(out, 251);
+        return true;
+    }
+    let kind = object.kind();
+    if kind != SexpType::Symbol && object.attrib() != values::nil() {
+        return false;
+    }
+    match kind {
+        SexpType::Symbol => {
+            word(out, 1);
+            string(out, object.car());
+            true
         }
-        if object == crate::heap().known().missing_arg {
-            word(out, 251);
-            return true;
+        SexpType::Pairlist | SexpType::Language => {
+            let code = if kind == SexpType::Pairlist { 2 } else { 6 };
+            let tagged = object.tag() != values::nil();
+            word(out, code | i32::from(tagged) << 10);
+            (!tagged || xdr_item(out, object.tag()))
+                && xdr_item(out, object.car())
+                && xdr_item(out, object.cdr())
         }
-        let kind = object.kind();
-        if kind != SexpType::Symbol && object.attrib() != values::nil() {
-            return false;
-        }
-        match kind {
-            SexpType::Symbol => {
-                word(out, 1);
-                string(out, object.car());
-                true
-            }
-            SexpType::Pairlist | SexpType::Language => {
-                let code = if kind == SexpType::Pairlist { 2 } else { 6 };
-                let tagged = object.tag() != values::nil();
-                word(out, code | i32::from(tagged) << 10);
-                (!tagged || xdr_item(out, object.tag()))
-                    && xdr_item(out, object.car())
-                    && xdr_item(out, object.cdr())
-            }
-            SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::String => {
-                let code = match kind {
-                    SexpType::Logical => 10,
-                    SexpType::Integer => 13,
-                    SexpType::Real => 14,
-                    _ => 16,
-                };
-                word(out, code);
-                let count = values::length(object);
-                word(out, count as i32);
-                for index in 0..count {
-                    match kind {
-                        SexpType::Real => {
-                            let value = *(object.data() as *const f64).add(index);
-                            out.extend_from_slice(&value.to_bits().to_be_bytes());
-                        }
-                        SexpType::String => string(out, values::string_elt(object, index)),
-                        _ => word(out, *(object.data() as *const i32).add(index)),
+        SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::String => {
+            let code = match kind {
+                SexpType::Logical => 10,
+                SexpType::Integer => 13,
+                SexpType::Real => 14,
+                _ => 16,
+            };
+            word(out, code);
+            let count = values::length(object);
+            word(out, count as i32);
+            for index in 0..count {
+                match kind {
+                    SexpType::Real => {
+                        let value = *(object.data() as *const f64).add(index);
+                        out.extend_from_slice(&value.to_bits().to_be_bytes());
                     }
+                    SexpType::String => string(out, values::string_elt(object, index)),
+                    _ => word(out, *(object.data() as *const i32).add(index)),
                 }
-                true
             }
-            _ => false,
+            true
         }
+        _ => false,
     }
 }
 

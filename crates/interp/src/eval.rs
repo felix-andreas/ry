@@ -20,9 +20,12 @@ use {
             Pairlist, Pointer, Promise, Real, Step, Str, StringFill, Symbol, Tagged, Value, safe,
         },
         interp, moves, scope,
-        unwind::{ArgumentReader, Jump, R, Rooted, Unwind, error, error_in, missing_argument},
+        unwind::{
+            ArgumentReader, ErrorClass, Jump, R, RError, Rooted, Unwind, error, error_in,
+            missing_argument,
+        },
         utils::record_profile_sample,
-        values::{self, alloc, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
+        values::{self, length, missing_arg, nil, symbol_name, symbols, triple, unbound},
     },
     heap::{
         ENVIRONMENT_BYTES, PendingAccess, TRIPLE_BYTES,
@@ -48,6 +51,12 @@ pub const PROMISE_SEEN: u16 = 1 << 0;
 /// warns as GNU R does for a `PRSEEN` of 2. A read that settles a promise without forcing it
 /// leaves such a promise to forcing, which gives the warning.
 pub const PROMISE_INTERRUPTED: u16 = 1 << 1;
+
+/// The bit of a pooled argument reference to a slot frame's compiled argument code
+/// ([`code_reference`]). Such a reference keeps the code in its environment field and the
+/// code's source as its expression, forced or not, until it is placed for another argument,
+/// so the next call from the same site takes it with only its target aimed.
+pub const CODE_REFERENCE: u16 = 1 << 2;
 
 /// Evaluates `expression` in `env`. An error raised below is signalled here, so handlers run
 /// close to where it happened.
@@ -1057,10 +1066,45 @@ unsafe fn force_unforced_raw(promise: Sexp) -> R<Sexp> {
             promise.set_gp_bits(PROMISE_SEEN, false);
             promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
             let value = result?;
-            heap.settle_promise(promise, value);
+            // The code can detach the reference, which then holds its caller's environment.
+            if promise.has_gp(CODE_REFERENCE) {
+                heap.settle_promise_value(promise, value);
+            } else {
+                heap.settle_promise(promise, value);
+            }
             heap.root(value);
             return Ok(value);
         }
+    }
+    // A builtin's argument, or a reference detached as its call returned, is an ordinary
+    // promise over a running slot frame's environment, whose code runs on the frame's slots
+    // as `slot_promise_value` would run it.
+    let environment = promise.tag();
+    let code = promise.attrib();
+    if !promise
+        .has_gp(gp::ARGUMENT_REFERENCE | PROMISE_SEEN | PROMISE_INTERRUPTED | gp::CHECKED_PROMISE)
+        && environment.kind() == SexpType::Environment
+        && environment.has_gp(gp::SLOT_FRAME)
+        && activity::observers() == 0
+        && bytecode::has_slot_table(code)
+        && let Some(owner) = crate::heap().slot_owner(environment)
+        && let Some(frame) = interp().frames.get(owner)
+        && frame.pending.raw() == environment
+        && !crate::moves::tracking()
+    {
+        let (function, header) = (frame.function.raw(), frame.slots as usize);
+        let heap = crate::heap();
+        // The code can remove the last binding that holds the promise.
+        heap.root(promise);
+        activity::count(Counter::PromisesForced);
+        promise.set_gp_bits(PROMISE_SEEN, true);
+        let result = bytecode::run_promise_on_slots(code, function, owner, header);
+        promise.set_gp_bits(PROMISE_SEEN, false);
+        promise.set_gp_bits(PROMISE_INTERRUPTED, result.is_err());
+        let value = result?;
+        heap.settle_promise(promise, value);
+        heap.root(value);
+        return Ok(value);
     }
     // The caller holds the promise, and `force_unforced` roots it before anything can collect.
     handles::in_caller_scope(|context| {
@@ -1074,7 +1118,12 @@ pub fn promise_value<'s>(context: &mut Cx<'s>, promise: Local<'_, Promise>) -> R
     if !handles::is_unbound(result) {
         return Ok(context.root(result));
     }
-    force_unforced(context, promise)
+    // SAFETY: the caller's handle roots the promise, forcing runs R code, which `&mut Cx`
+    // permits, and the value is rooted before anything else allocates.
+    unsafe {
+        let value = force_unforced_raw(promise.raw())?;
+        Ok(context.root(Gc::adopt(value)))
+    }
 }
 
 /// The value a promise or plain value stands for ([`promise_value`]).
@@ -1093,9 +1142,14 @@ fn force_unforced<'s>(context: &mut Cx<'s>, promise: Local<'_, Promise>) -> R<Lo
     context.scope(|context| {
         let promise = context.root(promise);
         if promise.read(context).has_flag(PROMISE_SEEN) {
-            return Err(error(
-                "promise already under evaluation: recursive default argument reference or earlier problems?",
-            ));
+            // Signalled here, as GNU R's `errorcall` does, because a forcing that tier 0 or a
+            // prologue runs reaches no builtin boundary before it leaves the handlers in force.
+            let failure = RError {
+                message: "promise already under evaluation: recursive default argument reference or earlier problems?".into(),
+                call: unbound(),
+                class: ErrorClass::Simple,
+            };
+            return Err(conditions::signal_failure(context, failure));
         }
         handles::forcing(context, promise)?;
         activity::count(Counter::PromisesForced);
@@ -1510,7 +1564,7 @@ fn pending_of<'c>(context: &'c Cx<'_>, owner: usize) -> Gc<'c, Environment> {
 /// Moves the variables in `slots` of the slot frame at `owner` into binding cells of its
 /// environment, each as [`bind_environment`] and the assignments since would have bound it: a
 /// formal with its missing flag, an argument reference as the promise it stands for
-/// ([`detach_reference`]), since a cell can be read after the call that made the reference
+/// ([`detach`]), since a cell can be read after the call that made the reference
 /// returns. A slot that binds nothing is skipped. The slots give up their references and read
 /// as unbound from here on. The caller has suspended collection.
 #[inline(always)]
@@ -1824,6 +1878,7 @@ pub fn compiled_reference<'c, 's>(
 fn place_code_reference<'c>(context: &'c Cx<'_>, owner: usize, code: Gc<'_>) -> Gc<'c, Promise> {
     let reference = place_reference(context, source_of(code), Some((owner, NO_REFERENCE_SLOT)));
     context.set_promise_environment(reference, code);
+    reference.set_flags(CODE_REFERENCE, true);
     reference
 }
 
@@ -1884,9 +1939,14 @@ fn place_reference<'c>(
     if !reference.code().is(symbol) {
         context.set_promise_code(reference, symbol);
     }
-    // A call that failed while forcing the reference left it marked, and the mark belongs to
-    // that call's argument, not to the one that takes the reference next.
-    reference.set_flags(PROMISE_INTERRUPTED, false);
+    // A call that failed while forcing the reference left it marked as interrupted, or as
+    // under evaluation when a handler jumped out of the restart warning, and the mark belongs
+    // to that call's argument, not to the one that takes the reference next. A code reference
+    // kept its code for the next call from its site.
+    if reference.has_flag(CODE_REFERENCE) {
+        context.set_promise_environment(reference, handles::null());
+    }
+    reference.set_flags(PROMISE_SEEN | PROMISE_INTERRUPTED | CODE_REFERENCE, false);
     if let Some((owner, slot)) = aim {
         handles::aim_target(context, target, owner, slot);
     }
@@ -1900,7 +1960,7 @@ fn place_reference<'c>(
 /// until its frame is released (`Heap::release_frame`), which happens late for a frame that
 /// waits for a reconcile and never for the frame of a call that failed. Handed out with that
 /// count, the reference would not look held by its frame alone once a frame detached it
-/// ([`detach_reference`]), so the pool gives it up and makes another.
+/// ([`detach`]), so the pool gives it up and makes another.
 #[cold]
 #[inline(never)]
 fn renew_reference(context: &mut Cx<'_>, index: usize) -> R<()> {
@@ -1934,9 +1994,17 @@ pub fn return_references(context: &Cx<'_>, mark: u32) {
         if !handles::is_unbound(reference.result()) {
             context.set_promise_value(reference, handles::unbound());
         }
-        // A symbol is never freed, and the next call from the same site names it again.
+        // The code a code reference keeps is its caller's, which holds it anyway.
+        if reference.has_flag(CODE_REFERENCE) && reference.compiled().is(target) {
+            continue;
+        }
+        // A symbol is never freed, and the next call from the same site names it again. So it
+        // goes for `lapply`'s `X[[i]]`, which the session keeps and every element names.
         let code = reference.code();
-        if !code.is(null) && code.r_type() != SexpType::Symbol {
+        if !code.is(null)
+            && code.r_type() != SexpType::Symbol
+            && code.raw() != interp().globals.element_argument
+        {
             context.set_promise_code(reference, null);
         }
         // Only an environment or code reference changes the other fields, and forcing one
@@ -2183,7 +2251,7 @@ fn reference_is_missing(context: &Cx<'_>, reference: Gc<'_, Promise>) -> R<bool>
 }
 
 /// Turns the argument references the frame at `index` was called with into ordinary promises
-/// over the frames they name ([`detach_reference`]). It converts each in place, so the frame's
+/// over the frames they name ([`detach`]). It converts each in place, so the frame's
 /// slots and the `...` it collected, which hold the same promises, change with its arguments.
 /// A reference is reused once the call
 /// returns, so the paths that hand a frame's arguments on as promises run this first: S4
@@ -2217,7 +2285,7 @@ pub fn detach_frame_references(context: &mut Cx<'_>, index: usize) -> R<()> {
     Ok(())
 }
 
-/// [`detach_reference`] for each argument reference in `args`, before they go to a call that
+/// [`detach`] for each argument reference in `args`, before they go to a call that
 /// may keep them past its return. Each promise is rooted in the current handle scope, which the
 /// caller opens around the call: the pool rooted the reference, and `args` is not scanned by the
 /// collector, so without the root a collection while the call binds its frame frees the promise.
@@ -2238,14 +2306,6 @@ pub unsafe fn detach_references(args: &[Arg]) -> R<()> {
 /// and gives its place in the pool to a fresh reference. Forwarding `...` hands the same
 /// reference to several frames, so converting it in place is what keeps it one promise that
 /// forces once for all of them.
-pub unsafe fn detach_reference(reference: Sexp) -> R<()> {
-    handles::with(|context| {
-        let reference = context.root(Gc::<Promise>::adopt(reference));
-        detach(context, reference)
-    })
-}
-
-/// [`detach_reference`] for code on the handle types.
 pub fn detach<'s>(context: &mut Cx<'s>, reference: Local<'s, Promise>) -> R<()> {
     let state = interp();
     let Some(index) = state.references[..state.references_used as usize]
@@ -2277,7 +2337,7 @@ pub fn detach<'s>(context: &mut Cx<'s>, reference: Local<'s, Promise>) -> R<()> 
     context.set_promise_compiled(reference, compiled);
     reference
         .read(context)
-        .set_flags(gp::ARGUMENT_REFERENCE, false);
+        .set_flags(gp::ARGUMENT_REFERENCE | CODE_REFERENCE, false);
     Ok(())
 }
 
@@ -2356,7 +2416,8 @@ fn make_pending_environment<'a>(context: &'a mut Cx<'_>, owner: usize) -> R<Gc<'
 }
 
 /// The environment of an unforced `promise`: for an argument reference, that of the frame it
-/// names. Anything that reads a promise's environment other than to force it reads it here.
+/// names; a forced promise has none (`NULL`). Anything that reads a promise's environment other
+/// than to force it reads it here.
 pub unsafe fn promise_env(promise: Sexp) -> R<Sexp> {
     handles::in_caller_scope(|context| {
         let promise = handles::held(context, promise);
@@ -2376,8 +2437,12 @@ pub fn promise_environment<'a, 's>(
     context.read_or_make(
         |context| {
             let fields = promise.read(context);
+            // Forcing drops a promise's environment in GNU R; a pooled code reference keeps
+            // its code in that field instead.
+            if !handles::is_unbound(fields.result()) {
+                return Some(handles::null().read(context));
+            }
             if fields.has_flag(gp::ARGUMENT_REFERENCE)
-                && handles::is_unbound(fields.result())
                 && fields.environment().r_type() != SexpType::Environment
             {
                 owner.set(Some(reference_target(fields).0));
@@ -2398,6 +2463,7 @@ pub fn promise_environment<'a, 's>(
 pub unsafe fn settle_promise(promise: Sexp, value: Sexp) -> R<Sexp> {
     if !promise.has_gp(gp::CHECKED_PROMISE) {
         crate::heap().settle_promise(promise, value);
+        promise.set_gp_bits(CODE_REFERENCE, false);
         return Ok(value);
     }
     handles::in_caller_scope(|context| {
@@ -2420,6 +2486,8 @@ pub(crate) fn settle<'s>(
         value
     };
     context.settle_promise(promise, value);
+    // Settling gave up the code a code reference keeps, so it is no longer one.
+    promise.read(context).set_flags(CODE_REFERENCE, false);
     Ok(value)
 }
 
@@ -3213,7 +3281,7 @@ unsafe fn collect_evaluated_args(
                         tag: cell.tag(),
                         value: evaluated,
                     });
-                    counted_push(args);
+                    evaluated.increment_refcount();
                     cell = cell.cdr();
                 }
             } else if value != missing && value != nil() {
@@ -3230,7 +3298,7 @@ unsafe fn collect_evaluated_args(
                 tag: arguments.tag(),
                 value: missing,
             });
-            counted_push(args);
+            missing.increment_refcount();
         } else {
             let value = if keep_missing && argument_is_missing(expression, env)? {
                 missing
@@ -3245,18 +3313,11 @@ unsafe fn collect_evaluated_args(
                 tag: arguments.tag(),
                 value,
             });
-            counted_push(args);
+            value.increment_refcount();
         }
         arguments = arguments.cdr();
     }
     Ok(())
-}
-
-/// Counts the newest evaluated argument as referenced.
-unsafe fn counted_push(args: &[Arg]) {
-    if let Some(arg) = args.last() {
-        arg.value.increment_refcount();
-    }
 }
 
 /// A closure call's arguments on the handle types ([`Args`]).
@@ -3541,6 +3602,11 @@ pub unsafe fn apply_closure(
     sys_parent: Sexp,
     supplied: Option<&[(Sexp, Sexp)]>,
 ) -> R<Sexp> {
+    if let Some(result) =
+        call_by_position(call, function, sys_parent, args, supplied.unwrap_or(&[]))
+    {
+        return result;
+    }
     match prepare_raw_call(call, function, args, sys_parent, supplied)? {
         Prepared::Done(value) => Ok(value),
         Prepared::Slots(frame) => run_frame(
@@ -4328,32 +4394,29 @@ fn bind_formals<'s>(
     function: Local<'_, Closure>,
     args: &[Tagged<'s>],
 ) -> R<Option<SlotFrame>> {
-    let closure = function.read(context);
-    let Some((names, registers)) = handles::slot_layout(closure) else {
-        return Ok(None);
-    };
-    let slot_count = names.len();
-    let _activity = activity::enter(Activity::CallSetup, 0);
-    let missing_value = handles::missing_argument();
-    // One walk settles what binding by position needs: every formal has the slot the body's
-    // code reads it from, none is `...`, and there is a formal for each argument. A closure
-    // whose formals were replaced keeps the body's code, whose table names the formals it was
-    // compiled with.
-    let dots = handles::symbol(|symbols| symbols.dots);
-    let mut formal_count = 0;
-    let mut by_position = true;
-    let mut formal = closure.formals();
-    while let Some(cell) = formal.downcast::<Pairlist>() {
-        let name = cell.tag();
-        if formal_count >= bytecode::MAX_SLOT_FORMALS
-            || !names.get(formal_count).is_some_and(|slot| slot.is(name))
-        {
+    // The first call of a closure with these formals makes their entry record, which allocates,
+    // so the layout is read again after it.
+    let mut made = false;
+    let (shape, slot_count, registers) = loop {
+        let closure = function.read(context);
+        let Some((names, registers, record)) = handles::slot_entry(closure) else {
+            return Ok(None);
+        };
+        if let Some(shape) = kept_shape(record, closure.formals(), || names) {
+            break (shape, names.len(), registers);
+        }
+        if made {
             return Ok(None);
         }
-        by_position &= !name.is(dots);
-        formal_count += 1;
-        formal = cell.rest();
-    }
+        handles::build_entry_record(context, function, false)?;
+        made = true;
+    };
+    let Some(formal_count) = shape.formals else {
+        return Ok(None);
+    };
+    let _activity = activity::enter(Activity::CallSetup, 0);
+    let missing_value = handles::missing_argument();
+    let by_position = shape.dots.is_none();
     let actuals = if by_position
         && args.len() <= formal_count
         && args.iter().all(|arg| arg.tag.is(handles::null()))
@@ -4395,8 +4458,107 @@ fn bind_formals<'s>(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
         compiled = true;
+    }
+}
+
+/// What binding a call's arguments needs to know about a closure's formals, which the entry
+/// record of its body's slot table keeps for them ([`bytecode::entry_record`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct EntryShape {
+    /// How many formals there are, or `None` when they do not bind into slots.
+    formals: Option<usize>,
+    /// Which formal is `...`.
+    dots: Option<usize>,
+    /// The formals whose default is a literal, and those with any default.
+    literal: u64,
+    defaulted: u64,
+}
+
+/// The entry shape that the slot table's entry `record` keeps for `formals`, when it keeps one
+/// for them. `names` gives the table's slot names, which only the cross-check reads.
+#[inline(always)]
+fn kept_shape<'a>(
+    record: Gc<'_>,
+    formals: Gc<'_>,
+    names: impl FnOnce() -> &'a [Gc<'a>],
+) -> Option<EntryShape> {
+    if syntax::testing::invariants_enabled() {
+        check_kept_shape(record, formals, names());
+    }
+    read_kept_shape(record, formals)
+}
+
+#[inline(always)]
+fn read_kept_shape(record: Gc<'_>, formals: Gc<'_>) -> Option<EntryShape> {
+    let (described, shape, _) = handles::cell_fields(record)?;
+    if !described.is(formals) {
+        return None;
+    }
+    let words = shape.standard::<Integer>()?.as_slice();
+    let word = |index: usize| words.get(index).copied().unwrap_or(-1);
+    let mask =
+        |index: usize| u64::from(word(index) as u32) | u64::from(word(index + 1) as u32) << 32;
+    Some(EntryShape {
+        formals: usize::try_from(word(bytecode::ENTRY_FORMALS)).ok(),
+        dots: usize::try_from(word(bytecode::ENTRY_DOTS)).ok(),
+        literal: mask(bytecode::ENTRY_LITERAL),
+        defaulted: mask(bytecode::ENTRY_DEFAULTED),
+    })
+}
+
+/// The cross-check behind `syntax::testing::enable_invariants()` for [`kept_shape`]: the shape a
+/// record keeps for `formals` is the one the formals give. It reads the record itself, so the
+/// call path decodes only the fields it uses.
+#[cold]
+#[inline(never)]
+fn check_kept_shape(record: Gc<'_>, formals: Gc<'_>, names: &[Gc<'_>]) {
+    if let Some(kept) = read_kept_shape(record, formals) {
+        assert_eq!(
+            kept,
+            rebuilt_shape(names, formals),
+            "an entry record disagrees with the formals it is keyed on"
+        );
+    }
+}
+
+/// The entry shape of `formals` over a slot table named `names`, rebuilt from the formals alone:
+/// the cross-check behind `syntax::testing::enable_invariants()` for [`kept_shape`].
+fn rebuilt_shape(names: &[Gc<'_>], formals: Gc<'_>) -> EntryShape {
+    let dots_symbol = handles::symbol(|symbols| symbols.dots);
+    let missing_value = handles::missing_argument();
+    let mut shape = EntryShape {
+        formals: None,
+        dots: None,
+        literal: 0,
+        defaulted: 0,
+    };
+    let mut count = 0;
+    let mut formal = formals;
+    while let Some((default, name, rest)) = handles::cell_fields(formal) {
+        if count >= bytecode::MAX_SLOT_FORMALS || names.get(count).is_none_or(|slot| !slot.is(name))
+        {
+            return EntryShape {
+                formals: None,
+                ..shape
+            };
+        }
+        if name.is(dots_symbol) {
+            shape.dots = Some(count);
+        }
+        if !default.is(missing_value) {
+            shape.defaulted |= 1 << count;
+            if default.r_type().is_atomic() || default.r_type() == SexpType::Nil {
+                shape.literal |= 1 << count;
+            }
+        }
+        count += 1;
+        formal = rest;
+    }
+    EntryShape {
+        formals: Some(count),
+        ..shape
     }
 }
 
@@ -4455,7 +4617,7 @@ fn is_literal(default: Gc<'_>) -> bool {
 }
 
 /// The defaults of `function`'s formals that run on its slot frame, as
-/// [`handles::build_slot_defaults`] keeps them in its slot table, when they are kept for its
+/// [`handles::build_entry_record`] keeps them in its slot table, when they are kept for its
 /// formals.
 fn slot_defaults<'a>(context: &'a Cx<'_>, function: Gc<'a, Closure>) -> Option<Gc<'a, List>> {
     let table = handles::slot_table(context, function)?;
@@ -4638,7 +4800,7 @@ fn bind_method_formals(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, method)?;
+        handles::build_entry_record(context, method, true)?;
         compiled = true;
     }
 }
@@ -4832,7 +4994,7 @@ fn plan_sources(
         if compiled {
             return Ok(None);
         }
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
         compiled = true;
     }
 }
@@ -5443,6 +5605,143 @@ pub unsafe fn run_frame(
     let slots = bytecode::slot_count(function.cdr());
     let result = on_large_stack(|| bytecode::run_slots(function, header as usize, slots));
     leave(entered.depth as usize, result)
+}
+
+/// Runs the call `call` of the closure `function`, made by Rust code from `sys_parent` (as
+/// [`run_frame`] takes it) with `args` and the method variables `method_vars`, when the
+/// arguments bind by position: the slot window is filled straight from `args` by the entry
+/// shape the body keeps for the closure's formals ([`bytecode::entry_record`]), with no
+/// matching and no walk over the formals, and the frame is pushed, run and left in one step.
+/// `None`, with nothing done, when the call needs the general path ([`apply_closure`]): an
+/// argument is named, there are more arguments than formals or a formal is `...`, the body
+/// keeps no entry record for these formals yet (the general path makes it), a formal left out
+/// has a default that is code not compiled to run on the slots, the closure has a native entry
+/// or a type signature, or a debugger, a move or the recorder watches calls.
+pub unsafe fn call_by_position(
+    call: Sexp,
+    function: Sexp,
+    sys_parent: Sexp,
+    args: &[Arg],
+    method_vars: &[(Sexp, Sexp)],
+) -> Option<R<Sexp>> {
+    if function.kind() != SexpType::Closure {
+        return None;
+    }
+    let state = interp();
+    let hooks = activity::hooks();
+    let formals = function.car();
+    let code = function.cdr();
+    if hooks & (activity::CAPTURE | activity::DEBUGGER | activity::MOVES) != 0
+        || (hooks != 0 && !state.object_systems)
+        || function == state.namespace_loader
+        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::NATIVE_ENTRY)
+        // A closure without formals keys its type signature on its body.
+        || formals == nil()
+        || formals.has_gp(gp::TYPED_DEFINITION)
+        || code.kind() != SexpType::Bytecode
+    {
+        return None;
+    }
+    let pool = code.cdr();
+    let table = pool.element(bytecode::SLOTS);
+    if table == nil() {
+        return None;
+    }
+    let record = table.element(2);
+    let shape = kept_shape(Gc::adopt(record), Gc::adopt(formals), || {
+        Gc::<List>::adopt(table.element(1)).elements()
+    })?;
+    let count = shape.formals?;
+    if shape.dots.is_some() || args.len() > count {
+        return None;
+    }
+    let missing_value = missing_arg();
+    let first = |count: usize| u64::MAX.checked_shr(64 - count as u32).unwrap_or(0);
+    let mut left_out = first(count) & !first(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        if arg.tag != nil() {
+            return None;
+        }
+        if arg.value == missing_value {
+            left_out |= 1 << index;
+        }
+    }
+    let missing = left_out & shape.defaulted;
+    let promised = missing & !shape.literal;
+    if promised != 0 {
+        let defaults = record.cdr();
+        if defaults == nil() {
+            return None;
+        }
+        let mut pending = promised;
+        while pending != 0 {
+            let index = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            if index >= length(defaults) || defaults.element(index) == nil() {
+                return None;
+            }
+        }
+    }
+    let slots = length(table.element(1));
+    let registers = *(pool.element(bytecode::REGISTERS).data() as *const i32) as usize;
+    let header = state.bytecode.registers.len();
+    let end = header + 1 + slots + registers;
+    if end > state.bytecode.registers.capacity()
+        && let Err(unwind) = bytecode::reserve_registers(end)
+    {
+        return Some(Err(unwind));
+    }
+    // Every register of the window is written before anything can read it. The body's own
+    // registers start as `NULL` so that a collection frees what a returned call left in them.
+    let file = &mut interp().bytecode.registers;
+    file.set_len(end);
+    let window = file.as_mut_ptr().add(header);
+    window.write(nil());
+    let (mut formal, mut formal_index) = (formals, 0);
+    for index in 0..count {
+        let value = if missing & 1 << index == 0 {
+            args.get(index).map_or(missing_value, |arg| arg.value)
+        } else {
+            while formal_index < index {
+                formal = formal.cdr();
+                formal_index += 1;
+            }
+            formal.car()
+        };
+        value.increment_refcount();
+        window.add(1 + index).write(value);
+    }
+    for index in count..slots {
+        window.add(1 + index).write(unbound());
+    }
+    for index in 1 + slots..end - header {
+        window.add(index).write(nil());
+    }
+    let caller = if sys_parent == nil() {
+        state.slot_owner
+    } else {
+        crate::NO_SLOTS
+    };
+    let entered = match push_slot_frame(
+        call,
+        function,
+        sys_parent,
+        caller,
+        args,
+        method_vars,
+        header as u32,
+        missing,
+        promised,
+        true,
+    ) {
+        Ok(entered) => entered,
+        Err(unwind) => return Some(Err(unwind)),
+    };
+    if entered.header == crate::NO_SLOTS {
+        return Some(Ok(entered.value));
+    }
+    let result = on_large_stack(|| bytecode::run_slots(function, header, slots));
+    Some(leave(entered.depth as usize, result))
 }
 
 /// Whether [`enter`] pushes a frame for every call [`bind_slots`] takes. A caller that pushes
@@ -6323,7 +6622,7 @@ pub(crate) unsafe fn count_package_call(function: Sexp, frame: Option<&Frame>, a
 /// variable a default names, the first time the formal is read. The reference comes from the
 /// pool, so a default costs the call no promise and no environment, and the frame gives it
 /// back when it returns ([`release_frame_references`]). A frame that moves the formal into a
-/// cell makes it the promise it stands for ([`detach_reference`]).
+/// cell makes it the promise it stands for ([`detach`]).
 pub(crate) unsafe fn default_promises(owner: usize, promised: u64) -> R<()> {
     handles::in_caller_scope(|context| promise_defaults(context, owner, promised))
 }
@@ -6335,7 +6634,7 @@ pub(crate) fn promise_defaults(context: &mut Cx<'_>, owner: usize, promised: u64
     }
     if slot_defaults(context, handles::live_frame(context, owner).function()).is_none() {
         let function = context.root(handles::live_frame(context, owner).function());
-        handles::build_slot_defaults(context, function)?;
+        handles::build_entry_record(context, function, true)?;
     }
     // Readying the pool is all that allocates, so the frame, which holds its function and so
     // the defaults, keeps everything the loop reads.
@@ -7956,7 +8255,8 @@ pub(crate) unsafe fn reachable_loop(env: Sexp) -> R<()> {
     let in_closure_body = state.frames.iter().enumerate().any(|(index, frame)| {
         frame.owns(env)
             && frame.function.raw().kind() == SexpType::Closure
-            && (index + 1 == depth || has_loop_context(bytecode::source_body(frame.function.raw())))
+            && (index + 1 == depth
+                || has_loop_context(bytecode::closure_body(frame.function.raw())))
     });
     if in_loop || in_closure_body {
         return Ok(());
@@ -8202,7 +8502,7 @@ pub(crate) enum SwitchSelector {
 /// The error GNU R's AST `switch` raises when no name matches and the default is empty, from
 /// evaluating the empty argument. Its byte compiler returns an invisible `NULL` instead; code
 /// that relies on that already fails on a closure's first, uncompiled call.
-pub(crate) unsafe fn switch_empty_default() -> Unwind {
+pub(crate) fn switch_empty_default() -> Unwind {
     missing_argument(unbound(), "", ArgumentReader::Eval)
 }
 
@@ -8921,7 +9221,12 @@ pub unsafe fn force_and_call_from_slots(
             cell = cell.cdr();
         }
     }
-    let result = call_seeded(call, function, nil(), &args, 1, true, known);
+    // The seeded argument is forced already, so the call needs nothing of `call_seeded` but its
+    // general path.
+    let result = match call_by_position(call, function, nil(), &args, &[]) {
+        Some(result) => result,
+        None => call_seeded(call, function, nil(), &args, 1, true, known),
+    };
     release_references(mark);
     result
 }
@@ -10075,6 +10380,29 @@ struct Assignment<'a, 's> {
     counted: Cell<bool>,
 }
 
+/// Collects the tagged arguments after the first argument of a getter call into `items`.
+fn collect_getter_indices<'s>(context: &Cx<'s>, getter_rest: Gc<'_>) -> SmallVec<[Tagged<'s>; 6]> {
+    let mut items = SmallVec::new();
+    let mut rest = handles::cell_fields(getter_rest)
+        .map_or_else(|| handles::null().read(context), |(_, _, rest)| rest);
+    while let Some((index, tag, next)) = handles::cell_fields(rest) {
+        items.push(Tagged {
+            tag: context.root(tag),
+            value: context.root(index),
+        });
+        rest = next;
+    }
+    items
+}
+
+/// The right-hand side expression of an assignment call `lhs <- rhs`, or `fallback`.
+fn assignment_rhs<'s>(context: &Cx<'s>, assignment: Local<'s>, fallback: Local<'s>) -> Local<'s> {
+    handles::cell_fields(assignment.read(context))
+        .and_then(|(_, _, arguments)| handles::cell_fields(arguments))
+        .and_then(|(_, _, rest)| handles::cell_fields(rest))
+        .map_or(fallback, |(expression, _, _)| context.root(expression))
+}
+
 /// The variable's new value: each getter applied to the level below, innermost first, then
 /// each replacement function from the outside in.
 fn replace_levels<'s>(
@@ -10098,14 +10426,14 @@ fn replace_levels<'s>(
         count_assignment(context, assignment)?;
         let previous = levels.last().copied().unwrap_or(base);
         let promise = handles::uncounted_forced_promise(context, tmp, previous)?;
-        // The call names `*tmp*`, as GNU R's does, while the argument it is evaluated with is
-        // the promise holding the level below.
         let getter_cell = getter.read(context);
         let head = context.root(getter_cell.head());
         let (tag, rest) = match handles::cell_fields(getter_cell.rest()) {
             Some((_, tag, rest)) => (context.root(tag), context.root(rest)),
             None => (handles::null(), handles::null()),
         };
+        // The call names `*tmp*`, as GNU R's does, while the argument it is evaluated with is
+        // the promise holding the level below.
         let first = handles::cons(context, tag, tmp, rest)?;
         let getter_call = handles::language(context, head, first)?;
         let arguments = handles::cons(context, tag, promise.value(), rest)?;
@@ -10123,10 +10451,7 @@ fn replace_levels<'s>(
         }
         levels.push(level);
     }
-    let right_hand_side = handles::cell_fields(whole.read(context))
-        .and_then(|(_, _, arguments)| handles::cell_fields(arguments))
-        .and_then(|(_, _, rest)| handles::cell_fields(rest))
-        .map_or(value, |(expression, _, _)| context.root(expression));
+    let right_hand_side = assignment_rhs(context, whole, value);
     let value_symbol = handles::permanent_symbol(|s| s.value).value();
     let mut replacement = value;
     for (depth, getter) in getters.iter().enumerate() {
@@ -10134,11 +10459,11 @@ fn replace_levels<'s>(
         let head = context.root(getter.read(context).head());
         let setter = replacement_function(context, head, whole)?;
         let function = head_function(context, setter, environment)?;
-        // A closure reports its errors against its own call, `` `f<-`(`*tmp*`, value = v) ``,
-        // as GNU R's does, so only a primitive replacement names the assignment. A level
-        // past the first reports as GNU R does, against the assignment of that level's
-        // target, such as `` names(x) <- `*vtmp*` `` in `names(x)[2] <- "b"`.
         let primitive = function.r_type() != SexpType::Closure;
+        // A closure reports its errors against its own call, `` `f<-`(`*tmp*`, value = v) ``,
+        // as GNU R's does, so only a primitive replacement names the assignment. A level past
+        // the first reports as GNU R does, against the assignment of that level's target, such
+        // as `` names(x) <- `*vtmp*` `` in `names(x)[2] <- "b"`.
         let reported = if !primitive || depth == 0 {
             whole
         } else {
@@ -10146,13 +10471,15 @@ fn replace_levels<'s>(
                 || handles::null().read(context),
                 |whole| whole.read(context).head(),
             ));
-            let untagged = |value| Tagged {
-                tag: handles::null(),
-                value,
-            };
             let items = [
-                untagged(getter.value()),
-                untagged(handles::permanent_symbol(|s| s.vtmp).value()),
+                Tagged {
+                    tag: handles::null(),
+                    value: getter.value(),
+                },
+                Tagged {
+                    tag: handles::null(),
+                    value: handles::permanent_symbol(|s| s.vtmp).value(),
+                },
             ];
             let arguments = handles::chain(context, &items, handles::null())?;
             handles::language(context, assign, arguments)?.value()
@@ -10160,12 +10487,12 @@ fn replace_levels<'s>(
         if primitive {
             // The level's target stands for the replacement call, which only an error that
             // names it builds (`generated_replacement_call`).
-            let published = AssignmentCall::enter(context, getter.value(), reported);
+            let _published = AssignmentCall::enter(context, getter.value(), reported);
             let level_arguments = if depth == 0 { evaluated } else { &[] };
             // An inner level belongs to the variable's value, which the level's own arguments
             // may share, as `names(x)[{ keep <- x; 2 }]` does after the getters ran.
             let owner = (depth + 1 < levels.len()).then_some(base);
-            let result = replace_through_primitive(
+            if let Some(result) = replace_through_primitive(
                 context,
                 function,
                 *getter,
@@ -10173,9 +10500,7 @@ fn replace_levels<'s>(
                 (reported, owner),
                 environment,
                 level_arguments,
-            )?;
-            drop(published);
-            if let Some(result) = result {
+            )? {
                 replacement = result;
                 continue;
             }
@@ -10186,42 +10511,33 @@ fn replace_levels<'s>(
         let object_promise = handles::uncounted_forced_promise(context, tmp, object)?;
         // The outermost replacement's value promise carries the right-hand side's expression,
         // which `substitute(value)` returns; an inner one carries the value itself, as in GNU R.
+        // GNU R's value promise does not count either, so a replacement that updated its target
+        // in place stays uniquely referenced for the next update.
         let value_code = if depth == 0 {
             right_hand_side
         } else {
             replacement
         };
-        // GNU R's value promise does not count either, so a replacement that updated its target
-        // in place stays uniquely referenced for the next update.
         let value_promise = handles::uncounted_forced_promise(context, value_code, replacement)?;
-        // The call `` `f<-`(`*tmp*`, ..., value = v) `` and the argument list it is applied
-        // with differ only in their first argument, so they share the cells after it, unless
-        // the arguments are already evaluated: then the call keeps their code.
-        let mut items: SmallVec<[Tagged<'s>; 6]> = SmallVec::new();
-        items.push(Tagged {
-            tag: handles::null(),
-            value: tmp,
-        });
-        let mut rest = handles::cell_fields(getter.read(context).rest())
-            .map_or_else(|| handles::null().read(context), |(_, _, rest)| rest);
-        while let Some((index, tag, next)) = handles::cell_fields(rest) {
-            items.push(Tagged {
-                tag: context.root(tag),
-                value: context.root(index),
-            });
-            rest = next;
-        }
+        let indices = collect_getter_indices(context, getter.read(context).rest());
         let value_item = Tagged {
             tag: value_symbol,
             value: value_promise.value(),
         };
+        let mut items: SmallVec<[Tagged<'s>; 6]> = SmallVec::with_capacity(indices.len() + 2);
+        items.push(Tagged {
+            tag: handles::null(),
+            value: tmp,
+        });
+        items.extend_from_slice(&indices);
         items.push(value_item);
-        let setter_call = handles::chain(context, &items, handles::null())?;
-        let indices = &items[1..items.len() - 1];
-        // The arguments after `*tmp*` are the call's own cells.
-        let tail = handles::cell_fields(setter_call.read(context))
+        let setter_args = handles::chain(context, &items, handles::null())?;
+        let tail = handles::cell_fields(setter_args.read(context))
             .map_or_else(handles::null, |(_, _, tail)| context.root(tail));
-        let setter_call = handles::language(context, setter, setter_call)?;
+        let setter_call = handles::language(context, setter, setter_args)?;
+        // The call `` `f<-`(`*tmp*`, ..., value = v) `` and the argument list it is applied
+        // with differ only in their first argument, so they share the cells after it, unless
+        // the arguments are already evaluated: then the call keeps their code.
         let argument_tail =
             if depth == 0 && !evaluated.is_empty() && evaluated.len() == indices.len() {
                 let mut arguments: SmallVec<[Tagged<'s>; 6]> = indices
@@ -10243,17 +10559,8 @@ fn replace_levels<'s>(
             object_promise.value(),
             argument_tail,
         )?;
-        if !primitive {
-            replacement = handles::apply_call(
-                context,
-                setter_call.value(),
-                function,
-                arguments,
-                environment,
-            )?;
-            continue;
-        }
-        let published = AssignmentCall::enter(context, setter_call.value(), reported);
+        let _published =
+            primitive.then(|| AssignmentCall::enter(context, setter_call.value(), reported));
         replacement = handles::apply_call(
             context,
             setter_call.value(),
@@ -10261,7 +10568,6 @@ fn replace_levels<'s>(
             arguments,
             environment,
         )?;
-        drop(published);
     }
     Ok(replacement)
 }
@@ -10302,29 +10608,32 @@ fn replace_through_primitive<'s>(
     if special && !dollar && !definition.is_dispatch_or_eval() {
         return Ok(None);
     }
-    // A group generic dispatches on any operand, the value included.
     let internal = special || definition.generic == Generic::Internal;
-    if !internal && definition.generic != Generic::None {
-        return Ok(None);
-    }
-    if internal
-        && handles::has_internal_method(context, definition, function, object, Some(environment))?
+    // A group generic dispatches on any operand, the value included.
+    if (!internal && definition.generic != Generic::None)
+        || (internal
+            && handles::has_internal_method(
+                context,
+                definition,
+                function,
+                object,
+                Some(environment),
+            )?)
     {
         return Ok(None);
     }
     let rest = handles::cell_fields(getter.read(context).rest())
         .map_or_else(handles::null, |(_, _, rest)| context.root(rest));
     if dollar {
-        let named = handles::cell_fields(rest.read(context)).and_then(|(name, tag, after)| {
-            let plain = after.is(handles::null()) && tag.is(handles::null());
+        let Some(name) = handles::cell_fields(rest.read(context)).and_then(|(name, tag, after)| {
             let named = match name.r_type() {
                 SexpType::Symbol => !handles::is_missing_argument(context.root(name)),
                 SexpType::String => !name.standard::<Str>().is_some_and(|name| name.is_empty()),
                 _ => false,
             };
-            (plain && named).then(|| context.root(name))
-        });
-        let Some(name) = named else {
+            (after.is(handles::null()) && tag.is(handles::null()) && named)
+                .then(|| context.root(name))
+        }) else {
             return Ok(None);
         };
         let observed = activity::hooks() != 0;
@@ -10450,39 +10759,20 @@ fn replacement_call_of<'s>(
             "internal error: a replacement target that is not a call",
         ));
     };
-    let head = context.root(head);
-    let arguments = context.root(arguments);
+    let (head, arguments) = (context.root(head), context.root(arguments));
     let setter = replacement_function(context, head, assignment)?;
-    let mut cells = Cells::new(SexpType::Language);
-    cells.push(context, handles::null(), setter)?;
-    cells.push(
-        context,
-        handles::null(),
-        handles::permanent_symbol(|s| s.tmp).value(),
-    )?;
-    let mut indices: SmallVec<[Tagged<'s>; 4]> = SmallVec::new();
-    let mut rest = handles::cell_fields(arguments.read(context))
-        .map_or_else(|| handles::null().read(context), |(_, _, rest)| rest);
-    while let Some((index, tag, next)) = handles::cell_fields(rest) {
-        indices.push(Tagged {
-            tag: context.root(tag),
-            value: context.root(index),
-        });
-        rest = next;
-    }
-    for index in indices {
-        cells.push(context, index.tag, index.value)?;
-    }
-    let value = handles::cell_fields(assignment.read(context))
-        .and_then(|(_, _, arguments)| handles::cell_fields(arguments))
-        .and_then(|(_, _, rest)| handles::cell_fields(rest))
-        .map_or_else(handles::null, |(value, _, _)| context.root(value));
-    cells.push(
-        context,
-        handles::permanent_symbol(|s| s.value).value(),
-        value,
-    )?;
-    Ok(cells.finish().map_or_else(handles::null, Owned::finish))
+    let mut items = SmallVec::<[Tagged<'s>; 6]>::new();
+    items.push(Tagged {
+        tag: handles::null(),
+        value: handles::permanent_symbol(|s| s.tmp).value(),
+    });
+    items.extend(collect_getter_indices(context, arguments.read(context)));
+    items.push(Tagged {
+        tag: handles::permanent_symbol(|s| s.value).value(),
+        value: assignment_rhs(context, assignment, handles::null()),
+    });
+    let chain = handles::chain(context, &items, handles::null())?;
+    Ok(handles::language(context, setter, chain)?.value())
 }
 
 /// A profile summary's name for a complex assignment's target: the replacement functions from
@@ -10498,22 +10788,26 @@ fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
             .downcast::<Symbol>()
             .map(|head| handles::text(head.name()).into_owned());
         // A summary is shared, so only a replacement function base R defines is named.
-        let mut name = None;
-        if let Some(head) = &head {
-            let setter = format!("{head}<-");
-            if handles::primitive(&setter).is_some() {
-                name = Some(setter);
-            } else {
-                let symbol = handles::install_bytes(context, setter.as_bytes())?;
-                if handles::frame_binding(context, handles::base_namespace(), symbol).is_some() {
-                    name = Some(setter);
-                }
+        let name = match &head {
+            Some(head) => {
+                let setter = format!("{head}<-");
+                let is_base = if handles::primitive(&setter).is_some() {
+                    true
+                } else {
+                    let symbol = handles::install_bytes(context, setter.as_bytes())?;
+                    handles::frame_binding(context, handles::base_namespace(), symbol).is_some()
+                };
+                is_base.then_some(setter)
             }
-        }
+            None => None,
+        };
         match name {
             Some(name) => shape.push_str(&format!("`{name}` ")),
-            None if head.is_some() => shape.push_str("(a function) "),
-            None => shape.push_str("(computed) "),
+            None => shape.push_str(if head.is_some() {
+                "(a function) "
+            } else {
+                "(computed) "
+            }),
         }
     }
     shape.push_str(if assignment.superassign {
@@ -10547,12 +10841,12 @@ fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
             })
         });
         shape.push_str(&format!(" ({})", known.unwrap_or(&"an object")));
-        let innermost = assignment
+        if let Some(function) = assignment
             .getters
             .last()
             .and_then(|getter| getter.read(context).head().downcast::<Symbol>())
-            .map(|head| format!("{}<-", handles::text(head.name())));
-        if let Some(function) = innermost.and_then(|setter| handles::primitive(&setter)) {
+            .and_then(|head| handles::primitive(&format!("{}<-", handles::text(head.name()))))
+        {
             let definition = handles::builtin_definition(function)?;
             if (definition.generic == Generic::Internal || function.r_type() == SexpType::Special)
                 && handles::has_internal_method(
@@ -10771,8 +11065,4 @@ pub fn value_args(values: &[Sexp]) -> Args {
         .iter()
         .map(|&value| Arg { tag: nil(), value })
         .collect()
-}
-
-pub unsafe fn alloc_list(count: usize) -> R<Sexp> {
-    alloc(SexpType::List, count)
 }

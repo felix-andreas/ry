@@ -2,7 +2,7 @@ pub mod annotations;
 pub mod check;
 pub mod dense;
 pub mod diagnostics;
-pub mod exhaustiveness;
+mod exhaustiveness;
 pub mod hir;
 pub mod infer;
 mod intern;
@@ -13,7 +13,7 @@ pub mod naming;
 pub mod native;
 pub mod s4;
 pub mod session;
-pub mod sorted;
+mod sorted;
 pub mod stubs;
 pub mod testing;
 pub mod top_level;
@@ -44,7 +44,7 @@ use {
         NodeOrToken, NodeRef, Parse, SyntaxKind, SyntaxNode, TextRange, TextSize, Tree,
         annotation::{AnnotationTarget, attached_annotation, formals, statement_annotations},
         ast::{BinaryExpr, is_expression_kind, name_text},
-        matching_nodes, node_text, paired_comment_definition,
+        matching_nodes, paired_comment_definition,
     },
     thin_vec::ThinVec,
 };
@@ -1159,7 +1159,7 @@ const BUILTIN_GLOBAL_NAMES: &[&str] = &["c", "list", "switch", "return", "stop"]
 /// Whether a name resolves to a package definition, a stub declaration or a checker builtin.
 /// The caller holds the stubs and answers whether the package binds the name from maps it
 /// fetched once.
-pub fn package_scheme_exists_in(
+pub(crate) fn package_scheme_exists_in(
     db: &dyn Db,
     library: Option<&stubs::StubLibrary<'_>>,
     name: Symbol,
@@ -1789,7 +1789,8 @@ pub fn file_source_calls(db: &dyn Db, file: SourceFile) -> Vec<String> {
                 "sys.source" => (SYS_SOURCE_FORMALS, Some(SYS_SOURCE_KEEP_SOURCE)),
                 _ => continue,
             };
-            let values = match_arguments(module, &module[arguments], formals);
+            let values =
+                match_hir_arguments(module, &module[arguments], formals, MatchMode::Partial);
             if let Some(keep_source) = keep_source {
                 let kept = values[keep_source].is_some_and(|value| {
                     matches!(
@@ -1857,54 +1858,187 @@ const SYS_SOURCE_FORMALS: &[&str] = &[
 ];
 const SYS_SOURCE_KEEP_SOURCE: usize = 3;
 
-/// The value a call passes for each formal, matched as R matches them: exact names, then unique
-/// prefixes, then position.
-fn match_arguments(
+/// Result of matching a call's arguments against a formal list under R's rules: exact names
+/// first, then unique partial names of unclaimed formals before `...`, then unnamed arguments
+/// in order into the open formals before `...`. Unmatched arguments go to `...` when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchedArguments {
+    /// For each formal, the supplied argument index matched to it (`...` is always `None`).
+    pub formals: Vec<Option<usize>>,
+    /// For each supplied argument, what it matched.
+    pub targets: Vec<MatchedTarget>,
+    /// The first matching error R would signal, if any.
+    pub error: Option<MatchError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchedTarget {
+    Formal(usize),
+    Dots,
+    Unmatched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchError {
+    DuplicateFormal(usize),
+    AmbiguousPartial(usize),
+    UnusedArgument(usize),
+}
+
+impl MatchedArguments {
+    pub fn formal_at<'a, T>(
+        &self,
+        formals: &[&str],
+        name: &str,
+        arguments: &'a [T],
+    ) -> Option<&'a T> {
+        let index = formals.iter().position(|formal| *formal == name)?;
+        self.formals
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|slot| arguments.get(slot))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    /// Full R rules: exact names, unique prefix matching before `...`, then positionals.
+    Partial,
+    /// Exact names, then positionals; used for truncated formal lists or non-R signatures where
+    /// partial matching could bind a name that is ambiguous or absent in the real signature.
+    Exact,
+}
+
+pub fn match_r_arguments<'a>(
+    formals: &[&str],
+    arguments: impl IntoIterator<Item = Option<&'a str>>,
+    mode: MatchMode,
+) -> MatchedArguments {
+    let names: SmallVec<[Option<&'a str>; 16]> = arguments.into_iter().collect();
+    let dots = formals.iter().position(|formal| *formal == "...");
+    let before_dots = dots.unwrap_or(formals.len());
+    let mut matched = vec![None; formals.len()];
+    let mut targets = vec![MatchedTarget::Unmatched; names.len()];
+    let mut error = None;
+
+    for (index, &name) in names.iter().enumerate() {
+        let Some(name) = name else { continue };
+        if let Some(formal) = formals
+            .iter()
+            .position(|formal| *formal == name && *formal != "...")
+        {
+            if matched[formal].is_some() {
+                error.get_or_insert(MatchError::DuplicateFormal(formal));
+            } else {
+                matched[formal] = Some(index);
+                targets[index] = MatchedTarget::Formal(formal);
+            }
+        }
+    }
+
+    let exact: SmallVec<[bool; 16]> = matched.iter().map(Option::is_some).collect();
+    for (index, &name) in names.iter().enumerate() {
+        if targets[index] != MatchedTarget::Unmatched {
+            continue;
+        }
+        let Some(name) = name else { continue };
+        if mode == MatchMode::Partial && !name.is_empty() {
+            let mut candidates = (0..before_dots)
+                .filter(|&formal| !exact[formal] && formals[formal].starts_with(name));
+            match (candidates.next(), candidates.next()) {
+                (Some(formal), None) => {
+                    if matched[formal].is_some() {
+                        error.get_or_insert(MatchError::DuplicateFormal(formal));
+                    } else {
+                        matched[formal] = Some(index);
+                        targets[index] = MatchedTarget::Formal(formal);
+                    }
+                    continue;
+                }
+                (Some(_), Some(_)) => {
+                    error.get_or_insert(MatchError::AmbiguousPartial(index));
+                    continue;
+                }
+                (None, _) => {}
+            }
+        }
+        if dots.is_some() {
+            targets[index] = MatchedTarget::Dots;
+        } else {
+            error.get_or_insert(MatchError::UnusedArgument(index));
+        }
+    }
+
+    let mut next_open = 0;
+    for (index, &name) in names.iter().enumerate() {
+        if name.is_some() || targets[index] != MatchedTarget::Unmatched {
+            continue;
+        }
+        while next_open < before_dots && matched[next_open].is_some() {
+            next_open += 1;
+        }
+        if next_open < before_dots {
+            matched[next_open] = Some(index);
+            targets[index] = MatchedTarget::Formal(next_open);
+            next_open += 1;
+        } else if dots.is_some() {
+            targets[index] = MatchedTarget::Dots;
+        } else {
+            error.get_or_insert(MatchError::UnusedArgument(index));
+        }
+    }
+
+    MatchedArguments {
+        formals: matched,
+        targets,
+        error,
+    }
+}
+
+/// The HIR expression passed for each formal in `formals`, matched under `mode`.
+pub(crate) fn match_hir_arguments(
     module: &hir::Module,
     arguments: &[hir::Argument],
     formals: &[&str],
+    mode: MatchMode,
 ) -> Vec<Option<hir::ExprId>> {
-    let mut matched: Vec<Option<usize>> = vec![None; arguments.len()];
-    let mut taken = vec![false; formals.len()];
-    for (argument, slot) in arguments.iter().zip(&mut matched) {
-        let Some(name) = module.argument_name(argument) else {
-            continue;
-        };
-        if let Some(formal) = formals.iter().position(|formal| *formal == name.as_str()) {
-            *slot = Some(formal);
-            taken[formal] = true;
-        }
+    let names: SmallVec<[Option<Symbol>; 16]> = arguments
+        .iter()
+        .map(|argument| module.argument_name(argument))
+        .collect();
+    let matched = match_r_arguments(
+        formals,
+        names.iter().map(|name| name.map(Symbol::as_str)),
+        mode,
+    );
+    matched
+        .formals
+        .into_iter()
+        .map(|slot| slot.and_then(|index| arguments[index].value))
+        .collect()
+}
+
+/// Matches syntax call arguments strictly under R's rules, returning `None` on any matching error.
+pub fn match_syntax_arguments<'a>(
+    arguments: &'a [metadata::CallArgument],
+    formals: &[&str],
+) -> Option<Vec<Option<&'a SyntaxNode>>> {
+    let matched = match_r_arguments(
+        formals,
+        arguments.iter().map(|argument| argument.name.as_deref()),
+        MatchMode::Partial,
+    );
+    if matched.error.is_some() {
+        return None;
     }
-    for (argument, slot) in arguments.iter().zip(&mut matched) {
-        let Some(name) = module.argument_name(argument) else {
-            continue;
-        };
-        if slot.is_some() {
-            continue;
-        }
-        let mut prefixed = (0..formals.len())
-            .filter(|&formal| !taken[formal] && formals[formal].starts_with(name.as_str()));
-        if let (Some(formal), None) = (prefixed.next(), prefixed.next()) {
-            *slot = Some(formal);
-            taken[formal] = true;
-        }
-    }
-    let mut free = (0..formals.len())
-        .filter(|&formal| !taken[formal])
-        .collect::<Vec<_>>()
-        .into_iter();
-    for (argument, slot) in arguments.iter().zip(&mut matched) {
-        if argument.name.is_none() {
-            *slot = free.next();
-        }
-    }
-    let mut values = vec![None; formals.len()];
-    for (argument, slot) in arguments.iter().zip(&matched) {
-        if let Some(formal) = *slot {
-            values[formal] = argument.value;
-        }
-    }
-    values
+    Some(
+        matched
+            .formals
+            .into_iter()
+            .map(|slot| slot.and_then(|index| arguments[index].value.as_ref()))
+            .collect(),
+    )
 }
 
 enum EnvironmentKind {
@@ -2102,7 +2236,7 @@ fn sourced_name_definition<'db>(
 
 /// Whether some project file sources `file`, whose bindings are then read elsewhere.
 #[salsa::tracked]
-pub fn file_is_sourced(db: &dyn Db, files: ProjectFiles, file: SourceFile) -> bool {
+pub(crate) fn file_is_sourced(db: &dyn Db, files: ProjectFiles, file: SourceFile) -> bool {
     files
         .files(db)
         .iter()
@@ -3320,7 +3454,7 @@ fn registers_arithmetic_method(root: &SyntaxNode) -> bool {
     check::arithmetic_method_prefixes().any(|prefix| prefix.strip_suffix('.') == Some(generic))
 }
 
-pub fn item_binds_only_own_name<'db>(db: &'db dyn Db, item: Item<'db>) -> bool {
+pub(crate) fn item_binds_only_own_name<'db>(db: &'db dyn Db, item: Item<'db>) -> bool {
     item_syntax_flags(db, item).binds_only_own_name
 }
 
@@ -3638,7 +3772,7 @@ pub struct MemberExports<'db> {
     cycle_fn = scc_exports_recover,
     cycle_initial = scc_exports_initial
 )]
-pub fn scc_exports<'db>(
+pub(crate) fn scc_exports<'db>(
     db: &'db dyn Db,
     files: ProjectFiles,
     representative: Item<'db>,
@@ -4987,7 +5121,6 @@ fn top_level_definition(node: &SyntaxNode) -> Option<TopLevelDefinition> {
 /// The name a top-level `setGeneric` binds, with its range inside the string: the only S4
 /// registration that creates a bare-name binding (`setClass`/`setMethod` bind nothing).
 fn set_generic_target(node: &SyntaxNode) -> Option<(String, TextRange)> {
-    use syntax::SyntaxKind;
     // `if (!isGeneric("f")) { ...; setGeneric("f", fun) }` makes the generic only when no
     // package made it first, so either way `f` is a function once the statement has run
     // (kernlab's `type`).
@@ -5006,65 +5139,19 @@ fn set_generic_target(node: &SyntaxNode) -> Option<(String, TextRange)> {
             .children()
             .find_map(|statement| set_generic_target(&statement));
     }
-    if node.kind() != SyntaxKind::CALL_EXPR {
+    let call = metadata::call_parts(node)?;
+    if call.callee != "setGeneric" {
         return None;
     }
-    let callee = node.children().next()?;
-    let callee_name = match callee.kind() {
-        SyntaxKind::NAME => node_text(&callee).into_owned(),
-        SyntaxKind::NAMESPACE_EXPR => callee
-            .children()
-            .filter(|child| child.kind() == SyntaxKind::NAME)
-            .last()?
-            .text()
-            .to_string(),
-        _ => return None,
-    };
-    if callee_name != "setGeneric" {
-        return None;
-    }
-    let arguments = node
-        .children()
-        .find(|child| child.kind() == SyntaxKind::ARGUMENT_LIST)?;
-    let is_named_argument = |argument: &SyntaxNode| {
-        argument.children_with_tokens().any(|element| {
-            element
-                .as_token()
-                .is_some_and(|t| t.kind() == SyntaxKind::EQ)
-        })
-    };
-    let argument = arguments
-        .children()
-        .filter(|child| child.kind() == SyntaxKind::ARGUMENT)
-        .find(|argument| {
-            is_named_argument(argument)
-                && argument
-                    .children()
-                    .find(|child| child.kind() == SyntaxKind::NAME)
-                    .is_some_and(|name| name.text() == "name")
-        })
-        .or_else(|| {
-            arguments
-                .children()
-                .filter(|child| child.kind() == SyntaxKind::ARGUMENT)
-                .find(|argument| !is_named_argument(argument))
-        })?;
-    let string = argument
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .find(|token| token.kind() == SyntaxKind::STRING)?;
-    let text = string.text();
-    if text.len() < 2 || !(text.starts_with('"') || text.starts_with('\'')) {
-        return None;
-    }
-    let name = text[1..text.len() - 1].to_owned();
-    // Without the quotes: the span a rename rewrites.
-    let range = string.text_range();
-    let content = TextRange::new(
-        range.start() + TextSize::from(1),
-        range.end() - TextSize::from(1),
+    let matched = match_r_arguments(
+        s4::SET_GENERIC_FORMALS,
+        call.arguments
+            .iter()
+            .map(|argument| argument.name.as_deref()),
+        MatchMode::Partial,
     );
-    (!name.is_empty()).then_some((name, content))
+    let argument = matched.formal_at(s4::SET_GENERIC_FORMALS, "name", &call.arguments)?;
+    argument.value.as_ref().and_then(s4::string_literal)
 }
 
 #[cfg(test)]
@@ -5088,6 +5175,77 @@ mod tests {
             let root = syntax::parse(text).syntax_node();
             assert_eq!(has_ry_syntax(&root), expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn match_r_arguments_follows_r_rules() {
+        let formals = &["alpha", "along", "...", "after"];
+        // Exact matches apply after `...`, unique partial matches only before `...`,
+        // and positionals fill the remaining open slots before `...`.
+        let matched = match_r_arguments(
+            formals,
+            [Some("after"), Some("alp"), None, Some("aft"), None],
+            MatchMode::Partial,
+        );
+        assert_eq!(matched.error, None);
+        assert_eq!(matched.formals, vec![Some(1), Some(2), None, Some(0)]);
+        assert_eq!(
+            matched.targets,
+            vec![
+                MatchedTarget::Formal(3),
+                MatchedTarget::Formal(0),
+                MatchedTarget::Formal(1),
+                MatchedTarget::Dots,
+                MatchedTarget::Dots,
+            ]
+        );
+
+        // Exact match removes a formal from partial ambiguity (`alpha` exact lets `al` match `along`).
+        let disambiguated = match_r_arguments(
+            &["alpha", "along"],
+            [Some("alpha"), Some("al")],
+            MatchMode::Partial,
+        );
+        assert_eq!(disambiguated.error, None);
+        assert_eq!(disambiguated.formals, vec![Some(0), Some(1)]);
+
+        // Ambiguous partial match, duplicate formal, and overflow without `...` all report errors.
+        assert_eq!(
+            match_r_arguments(&["alpha", "along"], [Some("al")], MatchMode::Partial).error,
+            Some(MatchError::AmbiguousPartial(0))
+        );
+        assert_eq!(
+            match_r_arguments(
+                &["alpha", "..."],
+                [Some("alpha"), Some("alpha")],
+                MatchMode::Partial,
+            )
+            .error,
+            Some(MatchError::DuplicateFormal(0))
+        );
+        assert_eq!(
+            match_r_arguments(
+                &["alpha", "..."],
+                [Some("a"), Some("al")],
+                MatchMode::Partial,
+            )
+            .error,
+            Some(MatchError::DuplicateFormal(0))
+        );
+        assert_eq!(
+            match_r_arguments(&["alpha"], [None, None], MatchMode::Partial).error,
+            Some(MatchError::UnusedArgument(1))
+        );
+
+        // Exact mode skips partial matching so truncated formal lists never bind ambiguous prefixes.
+        let exact = match_r_arguments(
+            &["input", "file", "text", "cmd"],
+            [Some("fi")],
+            MatchMode::Exact,
+        );
+        assert_eq!(exact.formals, vec![None, None, None, None]);
+        assert_eq!(exact.targets, vec![MatchedTarget::Unmatched]);
+        assert_eq!(exact.error, Some(MatchError::UnusedArgument(0)));
     }
 
     #[test]

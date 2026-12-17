@@ -9,7 +9,7 @@
 
 use {
     oracle::{
-        Engine, ProcessEngine,
+        Engine, EngineError, ProcessEngine,
         corpus::{check_corpus_seed, load_corpus, render_corpus_divergences},
         fuzz::{
             MEMORY_LIMIT, ProgramKind, SeedReport, check_seed, compare_engines,
@@ -60,9 +60,18 @@ fn fuzz_programs_agree_across_tiers() {
         eprintln!("skipped: ry's runtime is not built; run `cargo build -p ry-lang -p libr`");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT).observing();
-    let tier0 = ProcessEngine::ry_tier0().with_timeout(TIMEOUT).observing();
-    let jit = ProcessEngine::ry_jit().with_timeout(TIMEOUT).observing();
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let tier0 = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let jit = ProcessEngine::ry_jit()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     let mut reports = run_seeds(&gnu_r, &[&tier0, &jit], fuzz_iterations(8));
     // A generator that drifts into erroring early would compare almost nothing, so most
     // programs must run to the end under GNU R.
@@ -101,8 +110,14 @@ fn fuzz_metamorphic_forms_agree_across_tiers() {
         eprintln!("skipped: ry's runtime is not built; run `cargo build -p ry-lang -p libr`");
         return;
     }
-    let tier0 = ProcessEngine::ry_tier0().with_timeout(TIMEOUT).observing();
-    let jit = ProcessEngine::ry_jit().with_timeout(TIMEOUT).observing();
+    let tier0 = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let jit = ProcessEngine::ry_jit()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     let reports = run_kind(
         ProgramKind::Metamorphic,
         &tier0,
@@ -145,8 +160,14 @@ fn fuzz_builtins_agree_across_tiers() {
         eprintln!("skipped: ry's runtime is not built; run `cargo build -p ry-lang -p libr`");
         return;
     }
-    let tier0 = ProcessEngine::ry_tier0().with_timeout(TIMEOUT).observing();
-    let jit = ProcessEngine::ry_jit().with_timeout(TIMEOUT).observing();
+    let tier0 = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let jit = ProcessEngine::ry_jit()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     assert_agree(&run_kind(
         ProgramKind::Builtins,
         &tier0,
@@ -266,9 +287,18 @@ fn fuzz_frame_queries_match_their_model() {
         eprintln!("skipped: GNU R or ry's runtime is not available");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT).observing();
-    let tier0 = ProcessEngine::ry_tier0().with_timeout(TIMEOUT).observing();
-    let jit = ProcessEngine::ry_jit().with_timeout(TIMEOUT).observing();
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let tier0 = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let jit = ProcessEngine::ry_jit()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     let reports = run_kind(
         ProgramKind::Frame,
         &gnu_r,
@@ -321,7 +351,10 @@ fn frame_dump_reports_a_changed_cell_and_a_row_swap() {
         eprintln!("skipped: GNU R is not installed");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT).observing();
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     let check = |ordered: &str, a: &str, b: &str| {
         format!(
             "{}frame_check({ordered}, function() {{\n  t1 <- DataFrame(a = c({a}), b = c({b}))\n  DataFrame.filter(t1, Expr.col(\"a\") > 0L)\n}})\n",
@@ -382,9 +415,15 @@ fn fuzz_programs_survive_gc_torture() {
     }
     // Torture is compared with ry unstressed, so it reports what collection stress changes and
     // not the divergences from GNU R that the pass above already reports.
-    let ry = ProcessEngine::ry().with_timeout(TIMEOUT);
-    let torture = ProcessEngine::ry_gc_torture().with_timeout(TORTURE_TIMEOUT);
-    let young = ProcessEngine::ry_gc_torture_young().with_timeout(TORTURE_TIMEOUT);
+    let ry = ProcessEngine::ry()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let torture = ProcessEngine::ry_gc_torture()
+        .with_timeout(TORTURE_TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let young = ProcessEngine::ry_gc_torture_young()
+        .with_timeout(TORTURE_TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let mut reports = run_seeds(&ry, &[&torture, &young], fuzz_iterations(3).div_ceil(3));
     let directory = scratch_directory();
     for &seed in REGRESSION_SEEDS {
@@ -470,8 +509,12 @@ fn fuzz_native_helpers_match_their_r_bodies() {
         return;
     }
     let engines = [
-        ProcessEngine::ry_tier0().with_timeout(TIMEOUT),
-        ProcessEngine::ry_jit().with_timeout(TIMEOUT),
+        ProcessEngine::ry_tier0()
+            .with_timeout(TIMEOUT)
+            .with_memory_limit(MEMORY_LIMIT),
+        ProcessEngine::ry_jit()
+            .with_timeout(TIMEOUT)
+            .with_memory_limit(MEMORY_LIMIT),
     ];
     let directory = scratch_directory();
     for seed in fuzz_seeds(8) {
@@ -529,7 +572,9 @@ fn reduction_keeps_a_crash_on_a_program_gnu_r_completes() {
         .expect("make the crashing engine executable");
     let engine = ProcessEngine::from_command(&script.display().to_string())
         .expect("a command line names an engine");
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT);
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let program = "x <- 1:10\nprint(sum(x))\nboom <- function(n) n * 2\ny <- boom(3)\nprint(y)\nz <- paste(\"a\", \"b\")\n";
     let checkpoint = directory.join("smallest.R");
     let effort = Effort {
@@ -549,6 +594,41 @@ fn reduction_keeps_a_crash_on_a_program_gnu_r_completes() {
     assert_eq!(reduction.program, "boom <- NULL\n");
     assert_eq!(checkpointed, reduction.program);
     assert_eq!(reduction.bytes_after, reduction.program.len());
+}
+
+/// An engine that prints without end is killed once its output passes the harness's limit,
+/// long before its timeout, so it cannot fill the harness's memory while the timeout runs.
+#[cfg(unix)]
+#[test]
+fn an_engine_that_prints_without_end_is_killed_for_its_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = scratch_directory();
+    let script = directory.join("prints-forever.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh
+exec yes\n",
+    )
+    .expect("write the printing engine");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make the printing engine executable");
+    let engine = ProcessEngine::from_command(&script.display().to_string())
+        .expect("a command line names an engine")
+        .with_timeout(Duration::from_secs(600));
+    let program = directory.join("program.R");
+    std::fs::write(&program, "print(1)\n").expect("write the program");
+    let started = Instant::now();
+    let outcome = engine.run(&program);
+    let elapsed = started.elapsed();
+    std::fs::remove_dir_all(&directory).expect("remove the scratch directory");
+    match outcome {
+        Err(EngineError::Failed(message)) => assert!(
+            message.contains("was killed after printing more than"),
+            "{message}"
+        ),
+        other => panic!("the engine was not killed for its output: {other:?}"),
+    }
+    assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
 }
 
 fn scratch_directory() -> PathBuf {
@@ -571,8 +651,12 @@ fn fuzz_native_trace_back_matches_its_r_body() {
         return;
     }
     let engines = [
-        ProcessEngine::ry_tier0().with_timeout(TIMEOUT),
-        ProcessEngine::ry_jit().with_timeout(TIMEOUT),
+        ProcessEngine::ry_tier0()
+            .with_timeout(TIMEOUT)
+            .with_memory_limit(MEMORY_LIMIT),
+        ProcessEngine::ry_jit()
+            .with_timeout(TIMEOUT)
+            .with_memory_limit(MEMORY_LIMIT),
     ];
     let directory = scratch_directory();
     for seed in fuzz_seeds(4) {
@@ -613,8 +697,12 @@ fn fuzz_parse_data_matches_gnu_r() {
         eprintln!("skipped: GNU R or ry's runtime is not available");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT);
-    let ry = ProcessEngine::ry_tier0().with_timeout(TIMEOUT);
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let ry = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let directory = scratch_directory();
     for seed in fuzz_seeds(4) {
         let script = directory.join(format!("parse_data_{seed}.R"));
@@ -657,8 +745,12 @@ fn fuzz_parser_matches_gnu_r() {
         eprintln!("skipped: GNU R or ry's runtime is not available");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT);
-    let ry = ProcessEngine::ry_tier0().with_timeout(TIMEOUT);
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let ry = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let reports = run_kind(ProgramKind::Parser, &gnu_r, &[&ry], fuzz_iterations(12));
     // A prelude that failed would print nothing to compare.
     for report in &reports {
@@ -681,8 +773,12 @@ fn fuzz_format_numbers_matches_gnu_r() {
         eprintln!("skipped: GNU R or ry's runtime is not available");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT);
-    let ry = ProcessEngine::ry_tier0().with_timeout(TIMEOUT);
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let ry = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let directory = scratch_directory();
     for seed in fuzz_seeds(4) {
         let script = directory.join(format!("format_numbers_{seed}.R"));
@@ -723,8 +819,12 @@ fn fuzz_sprintf_matches_gnu_r() {
         eprintln!("skipped: GNU R or ry's runtime is not available");
         return;
     }
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT);
-    let ry = ProcessEngine::ry_tier0().with_timeout(TIMEOUT);
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
+    let ry = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT);
     let directory = scratch_directory();
     for seed in fuzz_seeds(4) {
         let script = directory.join(format!("sprintf_{seed}.R"));
@@ -758,7 +858,9 @@ fn fuzz_sprintf_matches_gnu_r() {
 }
 
 /// No mutant of real R code (help examples, R's regression tests when downloaded, the oracle's
-/// cases) may crash ry at tier 0. Which snippet a seed picks changes whenever a case is added, so
+/// cases) may crash ry at tier 0, or run it until the harness kills it for its time or its output.
+/// Every engine runs under [`MEMORY_LIMIT`], so a runaway allocation fails one program instead of
+/// exhausting the machine. Which snippet a seed picks changes whenever a case is added, so
 /// a mutant that merely differs from GNU R is printed for the long run to report
 /// (`just fuzz-kind corpus`) and does not fail the default suite.
 #[test]
@@ -768,18 +870,23 @@ fn fuzz_corpus_mutants_never_crash() {
         return;
     }
     let corpus = load_corpus(false).expect("extract the fuzz corpus");
-    let gnu_r = ProcessEngine::gnu_r().with_timeout(TIMEOUT).observing();
-    let tier0 = ProcessEngine::ry_tier0().with_timeout(TIMEOUT).observing();
+    let gnu_r = ProcessEngine::gnu_r()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
+    let tier0 = ProcessEngine::ry_tier0()
+        .with_timeout(TIMEOUT)
+        .with_memory_limit(MEMORY_LIMIT)
+        .observing();
     let directory = scratch_directory();
     let mut failures = Vec::new();
     for seed in fuzz_seeds(12) {
         let report = check_corpus_seed(seed, &corpus.snippets, &gnu_r, &[&tier0], &directory)
             .unwrap_or_else(|error| panic!("seed {seed}: GNU R failed: {error}"));
-        if report
-            .divergences
-            .iter()
-            .any(|divergence| divergence.crashed)
-        {
+        // GNU R finished the program, so ry killed at its timeout or for its output ran away.
+        if report.divergences.iter().any(|divergence| {
+            divergence.crashed || divergence.detail.contains(" was killed after ")
+        }) {
             failures.push(render_corpus_divergences(&report));
         } else if !report.divergences.is_empty() {
             eprintln!("{}", render_corpus_divergences(&report));
@@ -788,7 +895,7 @@ fn fuzz_corpus_mutants_never_crash() {
     std::fs::remove_dir_all(&directory).expect("remove the fuzz scratch directory");
     assert!(
         failures.is_empty(),
-        "{} corpus mutants crashed ry:\n{}\nreplay with FUZZ_SEED=<seed> cargo test -p oracle --test test_differential fuzz_corpus",
+        "{} corpus mutants crashed ry or ran away:\n{}\nreplay with FUZZ_SEED=<seed> cargo test -p oracle --test test_differential fuzz_corpus",
         failures.len(),
         failures.join("\n")
     );

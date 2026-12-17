@@ -1279,17 +1279,6 @@ impl Interp {
         self.builtins.get(index as usize)
     }
 
-    pub fn builtin_named(&self, name: &str) -> Option<&BuiltinDef> {
-        self.builtin_index
-            .get(name)
-            .and_then(|&index| self.builtins.get(index as usize))
-    }
-
-    /// The innermost closure frame, if any.
-    pub fn current_frame(&self) -> Option<&Frame> {
-        self.frames.last()
-    }
-
     pub fn is_internal(&self, index: u32) -> bool {
         self.builtin(index).is_some_and(|definition| {
             matches!(definition.kind, Kind::Internal | Kind::InternalSpecial)

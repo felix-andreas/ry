@@ -355,6 +355,7 @@ fn search_start(target: &Path) -> Result<PathBuf, ConfigError> {
 
 /// lintr's own defaults that ry leaves off, which `linters_with_defaults()` turns on.
 const LINTR_DEFAULTS_OFF_IN_RY: &[&str] = &[
+    "assignment",
     "commented_code",
     "line_length",
     "object_name",
@@ -1024,7 +1025,8 @@ mod tests {
         assert_eq!(lint.redundant_return, LintLevel::Warn);
         assert_eq!(lint.single_quotes, LintLevel::Warn);
         assert_eq!(lint.naming_style, Some(NameStyle::Snake));
-        assert_eq!(lint.assignment_operator, LintLevel::Default);
+        assert_eq!(lint.assignment_operator, LintLevel::Warn);
+        assert_eq!(lint.boolean_shorthand, LintLevel::Default);
         assert_eq!(
             problems,
             vec![".lintr turns on `object_length_linter`, which ry has no lint for"]

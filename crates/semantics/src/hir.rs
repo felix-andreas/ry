@@ -1024,6 +1024,83 @@ impl Module {
     pub fn pattern_bindings(&self, pattern: PatId) -> Vec<ExprId> {
         pattern_bindings(self, pattern)
     }
+
+    /// Unwraps any enclosing parentheses around `id`.
+    pub fn peel_parens(&self, mut id: ExprId) -> ExprId {
+        while let ExpressionKind::Paren(inner) = self.kind(id) {
+            id = *inner;
+        }
+        id
+    }
+
+    /// Whether `id` contains a `break` targeting the enclosing loop (stopping at nested loops and
+    /// functions).
+    pub(crate) fn breaks_out(&self, id: ExprId) -> bool {
+        match self.kind(id) {
+            ExpressionKind::Break => true,
+            ExpressionKind::For { .. }
+            | ExpressionKind::While { .. }
+            | ExpressionKind::Repeat { .. }
+            | ExpressionKind::Function { .. } => false,
+            _ => self.any_child(id, |child| self.breaks_out(child)),
+        }
+    }
+
+    /// Whether control never leaves `id` normally under `mode`.
+    pub(crate) fn diverges(
+        &self,
+        id: ExprId,
+        mode: DivergenceMode,
+        is_diverging_call: &impl Fn(ExprId) -> bool,
+    ) -> bool {
+        match self.kind(id) {
+            ExpressionKind::Break | ExpressionKind::Next => true,
+            ExpressionKind::Call { callee, .. } => is_diverging_call(*callee),
+            ExpressionKind::Block { statements } => match mode {
+                DivergenceMode::Full => self[statements]
+                    .iter()
+                    .any(|&statement| self.diverges(statement, mode, is_diverging_call)),
+                DivergenceMode::Trailing => self[statements]
+                    .last()
+                    .is_some_and(|&last| self.diverges(last, mode, is_diverging_call)),
+            },
+            ExpressionKind::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => {
+                self.diverges(*then_branch, mode, is_diverging_call)
+                    && self.diverges(*else_branch, mode, is_diverging_call)
+            }
+            ExpressionKind::Paren(inner) => self.diverges(*inner, mode, is_diverging_call),
+            ExpressionKind::Match { arms, .. } => {
+                !arms.is_empty()
+                    && self[arms]
+                        .iter()
+                        .all(|arm| self.diverges(arm.body, mode, is_diverging_call))
+            }
+            ExpressionKind::Repeat { body } if mode == DivergenceMode::Full => {
+                !self.breaks_out(*body)
+            }
+            ExpressionKind::While { condition, body } if mode == DivergenceMode::Full => {
+                matches!(
+                    self.kind(*condition),
+                    ExpressionKind::Literal(LiteralKind::Logical(true))
+                ) && !self.breaks_out(*body)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// How broadly `Module::diverges` looks for non-returning control flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DivergenceMode {
+    /// Only the trailing statement of a block diverges; loops do not count as diverging.
+    Trailing,
+    /// Any diverging statement makes a block diverge, and `repeat` / `while (TRUE)` without a
+    /// `break` also diverge.
+    Full,
 }
 
 fn pattern_bindings(arrays: &impl Arrays, pattern: PatId) -> Vec<ExprId> {
@@ -1379,7 +1456,7 @@ pub struct PatternField {
     pub pattern: PatId,
 }
 
-pub fn lower_item(root: &SyntaxNode) -> Module {
+pub(crate) fn lower_item(root: &SyntaxNode) -> Module {
     let mut lowering = LOWERING.take();
     let root_id = lowering.lower_expression(root.node_ref());
     // The scratch arrays keep their capacity for the next item this thread lowers, which saves

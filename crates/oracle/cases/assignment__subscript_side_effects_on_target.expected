@@ -1,0 +1,49 @@
+[stdout]
+| lock slot: cannot change value of locked binding for 'x' 
+| lock heap: cannot change value of locked binding for 'x' 
+| lock [[: cannot change value of locked binding for 'x' 
+| lock slot: cannot change value of locked binding for 'x' 
+| lock heap: cannot change value of locked binding for 'x' 
+| lock [[: cannot change value of locked binding for 'x' 
+| lock slot: cannot change value of locked binding for 'x' 
+| lock heap: cannot change value of locked binding for 'x' 
+| lock [[: cannot change value of locked binding for 'x' 
+| mat lock row slot: cannot change value of locked binding for 'm' 
+| mat lock col slot: cannot change value of locked binding for 'm' 
+| mat lock row heap: cannot change value of locked binding for 'm' 
+| mat lock col heap: cannot change value of locked binding for 'm' 
+| mat lock row slot: cannot change value of locked binding for 'm' 
+| mat lock col slot: cannot change value of locked binding for 'm' 
+| mat lock row heap: cannot change value of locked binding for 'm' 
+| mat lock col heap: cannot change value of locked binding for 'm' 
+| mat lock row slot: cannot change value of locked binding for 'm' 
+| mat lock col slot: cannot change value of locked binding for 'm' 
+| mat lock row heap: cannot change value of locked binding for 'm' 
+| mat lock col heap: cannot change value of locked binding for 'm' 
+| active vec: 1,99,3 log: 1,99,3 
+| active mat: 1,2,99,4 log: 1,2,99,4 
+| active vec: 1,99,3 log: 1,99,3 
+| active mat: 1,2,99,4 log: 1,2,99,4 
+| active vec: 1,99,3 log: 1,99,3 
+| active mat: 1,2,99,4 log: 1,2,99,4 
+| rm vec: 1,0,3 
+| rm mat: 1,2,99,4 
+| mutate target: 1,0,3 
+| rm vec: 1,0,3 
+| rm mat: 1,2,99,4 
+| mutate target: 1,0,3 
+| rm vec: 1,0,3 
+| rm mat: 1,2,99,4 
+| mutate target: 1,0,3 
+| both err: x boom 
+| missing target: object 'no_such_target' not found 
+| both err: x boom 
+| missing target: object 'no_such_target' not found 
+| both err: x boom 
+| missing target: object 'no_such_target' not found 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

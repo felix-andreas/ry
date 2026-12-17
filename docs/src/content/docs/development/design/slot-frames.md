@@ -73,11 +73,10 @@ it.
   expression in its slot and its missing bit set. Once the frame is pushed, `default_promises`
   replaces the expression with an argument reference of the frame to itself (see "Argument
   references"): a code reference that runs the default's code on the frame's slots, compiled
-  once per closure (`bytecode::slot_defaults`, cached in the slot table's third element against
-  the closure's formals and never written to a code image), or a reference to the variable a
-  default names. The reference comes from the pool and goes back when the frame returns
-  (`Frame.references`, `release_frame_references`), so a default costs the call no promise and no
-  environment.
+  once per closure and kept in the closure's entry record (see "Calls from Rust"), or a
+  reference to the variable a default names. The reference comes from the pool and goes back
+  when the frame returns (`Frame.references`, `release_frame_references`), so a default costs the
+  call no promise and no environment.
 - **S3 methods.** A method called by `UseMethod` or `NextMethod` gets a slot frame too, and
   `UseMethod` from a slot frame (`dispatch::use_method_in_slots`) hands the method the argument
   references the generic was called with, unchanged. The method's dispatch variables live beside
@@ -369,7 +368,7 @@ empty environment and no binding cell.
 
 `x[i] <- v`, `x[[i]] <- v`, `x$name <- v`, `x@name <- v` and one-level replacement calls such as
 `names(x) <- v` update a slot without an environment unless a method must run
-(`assign_slot_element`, `replace_variable` in `bytecode.rs`). The primitive's own code runs with
+(`assign_element`, `replace_variable` in `bytecode.rs`). The primitive's own code runs with
 the replacement call `` `[<-`(`*tmp*`, i, value = v) `` that the compiler stores beside the
 instruction, so errors name the same call as the general assignment's. The value changes in place
 only when the slot alone holds it (`slot_owns`: a reference count of one and no expression
@@ -412,10 +411,10 @@ up `f<-`) before any subscript runs, and an object target or a closure setter br
 known to be bound (the variable of an enclosing `for`, or one an earlier statement of an
 enclosing block assigned), skips that read: evaluating it runs nothing and cannot fail, and the
 method receives the forced promise of its code.
-A subscript that is a formal is forced before the target is read. This differs from GNU R in one
-case: a formal's default that assigns the target, as in
-`function(x, i = { x[1] <- 100; 2 }) { x[i] <- 0; x }`, runs first, so the assignment starts from
-the changed `x` where GNU R's starts from the value `x` had before.
+A subscript that is a formal reads its value in place only when it is already bound or forced
+(`resolve_subscript`); an unforced promise or active binding declines to `complex_assign`, so
+the target is read before the subscript runs, matching GNU R even when the subscript's promise
+locks, removes, or reassigns the target.
 `x$name` reads on a non-object likewise skip the environment.
 
 ## Element calls from slots
@@ -485,10 +484,26 @@ code.
   While nothing observes promises, a reference to a caller's slot that holds a value, and a code
   reference from a slot frame, force without the general path's handle scope and its dispatch on
   the promise's kind (`force_unforced_raw`), which saves about 120 of a call's 1,800 instructions
-  under a calling handler. Tier 0 does the whole round trip of a slot reference inside its
+  under a calling handler. An ordinary promise over a running slot frame's environment (a
+  builtin's argument, or a reference detached as its call returned) runs its slot-compiled code
+  on that frame's slots the same way. Tier 0 does the whole round trip of a slot reference inside its
   handlers: the call takes the pool's next reference when it names the same variable, `GetVar`
   settles it from a caller slot that holds a value, and the return gives it back by clearing
-  its value. A reference of any other kind takes the general paths.
+  its value. Tier 0 also forces a code reference in place: the `GetVar` that reads it pushes a
+  resume record marked `FORCING` and runs the argument code as the next activation of the
+  dispatch loop, on its caller's slots, and the code's `Return` settles the reference and writes
+  its value to the `GetVar`'s register, running the `GetVar` again only for an empty argument,
+  which it reports (`force_code_reference` and `forced` in `bytecode.rs`). Argument code that
+  only reads slot variables, applies `+`, `-`, `*`, `/`, `%%` and the comparisons to plain
+  numbers and takes a plain list's element by exact name (`i %% 5L + 2`, `node$left`; the
+  compiler marks it `SIMPLE_ARGUMENT`) runs no activation at all: both forcing paths compute
+  its value directly from the caller's slots (`simple_value`). Whatever else the code meets (an
+  unset variable, an unforced promise, a classed or non-numeric operand, an integer overflow, an
+  operator a frame rebinds) sends it down the activation path, and nothing it read was
+  observable. Operands of another kind or a name the list lacks take the mark off, since the
+  next call usually meets the same. A pooled code reference
+  stays warm: the next call from the same site finds its code in place and writes nothing but
+  the value it clears. A reference of any other kind takes the general paths.
 - **Readers.** `missing()` follows a reference into the caller (`reference_is_missing`) and is
   false for a code reference, `substitute`, `match.call` and `sys.call` read the name or source
   from the expression, and
@@ -500,7 +515,7 @@ code.
   its items unchanged, which hands the same reference to a second frame.
 - **Who may hold one.** A reference is reused once the call it was made for returns, so only a
   slot of a frame above the caller may hold it. Each path that puts an argument anywhere else
-  turns the reference into the ordinary promise it stands for first (`detach_reference`): a
+  turns the reference into the ordinary promise it stands for first (`eval::detach`): a
   forced one into a forced promise of its name, an unforced one into a promise over the caller's
   environment. The conversion happens in place, and a fresh object takes the reference's place in
   the pool, so every frame that holds it, through its slots or a forwarded `...`, holds the same
@@ -514,7 +529,7 @@ code.
 - **Scope.** Every argument to a planned callee becomes a reference except a `..N` symbol and a
   value that is already a promise, and compiled code passes constants as they are. A frame's own
   defaults are references of the frame to itself (see "Defaults" above). The element call that
-  `lapply`, `vapply` and `Map` make, `FUN(X[[i]])`, passes its first argument as a reference
+  `lapply` and `vapply` make, `FUN(X[[i]])`, passes its first argument as a reference
   whose value is already the element (see "Element calls from slots" above), so the callee
   allocates no promise for it. A call that passes `..N` gets no plan, so its other arguments
   become promises.
@@ -601,18 +616,35 @@ rules with the JIT off, on and forced. `just bench-mechanisms --filter call:` pr
 ### Calls from Rust
 
 A functional (`lapply`, `vapply`, `Map`, `Reduce`), S3 dispatch, `do.call` and machine code call a
-closure from Rust, with evaluated arguments (`eval::bind_slots`, `run_frame`, `enter`, `leave`).
-Such a call has no site, so it has no plan, and it binds per call:
+closure from Rust, with evaluated arguments. Such a call has no site, so it has no plan, and the
+facts a plan would hold live with the closure's code instead:
 
-- `bind_slots` walks the formals once. The walk checks that each formal has the slot the body's
-  code reads it from and settles whether the arguments bind by position (no `...`, no named
-  argument, no more arguments than formals). It writes each value straight into the frame's
-  register window, so nothing is collected in a list first.
-- `enter` tests the hook flags once for the recorder, the debugger and a refused object system.
+- **The entry record.** The slot table's third element describes the formals the code was last
+  bound under (`bytecode::entry_record`): the formals list itself, as the key; the entry shape,
+  which holds the number of formals, the position of `...`, and a bit per formal for a default
+  and for a literal default; and, once a missing formal needs one, its defaults compiled to run
+  on the slots. A call whose closure has other formals (`formals<-`, or two closures over one
+  body) makes a new record, so the record is always the one for the formals at hand. It is
+  runtime state: a code image never holds one.
+- **Binding by position.** When no argument is named, the closure has no `...`, and there are no
+  more arguments than formals, `eval::call_by_position` fills the frame's register window
+  straight from the arguments: a value for each supplied formal, the default for a missing one,
+  and the promise of a code default once the frame is pushed. It pushes the frame, runs the body
+  and leaves in one step. `lapply` and `vapply` reach it with the element's argument reference
+  (`force_and_call_from_slots`); S3 methods, `do.call` and `Map` (whose `mapply` applies `FUN` to
+  each element's values through `handles::apply`) reach it through `apply_closure`.
+  A call it declines (a named argument, `...`, a closure under the debugger or with a type
+  signature, a default not compiled to run on the slots, a hook that watches calls) takes the
+  general path, which matches by name through `bind_slots`.
+- `bind_slots` reads the same entry shape, so the general path learns whether the arguments bind
+  by position without walking the formals.
 - `leave` returns a value from a frame that nothing asked about without the general exit: the
   frame has no environment and no pending one, no `on.exit` code, no pending annotation check
   and no frame above it, so the exit releases the frame's handles, slots and argument
   references and pops it. Any other frame, and every error, takes the general exit.
+
+`crates/oracle/cases/calls__positional_calls_from_rust.R` pins what such a call shows of its
+defaults, missing arguments, promise expressions and changed formals.
 
 ### S4 methods
 

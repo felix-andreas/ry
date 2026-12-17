@@ -230,7 +230,7 @@ pub fn is_inline_site(node: &SyntaxNode) -> bool {
 
 /// Whether a subtree holding an element of `kind` may hold a `#:` annotation or an inline
 /// site: every site is or contains one of these kinds, so a subtree without any has none.
-pub fn may_mark_site(kind: SyntaxKind) -> bool {
+pub(crate) fn may_mark_site(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::ANNOTATION
@@ -369,7 +369,7 @@ pub fn lower_inline_annotation_within<'db>(
 /// The type parameters of the signatures around `node`, innermost last: each enclosing
 /// function literal's own `<...>` and the `<...>` of the `#:` block on the statement binding
 /// it. An annotation in a function's body names them as its signature does.
-pub fn enclosing_type_parameters<'db>(db: &'db dyn Db, node: &SyntaxNode) -> Vec<Name<'db>> {
+pub(crate) fn enclosing_type_parameters<'db>(db: &'db dyn Db, node: &SyntaxNode) -> Vec<Name<'db>> {
     let mut names = Vec::new();
     for function in node
         .ancestors()
@@ -891,7 +891,7 @@ fn frame_kind(node: &SyntaxNode) -> Option<FrameKind> {
 
 /// Whether a `#:` block carries `@pure`. Read apart from the lowered annotation, so a block
 /// refused for its type still declares purity and the fact stays a per-item `bool`.
-pub fn declares_pure(annotation: &SyntaxNode) -> bool {
+pub(crate) fn declares_pure(annotation: &SyntaxNode) -> bool {
     annotation.children().any(|child| {
         child.kind() == SyntaxKind::ANNOTATION_DIRECTIVE && directive_name(&child) == "pure"
     })

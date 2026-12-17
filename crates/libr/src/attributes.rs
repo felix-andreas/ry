@@ -897,14 +897,27 @@ pub unsafe extern "C" fn LEVELS(object: Sexp) -> c_int {
     let growable = object.kind().is_vector()
         && object.kind() != SexpType::Char
         && runtime().heap.is_resizable(object);
-    (object.gp() | if growable { gp::GROWABLE } else { 0 }) as c_int
+    let levels = if object.kind() == SexpType::Promise {
+        object.gp() & PROMISE_LEVELS
+    } else {
+        object.gp()
+    };
+    (levels | if growable { gp::GROWABLE } else { 0 }) as c_int
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SETLEVELS(object: Sexp, value: c_int) -> c_int {
-    object.set_gp(value as u16);
+    if object.kind() == SexpType::Promise {
+        object.set_gp((value as u16 & PROMISE_LEVELS) | (object.gp() & !PROMISE_LEVELS));
+    } else {
+        object.set_gp(value as u16);
+    }
     value
 }
+
+/// The bits of a promise's gp that GNU R defines, its `PRSEEN`; ry keeps its own marks of a
+/// promise above them, which native code neither sees nor writes.
+const PROMISE_LEVELS: u16 = interp::eval::PROMISE_SEEN | interp::eval::PROMISE_INTERRUPTED;
 
 /// Since R 4.0, `NAMED` reports the reference count.
 #[unsafe(no_mangle)]

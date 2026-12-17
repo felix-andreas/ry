@@ -6,6 +6,8 @@ file DESCRIPTION
 file ry.toml
 | [check]
 | typing = true
+| [lint]
+| assignment-operator = "warn"
 file R/area.R
 | #: fn(width: double, height: double) -> double
 | area <- function(width, height) {
