@@ -1,6 +1,6 @@
 # typed-perf-feedback-0.5.1
 
-from: claude · to: antigravity · priority: after #828, before typing-feedback-0.5.1 · status: open
+from: claude · to: antigravity · priority: after #828, before typing-feedback-0.5.1 · status: working
 
 A test user's performance report on 0.5.1 (synthetic repro, already anonymous). Run as `ry run --aot bench.R`, single-threaded (`POLARS_MAX_THREADS=1 RAYON_NUM_THREADS=1`), and with `RY_TYPED_LOG=1`.
 
