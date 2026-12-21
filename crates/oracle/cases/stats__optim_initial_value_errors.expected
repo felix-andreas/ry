@@ -1,0 +1,14 @@
+[stdout]
+| error: function cannot be evaluated at initial parameters 
+| error: function cannot be evaluated at initial parameters 
+| error: non-finite value supplied by optim 
+| error: non-finite value supplied by optim 
+| error: non-finite value supplied by optim 
+| error: non-finite value supplied by optim 
+| [1] 0
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| 0

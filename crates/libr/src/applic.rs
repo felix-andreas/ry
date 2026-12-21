@@ -684,7 +684,12 @@ pub unsafe extern "C" fn cgmin(
         }
         let mut value = objective.value(&mut point)?;
         if !value.is_finite() {
-            return Err(error("Function cannot be evaluated at initial parameters"));
+            // R 4.5.0 lowercased the message to match Nelder-Mead's.
+            return Err(error(if interp::system::r_at_least(4, 5) {
+                "function cannot be evaluated at initial parameters"
+            } else {
+                "Function cannot be evaluated at initial parameters"
+            }));
         }
         let mut best = value;
         let mut evaluations: c_int = 1;
