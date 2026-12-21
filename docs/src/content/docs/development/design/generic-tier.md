@@ -539,9 +539,11 @@ handed to tier 0, so it pays only inside a body that compiles for its own native
 A recursive body that is mostly calls pays once its own calls skip tier 0's machine:
 `jit::enter_direct` enters proven loop-free code nested in the caller's entry, sharing the
 caller's parked state, and an own call reuses the caller's code and hints. Compiled code also
-computes each argument of the form `x$name` before the call, reading the field natively from the
+computes before the call each argument that tier 0 would compute with `simple_value` (slot reads,
+`x$name`, scalar arithmetic and comparisons, guarded by the operators' bindings), natively on the
 caller's frame, and hands the values to the frame's push, which binds them where tier 0 would run
-`simple_value` on the argument's code (`bytecode::simple_field`). `expr_tree`'s `evaluate` runs
+`simple_value` on the argument's code (`bytecode::simple_steps`). A result that could be `NA`,
+`NaN` or an integer overflow is left to the push. `expr_tree`'s `evaluate` runs
 1,265 instructions a call compiled against 1,809 in tier 0. Compiled code loads an argument
 reference without the general force: a forced reference gives its value, and an unforced one
 with simple code computes it on the caller's slots (`bytecode::read_simple_argument`).

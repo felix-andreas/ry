@@ -7518,44 +7518,100 @@ unsafe fn simple_value<const SETTLE: bool>(
     }
 }
 
-/// The frame slot and field name of argument `code` when [`SIMPLE_ARGUMENT`] marks it and it
-/// is exactly `x$name` on a variable `x` of the caller's slots, with a name
-/// [`element_access::exact_field_name`] accepts: the shape compiled code computes itself and
-/// hands [`call_compiled`] ([`simple_value`]'s answer for it is the same element).
-pub unsafe fn simple_field(code: Sexp) -> Option<(usize, Sexp)> {
+/// One instruction of argument code that [`SIMPLE_ARGUMENT`] marks, as compiled code that
+/// computes the argument itself reads it ([`simple_steps`]). Registers are below
+/// [`SIMPLE_REGISTERS`].
+#[derive(Clone, Copy, Debug)]
+pub enum SimpleStep {
+    Constant {
+        register: usize,
+        value: Sexp,
+    },
+    /// A variable of the caller's frame, read from its slot.
+    Slot {
+        register: usize,
+        slot: usize,
+    },
+    /// The base function `symbol` names must be `expected`.
+    Guard {
+        symbol: Sexp,
+        expected: Sexp,
+    },
+    Arithmetic {
+        register: usize,
+        operator: Arith,
+        left: usize,
+        right: usize,
+    },
+    /// `$`'s element `name` of `subject`, with a name [`element_access::exact_field_name`]
+    /// accepts, so a comparison of name pointers finds it.
+    Field {
+        register: usize,
+        subject: usize,
+        name: Sexp,
+    },
+    Return {
+        register: usize,
+    },
+}
+
+/// The instructions of argument `code` when [`SIMPLE_ARGUMENT`] marks it: what compiled code
+/// computes itself and hands [`call_compiled`], where it must answer as [`simple_value`] does
+/// or leave the argument to it. `None` for a field name compiled code cannot compare.
+pub unsafe fn simple_steps(code: Sexp) -> Option<SmallVec<[SimpleStep; 8]>> {
     if code.kind() != SexpType::Bytecode || !code.has_gp(SIMPLE_ARGUMENT) {
         return None;
     }
     let words = values::ints(code.car());
     let constants = code.cdr();
     let slot_map = values::ints(pool_entry(constants, SLOTS).element(0));
-    let mut subject = None;
-    let mut field = None;
+    let mut steps = SmallVec::new();
     let mut at = 0;
     while let Some(&word) = words.get(at) {
-        let index = (word as u32 & OP_MASK) as usize;
         let operand = |index: usize| words.get(at + 1 + index).map(|&word| word as usize);
-        match OPS.get(index)? {
-            Op::GetVar if subject.is_none() => {
-                let slot = *slot_map.get(operand(2)?)?;
-                subject = Some((operand(0)?, usize::try_from(slot).ok()?));
-            }
-            Op::Field if field.is_none() => {
-                let (register, slot) = subject?;
+        let register =
+            |index: usize| operand(index).filter(|&register| register < SIMPLE_REGISTERS);
+        let step = match op_of(word as u32)? {
+            Op::Constant => Some(SimpleStep::Constant {
+                register: register(0)?,
+                value: pool_entry(constants, operand(1)?),
+            }),
+            Op::GetVar => Some(SimpleStep::Slot {
+                register: register(0)?,
+                slot: usize::try_from(*slot_map.get(operand(2)?)?).ok()?,
+            }),
+            Op::Guard => Some(SimpleStep::Guard {
+                symbol: pool_entry(constants, operand(0)?),
+                expected: pool_entry(constants, operand(1)?),
+            }),
+            Op::Arithmetic => Some(SimpleStep::Arithmetic {
+                register: register(1)?,
+                operator: ARITHS.get(operand(0)?)?.0,
+                left: register(2)?,
+                right: register(3)?,
+            }),
+            Op::Field => {
                 let name = pool_entry(constants, operand(2)?).car();
-                if operand(1)? != register || !element_access::exact_field_name(Gc::adopt(name)) {
+                if !element_access::exact_field_name(Gc::adopt(name)) {
                     return None;
                 }
-                field = Some((operand(0)?, slot, name));
+                Some(SimpleStep::Field {
+                    register: register(0)?,
+                    subject: register(1)?,
+                    name,
+                })
             }
             Op::Return => {
-                let (register, slot, name) = field?;
-                return (operand(0)? == register).then_some((slot, name));
+                steps.push(SimpleStep::Return {
+                    register: register(0)?,
+                });
+                return Some(steps);
             }
-            Op::Visible | Op::Fused | Op::Unfused => {}
+            Op::Visible | Op::Fused | Op::Unfused => None,
             _ => return None,
-        }
-        at += INSTRUCTION_LENGTHS[index] as usize;
+        };
+        steps.extend(step);
+        at += INSTRUCTION_LENGTHS[(word as u32 & OP_MASK) as usize] as usize;
     }
     None
 }
@@ -9953,32 +10009,44 @@ unsafe fn push_planned_frame<
                 if BY_NAME || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
                     None
                 } else {
-                    // Rooted, because the arguments bound after it allocate.
-                    let value = match given.and_then(|given| given.get(index).copied().flatten()) {
+                    // Rooted, because the arguments bound after it allocate. The caller rooted
+                    // what compiled code computed.
+                    match given.and_then(|given| given.get(index).copied().flatten()) {
                         Some(value) => {
                             if syntax::testing::invariants_enabled() {
-                                assert_eq!(
-                                    simple_value::<false>(
-                                        expression,
-                                        state.machine.function,
-                                        state.machine.header
-                                    ),
-                                    Some(value),
+                                let computed = simple_value::<false>(
+                                    expression,
+                                    state.machine.function,
+                                    state.machine.header,
+                                );
+                                assert!(
+                                    computed.is_some_and(|computed| computed == value
+                                        || (computed.kind() == value.kind()
+                                            && matches!(
+                                                value.kind(),
+                                                SexpType::Integer | SexpType::Real
+                                            )
+                                            && computed.is_plain_scalar(value.kind(), nil)
+                                            && value.is_plain_scalar(value.kind(), nil)
+                                            && *computed.data().cast::<u64>()
+                                                == *value.data().cast::<u64>())),
                                     "compiled code computed another value for an argument"
                                 );
                             }
                             Some(value)
                         }
-                        None => simple_value::<false>(
-                            expression,
-                            state.machine.function,
-                            state.machine.header,
-                        ),
-                    };
-                    if let Some(value) = value {
-                        crate::heap().root(value);
+                        None => {
+                            let value = simple_value::<false>(
+                                expression,
+                                state.machine.function,
+                                state.machine.header,
+                            );
+                            if let Some(value) = value {
+                                crate::heap().root(value);
+                            }
+                            value
+                        }
                     }
-                    value
                 }
             } else if BY_NAME {
                 effects::eager_argument(expression, caller_env)

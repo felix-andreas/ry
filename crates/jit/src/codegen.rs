@@ -38,7 +38,7 @@ use {
         },
     },
     interp::{
-        bytecode::{self, Arith, Op, interp_layout},
+        bytecode::{self, Arith, Op, SimpleStep, interp_layout},
         values,
     },
     rustc_hash::{FxHashMap, FxHashSet},
@@ -2123,33 +2123,33 @@ impl<'p> Translator<'p> {
         self.field_of(value, name, stepped)
     }
 
-    /// The values of the direct call at `position`'s arguments that are `x$name` on a variable
-    /// of the frame's slots ([`bytecode::simple_field`]), computed as the call's frame push
-    /// would compute them, which it then takes instead: a buffer with one word per argument,
-    /// `NULL` where compiled code declined, and its length. The buffer is null when no
-    /// argument has that shape or the call is in an inlined frame, which steps it.
+    /// The values of the direct call at `position`'s arguments that [`bytecode::simple_steps`]
+    /// reads, computed as the call's frame push would compute them, which it then takes
+    /// instead: a buffer with one word per argument, `NULL` where compiled code declined, and
+    /// its length. The buffer is null when no argument has that shape or the call is in an
+    /// inlined frame, which steps it.
     fn given_arguments(&mut self, position: usize) -> (Value, Value) {
         let call_index = self.frame.plan.insts[position].operand(2);
         let compiled = unsafe { self.frame.code.cdr().element(call_index + 1) };
-        let mut fields = SmallVec::<[Option<(usize, Sexp)>; 4]>::new();
+        let mut arguments = SmallVec::<[Option<SmallVec<[SimpleStep; 8]>>; 4]>::new();
         if self.frame.call.is_none() && compiled != values::nil() {
             let mut cell = compiled;
             while cell != values::nil() {
-                fields.push(unsafe { bytecode::simple_field(cell.car()) });
+                arguments.push(unsafe { bytecode::simple_steps(cell.car()) });
                 cell = unsafe { cell.cdr() };
             }
         }
-        if fields.iter().all(Option::is_none) {
+        if arguments.iter().all(Option::is_none) {
             let null = self.builder.ins().iconst(I64, 0);
             return (null, null);
         }
         let buffer = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            (8 * fields.len()) as u32,
+            (8 * arguments.len()) as u32,
             3,
         ));
         let null = self.builder.ins().iconst(I64, 0);
-        for index in 0..fields.len() {
+        for index in 0..arguments.len() {
             self.builder
                 .ins()
                 .stack_store(I64, null, buffer, (8 * index) as i32);
@@ -2165,45 +2165,18 @@ impl<'p> Translator<'p> {
         let done = self.builder.create_block();
         self.builder.ins().brif(in_slots, slotted, &[], done, &[]);
         self.builder.switch_to_block(slotted);
-        let count = fields.len();
-        for (index, field) in fields.into_iter().enumerate() {
-            let Some((slot, name)) = field else {
+        let count = arguments.len();
+        for (index, steps) in arguments.into_iter().enumerate() {
+            let Some(steps) = steps else {
                 continue;
             };
             let next = self.builder.create_block();
-            let value = self
-                .builder
-                .ins()
-                .load(I64, flags(), header, (8 * (1 + slot)) as i32);
-            let kind = self
-                .builder
-                .ins()
-                .uload8(I32, flags(), value, header_layout::KIND as i32);
-            let promise =
+            if let Some(value) = self.simple_argument(&steps, header, next) {
                 self.builder
                     .ins()
-                    .icmp_imm_u(IntCC::Equal, kind, SexpType::Promise as i64);
-            let forced = self.builder.create_block();
-            let subject = self.builder.create_block();
-            self.builder.append_block_param(subject, I64);
-            self.builder
-                .ins()
-                .brif(promise, forced, &[], subject, &[value]);
-            self.builder.switch_to_block(forced);
-            let promised =
-                self.builder
-                    .ins()
-                    .load(I64, flags(), value, header_layout::FIRST as i32);
-            self.builder.ins().jump(subject, &[promised]);
-            self.builder.switch_to_block(subject);
-            // The empty argument and an unforced promise's unbound marker are symbols, which
-            // the field's test of a list sends to `next`.
-            let value = self.builder.block_params(subject)[0];
-            let element = self.field_of(value, name, next);
-            self.builder
-                .ins()
-                .stack_store(I64, element, buffer, (8 * index) as i32);
-            self.builder.ins().jump(next, &[]);
+                    .stack_store(I64, value, buffer, (8 * index) as i32);
+                self.builder.ins().jump(next, &[]);
+            }
             self.builder.switch_to_block(next);
         }
         self.builder.ins().jump(done, &[]);
@@ -2211,6 +2184,418 @@ impl<'p> Translator<'p> {
         let given = self.builder.ins().stack_addr(I64, buffer, 0);
         let count = iconst(&mut self.builder, count);
         (given, count)
+    }
+
+    /// The value of a simple argument, computed from the slots after `header` as
+    /// [`bytecode::simple_value`] computes it: plain numbers unboxed, a number result boxed
+    /// without collecting, because the push holds the earlier results unrooted until it roots
+    /// them all. Whatever `simple_value` might answer otherwise (an `NA` or `NaN` operand or
+    /// result, a guard that fails, a missing name) goes to `declined`, leaving the argument to
+    /// the push. `None` when the argument always declines, after the jump.
+    fn simple_argument(
+        &mut self,
+        steps: &[SimpleStep],
+        header: Value,
+        declined: Label,
+    ) -> Option<Value> {
+        let mut registers = [Simple::Unset; 8];
+        for &step in steps {
+            match step {
+                SimpleStep::Constant { register, value } => {
+                    registers[register] = Simple::Constant(value);
+                }
+                SimpleStep::Slot { register, slot } => {
+                    let value =
+                        self.builder
+                            .ins()
+                            .load(I64, flags(), header, (8 * (1 + slot)) as i32);
+                    let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+                    let promise =
+                        self.builder
+                            .ins()
+                            .icmp_imm_u(IntCC::Equal, kind, SexpType::Promise as i64);
+                    let promised = self.builder.ins().load(I64, flags(), value, CAR);
+                    let value = self.builder.ins().select(promise, promised, value);
+                    for marker in [values::missing_arg(), values::unbound()] {
+                        let bound = self.builder.ins().icmp_imm_u(
+                            IntCC::NotEqual,
+                            value,
+                            marker.as_ptr() as i64,
+                        );
+                        self.unless(bound, declined);
+                    }
+                    registers[register] = Simple::Boxed(value);
+                }
+                SimpleStep::Guard { symbol, expected } => {
+                    let symbol = self.builder.ins().iconst(I64, symbol.as_ptr() as i64);
+                    let bits =
+                        self.builder
+                            .ins()
+                            .uload16(I32, flags(), symbol, header_layout::GP as i32);
+                    let elsewhere = self
+                        .builder
+                        .ins()
+                        .band_imm_u(bits, i64::from(gp::BOUND_ELSEWHERE));
+                    let enclosure = self.builder.ins().load(
+                        I64,
+                        flags(),
+                        self.frame.activation,
+                        offset::ENCLOSURE,
+                    );
+                    let bits = self.builder.ins().uload16(
+                        I32,
+                        flags(),
+                        enclosure,
+                        header_layout::GP as i32,
+                    );
+                    let detached = self.builder.ins().band_imm_u(bits, i64::from(gp::DETACHED));
+                    let moved = self.builder.ins().bor(elsewhere, detached);
+                    let stays = self.builder.ins().icmp_imm_u(IntCC::Equal, moved, 0);
+                    self.unless(stays, declined);
+                    let binding = self.builder.ins().load(I64, flags(), symbol, CDR);
+                    let base = self.builder.ins().load(I64, flags(), binding, CDR);
+                    let expected = expected.as_ptr() as i64;
+                    let found = self.builder.ins().icmp_imm_u(IntCC::Equal, base, expected);
+                    let checked = self.builder.create_block();
+                    let promised = self.builder.create_block();
+                    self.builder.ins().brif(found, checked, &[], promised, &[]);
+                    self.builder.switch_to_block(promised);
+                    let kind = self.builder.ins().uload8(I32, flags(), base, KIND);
+                    let promise =
+                        self.builder
+                            .ins()
+                            .icmp_imm_u(IntCC::Equal, kind, SexpType::Promise as i64);
+                    self.unless(promise, declined);
+                    let value = self.builder.ins().load(I64, flags(), base, CAR);
+                    let found = self.builder.ins().icmp_imm_u(IntCC::Equal, value, expected);
+                    self.builder.ins().brif(found, checked, &[], declined, &[]);
+                    self.builder.switch_to_block(checked);
+                }
+                SimpleStep::Arithmetic {
+                    register,
+                    operator,
+                    left,
+                    right,
+                } => {
+                    let (Some(left), Some(right)) = (
+                        self.simple_number(registers[left], declined),
+                        self.simple_number(registers[right], declined),
+                    ) else {
+                        self.builder.ins().jump(declined, &[]);
+                        return None;
+                    };
+                    let Some(result) = self.simple_arithmetic(operator, left, right, declined)
+                    else {
+                        self.builder.ins().jump(declined, &[]);
+                        return None;
+                    };
+                    registers[register] = result;
+                }
+                SimpleStep::Field {
+                    register,
+                    subject,
+                    name,
+                } => {
+                    let subject = match registers[subject] {
+                        Simple::Boxed(value) => value,
+                        Simple::Constant(value) => {
+                            self.builder.ins().iconst(I64, value.as_ptr() as i64)
+                        }
+                        _ => {
+                            self.builder.ins().jump(declined, &[]);
+                            return None;
+                        }
+                    };
+                    registers[register] = Simple::Boxed(self.field_of(subject, name, declined));
+                }
+                SimpleStep::Return { register } => {
+                    return Some(match registers[register] {
+                        Simple::Boxed(value) => value,
+                        Simple::Constant(value) => {
+                            self.builder.ins().iconst(I64, value.as_ptr() as i64)
+                        }
+                        Simple::Logical(condition) => {
+                            let known = interp::heap().known();
+                            let yes = known.true_value.as_ptr() as i64;
+                            let no = known.false_value.as_ptr() as i64;
+                            let yes = self.builder.ins().iconst(I64, yes);
+                            let no = self.builder.ins().iconst(I64, no);
+                            self.builder.ins().select(condition, yes, no)
+                        }
+                        Simple::Number(number) => {
+                            let (kind, bits) = match number.integer {
+                                Flag::Static(integer) => {
+                                    let kind = if integer {
+                                        SexpType::Integer
+                                    } else {
+                                        SexpType::Real
+                                    };
+                                    let bits = if integer {
+                                        self.builder.ins().uextend(I64, number.integer_value)
+                                    } else {
+                                        self.builder.ins().bitcast(I64, flags(), number.real)
+                                    };
+                                    (self.builder.ins().iconst(I32, kind as i64), bits)
+                                }
+                                Flag::Dynamic(integer) => {
+                                    let whole =
+                                        self.builder.ins().uextend(I64, number.integer_value);
+                                    let real =
+                                        self.builder.ins().bitcast(I64, flags(), number.real);
+                                    let bits = self.builder.ins().select(integer, whole, real);
+                                    let whole =
+                                        self.builder.ins().iconst(I32, SexpType::Integer as i64);
+                                    let real =
+                                        self.builder.ins().iconst(I32, SexpType::Real as i64);
+                                    (self.builder.ins().select(integer, whole, real), bits)
+                                }
+                            };
+                            self.call(
+                                runtime::jit_scalar_uncollected as *const () as usize,
+                                &[I32, I64],
+                                Some(I64),
+                                &[kind, bits],
+                            )?
+                        }
+                        Simple::Unset => {
+                            self.builder.ins().jump(declined, &[]);
+                            return None;
+                        }
+                    });
+                }
+            }
+        }
+        self.builder.ins().jump(declined, &[]);
+        None
+    }
+
+    /// `value` as a number [`simple_argument`](Self::simple_argument) computes with: a plain
+    /// integer or double scalar that is neither `NA` nor `NaN`, unboxed, with anything else
+    /// going to `declined`. `None` for a value that is never such a number.
+    fn simple_number(&mut self, value: Simple, declined: Label) -> Option<SimpleNumber> {
+        let value = match value {
+            Simple::Number(number) => return Some(number),
+            Simple::Logical(_) | Simple::Unset => return None,
+            Simple::Constant(constant) => unsafe {
+                let nil = values::nil();
+                let zero = self.builder.ins().iconst(I32, 0);
+                if constant.is_plain_scalar(SexpType::Integer, nil) {
+                    let integer = *constant.data().cast::<i32>();
+                    if integer == NA_INTEGER {
+                        return None;
+                    }
+                    return Some(SimpleNumber {
+                        integer: Flag::Static(true),
+                        integer_value: self.builder.ins().iconst(I32, i64::from(integer)),
+                        real: self.builder.ins().f64const(f64::from(integer)),
+                    });
+                }
+                if constant.is_plain_scalar(SexpType::Real, nil) {
+                    let real = *constant.data().cast::<f64>();
+                    if real.is_nan() {
+                        return None;
+                    }
+                    return Some(SimpleNumber {
+                        integer: Flag::Static(false),
+                        integer_value: zero,
+                        real: self.builder.ins().f64const(real),
+                    });
+                }
+                return None;
+            },
+            Simple::Boxed(value) => value,
+        };
+        let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+        let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+        let observed = self
+            .builder
+            .ins()
+            .band_imm_u(bits, OBJECT_FLAG | ALTREP_FLAG | ARRAY_FLAG);
+        let ordinary = self.builder.ins().icmp_imm_u(IntCC::Equal, observed, 0);
+        self.unless(ordinary, declined);
+        let attributes = self.builder.ins().load(I64, flags(), value, ATTRIB);
+        let bare = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, attributes, self.nil);
+        self.unless(bare, declined);
+        let length = self.builder.ins().load(I64, flags(), value, LENGTH);
+        let single = self.builder.ins().icmp_imm_s(IntCC::Equal, length, 1);
+        self.unless(single, declined);
+        let unboxed = self.builder.create_block();
+        self.builder.append_block_param(unboxed, I8);
+        self.builder.append_block_param(unboxed, I32);
+        self.builder.append_block_param(unboxed, F64);
+        let from_integer = self.builder.create_block();
+        let other = self.builder.create_block();
+        let integer = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::Equal, kind, SexpType::Integer as i64);
+        self.builder
+            .ins()
+            .brif(integer, from_integer, &[], other, &[]);
+
+        self.builder.switch_to_block(from_integer);
+        let whole = self.builder.ins().load(I32, flags(), value, DATA);
+        let present = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, whole, NA_INTEGER as i64);
+        self.unless(present, declined);
+        let widened = self.builder.ins().fcvt_from_sint(F64, whole);
+        let yes = self.builder.ins().iconst(I8, 1);
+        self.builder.ins().jump(unboxed, &[yes, whole, widened]);
+
+        self.builder.switch_to_block(other);
+        let real = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::Equal, kind, SexpType::Real as i64);
+        self.unless(real, declined);
+        let double = self.builder.ins().load(F64, flags(), value, DATA);
+        let ordered = self.builder.ins().fcmp(FloatCC::Ordered, double, double);
+        self.unless(ordered, declined);
+        let no = self.builder.ins().iconst(I8, 0);
+        let zero = self.builder.ins().iconst(I32, 0);
+        self.builder.ins().jump(unboxed, &[no, zero, double]);
+
+        self.builder.switch_to_block(unboxed);
+        let params = self.builder.block_params(unboxed);
+        Some(SimpleNumber {
+            integer: Flag::Dynamic(params[0]),
+            integer_value: params[1],
+            real: params[2],
+        })
+    }
+
+    /// `operator` on two numbers as `scalar_arithmetic` computes it: on two integers in integer
+    /// arithmetic (`/` excepted), on doubles otherwise, with comparisons of doubles, which
+    /// order integers that are not `NA` as integers do. An integer result that is `NA` or
+    /// overflows, `%%` on doubles or on a negative operand, and a `NaN` result go to `declined`.
+    /// `None` for an operator `simple_value` never computes.
+    fn simple_arithmetic(
+        &mut self,
+        operator: Arith,
+        left: SimpleNumber,
+        right: SimpleNumber,
+        declined: Label,
+    ) -> Option<Simple> {
+        let compare = match operator {
+            Arith::Equal => Some(FloatCC::Equal),
+            Arith::NotEqual => Some(FloatCC::NotEqual),
+            Arith::Less => Some(FloatCC::LessThan),
+            Arith::Greater => Some(FloatCC::GreaterThan),
+            Arith::LessEqual => Some(FloatCC::LessThanOrEqual),
+            Arith::GreaterEqual => Some(FloatCC::GreaterThanOrEqual),
+            _ => None,
+        };
+        if let Some(condition) = compare {
+            let result = self.builder.ins().fcmp(condition, left.real, right.real);
+            return Some(Simple::Logical(result));
+        }
+        if !matches!(
+            operator,
+            Arith::Add | Arith::Subtract | Arith::Multiply | Arith::Divide | Arith::Modulo
+        ) {
+            return None;
+        }
+        let integer = match (left.integer, right.integer) {
+            _ if operator == Arith::Divide => Flag::Static(false),
+            (Flag::Static(false), _) | (_, Flag::Static(false)) => Flag::Static(false),
+            (Flag::Static(true), Flag::Static(true)) => Flag::Static(true),
+            (Flag::Dynamic(flag), Flag::Static(true))
+            | (Flag::Static(true), Flag::Dynamic(flag)) => Flag::Dynamic(flag),
+            (Flag::Dynamic(left), Flag::Dynamic(right)) => {
+                Flag::Dynamic(self.builder.ins().band(left, right))
+            }
+        };
+        if operator == Arith::Modulo && integer == Flag::Static(false) {
+            return None;
+        }
+        let merged = self.builder.create_block();
+        self.builder.append_block_param(merged, I8);
+        self.builder.append_block_param(merged, I32);
+        self.builder.append_block_param(merged, F64);
+        let (whole, real) = match integer {
+            Flag::Static(true) => (Some(self.builder.current_block()?), None),
+            Flag::Static(false) => (None, Some(self.builder.current_block()?)),
+            Flag::Dynamic(flag) => {
+                let whole = self.builder.create_block();
+                let real = self.builder.create_block();
+                self.builder.ins().brif(flag, whole, &[], real, &[]);
+                (Some(whole), Some(real))
+            }
+        };
+        if let Some(block) = whole {
+            self.builder.switch_to_block(block);
+            let (a, b) = (left.integer_value, right.integer_value);
+            let (value, overflow) = match operator {
+                Arith::Add => self.builder.ins().sadd_overflow(a, b),
+                Arith::Subtract => self.builder.ins().ssub_overflow(a, b),
+                Arith::Multiply => self.builder.ins().smul_overflow(a, b),
+                _ => {
+                    // R's `%%` on integers is C's `%` when both are positive.
+                    let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, a, 0);
+                    let positive = self
+                        .builder
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThan, b, 0);
+                    let negative = self.builder.ins().uextend(I32, negative);
+                    let positive = self.builder.ins().uextend(I32, positive);
+                    let fits =
+                        self.builder
+                            .ins()
+                            .icmp(IntCC::UnsignedGreaterThan, positive, negative);
+                    self.unless(fits, declined);
+                    let remainder = self.builder.ins().srem(a, b);
+                    (remainder, self.builder.ins().iconst(I8, 0))
+                }
+            };
+            let na = self
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, value, NA_INTEGER as i64);
+            let bad = self.builder.ins().bor(overflow, na);
+            let good = self.builder.ins().bxor_imm_u(bad, 1);
+            self.unless(good, declined);
+            let widened = self.builder.ins().fcvt_from_sint(F64, value);
+            let yes = self.builder.ins().iconst(I8, 1);
+            self.builder.ins().jump(merged, &[yes, value, widened]);
+        }
+        if let Some(block) = real {
+            self.builder.switch_to_block(block);
+            let (a, b) = (left.real, right.real);
+            let value = match operator {
+                Arith::Add => Some(self.builder.ins().fadd(a, b)),
+                Arith::Subtract => Some(self.builder.ins().fsub(a, b)),
+                Arith::Multiply => Some(self.builder.ins().fmul(a, b)),
+                Arith::Divide => Some(self.builder.ins().fdiv(a, b)),
+                _ => None,
+            };
+            match value {
+                Some(value) => {
+                    let ordered = self.builder.ins().fcmp(FloatCC::Ordered, value, value);
+                    self.unless(ordered, declined);
+                    let no = self.builder.ins().iconst(I8, 0);
+                    let zero = self.builder.ins().iconst(I32, 0);
+                    self.builder.ins().jump(merged, &[no, zero, value]);
+                }
+                None => {
+                    self.builder.ins().jump(declined, &[]);
+                }
+            }
+        }
+        self.builder.switch_to_block(merged);
+        let params = self.builder.block_params(merged);
+        Some(Simple::Number(SimpleNumber {
+            integer: match integer {
+                Flag::Dynamic(_) => Flag::Dynamic(params[0]),
+                fixed => fixed,
+            },
+            integer_value: params[1],
+            real: params[2],
+        }))
     }
 
     /// `$`'s element `name` of `value` when it is a plain list whose names hold `name`;
@@ -6806,6 +7191,33 @@ impl<'p> Translator<'p> {
         let call = self.builder.ins().call_indirect(signature, callee, args);
         self.builder.inst_results(call).first().copied()
     }
+}
+
+/// A register of a simple argument's code as [`Translator::simple_argument`] computes it.
+#[derive(Clone, Copy)]
+enum Simple {
+    Unset,
+    Constant(Sexp),
+    Boxed(Value),
+    Number(SimpleNumber),
+    /// A comparison's result, which is never `NA` here.
+    Logical(Value),
+}
+
+/// A number that is neither `NA` nor `NaN`: its integer value when `integer` says it is an
+/// integer, and its value as a double either way.
+#[derive(Clone, Copy)]
+struct SimpleNumber {
+    integer: Flag,
+    integer_value: Value,
+    real: Value,
+}
+
+/// Whether a number is an integer, known when the code is compiled or held in a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flag {
+    Static(bool),
+    Dynamic(Value),
 }
 
 /// Whether a value of type `from` changes representation on an edge into a block expecting
