@@ -7375,7 +7375,9 @@ pub unsafe fn run_promise_on_slots(
         mark,
         loops: &mut [],
     };
-    let result = execute_code(&mut machine, 0);
+    // A promise's code may force the caller's argument, whose code forces its caller's, so a
+    // chain of lazy arguments as deep as the calls nests one activation per call here.
+    let result = eval::on_large_stack(|| execute_code(&mut machine, 0));
     let state = interp();
     state.srcref = srcref;
     state.slot_owner = previous_owner;
