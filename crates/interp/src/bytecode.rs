@@ -10095,7 +10095,43 @@ unsafe fn push_planned_frame<
         );
     }
     let formals = (shape.formals as usize).min(sources_len);
-    let keeps = eager_args != 0 && keeps_eager_arguments(row, args, sources, missing_value);
+    // With no blocked formal, and every formal some first read follows bound to a plain atomic
+    // value, `effects::demoted`'s shortcut demotes nothing and no argument goes into `...`.
+    let keeps = eager_args != 0
+        && (*row).flags & PLAN_UNBLOCKED != 0
+        && 'keeps: {
+            let mut reads = (*row).order_reads;
+            while reads != 0 {
+                let index = reads.trailing_zeros() as usize;
+                reads &= reads - 1;
+                if index >= sources_len {
+                    continue;
+                }
+                let source = *sources.add(index);
+                if source < 0 {
+                    if source != eval::LITERAL_DEFAULT {
+                        break 'keeps false;
+                    }
+                    continue;
+                }
+                let value = (*args.add(source as usize)).value;
+                if value == missing_value
+                    || value.is_object()
+                    || !matches!(
+                        value.kind(),
+                        SexpType::Logical
+                            | SexpType::Integer
+                            | SexpType::Real
+                            | SexpType::Complex
+                            | SexpType::String
+                            | SexpType::Raw
+                    )
+                {
+                    break 'keeps false;
+                }
+            }
+            true
+        };
     if eager_args != 0 && (!keeps || syntax::testing::invariants_enabled()) {
         // A formal's first read can follow R code (`effects::demoted`), and an argument
         // that goes into `...` is read later, so either is demoted back to a reference.
@@ -10260,53 +10296,6 @@ unsafe fn push_planned_frame<
     })
 }
 
-/// Whether no argument a call reads when it starts is demoted ([`effects::demoted`]) because
-/// the callee's order of evaluation, kept in `row`, has no blocked formal and every formal some
-/// formal's first read follows is bound to a plain atomic value: [`effects::demoted`]'s
-/// shortcut then demotes nothing, and no argument goes into `...`.
-#[inline(always)]
-unsafe fn keeps_eager_arguments(
-    row: *const PlanRow,
-    args: *const Arg,
-    sources: *const i32,
-    missing_value: Sexp,
-) -> bool {
-    if (*row).flags & PLAN_UNBLOCKED == 0 {
-        return false;
-    }
-    let mut reads = (*row).order_reads;
-    while reads != 0 {
-        let index = reads.trailing_zeros() as usize;
-        reads &= reads - 1;
-        if index >= (*row).sources_len as usize {
-            continue;
-        }
-        let source = *sources.add(index);
-        if source < 0 {
-            if source != eval::LITERAL_DEFAULT {
-                return false;
-            }
-            continue;
-        }
-        let value = (*args.add(source as usize)).value;
-        if value == missing_value
-            || value.is_object()
-            || !matches!(
-                value.kind(),
-                SexpType::Logical
-                    | SexpType::Integer
-                    | SexpType::Real
-                    | SexpType::Complex
-                    | SexpType::String
-                    | SexpType::Raw
-            )
-        {
-            return false;
-        }
-    }
-    true
-}
-
 /// Binds the arguments at the positions `demote` names to references, as a call that binds
 /// none to values does (`effects::demoted`). `first` is the site's first argument cell.
 #[cold]
@@ -10373,7 +10362,7 @@ unsafe fn site_effect_free(row: *mut PlanRow, function: Sexp) -> R<bool> {
         let ordered = (*row).sources_len as usize
             <= ((*row).shape.formals as usize).min(effects::ORDERED_FORMALS);
         let sources_len = (*row).sources_len as usize;
-        let sources = &(*interp()).bytecode.call_plans.pool
+        let sources = &interp().bytecode.call_plans.pool
             [(*row).sources_at as usize..(*row).sources_at as usize + sources_len];
         let formals = ((*row).shape.formals as usize).min(sources_len);
         let mut never_eager = 0u64;
@@ -12720,7 +12709,7 @@ const PLAN_FAST_BY_NAME: u8 = 8;
 const PLAN_SPREAD: u8 = 16;
 /// The [`PlanRow::flags`] bit set when the effect-free callee's formals are all ordered and
 /// none is blocked, so that only the values of the formals in [`PlanRow::order_reads`] can
-/// demote an argument read when the call starts ([`keeps_eager_arguments`]).
+/// demote an argument read when the call starts.
 const PLAN_UNBLOCKED: u8 = 32;
 
 const SPREAD_AT: usize = 0;
