@@ -1260,7 +1260,42 @@ fn stepped_closure_calls_agree_with_tier_zero() {
             &["caller(30L)", "fib(15L)"],
             "caller(30L)",
         ),
+        // Compiled code reads `node$left` for the own call's frame push, which takes that
+        // value only where the argument would be read at once, and declines anything but a
+        // plain list holding the exact name: a classed node's method runs, a partial name
+        // matches, an environment's binding is read, and a promise is never forced early.
+        (
+            "`$.boxed` <- function(x, name) if (name == 'kind') 'num' else 100
+             leaf <- function(v) list(kind = 'num', value = v)
+             env <- as.environment(list(kind = 'add', left = leaf(7), right = leaf(8)))
+             boxed <- list(kind = 'num', value = 5); class(boxed) <- 'boxed'
+             loud <- list(left = 1, right = 2); class(loud) <- 'loud'
+             `$.loud` <- function(x, name) { seen <<- c(seen, name); 1 }
+             seen <- NULL
+             plain <- list(kind = 'add', left = list(kind = 'neg', inner = leaf(2)), right = leaf(4))
+             odd <- list(
+               list(kind = 'add', left = leaf(10), left = leaf(20), right = leaf(3)),
+               list(kind = 'add', left = boxed, right = env),
+               list(kind = 'neg', inner = list(kind = 'add', left_side = leaf(4), right = leaf(5))))
+             evaluate <- function(node) switch(node$kind,
+               num = node$value,
+               neg = -evaluate(node$inner),
+               add = evaluate(node$left) + evaluate(node$right))
+             first <- function(a, b) a
+             lazy <- function(node) first(node$left, node$right)",
+            &[
+                "lazy(plain)",
+                "lazy(plain)",
+                "evaluate(odd[[1L]])",
+                "evaluate(odd[[2L]])",
+                "evaluate(odd[[3L]])",
+                "lazy(loud)",
+                "seen",
+            ],
+            "evaluate(plain)",
+        ),
     ];
+    syntax::testing::enable_invariants();
     let mut outcomes = Vec::new();
     with_interpreter(|| unsafe {
         for mode in [Mode::Off, Mode::Stress] {

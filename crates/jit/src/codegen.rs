@@ -1803,12 +1803,13 @@ impl<'p> Translator<'p> {
         };
         if let Some((mode, forget)) = step {
             let result = if matches!(fast, Fast::Direct { .. }) {
+                let (given, count) = self.given_arguments(position);
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
                     runtime::jit_direct_call as *const () as usize,
-                    &[I64, I64],
+                    &[I64, I64, I64, I64],
                     Some(I32),
-                    &[self.frame.activation, pc],
+                    &[self.frame.activation, pc, given, count],
                 )
                 .ok_or(Refusal("a helper without a result"))?
             } else {
@@ -2119,6 +2120,102 @@ impl<'p> Translator<'p> {
     /// ALTREP, or has no such name goes to `stepped`.
     fn field(&mut self, subject: usize, name: Sexp, stepped: Label) -> Value {
         let value = self.load_register(subject);
+        self.field_of(value, name, stepped)
+    }
+
+    /// The values of the direct call at `position`'s arguments that are `x$name` on a variable
+    /// of the frame's slots ([`bytecode::simple_field`]), computed as the call's frame push
+    /// would compute them, which it then takes instead: a buffer with one word per argument,
+    /// `NULL` where compiled code declined, and its length. The buffer is null when no
+    /// argument has that shape or the call is in an inlined frame, which steps it.
+    fn given_arguments(&mut self, position: usize) -> (Value, Value) {
+        let call_index = self.frame.plan.insts[position].operand(2);
+        let compiled = unsafe { self.frame.code.cdr().element(call_index + 1) };
+        let mut fields = SmallVec::<[Option<(usize, Sexp)>; 4]>::new();
+        if self.frame.call.is_none() && compiled != values::nil() {
+            let mut cell = compiled;
+            while cell != values::nil() {
+                fields.push(unsafe { bytecode::simple_field(cell.car()) });
+                cell = unsafe { cell.cdr() };
+            }
+        }
+        if fields.iter().all(Option::is_none) {
+            let null = self.builder.ins().iconst(I64, 0);
+            return (null, null);
+        }
+        let buffer = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (8 * fields.len()) as u32,
+            3,
+        ));
+        let null = self.builder.ins().iconst(I64, 0);
+        for index in 0..fields.len() {
+            self.builder
+                .ins()
+                .stack_store(I64, null, buffer, (8 * index) as i32);
+        }
+        // The push reads the slots only while the frame has no environment.
+        let header = self
+            .builder
+            .ins()
+            .load(I64, flags(), self.frame.activation, offset::HEADER);
+        let env = self.builder.ins().load(I64, flags(), header, 0);
+        let in_slots = self.builder.ins().icmp_imm_u(IntCC::Equal, env, self.nil);
+        let slotted = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().brif(in_slots, slotted, &[], done, &[]);
+        self.builder.switch_to_block(slotted);
+        let count = fields.len();
+        for (index, field) in fields.into_iter().enumerate() {
+            let Some((slot, name)) = field else {
+                continue;
+            };
+            let next = self.builder.create_block();
+            let value = self
+                .builder
+                .ins()
+                .load(I64, flags(), header, (8 * (1 + slot)) as i32);
+            let kind = self
+                .builder
+                .ins()
+                .uload8(I32, flags(), value, header_layout::KIND as i32);
+            let promise =
+                self.builder
+                    .ins()
+                    .icmp_imm_u(IntCC::Equal, kind, SexpType::Promise as i64);
+            let forced = self.builder.create_block();
+            let subject = self.builder.create_block();
+            self.builder.append_block_param(subject, I64);
+            self.builder
+                .ins()
+                .brif(promise, forced, &[], subject, &[value]);
+            self.builder.switch_to_block(forced);
+            let promised =
+                self.builder
+                    .ins()
+                    .load(I64, flags(), value, header_layout::FIRST as i32);
+            self.builder.ins().jump(subject, &[promised]);
+            self.builder.switch_to_block(subject);
+            // The empty argument and an unforced promise's unbound marker are symbols, which
+            // the field's test of a list sends to `next`.
+            let value = self.builder.block_params(subject)[0];
+            let element = self.field_of(value, name, next);
+            self.builder
+                .ins()
+                .stack_store(I64, element, buffer, (8 * index) as i32);
+            self.builder.ins().jump(next, &[]);
+            self.builder.switch_to_block(next);
+        }
+        self.builder.ins().jump(done, &[]);
+        self.builder.switch_to_block(done);
+        let given = self.builder.ins().stack_addr(I64, buffer, 0);
+        let count = iconst(&mut self.builder, count);
+        (given, count)
+    }
+
+    /// `$`'s element `name` of `value` when it is a plain list whose names hold `name`;
+    /// otherwise a jump to `stepped`.
+    fn field_of(&mut self, value: Value, name: Sexp, stepped: Label) -> Value {
         let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
         let list = self
             .builder

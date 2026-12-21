@@ -707,12 +707,6 @@ pub struct Tier {
     /// [`Tier::entry_threshold`] times. Returns `None` to let the interpreter run it from the
     /// start.
     pub enter: unsafe fn(&mut Machine<'_>) -> Option<TierExit>,
-    /// Runs the optimized code of a body without loops for a call that compiled code makes
-    /// directly ([`call_compiled`]), in the slot frame whose header register is `header` and
-    /// whose registers start at `base`, and finishes the call in tier 0 when the code leaves.
-    /// Returns `None`, having done nothing, when the body has loops or no code it can enter, and
-    /// [`run_at`] then runs the call.
-    pub direct: unsafe fn(function: Sexp, header: usize, base: usize) -> Option<R<Sexp>>,
     /// Entries after which a body without optimized code asks [`Tier::enter`] to compile it.
     pub entry_threshold: i32,
     /// Called when a body without optimized code reaches the entry that starts its recording
@@ -957,6 +951,22 @@ fn grow_registers(length: usize) -> R<()> {
 #[inline(always)]
 pub fn clear_window(start: usize, end: usize) -> bool {
     fill_registers(start, end)
+}
+
+/// Grows the register file from its length to `end`, setting the new registers to `NULL`: the
+/// part of a compiled body's window above tier 0's registers, right after the frame's push
+/// filled those ([`clear_window`] for a window that starts below the length). Answers false
+/// when the file cannot hold `end`.
+#[inline(always)]
+pub fn extend_window(end: usize) -> bool {
+    let registers = &mut interp().bytecode.registers;
+    if end > registers.capacity() {
+        return false;
+    }
+    if end > registers.len() {
+        registers.resize(end, nil());
+    }
+    true
 }
 
 /// Sets the registers from `start` (or the file's length, when that is lower) to `length` to
@@ -7480,6 +7490,48 @@ unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp
     }
 }
 
+/// The frame slot and field name of argument `code` when [`SIMPLE_ARGUMENT`] marks it and it
+/// is exactly `x$name` on a variable `x` of the caller's slots, with a name
+/// [`element_access::exact_field_name`] accepts: the shape compiled code computes itself and
+/// hands [`call_compiled`] ([`simple_value`]'s answer for it is the same element).
+pub unsafe fn simple_field(code: Sexp) -> Option<(usize, Sexp)> {
+    if code.kind() != SexpType::Bytecode || !code.has_gp(SIMPLE_ARGUMENT) {
+        return None;
+    }
+    let words = values::ints(code.car());
+    let constants = code.cdr();
+    let slot_map = values::ints(pool_entry(constants, SLOTS).element(0));
+    let mut subject = None;
+    let mut field = None;
+    let mut at = 0;
+    while let Some(&word) = words.get(at) {
+        let index = (word as u32 & OP_MASK) as usize;
+        let operand = |index: usize| words.get(at + 1 + index).map(|&word| word as usize);
+        match OPS.get(index)? {
+            Op::GetVar if subject.is_none() => {
+                let slot = *slot_map.get(operand(2)?)?;
+                subject = Some((operand(0)?, usize::try_from(slot).ok()?));
+            }
+            Op::Field if field.is_none() => {
+                let (register, slot) = subject?;
+                let name = pool_entry(constants, operand(2)?).car();
+                if operand(1)? != register || !element_access::exact_field_name(Gc::adopt(name)) {
+                    return None;
+                }
+                field = Some((operand(0)?, slot, name));
+            }
+            Op::Return => {
+                let (register, slot, name) = field?;
+                return (operand(0)? == register).then_some((slot, name));
+            }
+            Op::Visible | Op::Fused | Op::Unfused => {}
+            _ => return None,
+        }
+        at += INSTRUCTION_LENGTHS[index] as usize;
+    }
+    None
+}
+
 unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
     let header = interp().bytecode.registers.len();
     reserve_registers(header + 1)?;
@@ -7512,7 +7564,7 @@ pub unsafe fn frame_slot_names<'a>(function: Sexp) -> &'a [Sexp] {
 ///
 /// `DIRECT` is a call from compiled code whose planned frame reserved the registers
 /// ([`call_compiled`]): a body with optimized code enters it at once, without the schedule.
-unsafe fn run_at<const DIRECT: bool>(
+pub unsafe fn run_at<const DIRECT: bool>(
     function: Sexp,
     code: Sexp,
     header: usize,
@@ -7788,20 +7840,29 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 }
 
 /// The closure call at `pc` for the optimizing tier, when its callee has compiled code: the
-/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]) and the body runs in a
-/// nested activation ([`run_at`]), which enters the compiled code directly, with no resume
-/// record, reload or dispatch on either side. A deoptimized body goes on in tier 0 inside that
-/// activation. A call the plan does not take runs as [`step_one`] runs it.
+/// call's frame is pushed as tier 0 pushes it ([`push_planned_frame`]), `enter` runs the body
+/// in it, given the callee, the frame's header register and the register its body's registers
+/// start at, and the frame is popped as tier 0 pops it ([`pop_planned_frame`]), with no resume
+/// record, reload or dispatch on either side. `enter` enters the callee's compiled code
+/// directly, and [`run_at`] runs a body it cannot enter. A call the plan does not take runs
+/// as [`step_one`] runs it.
+///
+/// Unlike a stepped call, the call records no type feedback for its result: compiled code that
+/// speculates on the result records the type that breaks the speculation itself. The caller
+/// releases the handles the call leaves.
+#[inline(always)]
 pub unsafe fn call_compiled(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
+    given: Option<&[Option<Sexp>]>,
+    enter: impl FnOnce(Sexp, usize, usize) -> R<Sexp>,
 ) -> StepEnd {
     let state = stepper.state(machine);
     let planned = if *state.header == (*state.heap).known().nil {
-        push_planned_frame::<false, false, false, GUARDING>(state, pc)
+        push_planned_frame::<false, false, false, GUARDING>(state, pc, given)
     } else {
-        push_planned_frame::<true, false, false, GUARDING>(state, pc)
+        push_planned_frame::<true, false, false, GUARDING>(state, pc, given)
     };
     let returned = match planned {
         Planned::Declined => return step_call(stepper, pc),
@@ -7813,14 +7874,7 @@ pub unsafe fn call_compiled(
         }
         Planned::Pushed(frame) => {
             let base = frame.header + 1 + frame.slots;
-            let result = eval::on_large_stack(|| {
-                match tier().and_then(|tier| (tier.direct)(frame.function, frame.header, base)) {
-                    Some(result) => result,
-                    None => {
-                        run_at::<true>(frame.function, frame.function.cdr(), frame.header, base)
-                    }
-                }
-            });
+            let result = eval::on_large_stack(|| enter(frame.function, frame.header, base));
             // The lean return when the frame has nothing to run or keep on the way out.
             match result {
                 Ok(value)
@@ -7854,16 +7908,9 @@ pub unsafe fn call_compiled(
             }
         }
     };
-    // The callee may have grown the register file.
-    state.registers = register_address(state.machine.base);
-    state.header = register_address(state.machine.header);
     match returned {
         Ok(value) => {
-            // A failed speculation on the call saw this result, as for a stepped call.
-            state.feedback = pool_ints(state.constants, FEEDBACK);
-            state.record(pc, value);
             *state.registers.add(*state.code.add(pc + 1) as usize) = value;
-            release(state);
             StepEnd::Next
         }
         Err(unwind) => {
@@ -9611,7 +9658,7 @@ unsafe fn call_fast<
     if state.resume_base == NO_RESUMES {
         return None;
     }
-    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS>(state, at) {
+    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS>(state, at, None) {
         Planned::Declined => None,
         Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
         Planned::Pushed(frame) => {
@@ -9699,6 +9746,7 @@ unsafe fn push_planned_frame<
 >(
     state: &mut Activation<'_, '_>,
     at: usize,
+    given: Option<&[Option<Sexp>]>,
 ) -> Planned {
     let interp = &mut *state.interp;
     let heap = state.heap;
@@ -9854,8 +9902,25 @@ unsafe fn push_planned_frame<
                     None
                 } else {
                     // Rooted, because the arguments bound after it allocate.
-                    let value =
-                        simple_value(expression, state.machine.function, state.machine.header);
+                    let value = match given.and_then(|given| given.get(index).copied().flatten()) {
+                        Some(value) => {
+                            if syntax::testing::invariants_enabled() {
+                                assert_eq!(
+                                    simple_value(
+                                        expression,
+                                        state.machine.function,
+                                        state.machine.header
+                                    ),
+                                    Some(value),
+                                    "compiled code computed another value for an argument"
+                                );
+                            }
+                            Some(value)
+                        }
+                        None => {
+                            simple_value(expression, state.machine.function, state.machine.header)
+                        }
+                    };
                     if let Some(value) = value {
                         crate::heap().root(value);
                     }

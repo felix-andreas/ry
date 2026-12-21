@@ -233,6 +233,10 @@ pub struct Compiled {
     /// ([`Layout::top`]). An entry of the body reserves them once.
     pub extent: usize,
     pub loops: usize,
+    /// Whether a direct call enters the code without tier 0's activation
+    /// ([`crate::enter_direct`]): the body has no loops, whose state a deoptimization would
+    /// resume with, and no inlined calls, whose activations a direct entry does not build.
+    pub enters_directly: bool,
     pub speculations: Vec<Speculation>,
     /// The binding epoch the speculations were last checked against.
     pub epoch: Cell<u64>,
@@ -873,26 +877,88 @@ fn step_unsignalled<T>(deferred: bool, step: impl FnOnce() -> T) -> Option<T> {
 
 /// Runs the tier-0 instruction at `pc` as `mode` says, one of [`stepping`]'s.
 pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i32) -> i32 {
-    unsafe { step_validated(activation, pc, mode, false) }
+    unsafe { step_validated(activation, pc, mode) }
 }
 
 /// Runs the closure call at `pc`, whose callee has compiled code, as [`jit_step`] runs it in
 /// [`stepping::VALIDATED`] mode, but with the callee's compiled code entered directly
 /// ([`bytecode::call_compiled`]). A call from an inlined body, which has no frame of its own
 /// for the callee's to sit on, is stepped.
-pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
+///
+/// The call signals as it goes, and a body's own frame has no call marker to set, so the guard
+/// is [`checked`]'s without [`guarded`]'s marker: each direct call is one closure call, and
+/// every layer the guard adds is paid by every recursion.
+///
+/// `given` holds `count` argument values the compiled caller computed for the site's
+/// arguments by position, `NULL` where it computed none ([`bytecode::simple_field`]), or is
+/// null when it computed none at all.
+pub unsafe extern "C" fn jit_direct_call(
+    activation: *mut Activation,
+    pc: i64,
+    given: *const Option<Sexp>,
+    count: i64,
+) -> i32 {
     unsafe {
         if layout(&*activation).inlined.is_some() {
-            return step_validated(activation, pc, stepping::VALIDATED, false);
+            return step_validated(activation, pc, stepping::VALIDATED);
         }
-        step_validated(activation, pc, stepping::VALIDATED, true)
+        let parked = (*activation).parked;
+        if (*parked).pending.is_some() || (*parked).panic.is_some() {
+            return outcome::FAILED;
+        }
+        let given = (!given.is_null()).then(|| std::slice::from_raw_parts(given, count as usize));
+        match catch_unwind(AssertUnwindSafe(|| {
+            direct_call(&mut *activation, pc as usize, given)
+        })) {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                (*parked).panic = Some(payload);
+                outcome::FAILED
+            }
+        }
     }
 }
 
-/// `direct` runs the call at `pc` through [`bytecode::call_compiled`], which signals as it
-/// goes: only a body's own frame calls directly.
 #[inline(always)]
-unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct: bool) -> i32 {
+unsafe fn direct_call(
+    activation: &mut Activation,
+    pc: usize,
+    given: Option<&[Option<Sexp>]>,
+) -> i32 {
+    unsafe {
+        let machine = machine(activation);
+        let heap = heap();
+        let epoch = heap.binding_epoch();
+        let mark = heap.handle_mark();
+        let caller: *mut Activation = activation;
+        let stepped = bytecode::call_compiled(
+            &mut (*caller).stepper,
+            machine,
+            pc,
+            given,
+            |function, header, base| crate::enter_direct(caller, function, header, base),
+        );
+        if heap.handle_mark() < mark {
+            handles_released_below(mark);
+        }
+        heap.release_handles(mark);
+        match stepped {
+            StepEnd::Next if !still_valid(compiled(activation), machine, epoch) => {
+                outcome::INVALIDATED
+            }
+            StepEnd::Next => outcome::OK,
+            StepEnd::Returned => outcome::RETURNED,
+            StepEnd::Failed => {
+                let unwind = activation.stepper.failure();
+                park(activation, unwind);
+                outcome::FAILED
+            }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32) -> i32 {
     unsafe {
         checked(activation, outcome::FAILED, |activation| {
             let machine = machine(activation);
@@ -900,16 +966,11 @@ unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct
             let epoch = heap.binding_epoch();
             let mark = heap.handle_mark();
             let validate = mode == stepping::VALIDATED;
-            let deferred =
-                !direct && (mode == stepping::QUIET || layout(activation).inlined.is_some());
+            let deferred = mode == stepping::QUIET || layout(activation).inlined.is_some();
             let stepper = &mut activation.stepper;
-            let stepped = if direct {
-                Some(bytecode::call_compiled(stepper, machine, pc as usize))
-            } else {
-                step_unsignalled(deferred, || {
-                    bytecode::step_one(stepper, machine, pc as usize)
-                })
-            };
+            let stepped = step_unsignalled(deferred, || {
+                bytecode::step_one(stepper, machine, pc as usize)
+            });
             if heap.handle_mark() < mark {
                 handles_released_below(mark);
             }
