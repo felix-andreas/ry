@@ -1,0 +1,55 @@
+[stdout]
+| integer 7 3 
+| integer 7 3 
+| integer NA NA 
+| integer NA NA 
+| double  1.5 -2.0 
+| double  Inf -Inf 
+| double NA NA 
+| double NA NA 
+| double NaN NaN 
+| double NaN NaN 
+| double NA NA 
+| double 2.5 2.0 
+| double  3 -1 
+| double NA NA 
+| [1] -Inf -Inf
+| [1] Inf Inf
+| integer 7 3 
+| integer 7 3 
+| integer NA NA 
+| integer NA NA 
+| double  1.5 -2.0 
+| double  Inf -Inf 
+| double NA NA 
+| double NA NA 
+| double NaN NaN 
+| double NaN NaN 
+| double NA NA 
+| double 2.5 2.0 
+| double  3 -1 
+| double NA NA 
+| [1] -Inf -Inf
+| [1] Inf Inf
+| integer 7 3 
+| integer 7 3 
+| integer NA NA 
+| integer NA NA 
+| double  1.5 -2.0 
+| double  Inf -Inf 
+| double NA NA 
+| double NA NA 
+| double NaN NaN 
+| double NaN NaN 
+| double NA NA 
+| double 2.5 2.0 
+| double  3 -1 
+| double NA NA 
+| [1] -Inf -Inf
+| [1] Inf Inf
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

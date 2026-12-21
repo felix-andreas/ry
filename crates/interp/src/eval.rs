@@ -8474,7 +8474,7 @@ pub(crate) unsafe fn switch_alternative(
         ));
     }
     for (position, arg) in alternatives.iter().enumerate() {
-        if arg.tag.kind() == SexpType::Symbol && switch_name_matches(arg.tag.car(), text) {
+        if arg.tag.kind() == SexpType::Symbol && switch_name_matches(arg.tag.car(), text)? {
             // Fall through empty alternatives to the next non-empty one, and to an invisible
             // NULL when every later one is empty.
             return Ok(alternatives[position..]
@@ -8552,11 +8552,17 @@ pub(crate) fn duplicate_defaults_error(first: &str, second: &str) -> Unwind {
 /// Whether the alternative named `name` is the one the string selector `text` picks. GNU R
 /// compares the texts as `pmatch` does, translated to UTF-8 and with `NA` spelled "NA", so a
 /// latin1 selector picks its UTF-8 name and `NA_character_` picks an alternative named `NA`.
-pub(crate) unsafe fn switch_name_matches(name: Sexp, text: Sexp) -> bool {
+/// A selector declared as bytes cannot be translated unless it is ASCII, which is an error.
+pub(crate) unsafe fn switch_name_matches(name: Sexp, text: Sexp) -> R<bool> {
     if text == values::na_string() {
-        return name.bytes() == b"NA";
+        return Ok(name.bytes() == b"NA");
     }
-    values::same_string(name, text)
+    if text.has_gp(gp::BYTES) && !text.bytes().is_ascii() {
+        return Err(error(
+            "translating strings with \"bytes\" encoding is not allowed",
+        ));
+    }
+    Ok(values::same_string(name, text))
 }
 
 fn do_missing<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
@@ -8680,10 +8686,11 @@ fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>
     }
     // As for a compiled call (see `op_call_generic`): a variable passes its value, or the
     // caller's own promise for it, when no argument can assign and neither the callee nor a
-    // handler can look at the promise before it is forced.
+    // handler can look at the promise before it is forced. Arguments are not matched to
+    // formals here, so the callee must allow every formal to be a value.
     let eager = no_calls(context, rest)
         && !crate::effects::calling_handler_established()
-        && handles::effect_free(context, function)?;
+        && handles::binds_values_alone(context, function)?;
     let mut values = CallArgs::new();
     if eager {
         collect_arguments::<EAGER, _>(context, rest, environment, &mut values)?;

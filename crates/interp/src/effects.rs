@@ -3,13 +3,16 @@
 //!
 //! A closure is effect-free when its defaults and body assign only to its own locals and call
 //! only itself, base builtins from [`EFFECT_FREE_BUILTINS`] and other effect-free closures. Such
-//! a call can still signal a condition, and a builtin can still dispatch an S3 method on a
-//! classed argument; those are the accepted holes. The fact has two halves:
+//! a call can still signal a condition, and a builtin it calls can still run R code: an S3 or
+//! S4 method when it dispatches on an object, or an active binding when it reads an
+//! environment. So the fact alone never lets a call bind a formal to a value read when the
+//! call starts: each formal's [`order_words`] say which arguments must be plain values for no
+//! R code to run before its first read ([`demoted`]). The fact has two halves:
 //!
 //! - The syntactic half is stored with the closure's compiled body (the `SUMMARY` constant, see
 //!   [`summarize`]): `NULL` when the body assigns outside its frame or calls something that is
-//!   not a symbol, otherwise the cache slot the resolved half lives in and the symbols the body
-//!   calls.
+//!   not a symbol, otherwise the cache slot the resolved half lives in, each formal's order
+//!   words, and the symbols the body calls.
 //! - The resolved half says what those symbols name from the closure's enclosure. Code objects
 //!   are shared by every closure a `function` expression creates, so it is kept per enclosure in
 //!   one of the code's inline caches, with the binding epoch it was proven at and the lookup
@@ -22,7 +25,7 @@ use {
     crate::{
         bytecode::{self, CacheSlot, SUMMARY},
         eval,
-        handles::{self, Cx, Environment, Gc, Promise, Symbol},
+        handles::{self, Cx, Environment, Gc, Language, Promise, Symbol},
         interp,
         unwind::R,
         values::{self, nil, symbol_name, unbound},
@@ -30,6 +33,7 @@ use {
     heap::object::{Sexp, SexpType, gp},
     rustc_hash::FxHashSet,
     smallvec::SmallVec,
+    std::sync::atomic::{AtomicBool, Ordering},
 };
 
 /// A function lookup that compiled code, or the effect-free fact, assumes still resolves as it
@@ -45,8 +49,9 @@ pub struct Speculation {
     pub function: Sexp,
 }
 
-/// Base builtins that never run R code of the caller's choosing nor touch any environment but
-/// their own arguments, apart from S3 dispatch on a classed argument.
+/// Base builtins that assign nothing and run R code only by dispatching on an object or by
+/// reading an active binding of an environment they are given, which the order of evaluation
+/// ([`order_words`]) accounts for.
 pub const EFFECT_FREE_BUILTINS: &[&str] = &[
     "{",
     "(",
@@ -132,6 +137,9 @@ pub const EFFECT_FREE_BUILTINS: &[&str] = &[
     "range",
     "pmin",
     "pmax",
+    "$",
+    "list",
+    "switch",
 ];
 
 /// The deepest chain of effect-free closures calling each other that the resolved half follows.
@@ -139,7 +147,8 @@ const MAX_DEPTH: usize = 8;
 
 /// The syntactic half of the fact for a closure with `formals` and `body`, whose frame binds
 /// exactly `locals` (`None` when the body reflects on its frame), stored in the cache slot
-/// `slot`: `NULL` when no resolution of the names it calls can make it effect-free.
+/// `slot`: `NULL` when no resolution of the names it calls can make it effect-free. Its first
+/// element holds the slot and then each formal's [`Order`] words.
 pub(crate) unsafe fn summarize(
     formals: Sexp,
     body: Sexp,
@@ -149,6 +158,9 @@ pub(crate) unsafe fn summarize(
     let Some(locals) = locals else {
         return Ok(nil());
     };
+    if !SUMMARIES.load(Ordering::Relaxed) {
+        return Ok(nil());
+    }
     let mut calls: SmallVec<[Sexp; 16]> = SmallVec::new();
     let defaults = values::pairlist_items(formals);
     let syntactic = defaults
@@ -158,13 +170,631 @@ pub(crate) unsafe fn summarize(
     if !syntactic {
         return Ok(nil());
     }
+    let formals: SmallVec<[(Sexp, Gc<'_>); 8]> = defaults
+        .iter()
+        .map(|&(name, default)| (name, Gc::adopt(default)))
+        .collect();
+    let order = order(&formals, Gc::adopt(body));
     let summary = values::alloc(SexpType::List, 1 + calls.len())?;
     crate::heap().root(summary);
-    values::set_elt(summary, 0, values::scalar_integer(slot as i32)?);
+    let words = values::alloc(SexpType::Integer, 3 + order.len())?;
+    values::set_elt(summary, 0, words);
+    let ints = values::ints_mut(words);
+    ints[0] = slot as i32;
+    let (mut blocked, mut reads) = (0u32, 0u32);
+    for (index, triple) in order.chunks(3).enumerate() {
+        if triple.iter().any(|word| word & BLOCKED != 0) {
+            blocked |= if index < ORDERED_FORMALS {
+                1 << index
+            } else {
+                BLOCKED
+            };
+        }
+        reads |= triple.iter().fold(0, |union, word| union | word) & FORMALS as u32;
+    }
+    ints[1] = blocked as i32;
+    ints[2] = reads as i32;
+    for (index, word) in order.iter().enumerate() {
+        ints[3 + index] = *word as i32;
+    }
     for (index, symbol) in calls.iter().enumerate() {
         values::set_elt(summary, 1 + index, *symbol);
     }
     Ok(summary)
+}
+
+/// Whether bodies compiled from now on get summaries. Without one no closure is effect-free and
+/// every call binds its arguments to promises, which `testing::check_eager_binding_agreement`
+/// compares with eager binding.
+static SUMMARIES: AtomicBool = AtomicBool::new(true);
+
+/// Turns [`SUMMARIES`] on or off, for the eager binding agreement check.
+pub fn set_summaries(enabled: bool) {
+    SUMMARIES.store(enabled, Ordering::Relaxed);
+}
+
+/// The bit of a formal's [`Order`] words saying that R code can run before its first read
+/// whatever the call's arguments are.
+pub const BLOCKED: u32 = 1 << 31;
+
+/// How many formals [`Order`] tells apart, one bit each; a later formal counts as blocked.
+pub const ORDERED_FORMALS: usize = 30;
+
+/// The formals a call of an effect-free closure must not bind to values read when the call
+/// starts, given the closure's [`order_words`] `order`, the formals bound to such values
+/// (`eager`), those whose argument is a promise or missing (`lazy`), those whose value is an
+/// object or an environment, on which a builtin dispatches or reads an active binding
+/// (`objects`), and those whose value is not an atomic vector, whose elements can be objects
+/// (`lists`). A formal it names is bound to a promise instead, which makes it lazy for the
+/// others in turn.
+pub fn demoted(order: &[i32], eager: u32, lazy: u32, objects: u32, lists: u32) -> u32 {
+    let [blocked, reads, order @ ..] = order else {
+        return eager;
+    };
+    let (blocked, reads) = (*blocked as u32, *reads as u32);
+    // No formal's first read follows one that is lazy, an object, a list or blocked, so
+    // demoting the blocked ones changes nobody else's answer.
+    if (lazy | objects | lists | blocked) & reads == 0 {
+        let demoted = eager & blocked;
+        if syntax::testing::invariants_enabled() {
+            assert_eq!(
+                demoted,
+                demoted_in_order(order, eager, lazy, objects, lists),
+                "the order check's shortcut disagrees with its fixpoint"
+            );
+        }
+        return demoted;
+    }
+    demoted_in_order(order, eager, lazy, objects, lists)
+}
+
+/// [`demoted`] from the formals' words alone, to a fixpoint.
+fn demoted_in_order(order: &[i32], eager: u32, lazy: u32, objects: u32, lists: u32) -> u32 {
+    let mut lazy = lazy;
+    let mut objects = objects | lazy | BLOCKED;
+    let mut lists = lists | objects;
+    let mut demoted = 0;
+    loop {
+        let before = demoted;
+        let mut pending = eager & !demoted;
+        while pending != 0 {
+            let index = pending.trailing_zeros() as usize;
+            let bit = pending.isolate_lowest_one();
+            pending &= pending - 1;
+            let safe = match order.get(3 * index..3 * index + 3) {
+                Some(&[forced, plain, atomic]) => {
+                    forced as u32 & lazy == 0
+                        && plain as u32 & objects == 0
+                        && atomic as u32 & lists == 0
+                }
+                _ => false,
+            };
+            if !safe {
+                demoted |= bit;
+                lazy |= bit;
+                objects |= bit;
+                lists |= bit;
+            }
+        }
+        if demoted == before {
+            return demoted;
+        }
+    }
+}
+
+/// The [`Order`] of the effect-free closure `function`'s formals: the formals [`BLOCKED`] for
+/// any arguments (with [`BLOCKED`] itself for one past [`ORDERED_FORMALS`]), the formals any
+/// formal's words name, then three words per formal: the formals read before its first read,
+/// those that must be plain, and those that must also be atomic for no R code to run before it.
+///
+/// # Safety
+///
+/// `function` is a closure whose compiled body has a summary.
+pub unsafe fn order_words(function: Sexp) -> &'static [i32] {
+    let summary = function.cdr().cdr().element(SUMMARY);
+    &values::ints(summary.element(0))[1..]
+}
+
+/// Whether a call of the effect-free closure `function` may bind every formal to a value read
+/// when the call starts, whatever the arguments are: no formal's first read can follow R code
+/// or another formal's. `order` is the closure's [`order_words`].
+pub fn settles_alone(order: &[i32]) -> bool {
+    matches!(order, [0, 0, ..])
+}
+
+/// Where each formal's first read falls in the order the body is evaluated, as three words per
+/// formal. Binding a formal to the value its argument has when the call starts, instead of a
+/// promise, is invisible only when nothing between the start and that read runs R code, which
+/// could change what the argument reads (an S3 method or an active binding assigning in the
+/// caller, say). The first word holds the formals read before it, whose forcing runs R code
+/// when they are promises. The second holds the formals a builtin dispatches on before it,
+/// which runs R code when they are objects (or reads an active binding of an environment), and
+/// [`BLOCKED`] when R code can run regardless: a closure call, a free variable, which can be an
+/// active binding, or a builtin on a value the walk cannot follow. The third holds the formals
+/// that must also be atomic vectors, because a builtin dispatches on an element of them.
+///
+/// A builtin evaluates its first argument, may dispatch on it, evaluates the rest and may
+/// dispatch on any of them, which covers both the builtins that evaluate every argument before
+/// dispatching (`+`, `c`) and those that dispatch on their first before evaluating the rest
+/// (`[`). A loop's body is walked until what flows around it stops changing, and a formal's
+/// default where its first read forces it.
+///
+/// The walk fails closed: a [`Value`] is plain or atomic only by proof, from a literal, a
+/// formal the call checks, or a builtin whose result is plain or atomic whenever its arguments
+/// are, and anything else it meets is unknown.
+fn order(formals: &[(Sexp, Gc<'_>)], body: Gc<'_>) -> SmallVec<[u32; 24]> {
+    let mut words: SmallVec<[u32; 24]> = SmallVec::from_elem(0, 3 * formals.len());
+    let dots = values::symbols().dots;
+    let mut walk = Order {
+        formals,
+        words: &mut words,
+        budget: ORDER_BUDGET,
+        forcing: 0,
+    };
+    let mut flow = Flow {
+        forced: 0,
+        plain: 0,
+        read: 0,
+        assigned: 0,
+        // `...` stays out, so reading it, which forces its promises, reads an unknown value.
+        values: formals
+            .iter()
+            .take(ORDERED_FORMALS)
+            .enumerate()
+            .filter(|&(_, &(name, _))| name != dots)
+            .map(|(index, &(name, default))| {
+                let bit = 1 << index;
+                let formal = Value {
+                    plain: bit,
+                    atomic: bit | bit << 32,
+                };
+                // A literal default goes into the slot as it is, unchecked by the call.
+                let value = match default.r_type() {
+                    SexpType::Symbol | SexpType::Language => formal,
+                    _ => join(formal, constant(default)),
+                };
+                (name, value)
+            })
+            .collect(),
+    };
+    walk_expression(&mut walk, &mut flow, body);
+    let exhausted = walk.budget == 0;
+    for (index, triple) in words.chunks_mut(3).enumerate() {
+        // The elements of `...` are forced one at a time (`late(..2, ..1)`), so forcing one
+        // can change what a later one reads, and no read of `...` itself marks when.
+        if exhausted || index >= ORDERED_FORMALS || formals[index].0 == dots {
+            triple[1] |= BLOCKED;
+        }
+    }
+    words
+}
+
+/// How many expressions [`order`] visits before it gives up and blocks every formal: loops
+/// nested deeply enough to walk their bodies many times.
+const ORDER_BUDGET: u32 = 20_000;
+
+/// The walk [`order`] makes.
+struct Order<'w> {
+    /// Each formal's name and default.
+    formals: &'w [(Sexp, Gc<'w>)],
+    words: &'w mut SmallVec<[u32; 24]>,
+    budget: u32,
+    /// The formals whose defaults are being walked, a read of which is a promise under
+    /// evaluation.
+    forcing: u32,
+}
+
+/// What [`order`] knows at a point of the body, over every path that reaches it.
+#[derive(Clone, PartialEq)]
+struct Flow {
+    /// Formals read on some path so far: forcing their promises can have run R code.
+    forced: u32,
+    /// Formals a builtin dispatched on on some path so far, halved as [`Value::plain`] is, and
+    /// [`OPAQUE`] when R code can have run regardless.
+    plain: u64,
+    /// Formals read on every path so far.
+    read: u32,
+    /// Formals assigned on every path so far, whose reads read the new value.
+    assigned: u32,
+    /// The value of each variable assigned so far, and of each formal but `...`.
+    values: SmallVec<[(Sexp, Value); 8]>,
+}
+
+/// What a value is proven to be, as the formals the proof needs. In each word the lower half
+/// names formals that must be plain and the upper half formals that must be atomic vectors;
+/// [`OPAQUE`] means no arguments make the proof hold, and [`MAYBE_FREE`], in a variable's
+/// value, that some path has not assigned it, so a read can find a variable outside the frame.
+#[derive(Clone, Copy, PartialEq)]
+struct Value {
+    /// What makes the value plain: neither an object nor an environment, so a builtin given it
+    /// runs no R code.
+    plain: u64,
+    /// What makes the value a plain atomic vector or `NULL`, whose elements are plain. It
+    /// includes [`Value::plain`].
+    atomic: u64,
+}
+
+const UNKNOWN: Value = Value {
+    plain: OPAQUE,
+    atomic: OPAQUE,
+};
+
+const PLAIN_ATOMIC: Value = Value {
+    plain: 0,
+    atomic: 0,
+};
+
+const PLAIN_LIST: Value = Value {
+    plain: 0,
+    atomic: OPAQUE,
+};
+
+/// See [`Value`].
+const MAYBE_FREE: u64 = 1 << 30;
+
+/// [`BLOCKED`] as a value [`order`] tracks.
+const OPAQUE: u64 = BLOCKED as u64;
+
+/// The formals' bits of a value's lower half.
+const FORMALS: u64 = (1 << ORDERED_FORMALS) - 1;
+
+fn join(left: Value, right: Value) -> Value {
+    Value {
+        plain: left.plain | right.plain,
+        atomic: left.atomic | right.atomic,
+    }
+}
+
+/// What an element of `vector` is: an element of a plain atomic vector is plain and atomic,
+/// but an element of a list can be anything.
+fn element_of(vector: Value) -> Value {
+    if vector.atomic & (OPAQUE | MAYBE_FREE) != 0 {
+        return UNKNOWN;
+    }
+    Value {
+        plain: vector.atomic,
+        atomic: vector.atomic,
+    }
+}
+
+/// What a constant in the code is: R code puts any value there (`bquote`, `body<-`).
+fn constant(value: Gc<'_>) -> Value {
+    if handles::is_object(value) {
+        return UNKNOWN;
+    }
+    match value.r_type() {
+        kind if kind.is_atomic() || kind == SexpType::Nil => PLAIN_ATOMIC,
+        SexpType::List | SexpType::Expression => PLAIN_LIST,
+        _ => UNKNOWN,
+    }
+}
+
+fn merge(into: &mut Flow, other: &Flow) {
+    into.forced |= other.forced;
+    into.plain |= other.plain;
+    into.read &= other.read;
+    into.assigned &= other.assigned;
+    let unassigned = Value {
+        plain: OPAQUE | MAYBE_FREE,
+        atomic: OPAQUE,
+    };
+    for (symbol, value) in into.values.iter_mut() {
+        *value = join(
+            *value,
+            match other.values.iter().find(|(name, _)| name == symbol) {
+                Some(&(_, theirs)) => theirs,
+                None => unassigned,
+            },
+        );
+    }
+    for &(symbol, value) in &other.values {
+        if !into.values.iter().any(|(name, _)| *name == symbol) {
+            into.values.push((symbol, join(value, unassigned)));
+        }
+    }
+}
+
+/// Walks the evaluation of `expression`, recording each formal's first read, and returns what
+/// its value is.
+fn walk_expression(walk: &mut Order<'_>, flow: &mut Flow, expression: Gc<'_>) -> Value {
+    if walk.budget == 0 {
+        flow.plain |= OPAQUE;
+        return UNKNOWN;
+    }
+    walk.budget -= 1;
+    if let Some(call) = expression.downcast::<Language>() {
+        return walk_call(walk, flow, call);
+    }
+    match expression.downcast::<Symbol>() {
+        Some(symbol) => read_variable(walk, flow, symbol),
+        None => constant(expression),
+    }
+}
+
+fn read_variable(walk: &mut Order<'_>, flow: &mut Flow, symbol: Gc<'_, Symbol>) -> Value {
+    if handles::is_missing_argument(symbol.value()) {
+        return PLAIN_ATOMIC;
+    }
+    let symbol = symbol.raw();
+    if let Some(index) = walk
+        .formals
+        .iter()
+        .position(|&(formal, _)| formal == symbol)
+    {
+        // A default that reads its own formal reads a promise under evaluation, an error.
+        if index >= ORDERED_FORMALS || walk.forcing & (1 << index) != 0 {
+            flow.plain |= OPAQUE;
+            return UNKNOWN;
+        }
+        let bit = 1 << index;
+        if flow.read & bit == 0 && flow.assigned & bit == 0 {
+            walk.words[3 * index] |= flow.forced;
+            walk.words[3 * index + 1] |= flow.plain as u32;
+            walk.words[3 * index + 2] |= (flow.plain >> 32) as u32;
+            let default = walk.formals[index].1;
+            let code = default.downcast::<Language>().is_some()
+                || default
+                    .downcast::<Symbol>()
+                    .is_some_and(|name| !handles::is_missing_argument(name.value()));
+            // The read forces either the caller's argument or, when the call left it out, the
+            // default, whose code runs here.
+            let missing = code.then(|| {
+                let mut missing = flow.clone();
+                walk.forcing |= bit;
+                walk_expression(walk, &mut missing, default);
+                walk.forcing &= !bit;
+                missing
+            });
+            flow.forced |= bit;
+            flow.read |= bit;
+            if let Some(mut missing) = missing {
+                missing.forced |= bit;
+                missing.read |= bit;
+                merge(flow, &missing);
+            }
+        }
+    }
+    match flow.values.iter().find(|(name, _)| *name == symbol) {
+        Some(&(_, value)) if value.plain & MAYBE_FREE == 0 => value,
+        // A variable the frame has not bound on some path, `...` and `..1` included, reads
+        // what can be an active binding or a promise.
+        _ => {
+            flow.plain |= OPAQUE;
+            UNKNOWN
+        }
+    }
+}
+
+fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) -> Value {
+    let arguments = call_arguments(call.rest());
+    let Some(head) = call.head().downcast::<Symbol>() else {
+        flow.plain |= OPAQUE;
+        return UNKNOWN;
+    };
+    let name = head.name().bytes();
+    match name {
+        b"{" | b"(" | b"invisible" | b"return" => {
+            let mut last = PLAIN_ATOMIC;
+            for &argument in &arguments {
+                last = walk_expression(walk, flow, argument);
+            }
+            last
+        }
+        b"if" => {
+            if let Some(&condition) = arguments.first() {
+                walk_expression(walk, flow, condition);
+            }
+            let mut otherwise = flow.clone();
+            let value = match arguments.get(1) {
+                Some(&then) => walk_expression(walk, flow, then),
+                None => PLAIN_ATOMIC,
+            };
+            let alternative = match arguments.get(2) {
+                Some(&alternative) => walk_expression(walk, &mut otherwise, alternative),
+                None => PLAIN_ATOMIC,
+            };
+            merge(flow, &otherwise);
+            join(value, alternative)
+        }
+        b"&&" | b"||" => {
+            if let Some(&left) = arguments.first() {
+                walk_expression(walk, flow, left);
+            }
+            if let Some(&right) = arguments.get(1) {
+                let mut taken = flow.clone();
+                walk_expression(walk, &mut taken, right);
+                merge(flow, &taken);
+            }
+            PLAIN_ATOMIC
+        }
+        b"switch" => {
+            let Some((&selector, alternatives)) = arguments.split_first() else {
+                return PLAIN_ATOMIC;
+            };
+            walk_expression(walk, flow, selector);
+            let unmatched = flow.clone();
+            let mut value = PLAIN_ATOMIC;
+            for &alternative in alternatives {
+                let mut taken = unmatched.clone();
+                value = join(value, walk_expression(walk, &mut taken, alternative));
+                merge(flow, &taken);
+            }
+            value
+        }
+        b"for" => {
+            let [variable, sequence, body] = arguments[..] else {
+                flow.plain |= OPAQUE;
+                return UNKNOWN;
+            };
+            let element = element_of(walk_expression(walk, flow, sequence));
+            walk_loop(walk, flow, |walk, flow| {
+                assign_variable(walk, flow, variable.raw(), element);
+                walk_expression(walk, flow, body);
+            });
+            PLAIN_ATOMIC
+        }
+        b"while" | b"repeat" => {
+            walk_loop(walk, flow, |walk, flow| {
+                for &argument in &arguments {
+                    walk_expression(walk, flow, argument);
+                }
+            });
+            PLAIN_ATOMIC
+        }
+        b"break" | b"next" => PLAIN_ATOMIC,
+        b"<-" | b"=" => {
+            let [target, value] = arguments[..] else {
+                flow.plain |= OPAQUE;
+                return UNKNOWN;
+            };
+            let assigned = walk_expression(walk, flow, value);
+            if let Some(target) = target.downcast::<Symbol>() {
+                assign_variable(walk, flow, target.raw(), assigned);
+                return assigned;
+            }
+            // `x[i] <- value` reads `x` after the value, dispatches on it, then evaluates the
+            // indices (`collect_calls` admits no other target). The result holds the value.
+            let target_arguments = match target.downcast::<Language>() {
+                Some(target) => call_arguments(target.rest()),
+                None => SmallVec::new(),
+            };
+            let Some((variable, indices)) = target_arguments
+                .split_first()
+                .and_then(|(variable, indices)| Some((variable.downcast::<Symbol>()?, indices)))
+            else {
+                flow.plain |= OPAQUE;
+                return UNKNOWN;
+            };
+            let subject = read_variable(walk, flow, variable);
+            flow.plain |= subject.plain;
+            for &index in indices {
+                walk_expression(walk, flow, index);
+            }
+            assign_variable(walk, flow, variable.raw(), join(subject, assigned));
+            assigned
+        }
+        b"$" => {
+            let subject = match arguments.first() {
+                Some(&subject) => walk_expression(walk, flow, subject),
+                None => UNKNOWN,
+            };
+            flow.plain |= subject.plain;
+            UNKNOWN
+        }
+        b"[" | b"[[" => {
+            let Some((&subject, rest)) = arguments.split_first() else {
+                flow.plain |= OPAQUE;
+                return UNKNOWN;
+            };
+            let subject = walk_expression(walk, flow, subject);
+            flow.plain |= subject.plain;
+            for &argument in rest {
+                walk_expression(walk, flow, argument);
+            }
+            if name == b"[" {
+                subject
+            } else {
+                element_of(subject)
+            }
+        }
+        // Builtins that never dispatch.
+        b"list" | b"vector" | b"is.null" | b"identical" | b"is.character" | b"is.logical"
+        | b"seq_len" | b"numeric" | b"integer" | b"double" | b"logical" | b"character" | b":"
+        | b"rep.int" | b"rep_len" => {
+            let mut values = SmallVec::<[Value; 4]>::new();
+            for &argument in &arguments {
+                values.push(walk_expression(walk, flow, argument));
+            }
+            match name {
+                b"list" | b"vector" => PLAIN_LIST,
+                // A factor's interaction, and a factor repeated.
+                b":" => {
+                    let plain = values.iter().fold(0, |union, value| union | value.plain);
+                    Value {
+                        plain,
+                        atomic: plain,
+                    }
+                }
+                b"rep.int" | b"rep_len" => values.first().copied().unwrap_or(PLAIN_ATOMIC),
+                _ => PLAIN_ATOMIC,
+            }
+        }
+        name if EFFECT_FREE_BUILTINS
+            .iter()
+            .any(|listed| listed.as_bytes() == name) =>
+        {
+            let mut value = PLAIN_ATOMIC;
+            for (index, &argument) in arguments.iter().enumerate() {
+                value = join(value, walk_expression(walk, flow, argument));
+                if index == 0 {
+                    flow.plain |= value.plain;
+                }
+            }
+            flow.plain |= value.plain;
+            // With no argument dispatched on, `c` and `rep` give a list when any argument is
+            // one, and the other builtins an atomic vector or an error.
+            match name {
+                b"c" | b"rep" | b"rev" => value,
+                _ => Value {
+                    plain: value.plain,
+                    atomic: value.plain,
+                },
+            }
+        }
+        // A closure, which can run R code before it forces any argument.
+        _ => {
+            flow.plain |= OPAQUE;
+            for &argument in &arguments {
+                walk_expression(walk, flow, argument);
+            }
+            UNKNOWN
+        }
+    }
+}
+
+/// The arguments of a call whose arguments are the cells from `cell` on.
+fn call_arguments(mut cell: Gc<'_>) -> SmallVec<[Gc<'_>; 4]> {
+    let mut arguments = SmallVec::new();
+    while let Some((argument, _, next)) = handles::cell_fields(cell) {
+        arguments.push(argument);
+        cell = next;
+    }
+    arguments
+}
+
+/// Walks a loop whose `body` runs any number of times, leaving `flow` at what holds where the
+/// loop can exit: before any iteration, after any, or at a `break`.
+fn walk_loop(
+    walk: &mut Order<'_>,
+    flow: &mut Flow,
+    mut body: impl FnMut(&mut Order<'_>, &mut Flow),
+) {
+    loop {
+        let mut after = flow.clone();
+        body(walk, &mut after);
+        let mut next = flow.clone();
+        merge(&mut next, &after);
+        if next == *flow || walk.budget == 0 {
+            *flow = next;
+            return;
+        }
+        *flow = next;
+    }
+}
+
+fn assign_variable(walk: &Order<'_>, flow: &mut Flow, variable: Sexp, value: Value) {
+    if let Some(index) = walk
+        .formals
+        .iter()
+        .position(|&(formal, _)| formal == variable)
+        && index < ORDERED_FORMALS
+    {
+        flow.assigned |= 1 << index;
+    }
+    match flow.values.iter_mut().find(|(name, _)| *name == variable) {
+        Some((_, current)) => *current = value,
+        None => flow.values.push((variable, value)),
+    }
 }
 
 /// Whether calling the closure `function` is effect-free, from its enclosure as things are
@@ -234,21 +864,6 @@ pub unsafe fn effect_free(function: Sexp) -> R<bool> {
     }
     slot.fill(key, proof, heap.binding_epoch());
     Ok(holds)
-}
-
-/// [`effect_free`], and whether the answer holds for every later call of a closure with the
-/// same body and enclosure while the binding epoch stays where it is: the body has no summary,
-/// or its proof is kept for that enclosure. A proof kept for the enclosure's home holds for the
-/// enclosure only while no function frame between them binds a name the body calls, which a
-/// binding there can change without moving the epoch.
-pub unsafe fn effect_free_for_epoch(function: Sexp) -> R<(bool, bool)> {
-    let holds = effect_free(function)?;
-    let summary = function.cdr().cdr().element(SUMMARY);
-    if summary == nil() {
-        return Ok((holds, true));
-    }
-    let slot = CacheSlot::of(function.cdr(), values::ints(summary.element(0))[0] as usize);
-    Ok((holds, slot.key() == function.tag()))
 }
 
 /// The function lookups a proof rests on: a body calls only a few functions.
@@ -455,8 +1070,12 @@ unsafe fn resolve(
             break;
         };
         let callee = speculation.function;
+        // The order of evaluation takes a listed name for the builtin, so a closure that
+        // shadows one is not effect-free.
         let safe = if callee.kind() == SexpType::Closure {
-            bytecode::compiled_body(callee)?.is_ok() && resolve(callee, found, visiting)?
+            !listed(&symbol_name(symbol))
+                && bytecode::compiled_body(callee)?.is_ok()
+                && resolve(callee, found, visiting)?
         } else {
             match base_builtin(callee, symbol) {
                 Some("<-" | "=" | "[<-" | "[[<-") => true,
@@ -474,6 +1093,10 @@ unsafe fn resolve(
     }
     visiting.pop();
     Ok(holds)
+}
+
+fn listed(name: &str) -> bool {
+    matches!(name, "<-" | "=" | "[<-" | "[[<-") || EFFECT_FREE_BUILTINS.contains(&name)
 }
 
 /// An argument of a call to an effect-free closure, as tier 0 binds it: the value a symbol is

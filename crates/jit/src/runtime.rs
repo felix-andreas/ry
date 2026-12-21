@@ -881,9 +881,16 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// ([`bytecode::call_compiled`]). A call from an inlined body, which has no frame of its own
 /// for the callee's to sit on, is stepped.
 pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
-    unsafe { step_validated(activation, pc, stepping::VALIDATED, true) }
+    unsafe {
+        if layout(&*activation).inlined.is_some() {
+            return step_validated(activation, pc, stepping::VALIDATED, false);
+        }
+        step_validated(activation, pc, stepping::VALIDATED, true)
+    }
 }
 
+/// `direct` runs the call at `pc` through [`bytecode::call_compiled`], which signals as it
+/// goes: only a body's own frame calls directly.
 #[inline(always)]
 unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct: bool) -> i32 {
     unsafe {
@@ -892,16 +899,17 @@ unsafe fn step_validated(activation: *mut Activation, pc: i64, mode: i32, direct
             let heap = heap();
             let epoch = heap.binding_epoch();
             let mark = heap.handle_mark();
-            let deferred = mode == stepping::QUIET || layout(activation).inlined.is_some();
             let validate = mode == stepping::VALIDATED;
+            let deferred =
+                !direct && (mode == stepping::QUIET || layout(activation).inlined.is_some());
             let stepper = &mut activation.stepper;
-            let stepped = step_unsignalled(deferred, || {
-                if direct && !deferred {
-                    bytecode::call_compiled(stepper, machine, pc as usize)
-                } else {
+            let stepped = if direct {
+                Some(bytecode::call_compiled(stepper, machine, pc as usize))
+            } else {
+                step_unsignalled(deferred, || {
                     bytecode::step_one(stepper, machine, pc as usize)
-                }
-            });
+                })
+            };
             if heap.handle_mark() < mark {
                 handles_released_below(mark);
             }
@@ -1043,6 +1051,16 @@ pub unsafe extern "C" fn jit_fused(activation: *mut Activation, pc: i64) -> i32 
 /// [`outcome::LOAD_FAILED`] and no error, which hands the instruction to tier 0.
 pub unsafe extern "C" fn jit_load(activation: *mut Activation, pc: i64, slot: i64) -> i32 {
     unsafe {
+        // Most loads that reach the runtime read an argument whose code is a plain value, which
+        // settles without running R code, so they skip the guard and the general load.
+        if (*(*activation).parked).pending.is_none()
+            && let machine = machine(&*activation)
+            && let Some(cell) = frame_slot(&*activation, machine, slot)
+            && let Some(value) = bytecode::read_simple_argument(machine, pc as usize, *cell)
+        {
+            *slot_cell(&*activation, slot) = value;
+            return 2;
+        }
         checked(activation, outcome::LOAD_FAILED, |activation| {
             let machine = machine(activation);
             match scoped(|| bytecode::load_declines(machine, pc as usize)) {
@@ -3167,6 +3185,54 @@ pub unsafe extern "C" fn jit_construct(
                 layout,
                 std::slice::from_raw_parts(pairs, 2 * count as usize),
             )
+        })
+    }
+}
+
+/// `list()` of `count` values given as `(kind, bits)` pairs in the [`representation`] encoding,
+/// named by the tags of `call`'s arguments when any has one, as the builtin names it.
+pub unsafe extern "C" fn jit_list(
+    activation: *mut Activation,
+    call: *mut Header,
+    pairs: *const i64,
+    count: i64,
+) -> *mut Header {
+    unsafe {
+        boxed(activation, || {
+            let heap = heap();
+            let pairs = std::slice::from_raw_parts(pairs, 2 * count as usize);
+            let list = values::alloc(SexpType::List, count as usize)?;
+            for (index, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
+                let (kind, bits) = (pair[0] as i32, pair[1]);
+                let value = match kind {
+                    representation::INTEGER => values::scalar_integer(bits as i32)?,
+                    representation::DOUBLE => values::scalar_real(f64::from_bits(bits as u64))?,
+                    representation::LOGICAL => values::scalar_logical(bits as i32)?,
+                    _ => Sexp::from_raw(bits as *mut Header)
+                        .ok_or_else(|| error("compiled code listed a null item"))?,
+                };
+                heap.set_element(list, index, value);
+            }
+            let call = Sexp::from_raw(call).ok_or_else(|| error("compiled code listed no call"))?;
+            let tagged = |mut cell: Sexp| {
+                std::iter::from_fn(move || {
+                    (cell.kind() == SexpType::Pairlist).then(|| {
+                        let tag = cell.tag();
+                        cell = cell.cdr();
+                        tag
+                    })
+                })
+            };
+            if tagged(call.cdr()).any(|tag| tag != values::nil()) {
+                let names = values::alloc(SexpType::String, count as usize)?;
+                for (index, tag) in tagged(call.cdr()).enumerate() {
+                    if tag != values::nil() {
+                        heap.set_string_element(names, index, tag.car());
+                    }
+                }
+                values::set_attr(list, values::symbols().names, names)?;
+            }
+            Ok(list)
         })
     }
 }

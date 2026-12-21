@@ -3558,12 +3558,17 @@ pub fn evaluate_arguments<'s>(
     Ok(())
 }
 
-/// Whether calling the closure `function` can have no effect a caller could observe before
-/// its arguments are forced ([`crate::effects::effect_free`]).
-pub fn effect_free(_context: &mut Cx<'_>, function: Local<'_>) -> R<bool> {
+/// Whether a call of the closure `function` may bind every argument to its value instead of a
+/// promise without matching arguments to formals first: the closure is effect-free
+/// ([`crate::effects::effect_free`]) and no formal's first read follows code that could run R
+/// code ([`crate::effects::settles_alone`]).
+pub fn binds_values_alone(_context: &mut Cx<'_>, function: Local<'_>) -> R<bool> {
     // SAFETY: the function is rooted, and the analysis may compile its body, which allocates,
     // as `&mut Cx` permits.
-    unsafe { crate::effects::effect_free(function.raw()) }
+    unsafe {
+        Ok(crate::effects::effect_free(function.raw())?
+            && crate::effects::settles_alone(crate::effects::order_words(function.raw())))
+    }
 }
 
 /// The function `.Internal(name(...))` calls, if there is one.

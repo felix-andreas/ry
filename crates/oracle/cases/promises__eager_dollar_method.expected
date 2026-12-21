@@ -1,0 +1,12 @@
+[stdout]
+| [1] 101
+| [1] 101
+| [1] 31
+| [1] 1740
+| [1] 102
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| 102

@@ -1,0 +1,29 @@
+[stdout]
+| [1] 1
+| [1] "2 k"
+| [1] 1
+| [1] "2 k"
+| [1] 1
+| [1] "2 k"
+| [1] 1
+| [1] "2 k"
+| [1] 1
+| [1] "2 k"
+| [1] 3
+| NULL
+| NULL
+| NULL
+| NULL
+| [1] "env"
+| [1] "method abc"
+| [1] "attributed"
+| [1] "local"
+| [1] 1
+| [1] 1
+| [1] "$ operator is invalid for atomic vectors"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "$ operator is invalid for atomic vectors"

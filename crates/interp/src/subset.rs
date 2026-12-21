@@ -2662,8 +2662,9 @@ enum Lookup<'s> {
         exact: Option<bool>,
         call: Option<Local<'s>>,
     },
-    /// `$`: a unique partial match counts, and an `NA` name is the text "NA".
-    Field,
+    /// `$`: a unique partial match counts, and warns against `call` under the option
+    /// `warnPartialMatchDollar`. An `NA` name is the text "NA".
+    Field { call: Option<Local<'s>> },
     /// `[[<-`, GNU R's `OneIndex`: exact, and an `NA` name or subscript is the text "NA".
     Store,
 }
@@ -2694,7 +2695,7 @@ fn name_position<'s>(
     };
     let (partial, warn_in) = match lookup {
         Lookup::Element { exact, call } => (exact != Some(true), exact.is_none().then_some(call)),
-        Lookup::Field => (true, None),
+        Lookup::Field { .. } => (true, None),
         Lookup::Store => (false, None),
     };
     if exact_match.is_some() || !partial {
@@ -2724,10 +2725,21 @@ fn name_position<'s>(
             }
         }
     }
-    Ok(match partial_matches[..] {
-        [position] => Some(position),
-        _ => None,
-    })
+    let [position] = partial_matches[..] else {
+        return Ok(None);
+    };
+    if let Lookup::Field { call } = lookup {
+        let option = handles::option(context, "warnPartialMatchDollar");
+        if dense::<Logical>(context, option)?.is_some_and(|flags| flags.as_slice(context) == [1]) {
+            let matched = handles::text(names.get(context, position)).into_owned();
+            let message = format!("partial match of '{text}' to '{matched}'");
+            match call {
+                Some(call) => conditions::warn_in(context, call, message)?,
+                None => conditions::warn(context, message)?,
+            }
+        }
+    }
+    Ok(Some(position))
 }
 
 /// `x[[...]]` without dispatch, for raw callers, which pass the unbound marker for the running
@@ -3233,7 +3245,8 @@ fn field_of_value<'s>(
     match object.r_type() {
         SexpType::List | SexpType::Expression => {
             let names = names_of(context, object)?;
-            let Some(position) = name_position(context, names, name, Lookup::Field)? else {
+            let Some(position) = name_position(context, names, name, Lookup::Field { call })?
+            else {
                 return Ok(null());
             };
             let value = item(context, object, position)?;

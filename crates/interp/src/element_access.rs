@@ -8,13 +8,14 @@ use {
         attribute_access::same_text,
         builtins::is_native_value,
         eval::reuse_permitted,
-        moves, numbers,
+        handles, moves, numbers,
         subset::{int_to_real, vector_element},
         unwind::R,
         values::{self, length, na_string, nil, symbols},
     },
     heap::{
         Heap,
+        handle::{Chars, Gc},
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp},
     },
 };
@@ -249,7 +250,7 @@ pub(crate) unsafe fn direct_subset2(_call: Sexp, args: &[Sexp]) -> R<Option<Sexp
 }
 
 /// The position of the first of `subject`'s names that is the one-string `index`, when that
-/// string is ASCII and not `NA`, which matches no name. Every ASCII `CHARSXP` is one interned
+/// string is ASCII and neither `NA` nor `"NA"` ([`exact_field_name`]). Every ASCII `CHARSXP` is one interned
 /// object whatever its encoding mark, so the names that match it exactly are the ones that are
 /// the same pointer; any other string, or a name no element has, is left to the full subscript.
 #[inline(always)]
@@ -261,11 +262,22 @@ pub(crate) unsafe fn name_position(heap: &Heap, subject: Sexp, index: Sexp) -> O
     named_position(subject, *index.data().cast::<Sexp>())
 }
 
+/// Whether `$` with the `CHARSXP` `name` reads the first element whose name is that same
+/// pointer. `$` matches names as text, so `"NA"` also matches an `NA` name, which is another
+/// `CHARSXP` (`l$\`NA\`` with names `c(NA, "NA")` reads the first element).
+#[inline(always)]
+pub fn exact_field_name(name: Gc<'_, Chars>) -> bool {
+    !handles::is_na(name)
+        && name.has_mark(gp::ASCII)
+        && !name.bytes().is_empty()
+        && name.bytes() != b"NA"
+}
+
 /// The position of the first of `subject`'s names that is the `CHARSXP` `name`, under
 /// [`name_position`]'s rule.
 #[inline(always)]
 pub(crate) unsafe fn named_position(subject: Sexp, name: Sexp) -> Option<usize> {
-    if name == na_string() || !name.has_gp(gp::ASCII) || name.length() == 0 {
+    if !exact_field_name(Gc::adopt(name)) {
         return None;
     }
     let names = values::get_attr(subject, symbols().names);
