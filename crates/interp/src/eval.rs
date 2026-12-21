@@ -80,7 +80,8 @@ unsafe fn eval_unsignalled(expression: Sexp, env: Sexp) -> R<Sexp> {
             eval_call(expression, env)
         }
         SexpType::Promise => force_promise(expression),
-        SexpType::Bytecode => bytecode::execute(expression, env),
+        // Code that reads a compiled body directly and evaluates it runs the body's source.
+        SexpType::Bytecode => eval(bytecode::source_of(expression), env),
         SexpType::Dots => Err(error("'...' used in an incorrect context")),
         _ => {
             interp().visible = true;

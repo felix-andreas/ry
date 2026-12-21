@@ -998,12 +998,6 @@ fn fill_registers(start: usize, length: usize) -> bool {
     true
 }
 
-/// Runs a byte-code object that appears as an expression, which only happens when code reads a
-/// compiled body directly and evaluates it.
-pub unsafe fn execute(code: Sexp, env: Sexp) -> R<Sexp> {
-    eval::eval(source_of(code), env)
-}
-
 /// Runs a closure's body, compiling it when [`schedule`] says to, or running the code another
 /// closure over the same body compiled.
 pub unsafe fn run_body(function: Sexp, body: Sexp, env: Sexp) -> R<Sexp> {

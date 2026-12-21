@@ -1267,17 +1267,7 @@ pub fn check_reference_chains(entropy: &mut impl Entropy) {
          list({}, cnt)",
         calls.join(", ")
     );
-    syntax::testing::enable_invariants();
-    let (settled, forced) = with_interpreter(|| {
-        // SAFETY: the interpreter is installed.
-        unsafe {
-            let settled = run(&program);
-            crate::bytecode::set_chain_settling(false);
-            let forced = run(&program);
-            crate::bytecode::set_chain_settling(true);
-            (settled, forced)
-        }
-    });
+    let (settled, forced) = with_and_without(&program, crate::bytecode::set_chain_settling);
     assert_eq!(
         settled, forced,
         "settling a chain of references changes the answer of\n{program}"
@@ -1287,15 +1277,20 @@ pub fn check_reference_chains(entropy: &mut impl Entropy) {
 /// `program`'s answers with eager binding and with every argument a promise, with the order
 /// check's shortcut cross-checked against its fixpoint.
 fn eager_and_lazy(program: &str) -> (String, String) {
+    with_and_without(program, crate::effects::set_summaries)
+}
+
+/// `program`'s answers under invariants with a shortcut on and with it turned off by `switch`.
+fn with_and_without(program: &str, switch: fn(bool)) -> (String, String) {
     syntax::testing::enable_invariants();
     with_interpreter(|| {
         // SAFETY: the interpreter is installed.
         unsafe {
-            let eager = run(program);
-            crate::effects::set_summaries(false);
-            let lazy = run(program);
-            crate::effects::set_summaries(true);
-            (eager, lazy)
+            let on = run(program);
+            switch(false);
+            let off = run(program);
+            switch(true);
+            (on, off)
         }
     })
 }
