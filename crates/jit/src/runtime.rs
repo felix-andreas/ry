@@ -888,7 +888,16 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// The call signals as it goes, and a body's own frame has no call marker to set, so the guard
 /// is [`checked`]'s without [`guarded`]'s marker: each direct call is one closure call, and
 /// every layer the guard adds is paid by every recursion.
-pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
+///
+/// `given` holds `count` argument values the compiled caller computed for the site's
+/// arguments by position, `NULL` where it computed none ([`bytecode::simple_field`]), or is
+/// null when it computed none at all.
+pub unsafe extern "C" fn jit_direct_call(
+    activation: *mut Activation,
+    pc: i64,
+    given: *const Option<Sexp>,
+    count: i64,
+) -> i32 {
     unsafe {
         if layout(&*activation).inlined.is_some() {
             return step_validated(activation, pc, stepping::VALIDATED);
@@ -897,7 +906,10 @@ pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -
         if (*parked).pending.is_some() || (*parked).panic.is_some() {
             return outcome::FAILED;
         }
-        match catch_unwind(AssertUnwindSafe(|| direct_call(&mut *activation, pc as usize))) {
+        let given = (!given.is_null()).then(|| std::slice::from_raw_parts(given, count as usize));
+        match catch_unwind(AssertUnwindSafe(|| {
+            direct_call(&mut *activation, pc as usize, given)
+        })) {
             Ok(outcome) => outcome,
             Err(payload) => {
                 (*parked).panic = Some(payload);
@@ -908,7 +920,11 @@ pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -
 }
 
 #[inline(always)]
-unsafe fn direct_call(activation: &mut Activation, pc: usize) -> i32 {
+unsafe fn direct_call(
+    activation: &mut Activation,
+    pc: usize,
+    given: Option<&[Option<Sexp>]>,
+) -> i32 {
     unsafe {
         let machine = machine(activation);
         let heap = heap();
@@ -919,6 +935,7 @@ unsafe fn direct_call(activation: &mut Activation, pc: usize) -> i32 {
             &mut (*caller).stepper,
             machine,
             pc,
+            given,
             |function, header, base| crate::enter_direct(caller, function, header, base),
         );
         if heap.handle_mark() < mark {

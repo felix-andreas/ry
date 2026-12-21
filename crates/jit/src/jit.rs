@@ -111,8 +111,9 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// pays around its call. A body's call of itself, direct before its code exists, costs
 /// [`OWN_CALL_COST`] more than tier 0's call of the body, but its entry skips tier 0's, so a
 /// loop-free body pays [`ENTRY_COST`] only for the share of its calls its own calls do not
-/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path cost 1051
-/// instructions a call against tier 0's 766 for the call and return.
+/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path cost 954
+/// instructions a call against tier 0's 859 for the call and return, but at that difference a
+/// recursive body compiles that runs slower, so the price is higher (`decisions/jit-ssa.md`).
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation
@@ -273,7 +274,7 @@ unsafe fn enter(machine: &mut Machine<'_>) -> Option<TierExit> {
 }
 
 /// The callee entry of a call that compiled code makes directly ([`bytecode::call_compiled`]):
-/// [`enter`] without the activation tier 0 builds around it ([`bytecode::run_direct`]), in the
+/// [`enter`] without the activation tier 0 builds around it ([`bytecode::run_at`]), in the
 /// slot frame whose header register is `header` and whose body's registers start at `base`.
 ///
 /// The callee's code runs nested in the caller's entry: its helpers park in the caller's
@@ -377,14 +378,14 @@ pub(crate) unsafe fn enter_direct(
 
 /// [`enter_direct`] for a callee it does not enter itself: code with loops, inlined calls or
 /// a proof to renew, or none at all. A body with loops goes through tier 0's activation
-/// ([`bytecode::run_direct`]), because a deoptimization inside a loop resumes with the loop's
+/// ([`bytecode::run_at`]), because a deoptimization inside a loop resumes with the loop's
 /// state.
 #[inline(never)]
 unsafe fn direct(caller: &Activation, function: Sexp, header: usize, base: usize) -> R<Sexp> {
     unsafe {
         let code = function.cdr();
         if bytecode::loop_count(code) != 0 {
-            return bytecode::run_direct(function, header, base);
+            return bytecode::run_at::<true>(function, function.cdr(), header, base);
         }
         let mut machine = Machine {
             function,
@@ -405,7 +406,7 @@ unsafe fn direct(caller: &Activation, function: Sexp, header: usize, base: usize
             (&*caller.compiled, false, caller.hints)
         } else {
             let Some((compiled, proven)) = specialized(&machine) else {
-                return bytecode::run_direct(function, header, base);
+                return bytecode::run_at::<true>(function, function.cdr(), header, base);
             };
             heap.root(code);
             (compiled, proven, bytecode::lookup_hints(code))
@@ -445,7 +446,7 @@ unsafe fn direct_left(
         // Code that declined to run leaves the entry to tier 0's activation, which
         // reschedules the tiers when the code was invalidated.
         let Some(exit) = tier_exit(ran, parked) else {
-            return bytecode::run_direct(function, header, base);
+            return bytecode::run_at::<true>(function, function.cdr(), header, base);
         };
         let result = finish_direct(function, header, base, exit);
         // A frame's environment made while the body ran is marked as a compiled frame's.
