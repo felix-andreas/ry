@@ -500,9 +500,15 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - The compiled entry boxes from free cells and clears its window inline
 - The cost model prices each kind of work at its measured cost
 - A stepped closure call keeps the stepper's view, and compiled code hands tier 0 the frame's own objects
+
+## JIT calls
+
+[`jit-calls.md`](jit-calls.md): How compiled code calls closures: direct calls into compiled callees, the frames they push, the arguments they pass, and what each costs.
+
 - Compiled code enters a compiled callee through tier 0's planned frame
 - A loop-free body is priced by a mean call, and its own calls skip the entry
 - A direct call enters loop-free compiled code without tier 0's machine
+- A direct call's argument demotion is settled in the plan, and its frame stays tier 0's
 
 ## Heap and collector
 

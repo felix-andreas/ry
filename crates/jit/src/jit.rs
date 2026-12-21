@@ -111,9 +111,9 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// pays around its call. A body's call of itself, direct before its code exists, costs
 /// [`OWN_CALL_COST`] more than tier 0's call of the body, but its entry skips tier 0's, so a
 /// loop-free body pays [`ENTRY_COST`] only for the share of its calls its own calls do not
-/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path cost 954
-/// instructions a call against tier 0's 859 for the call and return, but at that difference a
-/// recursive body compiles that runs slower, so the price is higher (`decisions/jit-ssa.md`).
+/// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path costs about
+/// 90 instructions a call more than tier 0's call and return, but at that difference a
+/// recursive body compiles that runs slower, so the price is higher (`decisions/jit-calls.md`).
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation

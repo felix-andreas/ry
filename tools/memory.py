@@ -68,6 +68,9 @@ AREAS = [
      "Matching GNU R's observable behavior: the oracle, corpus package tests, and R semantics details."),
     ("jit-ssa", "JIT and SSA",
      "Tier 0, the Cranelift tier, the shared SSA IR, deoptimization, and what compiles when."),
+    ("jit-calls", "JIT calls",
+     "How compiled code calls closures: direct calls into compiled callees, the frames they push, "
+     "the arguments they pass, and what each costs."),
     ("heap-gc", "Heap and collector",
      "The object model, allocation, the garbage collector, and start-up and code images."),
     ("libr-rcmd", "C API, R home and packages",
