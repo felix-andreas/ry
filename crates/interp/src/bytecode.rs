@@ -77,6 +77,7 @@ use {
         mem::MaybeUninit,
         ops::Range,
         rc::Rc,
+        sync::atomic::{AtomicBool, Ordering},
     },
     thin_vec::ThinVec,
 };
@@ -2239,6 +2240,15 @@ pub const SIMPLE_ARGUMENT: u16 = 1 << 1;
 
 /// The most registers argument code [`simple_value`] computes may use.
 const SIMPLE_REGISTERS: usize = 8;
+
+/// Whether [`simple_value`] settles a chain of argument references, which
+/// `testing::check_reference_chains` turns off to compare with forcing each reference as usual.
+static SETTLES_CHAINS: AtomicBool = AtomicBool::new(true);
+
+/// Turns [`SETTLES_CHAINS`] on or off, for the reference chain check.
+pub fn set_chain_settling(enabled: bool) {
+    SETTLES_CHAINS.store(enabled, Ordering::Relaxed);
+}
 
 /// Whether a call's argument becomes a promise of compiled code: a call, not a symbol or a
 /// constant, whose evaluation needs nothing of the code that made it. `break`, `next` and
@@ -7349,7 +7359,7 @@ pub unsafe fn run_promise_on_slots(
     if code.has_gp(SIMPLE_ARGUMENT)
         && *register_address(header) == heap.known().nil
         && activity::observers() == 0
-        && let Some(value) = simple_value(code, function, header)
+        && let Some(value) = simple_value::<true>(code, function, header)
     {
         interp().visible = true;
         return Ok(value);
@@ -7386,13 +7396,22 @@ pub unsafe fn run_promise_on_slots(
 /// of a frame without an environment, whose header register is `header`, for a call of
 /// `function`. A forced argument otherwise costs an activation: a resume record, the code's
 /// registers and a return, several times what the code computes. `None` when running the code
-/// could do more than compute its value: a variable is unset, missing or an unforced promise, a
-/// guarded name finds another function, an operator has operands other than plain numbers
-/// (which may dispatch or warn), or a name is not exactly one of a plain list's. The code runs
-/// as usual then, and nothing here was observable. Results are allocated only where that never
-/// collects, so the registers need no roots. Operands or a name that refuse once usually refuse
-/// again, so they take the mark off the code.
-unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
+/// could do more than compute its value: a variable is unset, missing or an unforced promise
+/// (one `SETTLE` cannot settle), a guarded name finds another function, an operator has
+/// operands other than plain numbers (which may dispatch or warn), or a name is not exactly one
+/// of a plain list's. The code runs as usual then, and nothing here was observable. Results are
+/// allocated without collecting, so the registers need no roots. Operands or a name that refuse
+/// once usually refuse again, so they take the mark off the code.
+///
+/// With `SETTLE`, a variable bound to an unforced reference to simple code settles it first.
+/// Only a read of the argument settles: a call that computes its arguments ahead of the callee
+/// demotes most such values back to references when the callee runs R code before reading
+/// them, which would discard the chain it settled.
+unsafe fn simple_value<const SETTLE: bool>(
+    code: Sexp,
+    function: Sexp,
+    header: usize,
+) -> Option<Sexp> {
     let heap = crate::heap();
     let known = *heap.known();
     let words = code.car().data().cast::<i32>().cast_const();
@@ -7416,7 +7435,20 @@ unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp
             Op::GetVar => {
                 let mut value = *slots.add(*slot_map.add(operand(2)) as usize);
                 if value.kind() == SexpType::Promise {
-                    value = value.car();
+                    let promise = value;
+                    value = promise.car();
+                    // A recursive call passes on an expression of its own formal, whose reference
+                    // is unforced until the callee's argument reads it, so a recursion leaves a
+                    // chain of them. A guard precedes its operands, so settling one here forces it
+                    // where running the code would. The chain settles in one walk while the stack
+                    // has room, and the read that runs out of room forces it as usual.
+                    if SETTLE
+                        && value == known.unbound
+                        && SETTLES_CHAINS.load(Ordering::Relaxed)
+                        && eval::stack_has_room()
+                    {
+                        value = settle_reference(promise)?;
+                    }
                 }
                 if value == known.unbound || value == known.missing_arg {
                     return None;
@@ -7443,12 +7475,12 @@ unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp
                 };
                 registers[operand(1)] =
                     match scalar_arithmetic(operator, real, number(left), number(right)) {
-                        Scalar::Integer(value) => {
-                            heap.try_alloc_scalar(SexpType::Integer, [value as u32 as u64, 0])?
-                        }
-                        Scalar::Real(value) => {
-                            heap.try_alloc_scalar(SexpType::Real, [value.to_bits(), 0])?
-                        }
+                        Scalar::Integer(value) => heap
+                            .alloc_scalar_uncollected(SexpType::Integer, [value as u32 as u64, 0])
+                            .ok()?,
+                        Scalar::Real(value) => heap
+                            .alloc_scalar_uncollected(SexpType::Real, [value.to_bits(), 0])
+                            .ok()?,
                         Scalar::Logical(Some(true)) => known.true_value,
                         Scalar::Logical(Some(false)) => known.false_value,
                         Scalar::Logical(None) => known.logical_na_value,
@@ -9359,7 +9391,7 @@ unsafe fn settle_simple_reference(
     if !code.has_gp(SIMPLE_ARGUMENT) || *register_address(header) != nil() {
         return None;
     }
-    let value = simple_value(code, function, header)?;
+    let value = simple_value::<true>(code, function, header)?;
     if activity::enabled() {
         activity::record(Counter::PromisesForced);
     }
@@ -9368,22 +9400,43 @@ unsafe fn settle_simple_reference(
 }
 
 /// The value of the argument the `GetVar` or `Argument` at `pc` reads from a slot of the
-/// running frame when the slot holds `promise`, an unforced reference to its caller's compiled
-/// argument code, and that code is simple ([`simple_value`]): the read [`force_code_reference`]
-/// makes for tier 0, which runs no R code and so changes nothing compiled code holds. The read
-/// is recorded as the generic load records it. `None` leaves everything as it was.
+/// running frame when the slot holds `promise`, without running R code: the value of a forced
+/// promise, or of an unforced reference to its caller's compiled argument code when that code
+/// is simple, the read [`force_code_reference`] makes for tier 0. Nothing compiled code holds
+/// changes. The read is recorded as the generic load records it. `None` leaves everything as
+/// it was.
 pub unsafe fn read_simple_argument(
     machine: &Machine<'_>,
     pc: usize,
     promise: Sexp,
 ) -> Option<Sexp> {
-    let heap = crate::heap();
-    if activity::observers() != 0 || crate::moves::tracking() {
+    if promise.kind() != SexpType::Promise {
         return None;
     }
-    if promise.kind() != SexpType::Promise
-        || promise.gp() & UNFORCEABLE != gp::ARGUMENT_REFERENCE
-        || promise.car() != heap.known().unbound
+    let forced = promise.car();
+    let value = if forced != crate::heap().known().unbound {
+        forced
+    } else if activity::observers() != 0 || crate::moves::tracking() {
+        return None;
+    } else {
+        settle_reference(promise)?
+    };
+    if syntax::testing::invariants_enabled() {
+        assert!(
+            matches!(load_variable(machine, pc), Ok((loaded, false)) if loaded == value),
+            "a fast argument load read another value than the generic load"
+        );
+    }
+    record_feedback(machine.code.cdr(), pc, value);
+    Some(value)
+}
+
+/// Settles `promise` when it is an unforced argument reference to its caller's compiled
+/// argument code, the caller's frame is live and on its slots, and [`simple_value`] computes
+/// the code.
+unsafe fn settle_reference(promise: Sexp) -> Option<Sexp> {
+    if promise.gp() & UNFORCEABLE != gp::ARGUMENT_REFERENCE
+        || promise.car() != crate::heap().known().unbound
     {
         return None;
     }
@@ -9398,9 +9451,7 @@ pub unsafe fn read_simple_argument(
         Some(frame) if frame.slots == header as u32 => frame.function.raw(),
         _ => return None,
     };
-    let value = settle_simple_reference(promise, code, function, header as usize)?;
-    record_feedback(machine.code.cdr(), pc, value);
-    Some(value)
+    settle_simple_reference(promise, code, function, header as usize)
 }
 
 /// The fast handler of `CallGeneric`. Unlike the other fast paths, [`call_fast`] can end the
@@ -9906,7 +9957,7 @@ unsafe fn push_planned_frame<
                         Some(value) => {
                             if syntax::testing::invariants_enabled() {
                                 assert_eq!(
-                                    simple_value(
+                                    simple_value::<false>(
                                         expression,
                                         state.machine.function,
                                         state.machine.header
@@ -9917,9 +9968,11 @@ unsafe fn push_planned_frame<
                             }
                             Some(value)
                         }
-                        None => {
-                            simple_value(expression, state.machine.function, state.machine.header)
-                        }
+                        None => simple_value::<false>(
+                            expression,
+                            state.machine.function,
+                            state.machine.header,
+                        ),
                     };
                     if let Some(value) = value {
                         crate::heap().root(value);

@@ -906,8 +906,9 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
 /// A generated callee answers the same, and leaves the same state, whether calls bind arguments
 /// to their values where its order of evaluation allows or bind every argument to a promise.
 /// Its body and defaults come from a grammar over what the order check follows (`list`, `rep`,
-/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, `repeat`, `while`, `break`, `next`, `switch`, defaults that read other formals, an inner
-/// closure) applied to formals whose arguments are numbers the caller reads from `a`, an S3
+/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, `repeat`, `while`, `break`, `next`, `switch`,
+/// defaults that read other formals, an inner closure) applied to formals whose arguments are
+/// numbers the caller reads from `a`, an S3
 /// object whose `+`, `$` and `[[` methods assign `a`, an environment whose active binding
 /// assigns it, or lists of those.
 pub fn check_eager_binding_grammar(entropy: &mut impl Entropy) {
@@ -1195,6 +1196,91 @@ pub fn check_eager_binding_program(program: &str, expected: &str) {
     assert_eq!(
         eager, expected,
         "eager binding changes the answer of\n{program}"
+    );
+}
+
+/// A recursive function that passes on expressions of its own formals answers the same, and
+/// leaves the same count of effects, whether a read at the end of a chain of argument
+/// references settles the whole chain on its callers' slots or forces each reference by running
+/// its code (`bytecode::set_chain_settling`). The expressions mix integers, doubles, `NA`, an
+/// overflow, a list element, a classed operand whose `+` method counts, and a block with an
+/// effect, and the body reads a formal before its recursive call, after it, or never.
+pub fn check_reference_chains(entropy: &mut impl Entropy) {
+    const LEAVES: [&str; 10] = [
+        "x",
+        "y",
+        "x",
+        "y",
+        "1L",
+        "2.5",
+        "NA_integer_",
+        "l$f",
+        "m",
+        "{ cnt <<- cnt + 1L; 3L }",
+    ];
+    const OPERATORS: [&str; 5] = ["+", "-", "*", "%%", "/"];
+    const STARTS: [&str; 6] = ["1L", "2.5", "NA", "l$f", "m", "{ cnt <<- cnt + 1L; 4L }"];
+    fn expression(entropy: &mut impl Entropy, depth: usize) -> String {
+        if depth == 0 || entropy.chance(1, 3) {
+            return LEAVES[entropy.below(LEAVES.len())].to_owned();
+        }
+        format!(
+            "{} {} {}",
+            expression(entropy, depth - 1),
+            OPERATORS[entropy.below(OPERATORS.len())],
+            expression(entropy, depth - 1)
+        )
+    }
+    fn argument(entropy: &mut impl Entropy) -> String {
+        let value = expression(entropy, 2);
+        if entropy.chance(1, 6) {
+            format!("({value}) == {}", LEAVES[entropy.below(LEAVES.len())])
+        } else {
+            value
+        }
+    }
+    let before = ["0", "x", "y"][entropy.below(3)];
+    let leaf = expression(entropy, 2);
+    let (first, second) = (argument(entropy), argument(entropy));
+    let after = ["r", "r + x", "r + y", "s + r"][entropy.below(4)];
+    let calls: Vec<String> = (0..4)
+        .map(|_| {
+            format!(
+                "f({}L, {}, {})",
+                entropy.below(12) + 1,
+                STARTS[entropy.below(STARTS.len())],
+                STARTS[entropy.below(STARTS.len())]
+            )
+        })
+        .collect();
+    let program = format!(
+        "cnt <- 0L
+         l <- list(f = 6L)
+         m <- 1; class(m) <- \"bump\"
+         `+.bump` <- function(e1, e2) {{ cnt <<- cnt + 10L; 1 }}
+         f <- function(n, x, y) {{
+           s <- {before}
+           if (n == 0L) return(s + {leaf})
+           r <- f(n - 1L, {first}, {second})
+           {after}
+         }}
+         list({}, cnt)",
+        calls.join(", ")
+    );
+    syntax::testing::enable_invariants();
+    let (settled, forced) = with_interpreter(|| {
+        // SAFETY: the interpreter is installed.
+        unsafe {
+            let settled = run(&program);
+            crate::bytecode::set_chain_settling(false);
+            let forced = run(&program);
+            crate::bytecode::set_chain_settling(true);
+            (settled, forced)
+        }
+    });
+    assert_eq!(
+        settled, forced,
+        "settling a chain of references changes the answer of\n{program}"
     );
 }
 

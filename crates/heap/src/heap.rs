@@ -5286,6 +5286,23 @@ impl Heap {
             panic!("cannot create the well-known R objects: {error}");
         }
     }
+
+    /// [`Heap::alloc_scalar`] without the collection check: it takes a slot from the size
+    /// class's pool, refilling the pool when it is empty, and never collects. A caller holding
+    /// unrooted values takes this where [`Heap::try_alloc_scalar`] would decline for an empty
+    /// pool, and the young generation's overshoot is collected at the next checked allocation.
+    #[inline]
+    pub unsafe fn alloc_scalar_uncollected(
+        &mut self,
+        kind: SexpType,
+        payload: [u64; 2],
+    ) -> HeapResult<Sexp> {
+        const SIZE: usize = VECTOR_DATA_OFFSET + 16;
+        let object = self.allocate_uncollected(kind, SIZE, VECTOR_DATA_OFFSET)?;
+        object.set_length_and_capacity(1, 1);
+        object.data().cast::<[u64; 2]>().write(payload);
+        Ok(object)
+    }
 }
 
 impl Default for Heap {
