@@ -638,8 +638,8 @@ without cells, promise forcing in the loop, and one observer word on the general
   grow, so the sum moves when one does). The bindings read on the way are `WATCHED`. Lazy data and
   renamed exports stay on the builtin. The JIT treats the op as opaque because the slow path can
   load a namespace.
-- **Large frames index with one allocation** (`SlotIndex` in `env.rs`, one block `[capacity,
-  count, entries]` with entries `hash << 32 | position + 1`, linear probing at load at most 1/2,
+- **Large frames index with one allocation** (`SlotIndex` in `env.rs`, a `Box<[u64]>` entry
+  table and count with entries `hash << 32 | position + 1`, linear probing at load at most 1/2,
   backward-shift deletion; it replaced an `FxHashMap`), cross-checked by
   `fuzz_indexed_lookups_match_the_bindings` in `crates/heap/tests/test_frames.rs`.
 - **Measured** (testthat_full, JIT off, `RY_CODE_IMAGE=0`): 841.0M to 821.5M instructions per

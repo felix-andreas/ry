@@ -373,6 +373,7 @@ pub fn check_resume_at_every_pc(entropy: &mut impl Entropy) {
             // Installed before `f` exists, so its first entry already schedules the tier.
             bytecode::set_tier(Some(Tier {
                 enter,
+                direct: |_, _, _| None,
                 entry_threshold: 1,
                 worth_recording: |_| false,
                 back_edge: |_, _| None,
