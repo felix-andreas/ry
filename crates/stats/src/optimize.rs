@@ -384,6 +384,9 @@ struct Problem<'a> {
 impl Problem<'_> {
     /// The scaled objective at the scaled parameters `p`.
     unsafe fn value(&mut self, p: &[f64]) -> R<f64> {
+        if !p.iter().all(|value| value.is_finite()) {
+            return Err(self.call.error("non-finite value supplied by optim"));
+        }
         self.function_count += 1;
         let parameters: Vec<f64> = p
             .iter()
@@ -420,6 +423,9 @@ impl Problem<'_> {
     unsafe fn gradient(&mut self, p: &[f64]) -> R<Vec<f64>> {
         let n = p.len();
         if self.gradient != nil() {
+            if !p.iter().all(|value| value.is_finite()) {
+                return Err(self.call.error("non-finite value supplied by optim"));
+            }
             self.gradient_count += 1;
             let parameters: Vec<f64> = p
                 .iter()
@@ -1178,9 +1184,12 @@ unsafe fn conjugate_gradients(
     let tolerance = intolerance * n as f64 * intolerance.sqrt();
     let mut f = problem.value(&b)?;
     if !f.is_finite() {
-        return Err(problem
-            .call
-            .error("Function cannot be evaluated at initial parameters"));
+        // R 4.5.0 lowercased the message to match Nelder-Mead's.
+        return Err(problem.call.error(if interp::system::r_at_least(4, 5) {
+            "function cannot be evaluated at initial parameters"
+        } else {
+            "Function cannot be evaluated at initial parameters"
+        }));
     }
     if trace {
         print(&format!(

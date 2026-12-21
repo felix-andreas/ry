@@ -80,7 +80,8 @@ unsafe fn eval_unsignalled(expression: Sexp, env: Sexp) -> R<Sexp> {
             eval_call(expression, env)
         }
         SexpType::Promise => force_promise(expression),
-        SexpType::Bytecode => bytecode::execute(expression, env),
+        // Code that reads a compiled body directly and evaluates it runs the body's source.
+        SexpType::Bytecode => eval(bytecode::source_of(expression), env),
         SexpType::Dots => Err(error("'...' used in an incorrect context")),
         _ => {
             interp().visible = true;
@@ -6688,15 +6689,20 @@ const STACK_SEGMENT: usize = 4 * 1024 * 1024;
 /// `[floor, ceiling]` means a segment the interpreter has not measured.
 #[inline(always)]
 pub(crate) fn on_large_stack<T>(body: impl FnOnce() -> T) -> T {
-    let marker = 0u8;
-    let pointer = std::ptr::addr_of!(marker) as usize;
-    let state = interp();
-    if pointer <= state.stack_ceiling
-        && pointer.saturating_sub(state.stack_floor) > 2 * STACK_RED_ZONE
-    {
+    if stack_has_room() {
         return body();
     }
     on_large_stack_slow(body)
+}
+
+/// Whether the caller runs on the stack segment the interpreter measured with more than twice
+/// [`STACK_RED_ZONE`] left, so [`on_large_stack`] would run a body in place.
+#[inline(always)]
+pub(crate) fn stack_has_room() -> bool {
+    let marker = 0u8;
+    let pointer = std::ptr::addr_of!(marker) as usize;
+    let state = interp();
+    pointer <= state.stack_ceiling && pointer.saturating_sub(state.stack_floor) > 2 * STACK_RED_ZONE
 }
 
 /// The lowest address of the stack segment the caller runs on, or 0 when it cannot be measured:

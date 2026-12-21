@@ -481,6 +481,9 @@ code.
   environment (`run_promise`), as a promise over that code would. A constant forces to itself.
   A write the caller's frame takes before the force is therefore visible, and one after it is
   not, exactly as for a promise of the name.
+  A recursion that passes expressions of its formals (`f(n - 1L, x + 1L)`) leaves a chain of
+  unforced code references, each reading the one above. Simple code met while forcing one
+  settles the references it reads in the same walk (`simple_value`), while the stack has room.
   While nothing observes promises, a reference to a caller's slot that holds a value, and a code
   reference from a slot frame, force without the general path's handle scope and its dispatch on
   the promise's kind (`force_unforced_raw`), which saves about 120 of a call's 1,800 instructions

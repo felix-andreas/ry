@@ -32,9 +32,9 @@ use {
             check_eager_binding_program, check_element_access_agreement,
             check_entry_record_agreement, check_environment_agreement, check_frame_stack,
             check_fused_agreement, check_image_bodies_round_trip, check_lowering_input,
-            check_parse_verdict, check_quickening_agreement, check_replacement_agreement,
-            check_resume_at_every_pc, check_s3_lookup_agreement, check_shadowing_agreement,
-            check_unserialize_input, with_interpreter,
+            check_parse_verdict, check_quickening_agreement, check_reference_chains,
+            check_replacement_agreement, check_resume_at_every_pc, check_s3_lookup_agreement,
+            check_shadowing_agreement, check_unserialize_input, with_interpreter,
         },
         values,
     },
@@ -476,6 +476,11 @@ fn fuzz_eager_binding_agrees_with_promises() {
     for_each_seed(1000, |seed| {
         check_eager_binding_agreement(&mut SplitMix64(seed))
     });
+}
+
+#[test]
+fn fuzz_reference_chains_agree_with_forcing_each_reference() {
+    for_each_seed(1000, |seed| check_reference_chains(&mut SplitMix64(seed)));
 }
 
 #[test]
