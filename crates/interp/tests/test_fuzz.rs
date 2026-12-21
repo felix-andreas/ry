@@ -615,6 +615,39 @@ const EAGER_BINDING_REGRESSIONS: &[(&str, &str)] = &[
          g(2); g(30)",
         "3000",
     ),
+    // A loop exits at a `break`, at its head after a `next`, and for `while` after its condition,
+    // so what holds at each of them reaches the code after the loop.
+    (
+        "`+.bump` <- function(e1, e2) { a <<- 100; 1 }
+         o <- 1; class(o) <- \"bump\"
+         k1 <- function(x, b, y) {
+           t <- 1; repeat { t <- list(x); if (b) break; t <- 1; break }; t[[1]] + 1; y
+         }
+         k2 <- function(x, b, y) {
+           t <- 1; n <- 0; while ({ t <- list(x); n < 1 }) { n <- n + 1; t <- 1 }; t[[1]] + 1; y
+         }
+         k3 <- function(x, b, y) {
+           t <- 1; for (i in 1:2) { t <- list(x); if (b) next; t <- 1 }; t[[1]] + 1; y
+         }
+         k4 <- function(x, b, y) {
+           t <- 1
+           repeat { t <- list(x); switch(b, one = break, two = NULL); t <- 1; break }
+           t[[1]] + 1
+           y
+         }
+         g <- function(n) {
+           r <- 0
+           for (i in 1:n) {
+             a <<- i; r <- c(r, k1(o, TRUE, a))
+             a <<- i; r <- c(r, k2(o, TRUE, a))
+             a <<- i; r <- c(r, k3(o, TRUE, a))
+             a <<- i; r <- c(r, k4(o, \"one\", a))
+           }
+           sum(r)
+         }
+         g(2); g(30)",
+        "12000",
+    ),
     // `late` forces `..2` before `..1`, and forcing it assigns the caller's `x`.
     (
         "parent <- function(n) .Internal(parent.frame(n))

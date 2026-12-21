@@ -330,6 +330,7 @@ fn order(formals: &[(Sexp, Gc<'_>)], body: Gc<'_>) -> SmallVec<[u32; 24]> {
         words: &mut words,
         budget: ORDER_BUDGET,
         forcing: 0,
+        loops: SmallVec::new(),
     };
     let mut flow = Flow {
         forced: 0,
@@ -382,6 +383,16 @@ struct Order<'w> {
     /// The formals whose defaults are being walked, a read of which is a promise under
     /// evaluation.
     forcing: u32,
+    /// The loops around the walk, innermost last.
+    loops: SmallVec<[Jumps; 2]>,
+}
+
+/// What holds at the `break`s and `next`s of a loop [`walk_loop`] walks, over every path that
+/// reaches one: a `break` leaves the loop and a `next` goes on at its head.
+#[derive(Default)]
+struct Jumps {
+    breaks: Option<Flow>,
+    nexts: Option<Flow>,
 }
 
 /// What [`order`] knows at a point of the body, over every path that reaches it.
@@ -627,21 +638,41 @@ fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) 
                 return UNKNOWN;
             };
             let element = element_of(walk_expression(walk, flow, sequence));
-            walk_loop(walk, flow, |walk, flow| {
+            walk_loop(walk, flow, None, |walk, flow| {
                 assign_variable(walk, flow, variable.raw(), element);
                 walk_expression(walk, flow, body);
             });
             PLAIN_ATOMIC
         }
         b"while" | b"repeat" => {
-            walk_loop(walk, flow, |walk, flow| {
-                for &argument in &arguments {
+            let (condition, body) = match name {
+                b"while" => match arguments.split_first() {
+                    Some((&condition, body)) => (Some(condition), body),
+                    None => (None, &arguments[..]),
+                },
+                _ => (None, &arguments[..]),
+            };
+            walk_loop(walk, flow, condition, |walk, flow| {
+                for &argument in body {
                     walk_expression(walk, flow, argument);
                 }
             });
             PLAIN_ATOMIC
         }
-        b"break" | b"next" => PLAIN_ATOMIC,
+        // The path goes on past the jump as if it fell through, which only adds paths.
+        b"break" | b"next" => {
+            if let Some(jumps) = walk.loops.last_mut() {
+                let target = match name {
+                    b"break" => &mut jumps.breaks,
+                    _ => &mut jumps.nexts,
+                };
+                match target {
+                    Some(target) => merge(target, flow),
+                    None => *target = Some(flow.clone()),
+                }
+            }
+            PLAIN_ATOMIC
+        }
         b"<-" | b"=" => {
             let [target, value] = arguments[..] else {
                 flow.plain |= OPAQUE;
@@ -762,23 +793,39 @@ fn call_arguments(mut cell: Gc<'_>) -> SmallVec<[Gc<'_>; 4]> {
     arguments
 }
 
-/// Walks a loop whose `body` runs any number of times, leaving `flow` at what holds where the
-/// loop can exit: before any iteration, after any, or at a `break`.
+/// Walks a loop that evaluates `condition`, when it has one, and then its `body` any number of
+/// times, leaving `flow` at what holds where the loop can exit: at its head (after the
+/// condition, for `while`) or at a `break`. The head holds what holds before the loop, after
+/// any pass and at any `next`.
 fn walk_loop(
     walk: &mut Order<'_>,
     flow: &mut Flow,
+    condition: Option<Gc<'_>>,
     mut body: impl FnMut(&mut Order<'_>, &mut Flow),
 ) {
+    walk.loops.push(Jumps::default());
     loop {
         let mut after = flow.clone();
+        if let Some(condition) = condition {
+            walk_expression(walk, &mut after, condition);
+        }
         body(walk, &mut after);
         let mut next = flow.clone();
         merge(&mut next, &after);
-        if next == *flow || walk.budget == 0 {
-            *flow = next;
-            return;
+        if let Some(nexts) = walk.loops.last().and_then(|jumps| jumps.nexts.clone()) {
+            merge(&mut next, &nexts);
         }
+        let settled = next == *flow || walk.budget == 0;
         *flow = next;
+        if settled {
+            break;
+        }
+    }
+    if let Some(condition) = condition {
+        walk_expression(walk, flow, condition);
+    }
+    if let Some(breaks) = walk.loops.pop().and_then(|jumps| jumps.breaks) {
+        merge(flow, &breaks);
     }
 }
 

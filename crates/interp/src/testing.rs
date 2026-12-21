@@ -907,7 +907,7 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
 /// A generated callee answers the same, and leaves the same state, whether calls bind arguments
 /// to their values where its order of evaluation allows or bind every argument to a promise.
 /// Its body and defaults come from a grammar over what the order check follows (`list`, `rep`,
-/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, defaults that read other formals, an inner
+/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, `repeat`, `while`, `break`, `next`, `switch`, defaults that read other formals, an inner
 /// closure) applied to formals whose arguments are numbers the caller reads from `a`, an S3
 /// object whose `+`, `$` and `[[` methods assign `a`, an environment whose active binding
 /// assigns it, or lists of those.
@@ -1031,7 +1031,7 @@ fn grammar_statement(
     locals: &mut usize,
 ) -> String {
     let top = depth == 2;
-    match entropy.below(if depth == 0 { 2 } else { 7 }) {
+    match entropy.below(if depth == 0 { 2 } else { 8 }) {
         0 | 1 => {
             let (value, shape) = grammar_value(entropy, scope, 3);
             match (shape.depth, shape.leaf) {
@@ -1055,6 +1055,29 @@ fn grammar_statement(
                     stored,
                 )
             };
+            scope.push((local, shape));
+            text
+        }
+        // The local holds the value only where the loop exits: past a `break`, at its head after
+        // a `next`, or after a `while` condition. `s` is never negative, so the jump is taken.
+        7 if top => {
+            let (value, shape) = grammar_value(entropy, scope, 3);
+            let local = format!("t{locals}");
+            let text = match entropy.below(4) {
+                0 => format!(
+                    "{local} <- 1; repeat {{ {local} <- {value}; if (s > -1) break; {local} <- 1; break }}"
+                ),
+                1 => format!(
+                    "for (k{locals} in 1:2) {{ {local} <- {value}; if (s > -1) next; {local} <- 1 }}"
+                ),
+                2 => format!(
+                    "w{locals} <- 0; while ({{ {local} <- {value}; w{locals} < 1 }}) {{ w{locals} <- w{locals} + 1; {local} <- 1 }}"
+                ),
+                _ => format!(
+                    "repeat {{ {local} <- {value}; switch(if (s > -1) \"one\" else \"two\", one = break, two = NULL); {local} <- 1; break }}"
+                ),
+            };
+            *locals += 1;
             scope.push((local, shape));
             text
         }
