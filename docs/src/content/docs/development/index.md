@@ -305,7 +305,7 @@ measured cost.
 
 The agent knowledge base is `.agents/memory/`, indexed by `MEMORY.md`. Settled decisions live in
 `.agents/memory/decisions/`, one file per area (`syntax-semantics.md`, `interp.md`, `jit-ssa.md`
-and nine more), and `decisions/index.md` lists every entry with a link and its status. A new
+and the rest), and `decisions/index.md` lists every entry with a link and its status. A new
 decision is an H2 section with a `**Status:**` line, appended to the area file it belongs to, after
 which `python3 tools/memory.py index` regenerates the index. A crate's own traps live in
 `crates/<crate>/AGENTS.md`.
