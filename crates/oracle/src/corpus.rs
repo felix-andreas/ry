@@ -14,7 +14,7 @@
 
 use {
     crate::{
-        Engine, EngineError,
+        Engine, EngineError, Outcome,
         fuzz::{Divergence, compare_engines, render_divergence},
         gnu_r_program,
         mutate::mutate,
@@ -150,8 +150,23 @@ pub fn check_corpus_seed(
 ) -> Result<CorpusReport, EngineError> {
     let (snippet, mutant) = corpus_program(snippets, seed)
         .ok_or_else(|| EngineError::Failed("the fuzz corpus is empty".to_string()))?;
+    let mut report = CorpusReport {
+        seed,
+        source: snippet.name.clone(),
+        base: snippet.text.clone(),
+        mutant: mutant.clone(),
+        base_differs: Vec::new(),
+        divergences: Vec::new(),
+        noisy: false,
+        unchanged: mutant == snippet.text,
+        stopped: None,
+        unavailable: Vec::new(),
+    };
     let base_path = write_program(directory, &format!("corpus_{seed}_base.R"), &snippet.text)?;
-    let reference_base = reference.run(&base_path)?;
+    let Some(reference_base) = reference_outcome(reference, &base_path, &mut report)? else {
+        remove_program(&base_path);
+        return Ok(report);
+    };
     let (base_differs, mut unavailable) = compare_engines(
         &snippet.text,
         reference,
@@ -160,18 +175,7 @@ pub fn check_corpus_seed(
         &base_path,
     );
     remove_program(&base_path);
-    let mut report = CorpusReport {
-        seed,
-        source: snippet.name.clone(),
-        base: snippet.text.clone(),
-        mutant: mutant.clone(),
-        base_differs,
-        divergences: Vec::new(),
-        noisy: false,
-        unchanged: mutant == snippet.text,
-        stopped: None,
-        unavailable: Vec::new(),
-    };
+    report.base_differs = base_differs;
     let agreeing: Vec<&dyn Engine> = engines
         .iter()
         .copied()
@@ -191,7 +195,11 @@ pub fn check_corpus_seed(
         return Ok(report);
     }
     let mutant_path = write_program(directory, &format!("corpus_{seed}.R"), &mutant)?;
-    let reference_mutant = reference.run(&mutant_path)?;
+    let Some(reference_mutant) = reference_outcome(reference, &mutant_path, &mut report)? else {
+        remove_program(&mutant_path);
+        report.unavailable.extend(unavailable);
+        return Ok(report);
+    };
     report.stopped = reference_mutant.errors.first().cloned();
     let (divergences, more_unavailable) = compare_engines(
         &mutant,
@@ -211,6 +219,24 @@ pub fn check_corpus_seed(
     }
     report.unavailable = unavailable;
     Ok(report)
+}
+
+/// The reference's outcome on `path`, or `None` with a note in `report` when the reference ran
+/// past its timeout: a mutant can turn a loop bound into `.Machine$integer.max`, and a program
+/// the reference cannot finish has no outcome to compare.
+fn reference_outcome(
+    reference: &dyn Engine,
+    path: &Path,
+    report: &mut CorpusReport,
+) -> Result<Option<Outcome>, EngineError> {
+    match reference.run(path) {
+        Ok(outcome) => Ok(Some(outcome)),
+        Err(EngineError::Failed(message)) if message.contains(" was killed after ") => {
+            report.unavailable.push(message);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The failure report for one corpus seed: where the snippet comes from, the mutant, every

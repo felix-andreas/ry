@@ -10,7 +10,9 @@
 use {
     oracle::{
         Engine, EngineError, ProcessEngine,
-        corpus::{check_corpus_seed, load_corpus, render_corpus_divergences},
+        corpus::{
+            Snippet, check_corpus_seed, load_corpus, render_corpus_divergences, split_snippets,
+        },
         fuzz::{
             MEMORY_LIMIT, ProgramKind, SeedReport, check_seed, compare_engines,
             format_numbers_program, frame_preamble, frame_regression_programs,
@@ -22,7 +24,7 @@ use {
         ry_runtime_available,
     },
     std::{
-        path::PathBuf,
+        path::{Path, PathBuf},
         time::{Duration, Instant},
     },
     syntax::testing::{fuzz_iterations, fuzz_seeds},
@@ -30,6 +32,16 @@ use {
 
 /// A debug build runs a fuzz program in a few seconds, so a run this long is a hang.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// GNU R's limit on a corpus mutant. A debug build of ry runs a tight loop about 25 times slower
+/// than GNU R, so a mutant GNU R needs longer for (a loop bound turned into
+/// `.Machine$integer.max`) cannot finish under ry within [`TIMEOUT`] and is not compared.
+const REFERENCE_TIMEOUT: Duration = Duration::from_secs(4);
+/// Corpus mutants once reported as runaways, each a case file, the index of its snippet and the
+/// seed whose mutation of that snippet is run, whichever snippet the seed picks in the whole
+/// corpus. Seed 10 bounds a loop by `.Machine$integer.max`, which GNU R needs about 40 seconds
+/// for, so the mutant is not compared.
+const CORPUS_REGRESSIONS: &[(&str, usize, u64)] =
+    &[("environments__first_call_of_a_loop.R", 0, 10)];
 /// Collecting on every allocation makes a fuzz program take up to a few minutes on a busy machine.
 const TORTURE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Seeds outside the default range whose programs once diverged, run on every pass:
@@ -871,17 +883,39 @@ fn fuzz_corpus_mutants_never_crash() {
     }
     let corpus = load_corpus(false).expect("extract the fuzz corpus");
     let gnu_r = ProcessEngine::gnu_r()
-        .with_timeout(TIMEOUT)
+        .with_timeout(REFERENCE_TIMEOUT)
         .with_memory_limit(MEMORY_LIMIT)
         .observing();
     let tier0 = ProcessEngine::ry_tier0()
         .with_timeout(TIMEOUT)
         .with_memory_limit(MEMORY_LIMIT)
         .observing();
+    let regressions: Vec<(u64, Vec<Snippet>)> = CORPUS_REGRESSIONS
+        .iter()
+        .map(|&(case, index, seed)| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("cases")
+                .join(case);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let snippet = Snippet {
+                name: format!("cases/{case}#{}", index + 1),
+                text: split_snippets(&text)[index].clone(),
+            };
+            (seed, vec![snippet])
+        })
+        .collect();
+    let runs = fuzz_seeds(12)
+        .map(|seed| (seed, corpus.snippets.as_slice()))
+        .chain(
+            regressions
+                .iter()
+                .map(|(seed, snippets)| (*seed, snippets.as_slice())),
+        );
     let directory = scratch_directory();
     let mut failures = Vec::new();
-    for seed in fuzz_seeds(12) {
-        let report = check_corpus_seed(seed, &corpus.snippets, &gnu_r, &[&tier0], &directory)
+    for (seed, snippets) in runs {
+        let report = check_corpus_seed(seed, snippets, &gnu_r, &[&tier0], &directory)
             .unwrap_or_else(|error| panic!("seed {seed}: GNU R failed: {error}"));
         // GNU R finished the program, so ry killed at its timeout or for its output ran away.
         if report.divergences.iter().any(|divergence| {
