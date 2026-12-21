@@ -542,8 +542,9 @@ caller's parked state, and an own call reuses the caller's code and hints. Compi
 computes each argument of the form `x$name` before the call, reading the field natively from the
 caller's frame, and hands the values to the frame's push, which binds them where tier 0 would run
 `simple_value` on the argument's code (`bytecode::simple_field`). `expr_tree`'s `evaluate` runs
-1,265 instructions a call compiled against 1,809 in tier 0. Argument loads of a promise cost
-about 100 more per call than tier 0's, through `jit_load` and `force_promise`.
+1,265 instructions a call compiled against 1,809 in tier 0. Compiled code loads an argument
+reference without the general force: a forced reference gives its value, and an unforced one
+with simple code computes it on the caller's slots (`bytecode::read_simple_argument`).
 
 ### Write-backs
 
