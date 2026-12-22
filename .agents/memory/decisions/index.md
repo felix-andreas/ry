@@ -509,6 +509,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A loop-free body is priced by a mean call, and its own calls skip the entry
 - A direct call enters loop-free compiled code without tier 0's machine
 - A direct call's argument demotion is settled in the plan, and its frame stays tier 0's
+- Both tiers push a call's frame through an instance specialized to the site's class
 
 ## Heap and collector
 

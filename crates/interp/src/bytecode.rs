@@ -7935,7 +7935,7 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 /// speculates on the result records the type that breaks the speculation itself. The caller
 /// releases the handles the call leaves.
 #[inline(always)]
-pub unsafe fn call_compiled(
+pub unsafe fn call_compiled<const SITE: u8>(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
@@ -7944,9 +7944,9 @@ pub unsafe fn call_compiled(
 ) -> StepEnd {
     let state = stepper.state(machine);
     let planned = if *state.header == (*state.heap).known().nil {
-        push_planned_frame::<false, false, false, GUARDING>(state, pc, given)
+        push_planned_frame::<false, false, false, GUARDING, SITE>(state, pc, given)
     } else {
-        push_planned_frame::<true, false, false, GUARDING>(state, pc, given)
+        push_planned_frame::<true, false, false, GUARDING, GENERIC_SITE>(state, pc, given)
     };
     let returned = match planned {
         Planned::Declined => return step_call(stepper, pc),
@@ -8004,6 +8004,18 @@ pub unsafe fn call_compiled(
     }
 }
 
+/// The class of the call site at `pc` in the code whose constants are `constants`, whose
+/// feedback word is `word` ([`GENERIC_SITE`] when its plan has none): the instance of the push
+/// each tier calls.
+#[inline]
+pub fn plan_class(constants: Sexp, pc: usize, word: i32) -> u8 {
+    let rows = &interp().bytecode.call_plans.rows;
+    match rows.get((word as usize).wrapping_sub(1)) {
+        Some(row) if word > 0 && row.owner == constants && row.site as usize == pc => row.class,
+        _ => GENERIC_SITE,
+    }
+}
+
 /// How an instruction the optimizing tier stepped ended ([`step_one`]). A failure's unwind
 /// waits in the stepper ([`Stepper::failure`]), so the common end is one byte in a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8036,12 +8048,12 @@ unsafe fn step_call(stepper: &mut Stepper, pc: usize) -> StepEnd {
     state.stepping = true;
     state.stepped = STOP;
     let entered = if *state.header == (*state.heap).known().nil {
-        match call_fast::<false, false, false, GUARDING>(state, pc) {
-            None => call_fast::<false, true, false, GUARDING>(state, pc),
+        match call_fast::<false, false, false, GUARDING, GENERIC_SITE>(state, pc) {
+            None => call_fast::<false, true, false, GUARDING, GENERIC_SITE>(state, pc),
             taken => taken,
         }
     } else {
-        call_fast::<true, false, false, GUARDING>(state, pc)
+        call_fast::<true, false, false, GUARDING, GENERIC_SITE>(state, pc)
     };
     let entered = match entered {
         None if activity::summary_only() => call_summarized::<false>(state, pc),
@@ -9301,7 +9313,7 @@ macro_rules! fast_paths {
             $(table[Op::$op as usize] = $name;)*
             table[Op::Argument as usize] = fast_get_var;
             table[Op::Subscript as usize] = fast_get_var;
-            table[Op::CallGeneric as usize] = fast_call_generic;
+            table[Op::CallGeneric as usize] = fast_call_generic::<GENERIC_SITE>;
             table[Op::CallRebinding as usize] = fast_call_rebinding;
             table[Op::Return as usize] = fast_return;
             table
@@ -9515,11 +9527,24 @@ unsafe fn settle_reference(promise: Sexp) -> Option<Sexp> {
 /// one. A call under a hook flag leaves at the first test for [`call_generic_hooked`], so the
 /// paths after it test no flag, and a summarized call passes through no handler that declines
 /// it.
-unsafe fn fast_call_generic(state: &mut Activation<'_, '_>, at: usize) {
-    if activity::hooks() != 0 {
-        become call_generic_hooked(state, at)
+///
+/// The instance for [`GENERIC_SITE`] is the handler. It leaves a site whose plan has a class
+/// ([`PlanRow::class`]) for that class's instance, whose push is specialized to it.
+unsafe fn fast_call_generic<const SITE: u8>(state: &mut Activation<'_, '_>, at: usize) {
+    if SITE == GENERIC_SITE {
+        if activity::hooks() != 0 {
+            become call_generic_hooked(state, at)
+        }
+        let feedback = pool_entry(state.constants, FEEDBACK);
+        if at + 1 < feedback.length() as usize {
+            let word = *feedback.data().cast::<i32>().add(at + 1);
+            let class = plan_class(state.constants, at, word);
+            if class != GENERIC_SITE {
+                become SITE_CALLS[class as usize](state, at)
+            }
+        }
     }
-    if let Some(next) = call_fast::<false, false, false, UNHOOKED>(state, at) {
+    if let Some(next) = call_fast::<false, false, false, UNHOOKED, SITE>(state, at) {
         if next == STOP {
             return;
         }
@@ -9528,15 +9553,28 @@ unsafe fn fast_call_generic(state: &mut Activation<'_, '_>, at: usize) {
     become call_generic_by_name(state, at)
 }
 
+/// The instances of [`fast_call_generic`] by site class, the generic one first.
+static SITE_CALLS: [Handler; 1 + SITE_CLASSES] = site_calls!(
+    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33
+    34 35 36 37 38 39 40
+);
+
+macro_rules! site_calls {
+    ($($class:literal)*) => {
+        [$(fast_call_generic::<$class>),*]
+    };
+}
+use site_calls;
+
 /// `CallGeneric` from a frame that reads its variables by name, or at a site that passes
 /// `...` from a frame on its slots, through [`call_fast`] when it takes the call, and the
 /// generic handler for every call that no path took.
 #[inline(never)]
 unsafe fn call_generic_by_name(state: &mut Activation<'_, '_>, at: usize) {
     let taken = if *state.header != (*state.heap).known().nil {
-        call_fast::<true, false, false, UNHOOKED>(state, at)
+        call_fast::<true, false, false, UNHOOKED, GENERIC_SITE>(state, at)
     } else {
-        call_fast::<false, true, false, UNHOOKED>(state, at)
+        call_fast::<false, true, false, UNHOOKED, GENERIC_SITE>(state, at)
     };
     if let Some(next) = taken {
         if next == STOP {
@@ -9586,7 +9624,7 @@ unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
             if *slots.add(position) == target {
                 let value = *state.header.add(1 + position);
                 if !matches!(value.kind(), SexpType::Record | SexpType::List) && !value.is_array() {
-                    become fast_call_generic(state, at)
+                    become fast_call_generic::<GENERIC_SITE>(state, at)
                 }
                 break;
             }
@@ -9624,11 +9662,11 @@ unsafe fn call_summarized<const DECLINED: bool>(
     }
     let running = activity::current();
     activity::publish(Activity::CallSetup);
-    let taken = match call_fast::<false, false, DECLINED, SUMMARIZED>(state, at) {
+    let taken = match call_fast::<false, false, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at) {
         None if *state.header != (*state.heap).known().nil => {
-            call_fast::<true, false, DECLINED, SUMMARIZED>(state, at)
+            call_fast::<true, false, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at)
         }
-        None => call_fast::<false, true, DECLINED, SUMMARIZED>(state, at),
+        None => call_fast::<false, true, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at),
         taken => taken,
     };
     activity::restore(running);
@@ -9647,11 +9685,11 @@ unsafe fn call_declined(state: &mut Activation<'_, '_>, at: usize) -> Option<usi
             None
         };
     }
-    match call_fast::<false, false, true, UNHOOKED>(state, at) {
+    match call_fast::<false, false, true, UNHOOKED, GENERIC_SITE>(state, at) {
         None if *state.header != (*state.heap).known().nil => {
-            call_fast::<true, false, true, UNHOOKED>(state, at)
+            call_fast::<true, false, true, UNHOOKED, GENERIC_SITE>(state, at)
         }
-        None => call_fast::<false, true, true, UNHOOKED>(state, at),
+        None => call_fast::<false, true, true, UNHOOKED, GENERIC_SITE>(state, at),
         taken => taken,
     }
 }
@@ -9754,6 +9792,7 @@ unsafe fn call_fast<
     const SPREAD: bool,
     const DECLINED: bool,
     const HOOKS: u8,
+    const SITE: u8,
 >(
     state: &mut Activation<'_, '_>,
     at: usize,
@@ -9761,7 +9800,7 @@ unsafe fn call_fast<
     if state.resume_base == NO_RESUMES {
         return None;
     }
-    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS>(state, at, None) {
+    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS, SITE>(state, at, None) {
         Planned::Declined => None,
         Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
         Planned::Pushed(frame) => {
@@ -9846,6 +9885,7 @@ unsafe fn push_planned_frame<
     const SPREAD: bool,
     const DECLINED: bool,
     const HOOKS: u8,
+    const SITE: u8,
 >(
     state: &mut Activation<'_, '_>,
     at: usize,
@@ -9900,6 +9940,11 @@ unsafe fn push_planned_frame<
     {
         return Planned::Declined;
     }
+    if SITE != GENERIC_SITE && (*row).class != SITE {
+        return push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS, GENERIC_SITE>(
+            state, at, given,
+        );
+    }
     let shape = (*row).shape;
     let (slots, loops) = (shape.slots as usize, (*row).loops as usize);
     let depth = interp.frames.len();
@@ -9914,10 +9959,33 @@ unsafe fn push_planned_frame<
     }
     let call_index = *code.add(at + 3) as usize;
     let references = interp.references_used;
-    let site_count = (*row).arguments as usize;
+    // A specialized site binds each argument to the formal at its position.
+    let site_count = if SITE == GENERIC_SITE {
+        (*row).arguments as usize
+    } else {
+        const { site_arity(SITE) }
+    };
+    if SITE != GENERIC_SITE && syntax::testing::invariants_enabled() {
+        let plans = &interp.bytecode.call_plans;
+        let start = (*row).sources_at as usize;
+        let kinds_at = start + (*row).sources_len as usize;
+        assert_eq!(
+            site_class(
+                &plans.pool[kinds_at..kinds_at + (*row).arguments as usize],
+                &plans.pool[start..kinds_at],
+                shape.formals as usize,
+            ),
+            SITE,
+            "a call site's class matches its plan"
+        );
+    }
     let pool = interp.bytecode.call_plans.pool.as_ptr();
     let sources = pool.add((*row).sources_at as usize);
-    let sources_len = (*row).sources_len as usize;
+    let sources_len = if SITE == GENERIC_SITE {
+        (*row).sources_len as usize
+    } else {
+        site_count
+    };
     let kinds = sources.add(sources_len);
     let (dots, dots_count) = if SPREAD {
         let spread = kinds.add(site_count);
@@ -9993,17 +10061,18 @@ unsafe fn push_planned_frame<
             cell = cell.cdr();
             continue;
         }
-        let value = if kind == ARGUMENT_VALUE {
+        let class = site_kind(SITE, const { site_kinds(SITE) }, index, kind);
+        let value = if class == SITE_VALUE {
             expression
         } else {
             let eager_value = if !eager
-                || kind < ARGUMENT_CODE
+                || class == SITE_OTHER && kind < ARGUMENT_CODE
                 || written >= 64
                 || ((*row).never_eager & (1 << written) != 0
                     && !syntax::testing::invariants_enabled())
             {
                 None
-            } else if kind == ARGUMENT_CODE {
+            } else if class == SITE_CODE {
                 // Code that reads only the caller's slots computes the value the callee would
                 // force, since neither the callee nor the site's other arguments can assign.
                 if BY_NAME || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
@@ -10050,7 +10119,7 @@ unsafe fn push_planned_frame<
                 }
             } else if BY_NAME {
                 effects::eager_argument(expression, caller_env)
-            } else if kind >= 0 {
+            } else if class == SITE_SLOT {
                 let value = *state.header.add(1 + kind as usize);
                 if value == missing_value {
                     None
@@ -10078,7 +10147,7 @@ unsafe fn push_planned_frame<
                         } else {
                             eval::env_reference(caller_env, expression)
                         }
-                    } else if kind == ARGUMENT_CODE {
+                    } else if class == SITE_CODE {
                         // The pool's next reference, given back by the last call from this
                         // site with the same code, needs only its target aimed.
                         let index = interp.references_used as usize;
@@ -10162,7 +10231,11 @@ unsafe fn push_planned_frame<
             "a spread plan disagrees with matching the call's arguments"
         );
     }
-    let formals = (shape.formals as usize).min(sources_len);
+    let formals = if SITE == GENERIC_SITE {
+        (shape.formals as usize).min(sources_len)
+    } else {
+        site_count
+    };
     // With no blocked formal, and every formal some first read follows bound to a plain atomic
     // value, `effects::demoted`'s shortcut demotes nothing and no argument goes into `...`.
     let keeps = eager_args != 0
@@ -10175,7 +10248,11 @@ unsafe fn push_planned_frame<
                 if index >= sources_len {
                     continue;
                 }
-                let source = *sources.add(index);
+                let source = if SITE == GENERIC_SITE {
+                    *sources.add(index)
+                } else {
+                    index as i32
+                };
                 if source < 0 {
                     if source != eval::LITERAL_DEFAULT {
                         break 'keeps false;
@@ -10290,7 +10367,11 @@ unsafe fn push_planned_frame<
     let (mut missing, mut promised) = (0u64, 0u64);
     let (mut formal, mut formal_index) = (function.car(), 0);
     for index in 0..formals {
-        let source = *sources.add(index);
+        let source = if SITE == GENERIC_SITE {
+            *sources.add(index)
+        } else {
+            index as i32
+        };
         let value = if source >= 0 {
             (*args.add(source as usize)).value
         } else if source == eval::DOTS_SOURCE {
@@ -12745,6 +12826,9 @@ struct PlanRow {
     shape: eval::CallShape,
     /// How many `for` loops the body has.
     loops: u16,
+    /// The site class the arguments' kinds and sources make ([`site_class`]), set when the
+    /// plan prepares for a frame on its slots.
+    class: u8,
     flags: u8,
     /// The formals some formal's first read follows ([`effects::order_words`]'s second word),
     /// kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
@@ -12805,6 +12889,95 @@ const ARGUMENT_BY_NAME: i32 = -4;
 /// The kind of the `...` a spread plan's site passes ([`PLAN_SPREAD`]): the arguments the
 /// calling frame's `...` slot collected go in its place.
 const ARGUMENT_DOTS: i32 = -5;
+
+/// The [`push_planned_frame`] instance for any site. Every other instance is for a site
+/// class ([`PlanRow::class`]), numbered from 1 to [`SITE_CLASSES`]: sites whose arguments bind
+/// the formals at their positions, one each, with none passed through `...`. The classes of
+/// each argument count follow those of the count before, and within a count each argument's
+/// site kind ([`SITE_SLOT`], [`SITE_CODE`], [`SITE_VALUE`]) is a digit in base 3, the first
+/// argument's lowest.
+pub const GENERIC_SITE: u8 = 0;
+/// How many site classes there are: 1 + 3 + 9 + 27 for up to [`SITE_ARGUMENTS`].
+pub const SITE_CLASSES: usize = 40;
+/// The site kinds of an argument: any kind but these three, a variable in the caller's
+/// slots, code reading only them, and a value.
+const SITE_OTHER: u8 = 0;
+const SITE_SLOT: u8 = 1;
+const SITE_CODE: u8 = 2;
+const SITE_VALUE: u8 = 3;
+/// The most arguments a site class has.
+const SITE_ARGUMENTS: usize = 3;
+
+/// The class of a site whose arguments have the plan `kinds` and bind `sources`, called from
+/// a frame on its slots, or [`GENERIC_SITE`].
+fn site_class(kinds: &[i32], sources: &[i32], formals: usize) -> u8 {
+    if kinds.len() > SITE_ARGUMENTS
+        || formals != kinds.len()
+        || sources.len() != kinds.len()
+        || sources
+            .iter()
+            .enumerate()
+            .any(|(index, &source)| source != index as i32)
+    {
+        return GENERIC_SITE;
+    }
+    let mut class = 1 + (3usize.pow(kinds.len() as u32) - 1) / 2;
+    for (index, &kind) in kinds.iter().enumerate() {
+        let digit = match kind {
+            0.. => SITE_SLOT,
+            ARGUMENT_CODE => SITE_CODE,
+            ARGUMENT_VALUE => SITE_VALUE,
+            _ => return GENERIC_SITE,
+        };
+        class += (digit as usize - 1) * 3usize.pow(index as u32);
+    }
+    class as u8
+}
+
+/// How many arguments a site of the specialized class `class` passes.
+const fn site_arity(class: u8) -> usize {
+    let mut arity = 0;
+    let mut first = 1;
+    while class as usize >= first + 3usize.pow(arity as u32) {
+        first += 3usize.pow(arity as u32);
+        arity += 1;
+    }
+    arity
+}
+
+/// The site kind of the argument at `index` with the plan kind `kind`, a constant in a
+/// specialized instance, whose kinds are `kinds` ([`site_kinds`]).
+#[inline(always)]
+const fn site_kind(class: u8, kinds: u8, index: usize, kind: i32) -> u8 {
+    if class == GENERIC_SITE {
+        match kind {
+            0.. => SITE_SLOT,
+            ARGUMENT_CODE => SITE_CODE,
+            ARGUMENT_VALUE => SITE_VALUE,
+            _ => SITE_OTHER,
+        }
+    } else {
+        (kinds >> (2 * index)) & 3
+    }
+}
+
+/// The site kinds of a specialized class's arguments, two bits each, the first argument's
+/// lowest: a constant to shift where [`site_kind`] reads one.
+const fn site_kinds(class: u8) -> u8 {
+    if class == GENERIC_SITE {
+        return 0;
+    }
+    let arity = site_arity(class);
+    let mut digits = class as usize - 1 - (3usize.pow(arity as u32) - 1) / 2;
+    let mut kinds = 0;
+    let mut index = 0;
+    while index < arity {
+        kinds |= ((digits % 3) as u8 + 1) << (2 * index);
+        digits /= 3;
+        index += 1;
+    }
+    kinds
+}
 
 impl CallPlans {
     /// The plan `id` when it belongs to the site at `at` in the code whose constants are
@@ -12880,6 +13053,7 @@ impl CallPlans {
                     arguments: 0,
                     shape: eval::CallShape::default(),
                     loops: 0,
+                    class: GENERIC_SITE,
                     flags: 0,
                     order_reads: 0,
                     never_eager: 0,
@@ -12913,6 +13087,7 @@ impl CallPlans {
             arguments: u16::try_from(arguments).unwrap_or(u16::MAX),
             shape: *shape,
             loops: u16::try_from(loop_count(body)).unwrap_or(u16::MAX),
+            class: GENERIC_SITE,
             flags: if spread.is_empty() { 0 } else { PLAN_SPREAD },
             order_reads: 0,
             never_eager: 0,
@@ -13054,6 +13229,10 @@ unsafe fn prepare_plan(state: &Activation<'_, '_>, id: u32, arguments: Sexp) {
     }
     let start = (row.sources_at + row.sources_len) as usize;
     row.flags |= if on_slots { PLAN_FAST } else { 0 } | if by_name { PLAN_FAST_BY_NAME } else { 0 };
+    if on_slots && !spread {
+        let sources = &plans.pool[row.sources_at as usize..start];
+        row.class = site_class(&kinds, sources, row.shape.formals as usize);
+    }
     plans.pool[start..start + kinds.len()].copy_from_slice(&kinds);
     if let Some(slot) = dots_slot {
         plans.pool[start + kinds.len() + SPREAD_SLOT] = slot as i32;
