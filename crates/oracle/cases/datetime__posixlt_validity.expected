@@ -1,0 +1,244 @@
+[stdout]
+| ## chr1 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element sec 
+| ## chr2 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| ## chr3 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| ## chr4 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| ## chr5 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mon 
+| ## chr6 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| ## chr7 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element wday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element wday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element wday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element wday 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element wday 
+| ## chr8 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element yday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element yday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element yday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element yday 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element yday 
+| ## chr9 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| ## chr10 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "a",      gmtoff = 0L), tzone = "UTC", balanced = TRUE) 
+| 1704164645 
+| "2024 02 03" 
+| "2024 02 a 002 a" 
+| 19724 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "a",      gmtoff = 0L), tzone = "UTC", balanced = NA) 
+| ## chr11 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = NA_integer_), tzone = "UTC", balanced = TRUE) 
+| 1704164645 
+| "2024 02 03" 
+| "2024 02 UTC 002 UTC" 
+| 19724 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = NA_integer_), tzone = "UTC", balanced = NA) 
+| ## log9 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element isdst 
+| ## num10 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a character element zone 
+| 1704164645 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a character element zone 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a character element zone 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a character element zone 
+| ## log2 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element min 
+| ## real4 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 3L, mon = 0L,      year = 124L, wday = 3L, yday = 2L, isdst = 0L, zone = "UTC",      gmtoff = 0L), tzone = "UTC", balanced = TRUE) 
+| 1704251045 
+| "2024 03 03" 
+| "2024 03 UTC 002 UTC" 
+| 19725 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 3L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 0L), tzone = "UTC", balanced = NA) 
+| ## list6 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element year 
+| ## chr4nc 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| ## nc 
+| E doTryCatch(return(expr), name, parentenv, handler) 'x' is not a "POSIXlt" 
+| 1704164642 
+| "2024 02 03" 
+| "2024 02 UTC 002 UTC" 
+| 19724 
+| structure(list(sec = 2, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 0L), tzone = "UTC", balanced = NA) 
+| ## nine 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L), balanced = TRUE) 
+| 1704164645 
+| "2024 02 03" 
+| "2024 02 UTC 002" 
+| 19724 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L), balanced = NA) 
+| ## ten 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC"), balanced = TRUE) 
+| 1704164645 
+| "2024 02 03" 
+| "2024 02 UTC 002" 
+| 19724 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC"), balanced = NA) 
+| ## q10 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 10 with name 'q' which should be 'zone' 
+| 1704164645 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 10 with name 'q' which should be 'zone' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 10 with name 'q' which should be 'zone' 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 10 with name 'q' which should be 'zone' 
+| ## q7 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 7 with name 'q' which should be 'wday' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 7 with name 'q' which should be 'wday' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 7 with name 'q' which should be 'wday' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 7 with name 'q' which should be 'wday' 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 7 with name 'q' which should be 'wday' 
+| ## q9 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 9 with name 'q' which should be 'isdst' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 9 with name 'q' which should be 'isdst' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 9 with name 'q' which should be 'isdst' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 9 with name 'q' which should be 'isdst' 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 9 with name 'q' which should be 'isdst' 
+| ## na5 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has element 5 with name 'NA' which should be 'mon' 
+| ## null11 
+| E doTryCatch(return(expr), name, parentenv, handler) zero-length component [[11]] in non-empty "POSIXlt" structure 
+| 1704164645 
+| E doTryCatch(return(expr), name, parentenv, handler) zero-length component [[11]] in non-empty "POSIXlt" structure 
+| E doTryCatch(return(expr), name, parentenv, handler) zero-length component [[11]] in non-empty "POSIXlt" structure 
+| 19724 
+| E doTryCatch(return(expr), name, parentenv, handler) zero-length component [[11]] in non-empty "POSIXlt" structure 
+| ## one 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| ## lst 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| ## r11 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 3L), tzone = "UTC", balanced = TRUE) 
+| 1704164645 
+| "2024 02 03" 
+| "2024 02 UTC 002 UTC" 
+| 19724 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 3L), tzone = "UTC", balanced = NA) 
+| ## raw3 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| ## emp 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| ## dbl 
+| structure(list(sec = c(5, NA, NA), min = c(4L, NA, NA), hour = c(1L,  NA, NA), mday = c(2L, NA, NA), mon = c(0L, NA, NA), year = c(124L,  NA, NA), wday = c(2L, NA, NA), yday = c(1L, NA, NA), isdst = c(0L,  -1L, -1L), zone = c("UTC", "", ""), gmtoff = c(0L, NA, NA)), tzone = "UTC", balanced = TRUE) 
+| c(1704157445, NA, NA) 
+| c("2024 02 01", NA, NA) 
+| c("2024 02 UTC 002 UTC", NA, NA) 
+| c(19724, NA, NA) 
+| structure(list(sec = c(5, 5, 5), min = c(4L, 4L, 4L), hour = c(1L,  NA, NA), mday = c(2L, 2L, 2L), mon = c(0L, 0L, 0L), year = c(124L,  124L, 124L), wday = c(2L, 2L, 2L), yday = c(1L, 1L, 1L), isdst = c(0L,  0L, 0L), zone = c("UTC", "UTC", "UTC"), gmtoff = c(0L, 0L, 0L )), tzone = "UTC", balanced = NA) 
+| E as.POSIXct.POSIXlt(u, 3) invalid 'tz' value 
+| E format.POSIXlt(xs$chr4, 3) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element mday 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'usetz' argument 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'usetz' argument 
+| "05" 
+| "05.000000" 
+| "05" 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'format' argument 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'fill.only' argument 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'classed' argument 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 0L), tzone = "UTC", balanced = NA) 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'fill.only' argument 
+| E doTryCatch(return(expr), name, parentenv, handler) invalid 'fill.only' argument 
+| E balancePOSIXlt(u) 'x' is not a "POSIXlt" 
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L,      year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "UTC",      gmtoff = 0L), tzone = "UTC", balanced = NA) 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object has a numeric element hour 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+| E doTryCatch(return(expr), name, parentenv, handler) a valid "POSIXlt" object is a list of at least 9 elements 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

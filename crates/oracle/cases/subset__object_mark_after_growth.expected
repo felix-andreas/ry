@@ -1,0 +1,33 @@
+[stdout]
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] FALSE
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| NULL
+| 
+| [[3]]
+| NULL
+| 
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| list(1, NULL, NULL)

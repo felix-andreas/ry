@@ -1,0 +1,16 @@
+[stdout]
+| bytes unknown 
+| [1] 5a fe 62
+| bytes 
+| [1] 5a fe 62
+| bytes unknown 
+| [1] 61 fe 62
+| bytes unknown 
+| [1] 5a fe 62
+| bytes unknown 
+| [1] 61 fe 62
+[messages]
+[warnings]
+[errors]
+- translating strings with "bytes" encoding is not allowed (in `substr<-`(`*tmp*`, 2, 3, value = "é"))
+[value]

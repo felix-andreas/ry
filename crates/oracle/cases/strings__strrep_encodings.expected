@@ -1,0 +1,25 @@
+[stdout]
+| [1] "latin1"  "UTF-8"   "unknown" "unknown"
+| [[1]]
+| [1] e9 e9
+| 
+| [[2]]
+| [1] c3 a9 c3 a9
+| 
+| [[3]]
+| [1] 61 61
+| 
+| [[4]]
+| [1] 4e 41
+| 
+| [1] "bytes"
+| [1] e9 e9 e9
+| [1] "unknown"
+| [1] e9 e9
+| [1] ""
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| ""

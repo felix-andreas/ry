@@ -1,0 +1,27 @@
+[stdout]
+| matrix(c("a", "b"), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| matrix(c("a", "b"), 2, dimnames = list(NULL, n)) : 1505 1505 1505 
+| matrix(1:2, 2, dimnames = list(p, n)) : 1502 1000 1000 
+| matrix(c("a", "b"), 2, dimnames = list(c(n, "b"), NULL)) : 1505 1505 1505 
+| matrix(1:2, 2, dimnames = list(c(n, "b"), NULL)) : 1505 1505 1505 
+| matrix(c(TRUE, NA), 2, dimnames = list(p, n)) : 1502 1000 1000 
+| matrix(as.raw(1:2), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| matrix(list(1, "b"), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| matrix(list(n, "b"), 2) : 118 118 118 
+| matrix(c(1.5, 2), 2, dimnames = list(p, n)) : 1502 1000 1000 
+| table(c(n, "b")) : 0 1501 1501 1501 1501 
+| data.frame(a = c(n, "b")) : 1502 1502 1502 
+| noquote(matrix(c("a", "b"), 2, dimnames = list(p, n))) : 1502 1502 1502 
+| matrix(c("a", NA), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| matrix(c("a", "b"), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| matrix(c(n, "b"), 2) : 1507 1507 1507 
+| matrix(c("a", NA), 2, dimnames = list(p, n)) : 1502 1502 1502 
+| m : 1502 1000 1000 3 3 3 
+| m + 0.5 : 1502 1000 1000 5 5 5 
+| m > 2 : 1502 1000 1000 6 6 6 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

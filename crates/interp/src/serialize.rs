@@ -1955,6 +1955,11 @@ unsafe fn do_unserialize(call: &Call<'_>) -> R<Sexp> {
         let bytes = values::raws(source).to_vec();
         return unserialize(&bytes, call.arg(1));
     }
+    if source.kind() == SexpType::String {
+        return Err(error(
+            "character vectors are no longer accepted by unserialize()",
+        ));
+    }
     let hook = call.arg(1);
     crate::connections::with_binary_input(source, |con| unserialize_connection(con, hook))
 }

@@ -85,6 +85,7 @@ pub unsafe fn lower_script(script: &Script<'_>, srcfile: Sexp) -> R<Sexp> {
             source: source.as_ref(),
             owner: node,
             typed,
+            known_utf8: script.known_utf8,
             placeholder: None,
         };
         let cursor = node.node_ref();
@@ -121,7 +122,8 @@ pub struct Script<'text> {
     root: SyntaxNode,
     pub expressions: Vec<SyntaxNode>,
     /// Whether GNU R's parser would know the text to be UTF-8 (its `known_to_be_utf8`), which
-    /// decides whether srcref and parse-data columns count characters or bytes.
+    /// decides whether srcref and parse-data columns count characters or bytes, and whether a
+    /// non-ASCII string literal carries the UTF-8 mark.
     known_utf8: bool,
 }
 
@@ -1683,6 +1685,8 @@ struct Lowering<'a> {
     source: Option<&'a SourceMap<'a>>,
     owner: &'a SyntaxNode,
     typed: bool,
+    /// See [`Script::known_utf8`].
+    known_utf8: bool,
     /// Inside the right side of a pipe that passes its left side through a placeholder: the
     /// tree position of that `_` and the lowered left side, which stands in its place.
     placeholder: Option<(u32, Sexp)>,
@@ -1694,6 +1698,7 @@ impl<'a> Lowering<'a> {
             source,
             owner,
             typed: true,
+            known_utf8: true,
             placeholder: None,
         }
     }
@@ -1738,7 +1743,7 @@ unsafe fn lower(node: NodeRef<'_>, context: Lowering<'_>) -> R<Sexp> {
             let token = significant_tokens(node)
                 .next()
                 .ok_or_else(|| error("empty literal"))?;
-            literal(token)
+            literal(token, context.known_utf8)
         }
         SyntaxKind::PAREN_EXPR => {
             let value = match expression_children(node).first() {
@@ -1845,7 +1850,7 @@ unsafe fn lower(node: NodeRef<'_>, context: Lowering<'_>) -> R<Sexp> {
                     let token = significant_tokens(node)
                         .next_back()
                         .ok_or_else(|| error("missing name"))?;
-                    (lower(left, context)?, literal(token)?)
+                    (lower(left, context)?, literal(token, context.known_utf8)?)
                 }
                 _ => return Err(error("malformed extraction")),
             };
@@ -2122,16 +2127,7 @@ unsafe fn format_string(node: NodeRef<'_>, context: Lowering<'_>) -> R<Sexp> {
         match child {
             NodeOrToken::Token(token) if token.kind() == SyntaxKind::FSTRING_TEXT => {
                 let text = token.text().replace("{{", "{").replace("}}", "}");
-                let (bytes, native) =
-                    unescape_bytes(&text).map_err(|failure| error(failure.message))?;
-                let encoding = if native {
-                    Encoding::Native
-                } else {
-                    Encoding::Utf8
-                };
-                let piece = alloc(SexpType::String, 1)?;
-                values::set_elt(piece, 0, values::mkchar_bytes(&bytes, encoding)?);
-                items.push((nil(), piece));
+                items.push((nil(), string_literal_value(&text, context.known_utf8)?));
             }
             NodeOrToken::Node(interpolation)
                 if interpolation.kind() == SyntaxKind::FSTRING_INTERPOLATION =>
@@ -2187,7 +2183,7 @@ unsafe fn match_expression(node: NodeRef<'_>, context: Lowering<'_>) -> R<Sexp> 
         let &pattern_node = parts
             .next()
             .ok_or_else(|| error("a `match` arm needs a pattern"))?;
-        arm_items.push((nil(), pattern(pattern_node)?));
+        arm_items.push((nil(), pattern(pattern_node, context.known_utf8)?));
         for &part in parts {
             if part.kind() == SyntaxKind::MATCH_GUARD {
                 let condition = *expression_children(part)
@@ -2210,7 +2206,7 @@ unsafe fn match_expression(node: NodeRef<'_>, context: Lowering<'_>) -> R<Sexp> 
 /// binding are symbols, a literal is its constant (a negative number folded), and tag, tuple
 /// and record patterns are `.ry_tag`, `.ry_tuple` and `.ry_record` calls, with the symbol `..`
 /// for the rest and `|` and `(` calls for alternatives and grouping.
-unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
+unsafe fn pattern(node: NodeRef<'_>, known_utf8: bool) -> R<Sexp> {
     match node.kind() {
         SyntaxKind::PATTERN_WILDCARD => install("_"),
         SyntaxKind::PATTERN_REST if node.text() == ".." => install(".."),
@@ -2231,7 +2227,7 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
             if token.kind() == SyntaxKind::SUFFIXED_NUMBER {
                 return suffixed_number_value(token.text(), negative);
             }
-            let value = literal(token)?;
+            let value = literal(token, known_utf8)?;
             if negative { negate(value) } else { Ok(value) }
         }
         SyntaxKind::PATTERN_TAG => {
@@ -2239,12 +2235,12 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
                 .ok_or_else(|| error("a tag pattern needs a name"))?;
             let mut items = vec![(nil(), install(".ry_tag")?), (nil(), tag_name(name)?)];
             if let Some(list) = child_of_kind(node, SyntaxKind::PATTERN_LIST) {
-                items.extend(pattern_items(list)?);
+                items.extend(pattern_items(list, known_utf8)?);
             }
             values::pairlist(&items, SexpType::Language)
         }
         SyntaxKind::PATTERN_LIST => {
-            let entries = pattern_items(node)?;
+            let entries = pattern_items(node, known_utf8)?;
             let record = entries.iter().any(|(tag, _)| *tag != nil());
             let head = install(if record { ".ry_record" } else { ".ry_tuple" })?;
             let mut items = vec![(nil(), head)];
@@ -2254,7 +2250,7 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
         SyntaxKind::PATTERN_OR => {
             let mut alternatives = expression_children(node)
                 .into_iter()
-                .map(|child| pattern(child));
+                .map(|child| pattern(child, known_utf8));
             let mut result = alternatives
                 .next()
                 .ok_or_else(|| error("empty alternative pattern"))??;
@@ -2268,7 +2264,7 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
         SyntaxKind::PATTERN_ARRAY => {
             let mut items = vec![(nil(), install(".ry_array")?)];
             for child in expression_children(node) {
-                items.push((nil(), pattern(child)?));
+                items.push((nil(), pattern(child, known_utf8)?));
             }
             values::pairlist(&items, SexpType::Language)
         }
@@ -2281,20 +2277,23 @@ unsafe fn pattern(node: NodeRef<'_>) -> R<Sexp> {
                 .into_iter()
                 .rfind(|child| child.kind() == SyntaxKind::NAME)
                 .ok_or_else(|| error("`as` needs a name after it"))?;
-            values::call(install(".ry_as")?, &[pattern(inner)?, name_symbol(name)?])
+            values::call(
+                install(".ry_as")?,
+                &[pattern(inner, known_utf8)?, name_symbol(name)?],
+            )
         }
         SyntaxKind::PATTERN_PAREN => {
             let inner = expression_children(node)
                 .into_iter()
                 .next()
                 .ok_or_else(|| error("empty pattern group"))?;
-            values::call(symbols().paren, &[pattern(inner)?])
+            values::call(symbols().paren, &[pattern(inner, known_utf8)?])
         }
         _ => Err(error(format!("unexpected '{}' in a pattern", node.text()))),
     }
 }
 
-unsafe fn pattern_items(list: NodeRef<'_>) -> R<Vec<(Sexp, Sexp)>> {
+unsafe fn pattern_items(list: NodeRef<'_>, known_utf8: bool) -> R<Vec<(Sexp, Sexp)>> {
     let mut items = Vec::new();
     for child in expression_children(list) {
         if child.kind() == SyntaxKind::PATTERN_FIELD {
@@ -2305,12 +2304,12 @@ unsafe fn pattern_items(list: NodeRef<'_>) -> R<Vec<(Sexp, Sexp)>> {
                 .into_iter()
                 .find(|part| part.kind() != SyntaxKind::NAME)
             {
-                Some(value) => pattern(value)?,
+                Some(value) => pattern(value, known_utf8)?,
                 None => name_symbol(name)?,
             };
             items.push((name_symbol(name)?, value));
         } else {
-            items.push((nil(), pattern(child)?));
+            items.push((nil(), pattern(child, known_utf8)?));
         }
     }
     Ok(items)
@@ -2376,7 +2375,7 @@ unsafe fn argument_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, S
     if !has_equals {
         return match node.children().find(|element| !element.kind().is_trivia()) {
             Some(NodeOrToken::Node(child)) => Ok((nil(), lower(child, context)?)),
-            Some(NodeOrToken::Token(token)) => Ok((nil(), literal(token)?)),
+            Some(NodeOrToken::Token(token)) => Ok((nil(), literal(token, context.known_utf8)?)),
             None => Ok((nil(), missing_arg())),
         };
     }
@@ -2396,7 +2395,7 @@ unsafe fn argument_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, S
                 tag = tag_from_token(token)?;
             }
             NodeOrToken::Node(child) => value = lower(child, context)?,
-            NodeOrToken::Token(token) => value = literal(token)?,
+            NodeOrToken::Token(token) => value = literal(token, context.known_utf8)?,
         }
     }
     Ok((tag, value))
@@ -2524,13 +2523,13 @@ unsafe fn parameter_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, 
             NodeOrToken::Node(child) if child.kind().is_erased() => {}
             NodeOrToken::Node(child) if !after_equals => tag = tag_from_node(child)?,
             NodeOrToken::Node(child) => default = lower(child, context)?,
-            NodeOrToken::Token(token) => default = literal(token)?,
+            NodeOrToken::Token(token) => default = literal(token, context.known_utf8)?,
         }
     }
     Ok((tag, default))
 }
 
-unsafe fn literal(token: TokenRef<'_>) -> R<Sexp> {
+unsafe fn literal(token: TokenRef<'_>, known_utf8: bool) -> R<Sexp> {
     let text = token.text();
     let known = crate::heap().known();
     match token.kind() {
@@ -2571,18 +2570,19 @@ unsafe fn literal(token: TokenRef<'_>) -> R<Sexp> {
         }
         SyntaxKind::STRING => {
             let inner = &text[1..text.len().saturating_sub(1).max(1)];
-            let (bytes, native) =
-                unescape_bytes(inner).map_err(|failure| error(failure.message))?;
-            let encoding = if native {
-                Encoding::Native
-            } else {
-                Encoding::Utf8
-            };
-            let result = alloc(SexpType::String, 1)?;
-            values::set_elt(result, 0, values::mkchar_bytes(&bytes, encoding)?);
-            Ok(result)
+            string_literal_value(inner, known_utf8)
         }
-        SyntaxKind::RAW_STRING => values::scalar_string(raw_string_content(text)),
+        SyntaxKind::RAW_STRING => {
+            let content = raw_string_content(text);
+            if known_utf8 {
+                values::scalar_string(content)
+            } else {
+                let bytes = values::unescape_invalid_bytes(content)
+                    .unwrap_or_else(|| content.as_bytes().to_vec());
+                let chars = values::mkchar_bytes(&bytes, Encoding::Native)?;
+                values::scalar_string_charsxp(chars)
+            }
+        }
         SyntaxKind::TRUE_KW => Ok(values::fresh_logical(1)?),
         SyntaxKind::FALSE_KW => Ok(values::fresh_logical(0)?),
         SyntaxKind::NULL_KW => Ok(known.nil),
@@ -2638,6 +2638,30 @@ pub fn unescape(text: &str) -> Result<String, String> {
     Ok(values::escape_invalid_bytes(&bytes).into_owned())
 }
 
+/// The string vector of the literal whose quoted text is `text`. As in GNU R, a non-ASCII
+/// literal is marked as UTF-8 when it holds a `\u` escape, or when the parser knows the whole
+/// text to be UTF-8 and the literal has no byte escape; otherwise it carries no mark.
+unsafe fn string_literal_value(text: &str, known_utf8: bool) -> R<Sexp> {
+    let (bytes, mark) = unescape_bytes(text).map_err(|failure| error(failure.message))?;
+    let encoding = match mark {
+        LiteralMark::Unicode => Encoding::Utf8,
+        LiteralMark::Text if known_utf8 => Encoding::Utf8,
+        LiteralMark::Text | LiteralMark::Bytes => Encoding::Native,
+    };
+    values::scalar_string_charsxp(values::mkchar_bytes(&bytes, encoding)?)
+}
+
+/// What a string literal holds that decides its encoding mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiteralMark {
+    /// Text alone.
+    Text,
+    /// An octal or `\x` escape, or a byte outside UTF-8.
+    Bytes,
+    /// A `\u` escape, which cannot appear beside a byte escape.
+    Unicode,
+}
+
 /// A string escape GNU R's lexer rejects: the class of its parse error, the message, and the
 /// byte offset of the last character the lexer read, which is where GNU R reports it.
 pub struct EscapeFailure {
@@ -2648,29 +2672,29 @@ pub struct EscapeFailure {
 }
 
 /// Resolves R's string escapes. Octal and `\x` escapes give single bytes, so the result need
-/// not be UTF-8; the flag says whether the literal holds such an escape or a byte outside UTF-8,
-/// which leaves the string in the native encoding instead of marked as UTF-8, as in GNU R.
-pub fn unescape_bytes(text: &str) -> Result<(Vec<u8>, bool), EscapeFailure> {
+/// not be UTF-8.
+pub fn unescape_bytes(text: &str) -> Result<(Vec<u8>, LiteralMark), EscapeFailure> {
     let mut bytes = Vec::with_capacity(text.len());
-    let mut native = false;
+    let mut mark = LiteralMark::Text;
     let decoded = unescape_quoted(text, |piece| match piece {
         EscapePiece::Text(character) => match escaped_byte(character) {
             Some(byte) => {
                 bytes.push(byte);
-                native = true;
+                mark = LiteralMark::Bytes;
             }
             None => bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes()),
         },
         EscapePiece::Byte(byte) => {
             bytes.push(byte);
-            native = true;
+            mark = LiteralMark::Bytes;
         }
         EscapePiece::Unicode(character) => {
+            mark = LiteralMark::Unicode;
             bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
         }
     });
     let Err(refused) = decoded else {
-        return Ok((bytes, native));
+        return Ok((bytes, mark));
     };
     let letter = |upper| if upper { 'U' } else { 'u' };
     let (class, message, value) = match refused.kind {

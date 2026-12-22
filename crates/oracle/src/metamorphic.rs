@@ -601,9 +601,10 @@ enum FileFormat {
 
 /// Strings that stress a text round trip beyond the zoo's: bytes that are not valid UTF-8 with
 /// no mark, a byte order mark, and every character a reader may take for a separator, a quote,
-/// a comment or a missing value.
+/// a comment or a missing value. None holds the byte `\xff`, which GNU R's text connections
+/// take for the end of the file.
 const IO_STRINGS: [&str; 26] = [
-    "\"a\\xffb\"",
+    "\"a\\xfeb\"",
     "\"\\xe9t\\xe9\"",
     "\"\\xc3\"",
     "\"\\ufeffbom\"",
@@ -1112,11 +1113,24 @@ fn io_episode(zoo: &mut Zoo, number: usize) -> String {
     ];
     for _ in 0..2 + zoo.rng.below(3) {
         // One read in eight is of another format's reader: a reader handed a file it does not
-        // understand must refuse it the way GNU R does.
+        // understand must refuse it the way GNU R does. A saved file is not text, and where GNU
+        // R's text readers stop in one follows from its parser's and its buffers' internals.
         let mismatched = zoo.rng.chance(1, 8);
+        let saved = matches!(
+            format,
+            FileFormat::Serialized | FileFormat::Compressed | FileFormat::Image
+        );
         let readers: Vec<&str> = IO_READERS
             .iter()
-            .filter(|(read, _)| mismatched || *read == format)
+            .filter(|(read, _)| {
+                *read == format
+                    || mismatched
+                        && !(saved
+                            && matches!(
+                                read,
+                                FileFormat::Lines | FileFormat::Table | FileFormat::Source
+                            ))
+            })
             .map(|(_, reader)| *reader)
             .filter(|reader| !(gzip && STORED_BYTES.iter().any(|read| reader.contains(read))))
             .collect();
@@ -1283,7 +1297,7 @@ const NON_ASCII_STRINGS: [&str; 7] = [
 const OTHER_ENCODING_STRINGS: [&str; 4] = [
     "`Encoding<-`(\"caf\\xe9\", \"latin1\")",
     "`Encoding<-`(\"\\xfc\", \"latin1\")",
-    "`Encoding<-`(\"a\\xffb\", \"bytes\")",
+    "`Encoding<-`(\"a\\xfeb\", \"bytes\")",
     "enc2native(\"\\u00e9\")",
 ];
 const ODD_STRINGS: [&str; 5] = [

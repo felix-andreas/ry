@@ -4068,11 +4068,7 @@ pub(crate) fn assign_subset<'s>(
         }
     };
     let mut result = if target_kind != object.r_type() {
-        let converted = handles::coerce(context, object, target_kind)?;
-        match handles::unreferenced(converted) {
-            Some(converted) if !converted.get().is(object) => converted,
-            _ => handles::shallow_copy(context, converted)?,
-        }
+        handles::coerce_target(context, object, target_kind)?
     } else {
         unshared(context, object)?
     };
@@ -4864,8 +4860,8 @@ fn grow_in_caller<'s, T: Growable>(
         }
         None => None,
     };
-    // The S4 bit travels with the attributes, and a vector may carry it without any.
-    if !only_names || handles::is_s4(vector.value()) {
+    // The object and S4 bits travel with the attributes, and a vector may carry them without any.
+    if !only_names || handles::is_object(vector.value()) || handles::is_s4(vector.value()) {
         handles::copy_most_attributes(context, vector.value(), &mut result, false)?;
     }
     Ok(Grown {
@@ -5152,7 +5148,9 @@ pub(crate) fn assign_subset2<'s>(
     if !is_vector {
         return Err(not_subsettable_error(context, Some(call), object));
     }
-    if kind.is_atomic() {
+    // A subscript of several elements is refused before the value is looked at.
+    let is_path = matches!(indices, &[index] if handles::length(context, index) > 1);
+    if kind.is_atomic() && !is_path {
         atomic_replacement_check(context, value)?;
     }
     // GNU R looks for a missing subscript in the first position, and in the others only once
@@ -5343,7 +5341,7 @@ fn assign_one<'s>(
         };
         if !value.r_type().is_atomic() {
             // A list or expression value turns the vector into one of its kind.
-            let list = handles::coerce(context, object, value.r_type())?;
+            let list = handles::coerce_target(context, object, value.r_type())?.finish();
             return assign_one(context, list, position, value, call, level, false);
         }
         return assign_subset(context, object, &[position], value, call);
@@ -5701,6 +5699,29 @@ pub(crate) fn assign_dollar<'s>(
         }
         _ => return Err(not_subsettable_error(context, Some(call), object)),
     };
+    // GNU R's `$<-` stores a value of any type into an element the expression has, and turns the
+    // expression into a list to add one.
+    let list = if kind == SexpType::Expression && value.r_type() != SexpType::Nil {
+        let exact = Lookup::Element {
+            exact: Some(true),
+            call: None,
+        };
+        let names = names_of(context, list)?;
+        if let Some(position) = name_position(context, names, name, exact)? {
+            let mut assigned = unshared(context, list)?;
+            if let Some(elements) = assigned.narrow::<Expression>() {
+                elements
+                    .write(context)
+                    .split_elements()
+                    .0
+                    .set(position, value);
+            }
+            return Ok(assigned.finish());
+        }
+        handles::coerce(context, list, SexpType::List)?
+    } else {
+        list
+    };
     // GNU R's `$<-` matches an `NA` name with nothing, where its `[[<-` reads one as the text
     // "NA", so a list with such a name is assigned by position.
     if name.bytes(context) == b"NA"
@@ -5734,9 +5755,6 @@ pub(crate) fn assign_dollar<'s>(
         && names_of(context, list)?.r_type() == SexpType::Nil
     {
         if let Some(list) = dense::<List>(context, list)? {
-            return first_named_element(context, list, name, value);
-        }
-        if let Some(list) = dense::<Expression>(context, list)? {
             return first_named_element(context, list, name, value);
         }
     }
@@ -5867,11 +5885,8 @@ fn do_set_length<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     if handles::length(context, value) != 1 {
         return Err(error("wrong length for 'value' argument"));
     }
-    let new_length = handles::real_scalar(context, value);
-    if new_length.is_nan() || new_length < 0.0 {
-        return Err(error("invalid value"));
-    }
-    let new_length = new_length as usize;
+    let new_length = usize::try_from(handles::vector_size(context, value)?)
+        .map_err(|_| error("invalid value"))?;
     match object.r_type() {
         SexpType::Nil => {
             if new_length > 0 {
@@ -5881,7 +5896,9 @@ fn do_set_length<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
         }
         // A pairlist keeps its leading cells with their tags and grows with untagged NULLs.
         SexpType::Pairlist => return handles::pairlist_prefix(context, object, new_length),
-        kind if !kind.is_vector() => return Err(arguments.error("invalid argument")),
+        kind if !kind.is_vector() => {
+            return Err(error("cannot set length of non-(vector or list)"));
+        }
         _ => {}
     }
     // GNU returns the object itself when the length is unchanged, so every attribute survives;
@@ -5953,7 +5970,7 @@ fn do_set_length<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
                 }
             },
         ),
-        _ => Err(arguments.error("invalid argument")),
+        _ => Err(error("cannot set length of non-(vector or list)")),
     }
 }
 
@@ -6447,6 +6464,11 @@ pub fn assign_attribute<'s>(
     call: Option<Local<'s>>,
 ) -> R<()> {
     if value.r_type() != SexpType::Nil {
+        // The check on `tsp` comes first: it has its own message for a function or a symbol.
+        if name.is(symbol(|symbols| symbols.tsp)) && object.get().r_type() != SexpType::Nil {
+            let value = time_series_attribute(context, object.get(), value)?;
+            return set_attribute(context, object, name, value);
+        }
         values::check_attributable(object.get().r_type())?;
     }
     if name.is(symbol(|symbols| symbols.comment))
@@ -6497,6 +6519,72 @@ pub unsafe fn set_attribute_checked(object: Sexp, symbol: Sexp, value: Sexp, cal
         let value = handles::adopt(context, value);
         let call = (call != unbound()).then(|| handles::adopt(context, call));
         assign_attribute(context, &mut object, Gc::adopt(symbol), value, call)
+    })
+}
+
+/// GNU R's `tspgets`: the start, end and frequency `value` of a time series as a plain double
+/// vector, once they agree with the number of rows of `object`.
+pub fn time_series_attribute<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    value: Local<'s>,
+) -> R<Local<'s>> {
+    let is_numeric = match value.r_type() {
+        SexpType::Integer => !handles::inherits(context, value, "factor"),
+        SexpType::Logical | SexpType::Real => true,
+        _ => false,
+    };
+    if is_s4(object) {
+        return match is_numeric {
+            true => Ok(value),
+            false => Err(error("'tsp' attribute must be numeric")),
+        };
+    }
+    if !is_numeric || handles::length(context, value) != 3 {
+        return Err(error("'tsp' attribute must be numeric of length three"));
+    }
+    let numbers = handles::coerce(context, value, SexpType::Real)?;
+    let [start, end, frequency] = match handles::dense::<Real>(context, numbers)? {
+        Some(numbers) => match numbers.as_slice(context) {
+            &[start, end, frequency] => [start, end, frequency],
+            _ => return Err(error("'tsp' attribute must be numeric of length three")),
+        },
+        None => return Err(error("'tsp' attribute must be numeric of length three")),
+    };
+    if frequency <= 0.0 {
+        return Err(error("invalid time series parameters specified (0)"));
+    }
+    let rows = match handles::dims(context, object).as_deref() {
+        Some(&[rows, ..]) => rows,
+        _ if object.r_type().is_vector() || object.r_type() == SexpType::Pairlist => {
+            handles::length(context, object)
+        }
+        _ => return Err(error("object is not a matrix")),
+    };
+    if rows == 0 {
+        return Err(error("cannot assign 'tsp' to zero-length vector"));
+    }
+    if (end - start - (rows as f64 - 1.0) / frequency).abs() > 1e-5 {
+        return Err(error("invalid time series parameters specified (1)"));
+    }
+    let mut stored = context.alloc::<Real>(3)?;
+    stored
+        .as_mut_slice()
+        .copy_from_slice(&[start, end, frequency]);
+    Ok(stored.finish().value())
+}
+
+/// [`time_series_attribute`] for raw callers.
+///
+/// # Safety
+///
+/// The caller is on the interpreter's thread and holds no reference into the heap, and both
+/// are live.
+pub unsafe fn checked_time_series(object: Sexp, value: Sexp) -> R<Sexp> {
+    handles::in_caller_scope(|context| {
+        let object = handles::held(context, object);
+        let value = handles::held(context, value);
+        Ok(time_series_attribute(context, object, value)?.raw())
     })
 }
 

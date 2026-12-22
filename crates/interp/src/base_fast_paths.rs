@@ -1434,7 +1434,18 @@ fn native_inherits<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Lo
     if handles::is_s4(x) || what.r_type() != SexpType::String {
         return Ok(None);
     }
-    let which = which.is_some_and(|which| handles::logical_scalar(context, which) == 1);
+    let which = match which {
+        None => false,
+        Some(which)
+            if which.r_type() == SexpType::Logical && handles::length(context, which) == 1 =>
+        {
+            match handles::logical_scalar(context, which) {
+                NA_LOGICAL => return Ok(None),
+                which => which == 1,
+            }
+        }
+        Some(_) => return Ok(None),
+    };
     crate::attribute_access::inherits(context, x, what, which).map(Some)
 }
 
@@ -4212,6 +4223,12 @@ fn do_deparse<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         let Some(backtick) = argument(context, frame, backtick_symbol)? else {
             return decline();
         };
+        // The R body raises the error, and the kernel must not warn about the cutoff before it.
+        if backtick.r_type() != SexpType::Nil
+            && handles::logical_scalar(context, backtick) == NA_LOGICAL
+        {
+            return decline();
+        }
         backtick
     };
     let Some(control) = argument(context, frame, handles::symbol(|symbols| symbols.control))?

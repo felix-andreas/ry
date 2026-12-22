@@ -8688,12 +8688,17 @@ fn do_nargs<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Lo
 fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
     let environment = arguments.environment(context)?;
     let count = handles::evaluate(context, arguments.value(0), environment)?;
-    let count = handles::integer_scalar(context, count).max(0) as usize;
-    let function = handles::evaluate(context, arguments.value(1), environment)?;
+    let count = handles::integer_scalar_warning(context, count)?.max(0) as usize;
+    let function = match arguments.value(1).downcast::<Symbol>() {
+        Some(name) => function_value(context, name, environment, None)?,
+        None => handles::evaluate(context, arguments.value(1), environment)?,
+    };
+    if !values::is_function_type(function.r_type()) {
+        return Err(error("attempt to apply non-function"));
+    }
     // The callee's arguments are the call's own cells after `n` and `FUN` whenever the special
     // received them unchanged, which is every call written in source, so `Reduce` and the
     // apply family pay no pairlist per call. GNU R conses the same tail into one new call.
-    // A call without `FUN` reaches the "attempt to apply non-function" error below, as in GNU R.
     let rest = match call_tail(context, arguments) {
         Some(rest) => rest,
         None => {
@@ -10291,6 +10296,12 @@ pub fn complex_assign<'s>(
         true => enclosure_of(context, environment)?,
         false => environment,
     };
+    if let Some(index) = dot_dot_position(inner.read(context).name().bytes()) {
+        return Err(handles::error_in(
+            whole,
+            format!("..{index} used in an incorrect context, no ... to look in"),
+        ));
+    }
     let Some(mut base) = variable(context, inner, lookup_environment)? else {
         // GNU R evaluates the name in the enclosure and names the call whose frame that is, or
         // no call when the enclosure is not a frame's.

@@ -1,0 +1,92 @@
+[stdout]
+| expression(a = 2, b = x)
+| attr(,"note")
+| [1] "n"
+| $a
+| [1] 1
+| 
+| $b
+| x
+| 
+| $c
+| [1] 2
+| 
+| attr(,"note")
+| [1] "n"
+| expression(b = x)
+| attr(,"note")
+| [1] "n"
+| expression(a = 1, b = x)
+| attr(,"note")
+| [1] "n"
+| [[1]]
+| [1] 1
+| 
+| $c
+| [1] 2
+| 
+| $c
+| [1] 2
+| 
+| expression()
+| expression(a = 1, b = x, c = 2)
+| attr(,"note")
+| [1] "n"
+| $a
+| [1] 1
+| 
+| $b
+| x
+| 
+| $c
+| [1] 1 2
+| 
+| attr(,"note")
+| [1] "n"
+| expression(a = 1:2, b = x)
+| attr(,"note")
+| [1] "n"
+| expression(a = .Primitive("sum"), b = x)
+| attr(,"note")
+| [1] "n"
+| expression(a = list(1), b = x)
+| attr(,"note")
+| [1] "n"
+| E ..1[1] <- 1 ..1 used in an incorrect context, no ... to look in 
+| E f() the ... list contains fewer than 1 element 
+| E f(1) ..1 used in an incorrect context, no ... to look in 
+| E f(1) the ... list contains fewer than 3 elements 
+| [1] 1
+| E ..1[1] <- 1 ..1 used in an incorrect context, no ... to look in 
+| E ..2$a <- 1 ..2 used in an incorrect context, no ... to look in 
+| E ..1[2] <- 5L ..1 used in an incorrect context, no ... to look in 
+| W m[3e+10, 1] <- 5 NAs introduced by coercion to integer range 
+|      [,1] [,2]
+| [1,]    1    3
+| [2,]    2    4
+| W m[3e+10, 1] <- 5L NAs introduced by coercion to integer range 
+|      [,1] [,2]
+| [1,]    1    3
+| [2,]    2    4
+| [1] NA
+| W m[1, 3e+10] <- 5 NAs introduced by coercion to integer range 
+| [1] 5
+| W print(e) NAs introduced by coercion to integer range 
+| [1] NA
+| W print(e) NAs introduced by coercion to integer range 
+| [1] NA
+| W m[-3e+10, 1] <- 9L NAs introduced by coercion to integer range 
+|      [,1] [,2]
+| [1,]    1    3
+| [2,]    2    4
+| [1] 1 2 3 4
+| E m[3, 1] subscript out of bounds 
+| W print(e) NAs introduced by coercion to integer range 
+| [1]  1 NA
+| [1] 1 1 1
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| c(1L, 1L, 1L)

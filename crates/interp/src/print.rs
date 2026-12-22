@@ -7,13 +7,14 @@ use {
         coerce::integer_scalar,
         deparse,
         eval::{self, value_of},
-        format::{self, Settings, display_width, encode_element, encode_string, pad},
+        format::{self, Settings, display_width, encode_element, encode_string, pad, padded_width},
         handles, interp, scope,
         unwind::{R, error},
         values::{self, char_str, get_attr, length, nil, symbol_name, symbols},
         write_console,
     },
     heap::object::{NA_LOGICAL, Sexp, SexpType, gp},
+    std::borrow::Cow,
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -113,7 +114,7 @@ impl PrintOptions {
             max: if max == nil() {
                 99999
             } else {
-                values::as_integer_scalar(max).max(1) as usize
+                values::as_integer_scalar(max).max(0) as usize
             },
             use_source: true,
             env,
@@ -416,13 +417,7 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
     );
     let measures = measure_items(subset, &items, options.quote);
     if names != nil() {
-        print_named_vector(
-            &items,
-            &measures,
-            names,
-            (vector.kind() == SexpType::Complex).then_some(vector),
-            options,
-        );
+        print_named_vector(&items, &measures, names, vector, options);
     } else {
         let right = vector.kind() != SexpType::String || options.right;
         let width = measures
@@ -480,7 +475,7 @@ unsafe fn print_named_vector(
     items: &[String],
     measures: &[Measure],
     names: Sexp,
-    complex: Option<Sexp>,
+    vector: Sexp,
     options: &PrintOptions,
 ) {
     let name_texts: Vec<String> = (0..items.len())
@@ -501,7 +496,7 @@ unsafe fn print_named_vector(
             text.push_str(&" ".repeat(options.gap));
         }
         text.push('\n');
-        if let Some(vector) = complex {
+        if vector.kind() == SexpType::Complex {
             // GNU R prints named complex values at their own width, unpadded to the names and
             // without a trailing gap, but an NA at the common width.
             for index in chunk_start..chunk_end {
@@ -515,6 +510,7 @@ unsafe fn print_named_vector(
                 }
             }
         } else {
+            let width = padded_width(vector.kind(), width);
             for index in chunk_start..chunk_end {
                 text.push_str(&pad_measured(&items[index], measures[index], width, true));
                 text.push_str(&" ".repeat(options.gap));
@@ -839,7 +835,10 @@ unsafe fn print_matrix_rows(
             for col in start..end {
                 text.push_str(&" ".repeat(options.gap));
                 let (item, measure) = &columns[col][row];
-                text.push_str(&pad_measured(item, *measure, widths[col], right));
+                // The gap is part of the cell that GNU R pads.
+                let width = padded_width(matrix.kind(), options.gap + widths[col])
+                    .saturating_sub(options.gap);
+                text.push_str(&pad_measured(item, *measure, width, right));
             }
             text.push('\n');
         }
@@ -1041,8 +1040,17 @@ unsafe fn summarize_cell(element: Sexp, options: &PrintOptions) -> R<String> {
             item.trim_start().to_owned()
         }
         SexpType::String if count == 1 => {
-            let text = values::string_at(element, 0).map(|text| text.into_owned());
-            format!("\"{}\"", text.unwrap_or_else(|| "NA".to_owned()))
+            // GNU R writes a string of 100 bytes or more into a buffer that ends it after 99.
+            const SHOWN_BYTES: usize = 99;
+            values::refuse_bytes(element)?;
+            let text = values::string_at(element, 0).unwrap_or(Cow::Borrowed("NA"));
+            match text.len() > SHOWN_BYTES {
+                true => format!(
+                    "\"{}\" [truncated]",
+                    &text[..text.floor_char_boundary(SHOWN_BYTES)]
+                ),
+                false => format!("\"{text}\""),
+            }
         }
         SexpType::Logical => format!("logical,{count}"),
         SexpType::Integer => format!("integer,{count}"),
@@ -1242,7 +1250,7 @@ unsafe fn do_print_default(call: &Call<'_>) -> R<Sexp> {
                     if max < 0 {
                         return Err(error("invalid 'max' argument"));
                     }
-                    options.max = max.max(1) as usize;
+                    options.max = max as usize;
                 }
             }
             "width" => {
@@ -1262,7 +1270,9 @@ unsafe fn do_print_default(call: &Call<'_>) -> R<Sexp> {
         }
     }
     options.call_args = call_args;
-    if value.has_gp(gp::S4_OBJECT)
+    // GNU R shows an S4 object only for a call that sets no other argument.
+    if options.call_args.is_empty()
+        && value.has_gp(gp::S4_OBJECT)
         && value.is_object()
         && interp().globals.methods_namespace != nil()
     {

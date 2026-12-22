@@ -1,0 +1,29 @@
+[stdout]
+| [1]           NA           NA 6.000000e+00 6.623033e+14 5.000000e+00
+| [6] 2.400000e+01 1.300000e+01          NaN          NaN
+|  num [1:9] NA NA 1.50e+01 9.05e+14 4.00 ...
+| [1]           NA           NA 6.000000e+00 6.623033e+14 5.000000e+00
+| [6] 2.400000e+01 1.300000e+01          NaN          NaN
+| [1]         NA 9999920099        NaN          2        NaN 9999971053
+| [1]          1         NA 1500011270         NA
+| [1] NA NA
+|  int [1:3] NA 1500001231 NA
+| [1]           NA 999999360301          NaN            2
+| [1] NA NA
+| [1]           NA 250174697578          NaN
+[messages]
+[warnings]
+- NAs produced (in rgeom(9, p))
+- NAs produced (in rgeom(9, p))
+- NAs produced (in rgeom(9, p))
+- NAs produced (in rpois(6, c(-1, 1e+10, -1, 3, NA, 1e+10)))
+- NAs produced (in rbinom(4, c(1, -1, 3e+09, -1), 0.5))
+- NAs produced (in rpois(2, -1))
+- NAs produced (in rbinom(3, c(-1, 3e+09, -1), 0.5))
+- NAs produced (in rnbinom(4, c(-1, 1e+12, -1, 1), 0.5))
+- NAs produced (in rhyper(2, -1, 1, 1))
+- NAs produced (in rsignrank(3, c(-1, 1e+06, -1)))
+[errors]
+[value]
+double
+| c(NA, 250174697578, NaN)

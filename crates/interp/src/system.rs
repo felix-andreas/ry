@@ -340,23 +340,17 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("Date2POSIXlt", 2, do_date_to_posixlt),
     internal("POSIXlt2Date", 1, safe!(do_posixlt_to_date)),
     internal("balancePOSIXlt", 3, |call| unsafe {
-        balance_posixlt(
-            call.arg(0),
-            values::is_true(call.arg(1)),
-            values::is_true(call.arg(2)),
-        )
+        let flag = |index: usize, name: &str| match values::as_logical_scalar(call.arg(index)) {
+            NA_LOGICAL => Err(error(format!("invalid '{name}' argument"))),
+            flag => Ok(flag != 0),
+        };
+        let fill_only = flag(1, "fill.only")?;
+        let classed = flag(2, "classed")?;
+        balance_posixlt(call.arg(0), fill_only, classed)
     }),
     builtin("unCfillPOSIXlt", 1, |call| unsafe {
-        let balanced = get_attr(call.arg(0), values::install("balanced")?);
         // The result is unclassed, which lets `lapply` iterate over the fields.
-        if balanced != nil() && values::as_logical_scalar(balanced) == 1 {
-            require_posixlt(call.arg(0))?;
-            let result = values::shallow_duplicate(call.arg(0))?;
-            values::remove_attr(result, symbols().class);
-            Ok(result)
-        } else {
-            balance_posixlt(call.arg(0), true, false)
-        }
+        balance_posixlt(call.arg(0), true, false)
     }),
     // Without an attached debug adapter, `browser()` continues as it does in a non-interactive
     // GNU R session, which `R CMD check` and testthat turn into an error.
@@ -381,7 +375,10 @@ pub const BUILTINS: &[BuiltinDef] = &[
         scalar_string(&session_zone_name())
     }),
     internal("bindtextdomain", 2, do_bindtextdomain),
-    internal("gettext", 3, |call| Ok(call.arg(1))),
+    internal("gettext", 3, |call| {
+        check_domain(call.arg(0))?;
+        Ok(call.arg(1))
+    }),
     internal("ngettext", 4, do_ngettext),
     internal("enc2native", 1, do_enc2native),
     internal("crc64", 1, |call| unsafe {
@@ -1606,7 +1603,23 @@ fn format_broken_down(
     offset: i32,
     output: &mut String,
 ) {
-    write_pieces(time, format, &compile_format(format), zone, offset, output);
+    let midnight = days_from_civil(time.year, time.month, time.day) * 86400;
+    let clock = time.hour * 3600 + time.minute * 60 + time.second.floor() as i64;
+    let label = ZoneLabel {
+        name: Cow::from(zone),
+        offset: Some(offset),
+        instant: midnight + clock - i64::from(offset),
+    };
+    write_pieces(time, format, &compile_format(format), &label, output);
+}
+
+/// What the zone conversions of a time print: `%Z`, `%z` (nothing when it is not known whether
+/// the time is daylight time) and `%s`.
+#[derive(Default)]
+struct ZoneLabel<'t> {
+    name: Cow<'t, str>,
+    offset: Option<i32>,
+    instant: i64,
 }
 
 /// One piece of a `strftime` format: text copied as it is (a range of the format), or a
@@ -1693,10 +1706,13 @@ fn write_pieces(
     time: &BrokenDown,
     format: &str,
     pieces: &[Piece],
-    zone: &str,
-    offset: i32,
+    zone: &ZoneLabel<'_>,
     output: &mut String,
 ) {
+    let weekday = usize::try_from(time.weekday)
+        .ok()
+        .and_then(|weekday| WEEKDAYS.get(weekday));
+    let short_weekday = weekday.map_or("?", |name| &name[..3]);
     for piece in pieces {
         let (spec, pad, width) = match piece {
             Piece::Text(range) => {
@@ -1724,26 +1740,13 @@ fn write_pieces(
             'S' => push_number(output, time.second.floor() as i64, 2, b'0'),
             'p' => output.push_str(if time.hour < 12 { "AM" } else { "PM" }),
             'P' => output.push_str(if time.hour < 12 { "am" } else { "pm" }),
-            's' => {
-                let local = days_from_civil(time.year, 1, 1) + time.yearday;
-                let seconds = local * 86400
-                    + time.hour * 3600
-                    + time.minute * 60
-                    + time.second.floor() as i64
-                    - i64::from(offset);
-                push_number(output, seconds, 0, b'0');
-            }
+            's' => push_number(output, zone.instant, 0, b'0'),
             'j' => push_number(output, time.yearday + 1, 3, b'0'),
             'B' => output.push_str(MONTHS[(time.month - 1) as usize]),
             'b' | 'h' => output.push_str(&MONTHS[(time.month - 1) as usize][..3]),
-            'A' => output.push_str(WEEKDAYS[time.weekday as usize]),
-            'a' => output.push_str(&WEEKDAYS[time.weekday as usize][..3]),
-            'u' => push_number(
-                output,
-                if time.weekday == 0 { 7 } else { time.weekday },
-                0,
-                b'0',
-            ),
+            'A' => output.push_str(weekday.unwrap_or(&"?")),
+            'a' => output.push_str(short_weekday),
+            'u' => push_number(output, (time.weekday + 6) % 7 + 1, 0, b'0'),
             'w' => push_number(output, time.weekday, 0, b'0'),
             'U' => push_number(output, (time.yearday + 7 - time.weekday) / 7, 2, b'0'),
             'W' => push_number(
@@ -1771,7 +1774,7 @@ fn write_pieces(
             )),
             'c' => output.push_str(&format!(
                 "{} {} {:2} {:02}:{:02}:{:02} {}",
-                &WEEKDAYS[time.weekday as usize][..3],
+                short_weekday,
                 &MONTHS[(time.month - 1) as usize][..3],
                 time.day,
                 time.hour,
@@ -1779,8 +1782,9 @@ fn write_pieces(
                 time.second.floor() as i64,
                 time.year
             )),
-            'Z' => output.push_str(zone),
+            'Z' => output.push_str(&zone.name),
             'z' => {
+                let Some(offset) = zone.offset else { continue };
                 let sign = if offset < 0 { '-' } else { '+' };
                 let minutes = offset.unsigned_abs() / 60;
                 output.push_str(&format!("{sign}{:02}{:02}", minutes / 60, minutes % 60));
@@ -2054,11 +2058,75 @@ fn require_nonempty_components(
     Ok(())
 }
 
-/// `value` as the list of a POSIXlt's components, of which GNU R requires at least 9.
-fn posixlt_list<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, List>> {
-    handles::dense::<List>(context, value)?
+/// What a reader of a POSIXlt requires of it: the names of its first `named` components, numbers
+/// in its first `numeric` ones, and text in `zone` when `zoned`.
+#[derive(Clone, Copy)]
+struct PosixltChecks {
+    named: usize,
+    numeric: usize,
+    zoned: bool,
+}
+
+/// The checks of `format` and `balancePOSIXlt`, which read every component.
+const WHOLE_POSIXLT: PosixltChecks = PosixltChecks {
+    named: 11,
+    numeric: 9,
+    zoned: true,
+};
+
+/// `value` as the list of a POSIXlt's components, of which GNU R requires at least 9. A checked
+/// component other than `sec` that holds doubles is truncated to integers.
+fn posixlt_list<'s>(
+    context: &mut Cx<'s>,
+    value: Local<'s>,
+    checks: PosixltChecks,
+) -> R<Local<'s, List>> {
+    let mut list = handles::dense::<List>(context, value)?
         .filter(|list| list.len() >= 9)
-        .ok_or_else(|| error("a valid \"POSIXlt\" object is a list of at least 9 elements"))
+        .ok_or_else(|| error("a valid \"POSIXlt\" object is a list of at least 9 elements"))?;
+    let names = handles::names_of(context, list.value())?;
+    let names = handles::dense::<Str>(context, names)?
+        .ok_or_else(|| error("a valid \"POSIXlt\" object has names"))?;
+    for (index, &expected) in POSIXLT_NAMES
+        .iter()
+        .enumerate()
+        .take(checks.named.min(list.len()))
+    {
+        let name = handles::text(names.get(context, index));
+        if name != expected {
+            return Err(error(format!(
+                "a valid \"POSIXlt\" object has element {} with name '{name}' which should be '{expected}'",
+                index + 1
+            )));
+        }
+    }
+    for (index, name) in POSIXLT_NAMES.iter().enumerate().take(list.len()) {
+        let kind = list.get(context, index).r_type();
+        if index < checks.numeric {
+            if !matches!(kind, SexpType::Integer | SexpType::Real) {
+                return Err(error(format!(
+                    "a valid \"POSIXlt\" object has a numeric element {name}"
+                )));
+            }
+        } else if !checks.zoned {
+            break;
+        } else if index == 9 {
+            if kind != SexpType::String {
+                return Err(error(
+                    "a valid \"POSIXlt\" object has a character element zone",
+                ));
+            }
+            continue;
+        }
+        if index > 0 && kind != SexpType::Integer {
+            let field = context.root(list.get(context, index));
+            let whole = handles::coerce(context, field, SexpType::Integer)?;
+            let mut copy = handles::shallow_duplicate(context, list)?;
+            copy.set(context, index, whole);
+            list = copy.finish();
+        }
+    }
+    Ok(list)
 }
 
 /// [`posixlt_list`] for a raw caller, which reads the list itself once it passes.
@@ -2066,13 +2134,19 @@ fn posixlt_list<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, List>
 /// # Safety
 ///
 /// `value` is a live object.
-unsafe fn require_posixlt(value: Sexp) -> R<()> {
-    // SAFETY: the caller's contract.
+unsafe fn require_posixlt(value: Sexp, checks: PosixltChecks) -> R<Sexp> {
+    // SAFETY: the caller's contract, and the result is rooted before anything allocates.
     unsafe {
-        handles::with(|context| {
+        let list = handles::with(|context| {
             let value = handles::adopt(context, value);
-            posixlt_list(context, value).map(drop)
-        })
+            let list = posixlt_list(context, value, checks)?;
+            if checks.zoned {
+                require_nonempty_components(context, list, 0..list.len())?;
+            }
+            Ok(list.value().raw())
+        })?;
+        crate::heap().root(list);
+        Ok(list)
     }
 }
 
@@ -2098,14 +2172,6 @@ fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -
         *value = zone.local_to_utc(*value, flag);
     }
     Ok(seconds)
-}
-
-/// The zone a POSIXlt's `tzone` attribute names, or the session's zone.
-unsafe fn posixlt_zone(list: Sexp) -> R<String> {
-    let tzone = get_attr(list, values::install("tzone")?);
-    Ok(values::first_string(tzone)
-        .map(|text| text.into_owned())
-        .unwrap_or_default())
 }
 
 /// One numeric POSIXlt component, read as doubles with recycling; a missing or empty component
@@ -2222,7 +2288,6 @@ fn posixlt_seconds<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<Vec<f64
 /// Normalizes out-of-range POSIXlt fields, or with `fill_only` recycles every field to the
 /// longest one and marks the result `balanced = NA`, as GNU R's `balancePOSIXlt` does.
 unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp> {
-    require_posixlt(list)?;
     let balanced_symbol = values::install("balanced")?;
     let mark = get_attr(list, balanced_symbol);
     // `balanced = TRUE` covers both requests, and `NA` (filled only) satisfies a fill.
@@ -2233,6 +2298,21 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
             0 => false,
             _ => true,
         };
+    let list = require_posixlt(
+        list,
+        if already {
+            PosixltChecks {
+                named: 11,
+                numeric: 0,
+                zoned: false,
+            }
+        } else {
+            WHOLE_POSIXLT
+        },
+    )?;
+    if !already && !fill_only && !values::inherits(list, "POSIXlt") {
+        return Err(error("'x' is not a \"POSIXlt\""));
+    }
     let result = if already {
         let result = values::shallow_duplicate(list)?;
         crate::heap().root(result);
@@ -2259,59 +2339,79 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
         values::set_attr(result, balanced_symbol, values::scalar_logical(NA_LOGICAL)?)?;
         result
     } else {
-        // A POSIXlt with `zone` and `gmtoff` balances through its instants, as `as.POSIXct`
-        // reads them. One without stays without them: GNU R normalizes its wall clock as plain
-        // calendar arithmetic and keeps its `isdst` and `tzone`.
-        let tz = posixlt_zone(list)?;
-        if length(list) >= 11 {
-            let seconds = handles::with(|context| {
-                let list = handles::adopt(context, list);
-                let list = posixlt_list(context, list)?;
-                posixlt_instants(context, list, &tz)
-            })?;
-            posixlt_from_seconds(&seconds, &tz)?
-        } else {
-            let wall = handles::with(|context| {
-                let list = handles::adopt(context, list);
-                let list = posixlt_list(context, list)?;
-                posixlt_seconds(context, list)
-            })?;
-            let full = posixlt_from_seconds(&wall, "UTC")?;
-            crate::heap().root(full);
-            let fields = length(list);
-            let result = alloc(SexpType::List, fields)?;
-            crate::heap().root(result);
-            for index in 0..fields.min(8) {
-                values::set_elt(result, index, full.element(index));
-            }
-            if fields > 8 {
-                let source = list.element(8);
-                let isdst = alloc(SexpType::Integer, wall.len())?;
-                for (position, flag) in values::ints_mut(isdst).iter_mut().enumerate() {
-                    let value = if length(source) == 0 {
-                        -1.0
-                    } else {
-                        crate::arith::real_at(source, position % length(source))
-                    };
-                    *flag = if value.is_nan() { -1 } else { value as i32 };
-                }
-                values::set_elt(result, 8, isdst);
-            }
-            let names: Vec<&str> = POSIXLT_NAMES.iter().take(fields).copied().collect();
-            values::set_attr(result, symbols().names, string_vector(&names)?)?;
-            values::set_attr(
-                result,
-                symbols().class,
-                string_vector(&["POSIXlt", "POSIXt"])?,
-            )?;
-            let tzone_symbol = values::install("tzone")?;
-            let tzone = get_attr(list, tzone_symbol);
-            if tzone != nil() {
-                values::set_attr(result, tzone_symbol, tzone)?;
-            }
-            values::set_attr(result, balanced_symbol, scalar_bool(true)?)?;
-            result
+        // GNU R normalizes the wall clock as plain calendar arithmetic, without the zone's rules:
+        // `isdst`, `zone` and `gmtoff` are the given ones, and those of a time that does not
+        // exist are missing. Second 60 is a leap second, which does not carry.
+        let mut wall = handles::with(|context| {
+            let list = handles::adopt(context, list);
+            let list = posixlt_list(context, list, WHOLE_POSIXLT)?;
+            posixlt_seconds(context, list)
+        })?;
+        let seconds = list.element(0);
+        let leap: Vec<bool> = (0..wall.len())
+            .map(|position| {
+                let second = crate::arith::real_at(seconds, position % length(seconds));
+                (60.0..61.0).contains(&second) && wall[position].is_finite()
+            })
+            .collect();
+        for (instant, &leap) in wall.iter_mut().zip(&leap) {
+            *instant -= f64::from(u8::from(leap));
         }
+        let full = posixlt_from_seconds(&wall, "UTC")?;
+        crate::heap().root(full);
+        for (second, &leap) in values::reals_mut(full.element(0)).iter_mut().zip(&leap) {
+            *second += f64::from(u8::from(leap));
+        }
+        let exists = |position: usize| values::ints(full.element(1))[position] != NA_INTEGER;
+        for (field, missing) in [(8, -1), (10, NA_INTEGER)] {
+            if field < length(list) {
+                let given = values::ints(list.element(field));
+                for (position, value) in
+                    values::ints_mut(full.element(field)).iter_mut().enumerate()
+                {
+                    *value = if exists(position) {
+                        given[position % given.len()]
+                    } else {
+                        missing
+                    };
+                }
+            }
+        }
+        if length(list) > 9 {
+            let given = list.element(9);
+            for position in 0..wall.len() {
+                let known = exists(position) && values::ints(full.element(8))[position] >= 0;
+                let zone = if known {
+                    given.element(position % length(given))
+                } else {
+                    values::mkchar("")?
+                };
+                values::set_elt(full.element(9), position, zone);
+            }
+        }
+        let fields = length(list).min(POSIXLT_NAMES.len());
+        let result = alloc(SexpType::List, fields)?;
+        crate::heap().root(result);
+        for index in 0..fields {
+            values::set_elt(result, index, full.element(index));
+        }
+        values::set_attr(
+            result,
+            symbols().names,
+            string_vector(&POSIXLT_NAMES[..fields])?,
+        )?;
+        values::set_attr(
+            result,
+            symbols().class,
+            string_vector(&["POSIXlt", "POSIXt"])?,
+        )?;
+        let tzone_symbol = values::install("tzone")?;
+        let tzone = get_attr(list, tzone_symbol);
+        if tzone != nil() {
+            values::set_attr(result, tzone_symbol, tzone)?;
+        }
+        values::set_attr(result, balanced_symbol, scalar_bool(true)?)?;
+        result
     };
     if !already && length(list) > 5 && length(result) > 5 {
         // The year's names recycle with the fields, as GNU R balances them.
@@ -2335,8 +2435,13 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
 
 /// `as.POSIXct(x, tz)`: the instants a POSIXlt names in the zone `tz`.
 fn do_as_posixct<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let checks = PosixltChecks {
+        named: 9,
+        numeric: 9,
+        zoned: false,
+    };
+    let list = posixlt_list(context, arguments.value(0), checks)?;
     let tz = zone_name(context, arguments.value(1))?;
-    let list = posixlt_list(context, arguments.value(0))?;
     let seconds = posixlt_instants(context, list, &tz)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
     result.as_mut_slice().copy_from_slice(&seconds);
@@ -2405,7 +2510,18 @@ unsafe fn cstack_info() -> R<Sexp> {
 /// decimals; before R 4.4 the C code read them from `options("digits.secs")` itself.
 fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let formats = arguments.value(1);
-    let use_tz = handles::logical_scalar(context, arguments.value(2)) == 1;
+    let list = posixlt_list(context, arguments.value(0), WHOLE_POSIXLT)?;
+    require_nonempty_components(context, list, 0..list.len())?;
+    let seconds = posixlt_seconds(context, list)?;
+    let format_count = handles::length(context, formats);
+    let Some(formats) = handles::dense::<Str>(context, formats)?.filter(|_| format_count > 0)
+    else {
+        return Err(error("invalid 'format' argument"));
+    };
+    let use_tz = match handles::logical_scalar(context, arguments.value(2)) {
+        NA_LOGICAL => return Err(error("invalid 'usetz' argument")),
+        flag => flag != 0,
+    };
     let digits = if arguments.len() > 3 {
         arguments.value(3)
     } else {
@@ -2414,15 +2530,7 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
     let second_digits = if digits.r_type() == SexpType::Nil {
         0
     } else {
-        handles::integer_scalar(context, digits).clamp(0, 6)
-    };
-    let list = posixlt_list(context, arguments.value(0))?;
-    require_nonempty_components(context, list, 0..list.len())?;
-    let seconds = posixlt_seconds(context, list)?;
-    let format_count = handles::length(context, formats);
-    let Some(formats) = handles::dense::<Str>(context, formats)?.filter(|_| format_count > 0)
-    else {
-        return Err(error("invalid 'format' argument"));
+        handles::integer_scalar_warning(context, digits)?.clamp(0, 6)
     };
     // A longer `format` recycles the times, as in GNU R.
     let count = if seconds.is_empty() {
@@ -2434,7 +2542,9 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
     let tzone_symbol = handles::install_bytes(context, b"tzone")?;
     let tzone = context.root(handles::get_attribute(context, list, tzone_symbol));
     let tzone = handles::dense::<Str>(context, tzone)?;
-    let zones = if list.len() > 9 {
+    // The components of a POSIXlt with `gmtoff` name the zone of each time; any other takes the
+    // zone's own abbreviations.
+    let zones = if list.len() > 10 {
         let zones = context.root(list.get(context, 9));
         handles::dense::<Str>(context, zones)?
     } else {
@@ -2444,14 +2554,16 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
         Column::of(context, list, 8)?,
         Column::of(context, list, 10)?,
     );
+    let (weekdays, yeardays) = (Column::of(context, list, 6)?, Column::of(context, list, 7)?);
     let second_column = Column::of(context, list, 0)?;
-    let utc = match tzone
-        .filter(|tzone| !tzone.is_empty())
-        .and_then(|tzone| string_text(tzone.get(context, 0)))
-    {
-        Some(name) if !name.is_empty() => name == "UTC" || name == "GMT",
-        _ => matches!(session_zone_name().as_str(), "UTC" | "GMT"),
-    };
+    let rules = resolve_zone(
+        tzone
+            .filter(|tzone| !tzone.is_empty())
+            .and_then(|tzone| string_text(tzone.get(context, 0)))
+            .as_deref()
+            .unwrap_or(""),
+    );
+    let abbreviations = zones.is_none().then(|| rules.abbreviations());
     // The format of element `index`, `None` for `NA`.
     let format_at = |context: &Cx<'_>, index: usize| -> Option<String> {
         let chars = formats.get(context, index % formats.len());
@@ -2547,63 +2659,63 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
                     }
                 )
             });
-        let (zone, offset) = if needs_zone {
-            // The element's own zone fields win; a POSIXlt without them falls back to `tzone`.
-            let dst = match isdst {
-                Column::Missing => 0.0,
-                column => column.at(context, index),
-            };
-            let zone = match (zones, tzone) {
-                (Some(zones), _) if !zones.is_empty() => {
-                    string_text(zones.get(context, index % zones.len()))
-                }
-                (_, Some(tzone)) if !tzone.is_empty() => {
-                    let slot = if dst > 0.0 { 2 } else { 1 };
-                    string_text(tzone.get(context, slot.min(tzone.len() - 1)))
-                }
-                _ => None,
-            };
-            let known = match offsets {
-                Column::Missing => Some(0.0),
-                column => Some(column.at(context, index)).filter(|offset| !offset.is_nan()),
-            };
-            // An unknown offset (strptime leaves it NA outside UTC) comes from the zone's rules
-            // at that wall-clock time, as C's `mktime` fills it in for GNU R.
-            let offset = match known {
-                Some(offset) => offset as i32,
-                None => {
-                    let name = tzone
-                        .filter(|tzone| !tzone.is_empty())
-                        .and_then(|tzone| string_text(tzone.get(context, 0)))
-                        .map(|text| text.into_owned())
-                        .unwrap_or_default();
-                    let flag = if dst.is_nan() { -1 } else { dst as i32 };
-                    (value - resolve_zone(&name).local_to_utc(value, flag)) as i32
-                }
-            };
-            (zone, offset)
-        } else {
-            (None, 0)
+        let integer = |value: f64| {
+            if value.is_nan() {
+                NA_INTEGER
+            } else {
+                value as i32
+            }
         };
-        let zone = zone.as_deref().unwrap_or("");
-        let mut time = broken_down(value);
-        if (60.0..61.0).contains(&second_column.at(context, index)) {
-            // A leap second prints as second 60 of its minute. GNU R's own `mktime` for UTC
-            // keeps its date's weekday and day of the year, and the system `mktime` used for
-            // other zones takes them from the next minute.
-            let next = time;
-            time = broken_down(value - 1.0);
-            time.second += 1.0;
-            if !utc {
-                time.weekday = next.weekday;
-                time.yearday = next.yearday;
+        let flag = integer(isdst.at(context, index));
+        let mut label = ZoneLabel::default();
+        // What `usetz` appends.
+        let mut suffix = None;
+        if needs_zone {
+            let instant = rules.local_to_utc(value, flag);
+            label.instant = instant.floor() as i64;
+            if let Some(zones) = zones {
+                label.name = handles::text(zones.get(context, index % zones.len()));
+                suffix = Some(label.name.clone());
+            } else if let Some((standard, daylight)) = &abbreviations {
+                if flag >= 0 {
+                    label.name = Cow::from(if flag > 0 { daylight } else { standard });
+                }
+                suffix = tzone.filter(|tzone| !tzone.is_empty()).map(|tzone| {
+                    let slot = match flag {
+                        1.. => 2,
+                        0 => 1,
+                        _ => 0,
+                    };
+                    let slot = if slot < tzone.len() { slot } else { 0 };
+                    handles::text(tzone.get(context, slot))
+                });
+            }
+            if flag >= 0 {
+                // An unknown offset (strptime leaves it NA outside UTC) comes from the zone's
+                // rules at that wall-clock time, as C's `mktime` fills it in for GNU R.
+                label.offset = Some(match offsets {
+                    Column::Missing => 0,
+                    column => match integer(column.at(context, index)) {
+                        NA_INTEGER => (value - instant) as i32,
+                        offset => offset,
+                    },
+                });
             }
         }
+        let mut time = broken_down(value);
+        if (60.0..61.0).contains(&second_column.at(context, index)) {
+            // A leap second prints as second 60 of its minute.
+            time = broken_down(value - 1.0);
+            time.second += 1.0;
+        }
+        // GNU R prints the weekday and the day of the year that the POSIXlt gives.
+        time.weekday = i64::from(integer(weekdays.at(context, index)));
+        time.yearday = i64::from(integer(yeardays.at(context, index)));
         text.clear();
-        write_pieces(&time, format, pieces, zone, offset, &mut text);
-        if use_tz && !zone.is_empty() {
+        write_pieces(&time, format, pieces, &label, &mut text);
+        if let Some(suffix) = suffix.filter(|suffix| use_tz && !suffix.is_empty()) {
             text.push(' ');
-            text.push_str(zone);
+            text.push_str(&suffix);
         }
         handles::set_text(context, &mut result, index, &text)?;
     }
@@ -3189,7 +3301,12 @@ unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
 }
 
 fn do_posixlt_to_date<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let list = posixlt_list(context, arguments.value(0))?;
+    let checks = PosixltChecks {
+        named: 6,
+        numeric: 6,
+        zoned: false,
+    };
+    let list = posixlt_list(context, arguments.value(0), checks)?;
     let seconds = posixlt_seconds(context, list)?;
     let second_column = Column::of(context, list, 0)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
@@ -5340,6 +5457,18 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
     if input == nil() {
         return Ok(nil());
     }
+    let from_list = input.kind() == SexpType::List;
+    let convertible = if from_list {
+        (0..length(input))
+            .all(|index| matches!(input.element(index).kind(), SexpType::Nil | SexpType::Raw))
+    } else {
+        input.kind() == SexpType::String
+    };
+    if !convertible {
+        return Err(error(
+            "'x' must be a character vector or a list of NULL or raw vectors",
+        ));
+    }
     let single = |index: usize, name: &str| match call.arg(index) {
         value if value.kind() == SexpType::String && length(value) == 1 => Ok(value),
         _ => Err(error(format!("invalid '{name}' argument"))),
@@ -5353,10 +5482,6 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
     let substitute = values::string_at(single(3, "sub")?, 0).map(|text| text.into_owned());
     let mark = values::require_flag(call.arg(4), "mark")?;
     let to_raw = values::require_flag(call.arg(5), "toRaw")?;
-    let from_list = input.kind() == SexpType::List;
-    if !from_list && input.kind() != SexpType::String {
-        return Err(error("'x' must be a character vector"));
-    }
     // As in GNU R, "" names the codeset of the current LC_CTYPE, so text that a C locale
     // cannot represent converts to NA; packages such as utf8 probe the locale this way.
     let system_name = |name: &str| -> String {
@@ -5530,7 +5655,25 @@ fn utf8_sequence_length(bytes: &[u8]) -> usize {
 
 unsafe fn do_ngettext(call: &Call<'_>) -> R<Sexp> {
     let count = values::as_integer_scalar_warning(call.arg(0))?;
+    check_domain(call.arg(3))?;
     Ok(if count == 1 { call.arg(1) } else { call.arg(2) })
+}
+
+/// Refuses a translation domain that is neither `NULL`, a string nor the logical `NA`.
+fn check_domain(domain: Sexp) -> R<()> {
+    // SAFETY: the domain is an argument of the running call, which roots it.
+    let valid = unsafe {
+        match domain.kind() {
+            SexpType::Nil | SexpType::String => true,
+            SexpType::Logical => values::as_logical_scalar(domain) == NA_LOGICAL,
+            _ => false,
+        }
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(error("invalid 'domain' value"))
+    }
 }
 
 /// The CRC-64 (ECMA-182, reflected) of `bytes` in lower-case hexadecimal without leading

@@ -352,6 +352,14 @@ pub fn integer_scalar_warning(_context: &mut Cx<'_>, value: Local<'_>) -> R<i32>
     unsafe { values::as_integer_scalar_warning(value.raw()) }
 }
 
+/// GNU R's `asVecSize`: a vector length from the first element of a number or string, or -1 for
+/// any other value, which the caller refuses.
+pub fn vector_size(_context: &mut Cx<'_>, value: Local<'_>) -> R<i64> {
+    // SAFETY: the value is rooted, and a warning may run a calling handler, which `&mut Cx`
+    // permits.
+    unsafe { crate::random::vector_size(value.raw()) }
+}
+
 /// The shared `TRUE`, `FALSE` or `NA` the heap keeps for as long as it lives.
 #[inline]
 pub fn logical_constant<'s>(_context: &Cx<'s>, value: i32) -> R<Local<'s>> {
@@ -2303,6 +2311,23 @@ pub fn clear_attributes<'s, T: Kind>(
             raw.set_gp_bits(gp::S4_OBJECT, true);
         }
     }
+}
+
+/// `value` coerced to another type `kind` for an assignment, held alone by the caller. An
+/// assignment that turns an atomic vector into a list drops its class and keeps the object bit,
+/// as in GNU R, where `is.object` of the list is true.
+pub fn coerce_target<'s>(context: &mut Cx<'s>, value: Local<'s>, kind: SexpType) -> R<Owned<'s>> {
+    let converted = coerce(context, value, kind)?;
+    let converted = match unreferenced(converted) {
+        Some(converted) if !converted.get().is(value) => converted,
+        _ => shallow_copy(context, converted)?,
+    };
+    // SAFETY: the caller owns the copy, and the write changes one flag of its header.
+    unsafe {
+        let mark = value.raw().is_object();
+        converted.get().raw().set_object(mark);
+    }
+    Ok(converted)
 }
 
 /// Sets the S4 bit of `object`, which `isS4` reads.

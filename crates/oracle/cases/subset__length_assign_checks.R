@@ -1,0 +1,5 @@
+# `length<-` on values of every type and with lengths of every kind.
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+x <- sum; t(length(x) <- 3); x <- quote(a); t(length(x) <- 3);x <- quote(a+b); t(length(x) <- 3);x <- quote(a+b); t(length(x) <- 1);t(x);x <- pairlist(1,2);t(length(x) <- 1);t(x);x <- globalenv();t(length(x)<-1);x <- NULL;t(length(x)<-1);x <- NULL;t(length(x)<-0);x <- function(x) 1;t(length(x)<-1);
+x <- expression(a,b);t(length(x)<-3);t(x);t(levels(x)<-3); x<-1:3; t(length(x)<- -1);t(length(x)<-"a");t(length(x)<-1:2);t(length(x)<-NULL);t(length(x)<-2.7);t(x);t(length(x)<-list(1));t(length(x)<-NA);t(length(x)<-TRUE);t(length(x)<-1i);t(length(x)<-Inf);t(length(x)<-3e10)
+x <- data.frame(a=1:2); x[2] <- 1; t(x[2]<-sum); t(x[3,1] <- list(1)); t(xpdrows.data.frame(x,3:4,c("a","b"))); t(length(x)<-1); t(`length<-`(1:3)); t(`length<-`(1:3,1,2)); t(`length<-`(1:3, value=1))

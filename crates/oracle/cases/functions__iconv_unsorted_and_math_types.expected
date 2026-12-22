@@ -1,0 +1,95 @@
+[stdout]
+| E iconv(list(2, 4), "UTF-8", "ASCII") 'x' must be a character vector or a list of NULL or raw vectors 
+| E iconv(list(NULL, 1L), "UTF-8", "ASCII") 'x' must be a character vector or a list of NULL or raw vectors 
+| [1] NA  "a"
+| character(0)
+| E iconv(list(list(1)), "UTF-8", "ASCII") 'x' must be a character vector or a list of NULL or raw vectors 
+| E iconv(list("a"), "UTF-8", "ASCII") 'x' must be a character vector or a list of NULL or raw vectors 
+| E iconv(list(NULL, 1L), "UTF-8", "ASCII", toRaw = TRUE) 'x' must be a character vector or a list of NULL or raw vectors 
+| [1] "1" "2" "3"
+| E iconv(list(2, NULL), "UTF-8", "ASCII") 'x' must be a character vector or a list of NULL or raw vectors 
+| [1] "a"
+| unsorted
+| [1] TRUE
+| [1] FALSE
+| [1] TRUE
+| [1] NA
+| [1] FALSE
+| [1] TRUE
+| [1] NA
+| [1] NA
+| [1] FALSE
+| [1] FALSE
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| E is.unsorted(quote(a + b)) anyNA() applied to non-(list or vector) of type 'language' 
+| [1] FALSE
+| [1] FALSE
+| E is.unsorted(expression(a, b)) anyNA() applied to non-(list or vector) of type 'expression' 
+| [1] FALSE
+| W Ops.factor(left, right) ‘>=’ not meaningful for factors 
+| W Ops.factor(left, right) ‘>=’ not meaningful for factors 
+| [1] NA
+| [1] FALSE
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| E is.unsorted(1:3, strictly = NA) invalid 'strictly' argument 
+| [1] TRUE
+| E x[-1L] >= x[-n] comparison of these types is not implemented 
+| sd
+| W var(if (is.vector(x) || is.factor(x)) x else as.double(x), na.rm = na.rm) NAs introduced by coercion 
+| [1] NA
+| W var(c("a", "b")) NAs introduced by coercion 
+| [1] NA
+| E var(if (is.vector(x) || is.factor(x)) x else as.double(x), na.rm = na.rm) is.atomic(x) is not TRUE 
+| W var(array(c("1", "b"), c(1, 1, 2))) NAs introduced by coercion 
+| [1] NA
+| W is.data.frame(x) NAs introduced by coercion 
+| [1] NA
+| E var(if (is.vector(x) || is.factor(x)) x else as.double(x), na.rm = na.rm) Calling var(x) on a factor x is defunct.
+|   Use something like 'all(duplicated(x)[-1L])' to test for a constant vector. 
+| choose
+| E choose(0+1i, 2) unimplemented complex function 
+| E choose(2, 0+1i) non-numeric argument to mathematical function 
+| E beta(0+1i, 2) unimplemented complex function 
+| E lchoose(0+1i, 2) unimplemented complex function 
+| E lbeta(0+1i, 1) unimplemented complex function 
+| [1] 0+Infi
+| E atan2("a", 1) non-numeric argument to mathematical function 
+| E choose("a", 1) non-numeric argument to mathematical function 
+| E psigamma(0+1i, 1) unimplemented complex function 
+| E besselJ(0+1i, 1) unimplemented complex function 
+| E choose(0+1i, "a") unimplemented complex function 
+| E choose("a", 0+1i) non-numeric argument to mathematical function 
+| E gamma(0+1i) unimplemented complex function 
+| E digamma(0+1i) unimplemented complex function 
+| E lgamma(0+1i) unimplemented complex function 
+| E log1p(0+1i) unimplemented complex function 
+| E expm1(0+1i) unimplemented complex function 
+| E dnorm(0+1i) Non-numeric argument to mathematical function 
+| E besselI(0+1i, 1, TRUE) non-numeric argument to mathematical function 
+| E floor(0+1i) unimplemented complex function 
+| E ceiling(0+1i) unimplemented complex function 
+| E trunc(0+1i) unimplemented complex function 
+| E sign(0+1i) unimplemented complex function 
+| E gamma(x + 1) unimplemented complex function 
+| E cospi(0+1i) unimplemented complex function 
+| [1] 0+2.26618i
+| E besselI(0+1i, 0+1i) non-numeric argument to mathematical function 
+| E atan2(factor(1), 1) non-numeric argument to mathematical function 
+| E atan2(NULL, 1) non-numeric argument to mathematical function 
+| E atan2(list(1), 1) non-numeric argument to mathematical function 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

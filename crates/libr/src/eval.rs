@@ -1108,7 +1108,7 @@ unsafe fn dll_info(dll: *mut Dll) -> ApiResult<Sexp> {
 unsafe fn do_dyn_load(call: &Call<'_>) -> ApiResult<Sexp> {
     let path = call.arg(0);
     if path.kind() != SexpType::String || xlength(path)? != 1 {
-        return Err(error_in(call.call, "character argument expected"));
+        return Err(error("character argument expected"));
     }
     let path = utf8_text(path.element(0))?.into_owned();
     if let Some(package) = builtin_libraries::builtin_library(&path) {
@@ -1130,7 +1130,7 @@ unsafe fn do_dyn_load(call: &Call<'_>) -> ApiResult<Sexp> {
 unsafe fn do_dyn_unload(call: &Call<'_>) -> ApiResult<Sexp> {
     let path = call.arg(0);
     if path.kind() != SexpType::String || xlength(path)? != 1 {
-        return Err(error_in(call.call, "character argument expected"));
+        return Err(error("character argument expected"));
     }
     let path = utf8_text(path.element(0))?.into_owned();
     if builtin_libraries::builtin_library(&path).is_none() {

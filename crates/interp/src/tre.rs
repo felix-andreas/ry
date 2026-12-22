@@ -886,7 +886,7 @@ fn parse(
                         let mut snippet = String::new();
                         let mut problem = None;
                         let translated_end =
-                            translate_class(&chars, index, true, &mut snippet, &mut problem);
+                            translate_class(&chars, index, &mut snippet, &mut problem);
                         if problem.is_some() || translated_end != end {
                             return None;
                         }
@@ -928,14 +928,8 @@ fn parse(
                         };
                         let mut snippet = String::new();
                         let mut problem = None;
-                        let translated_end = translate_escape(
-                            &chars,
-                            index,
-                            true,
-                            false,
-                            &mut snippet,
-                            &mut problem,
-                        );
+                        let translated_end =
+                            translate_escape(&chars, index, false, &mut snippet, &mut problem);
                         if problem.is_some() || translated_end != end {
                             return None;
                         }

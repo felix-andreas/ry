@@ -1,0 +1,146 @@
+[stdout]
+| c(0+1i, 0+2i) # which.max(o) 
+| integer(0)
+| as.raw(c(0x01, 0x02)) # which.max(o) 
+| integer(0)
+| c(FALSE, TRUE) # which.max(o) 
+| [1] 2
+| NULL # which.max(o) 
+| integer(0)
+| a # which.max(o) 
+| integer(0)
+| c("1", "2") # which.max(o) 
+| integer(0)
+| list(2, 5) # which.max(o) 
+| integer(0)
+| c(b = 1L, a = 4L) # which.max(o) 
+| a 
+| 2 
+| c("2", NA) # which.max(o) 
+| integer(0)
+| .Primitive("sum") # which.max(o) 
+| integer(0)
+| expression(1, 2) # which.max(o) 
+| integer(0)
+| structure(1:2, levels = c("x", "y"), class = "factor") # which.max(o) 
+| [1] 2
+| structure(1:2, class = "dd") # which.max(o) 
+| [1] 2
+| structure(c("1", "2"), class = "zzz") # which.max(o) 
+| integer(0)
+| # which.max(x) 
+| E which.max(x) 'language' object cannot be coerced to type 'double' 
+| # which.max(x) 
+| E which.max(x) 'language' object cannot be coerced to type 'double' 
+| # which.min(x) 
+| E which.min(x) 'language' object cannot be coerced to type 'double' 
+| expression(a) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (expression) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) not all arguments have the same length 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) not all arguments have the same length 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| .Primitive("sum") # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (builtin) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (builtin) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (builtin) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| a # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (symbol) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (symbol) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (symbol) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| <environment> # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (environment) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (environment) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (environment) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| a + b # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (language) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (language) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (language) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| as.raw(0x01) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (raw) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) not all arguments have the same length 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) not all arguments have the same length 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| 0+1i # complete.cases(v) 
+| [1] TRUE
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) not all arguments have the same length 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) not all arguments have the same length 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(expression(a)) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (expression) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) not all arguments have the same length 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) not all arguments have the same length 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(a) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (unknown) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(.Primitive("sum")) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (unknown) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(pairlist(1)) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (unknown) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(NULL) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) invalid 'type' (unknown) of argument 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) invalid 'type' (unknown) of argument 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+| list(list(1)) # complete.cases(v) 
+| E complete.cases(v) invalid 'type' (list) of argument 
+| # complete.cases(1:3, v) 
+| E complete.cases(1:3, v) not all arguments have the same length 
+| # complete.cases(v, 1:3) 
+| E complete.cases(v, 1:3) not all arguments have the same length 
+| # complete.cases(1:3, 1:2, v) 
+| E complete.cases(1:3, 1:2, v) not all arguments have the same length 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

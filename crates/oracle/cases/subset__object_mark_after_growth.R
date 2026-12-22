@@ -1,0 +1,17 @@
+# A vector that an assignment turns into a list keeps its object mark.
+z <- rep_len(c(" 2 ", NA), 3); class(z) <- "tagged"; z[c("b","c")] <- list(as.raw(255), 1); is.object(z)
+z <- structure(1:3, class = "tagged"); z[2] <- "a"; is.object(z)
+z <- structure(1:3, class = "tagged"); z[2] <- 2.5; is.object(z)
+z <- structure(1:3, class = "tagged"); z[2] <- list(1); is.object(z)
+z <- structure(1:3, class = "tagged"); z[5] <- 1L; is.object(z)
+z <- structure(1:3, class = "tagged"); z["a"] <- 1L; is.object(z)
+z <- structure(1:3, class = "tagged"); z["a"] <- list(1); is.object(z)
+z <- structure(1:3, class = "tagged"); z[["a"]] <- list(1); is.object(z)
+z <- structure(1:3, class = "tagged"); z[["a"]] <- 1; is.object(z)
+z <- structure(1:3, class = "tagged"); z[c("a","a")] <- list(1,2); is.object(z)
+z <- structure(1:3, class = "tagged"); z[c("a","a")] <- list(1,NULL); is.object(z)
+z <- structure(list(1), class = "tagged"); z["a"] <- NULL; is.object(z)
+z <- structure(list(1), class = "tagged"); z$b <- 1; is.object(z)
+z <- structure(list(1), class = "tagged"); z["b"] <- 1; is.object(z);z[["b"]] <- 1; is.object(z);z[["c"]] <- 1; is.object(z)
+z <- structure(list(1), class = "tagged"); length(z) <- 3; is.object(z)
+z

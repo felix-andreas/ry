@@ -329,6 +329,9 @@ fn do_sys_function<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Loca
 
 fn do_sys_frame<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let n = which_argument(context, arguments)?;
+    if n == NA_INTEGER {
+        return Err(error("invalid 'which' argument"));
+    }
     sys_frame_at(context, n, sys_origin(arguments))
 }
 
@@ -1293,7 +1296,7 @@ fn do_list2env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 fn do_lock_environment<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let environment = simple_as_environment(context, arguments.value(0))
         .ok_or_else(|| error("not an environment"))?;
-    if handles::logical_scalar(context, arguments.value(1)) == 1 {
+    if handles::strict_flag(context, arguments, 1)? {
         for symbol in handles::bound_symbols(context, environment, false) {
             if let Some(binding) = handles::frame_binding(context, environment, symbol) {
                 handles::set_binding_locked(binding, true);
@@ -1370,13 +1373,16 @@ fn do_binding_is_locked<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R
 fn do_make_active_binding<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let symbol = name_symbol(context, arguments.value(0), "not a symbol", false)?;
     let function = arguments.value(1);
-    let environment = environment_arg(context, arguments.value(2), "not an environment")?;
     if !values::is_function_type(function.r_type()) {
-        return Err(arguments.error("'fun' must be a function"));
+        return Err(error("not a function"));
     }
+    let environment = environment_arg(context, arguments.value(2), "not an environment")?;
     if let Some(binding) = handles::frame_binding(context, environment, symbol) {
         if !binding.is_active() {
-            return Err(arguments.error("symbol already has a regular binding"));
+            return Err(error("symbol already has a regular binding"));
+        }
+        if binding.is_locked() {
+            return Err(error("cannot change active binding if binding is locked"));
         }
         let binding = context.root(binding);
         handles::assign_binding(context, binding, function)?;
@@ -1398,7 +1404,11 @@ fn do_binding_is_active<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R
 fn do_active_binding_function<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let binding = binding_cell(context, arguments)?;
     if !binding.read(context).is_active() {
-        return Err(arguments.error("no active binding"));
+        let name = match arguments.value(0).downcast::<Symbol>() {
+            Some(symbol) => handles::text(symbol.read(context).name()).into_owned(),
+            None => String::new(),
+        };
+        return Err(error(format!("no active binding for \"{name}\"")));
     }
     Ok(context.root(binding.read(context).content()))
 }
@@ -3540,7 +3550,7 @@ fn do_match_call<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             continue;
         };
         let Some(found) = eval::variable(context, context.root(dots), dots_environment)? else {
-            continue;
+            return Err(error("... used in a situation where it does not exist"));
         };
         if found.r_type() != SexpType::Dots {
             continue;
@@ -3648,13 +3658,17 @@ fn namespace_value<'s>(
 
 /// `getNamespaceValue(ns, name, exported)`.
 fn do_get_namespace_value<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let package = arguments.value(0);
+    if package.downcast::<Environment>().is_none() {
+        colon_symbol(context, package)?;
+    }
     let name = match handles::dense::<Str>(context, arguments.value(1))? {
         Some(name) if name.len() == 1 => name,
         _ => return Err(error("invalid 'name' argument")),
     };
     let symbol = handles::install_element(context, name, 0)?;
     let exported = handles::logical_scalar(context, arguments.value(2)) == 1;
-    namespace_lookup(context, arguments.value(0), symbol, exported)
+    namespace_lookup(context, package, symbol, exported)
 }
 
 /// `package::symbol` (or `:::` when not `exported`) for a package named by a symbol, with the

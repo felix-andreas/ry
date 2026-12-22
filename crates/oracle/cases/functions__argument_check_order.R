@@ -1,0 +1,12 @@
+# Which argument a builtin checks first, and the call its message names.
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+t(intToUtf8(65:67, TRUE, TRUE)); t(intToUtf8(65:67, 1, 1)); t(intToUtf8(65:67, NA, TRUE))
+t(balancePOSIXlt(list(1,2))); t(balancePOSIXlt(list())); t(balancePOSIXlt(vector("list",21)))
+t(balancePOSIXlt(1:3)); t(balancePOSIXlt(1:3, length, 1)); t(balancePOSIXlt(1:3, NA, 1)); t(balancePOSIXlt(1:3, FALSE, length)); t(balancePOSIXlt(raw(2), 1:3, 2)); t(balancePOSIXlt(list(1), "a", 2))
+t(as.POSIXct.POSIXlt(1, NA_character_)); t(as.POSIXct.POSIXlt(list(1), 0.5)); t(as.POSIXct.POSIXlt(vector("list",16), 0.5)); t(as.POSIXct(as.POSIXlt("2024-01-01", tz="UTC"), 0.5)); t(format.POSIXlt(list(1), 3))
+t(as.raw(3):5); t(as.raw(3:4):5); t(1:as.raw(3:4)); t(as.raw(3):as.raw(5)); t(c("1","2"):3); t(c("a","b"):3); t(3:c("a","b")); t(1:3+0i); t((1:2+0i):3); t(list(1,2):3); t(list(1):3); t(list("a",2):3)
+t(NULL:3); t(quote(a):3); t(sum:3); t(expression(1):3); t(1:list(1:2)); t(factor("a"):3); t(factor(c("a","b")):3)
+t(unserialize("a")); t(unserialize("a", "b")); t(unserialize(1:3)); t(unserialize(NULL)); t(unserialize(sum)); t(unserialize(list()))
+t(stop("a", domain=TRUE)); t(stop("a", domain=1)); t(stop("a",domain=NULL)); t(stop("a",domain=c("a","b"))); t(stop("a",domain=character())); t(warning("a",domain=TRUE)); t(message("a",domain=TRUE)); t(gettext("a",domain=TRUE)); t(ngettext(1,"a","b",domain=TRUE)); t(gettext("a",domain=1L)); t(gettext("a", domain=FALSE)); t(warning("a",domain=1L)); t(warning("a",domain=FALSE))
+t(packBits(Inf)); t(packBits("a")); t(packBits(1+0i)); t(packBits(NULL)); t(packBits(list(1))); t(packBits(TRUE)); t(packBits(1:8,"x")); t(packBits(1:8, 3)); t(packBits(Inf, "zz")); t(packBits(c(TRUE,NA,rep(FALSE,6)))); t(packBits(rep(TRUE,8),"integer")); t(packBits(rep(TRUE,8),c("integer","raw"))); t(packBits(rep(TRUE,8),character()))
+t(charClass(1,1)); t(charClass("a",1)); t(charClass("a",c("alpha","digit"))); t(charClass("a",NA_character_)); t(charClass(c("a","b"),"alpha")); t(charClass(1.5,"alpha")); t(charClass(NA_character_,"alpha")); t(charClass("a","zz")); t(charClass(1:3,"zz")); t(charClass(list(),"alpha")); t(charClass(1:3, NULL)); t(charClass(factor("a"),"alpha")); t(charClass("a", factor("alpha"))); t(charClass(TRUE,"alpha"))

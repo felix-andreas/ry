@@ -398,7 +398,7 @@ pub unsafe fn modelmatrix(call: &NativeCall<'_>) -> R<Sexp> {
             Variable::Numeric { columns: 0 }
         } else {
             return Err(call.error(format!(
-                "invalid type ({}) for variable '{name}'",
+                "variables of type '{}' are not allowed in model matrices",
                 variable.kind().name()
             )));
         };
@@ -592,13 +592,21 @@ pub unsafe fn modelmatrix(call: &NativeCall<'_>) -> R<Sexp> {
 /// with each case left out in turn.
 pub unsafe fn influence(call: &NativeCall<'_>) -> R<Sexp> {
     let fit = call.arg(0);
-    let residuals = as_reals(call.arg(1))?;
-    let tolerance = values::as_real_scalar(call.arg(2));
     let qr = as_reals(values::list_get(fit, "qr"))?;
     let qraux = crate::routines::real_values(values::list_get(fit, "qraux"))?;
     let rank = values::as_integer_scalar(values::list_get(fit, "rank")).max(0) as usize;
-    let (n, _) = matrix_shape(qr);
-    let (_, outcomes) = matrix_shape(residuals);
+    let (n, columns) = matrix_shape(qr);
+    if !matches!(call.arg(1).kind(), SexpType::Real | SexpType::Integer)
+        || fit.kind() != SexpType::List
+    {
+        return Err(call.error("invalid argument type"));
+    }
+    let residuals = as_reals(call.arg(1))?;
+    let (rows, outcomes) = matrix_shape(residuals);
+    if rows != n || rank > columns.min(n).min(qraux.len()) {
+        return Err(call.error("'qr' and 'y' must have the same number of rows"));
+    }
+    let tolerance = values::as_real_scalar_warning(call.arg(2))?;
     // The squared rows of the first `rank` columns of Q, from Q applied to unit vectors.
     let mut hat = vec![0.0; n];
     if rank > 0 {

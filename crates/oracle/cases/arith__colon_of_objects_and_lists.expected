@@ -1,0 +1,94 @@
+[stdout]
+| [1] TRUE
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| $b
+| NULL
+| 
+| [[1]]
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| $b
+| NULL
+| 
+| 
+| $a
+| $a[[1]]
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| $b
+| NULL
+| 
+| 
+| $a[[2]]
+| [1] 1
+| 
+| 
+| [1] TRUE
+| [[1]]
+| [[1]]
+| [1] 2
+| 
+| [[2]]
+| [1] "b"
+| 
+| $b
+| NULL
+| 
+| 
+| List of 3
+|  $  : chr "a"
+|  $  : chr "b"
+|  $ b: NULL
+| W z:w numerical expression has 17 elements: only the first used 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W w:z numerical expression has 3 elements: only the first used 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W 1:w numerical expression has 3 elements: only the first used 
+| [1] 1
+| W as.raw(1):w numerical expression has 3 elements: only the first used 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W w:w numerical expression has 3 elements: only the first used 
+| [1] 1
+| W v:w numerical expression has 10 elements: only the first used 
+| E v:w NA/NaN argument 
+| W c("1", "2"):w numerical expression has 2 elements: only the first used 
+| [1] 1
+| W c("1", "a"):w numerical expression has 2 elements: only the first used 
+| [1] 1
+| W c("a", "1"):w numerical expression has 2 elements: only the first used 
+| W print(e) NAs introduced by coercion 
+| E c("a", "1"):w NA/NaN argument 
+| W f:w numerical expression has 2 elements: only the first used 
+| [1] 1
+| W w:"a" numerical expression has 3 elements: only the first used 
+| W print(e) NAs introduced by coercion 
+| E w:"a" NA/NaN argument 
+| W w:"1" numerical expression has 3 elements: only the first used 
+| [1] 1
+| E attr(x, "comment") <- 1 attempt to set invalid 'comment' attribute 
+| E `comment<-`(`*tmp*`, value = 1) attempt to set invalid 'comment' attribute 
+| E attributes(.Data) <- c(attributes(.Data), attrib) attempt to set invalid 'comment' attribute 
+| E attributes(x) <- list(comment = 3) attempt to set invalid 'comment' attribute 
+| [1] 1
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| 1

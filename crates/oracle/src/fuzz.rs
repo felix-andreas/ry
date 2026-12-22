@@ -1454,19 +1454,34 @@ pub fn compare_engines(
 
 /// Messages GNU R raises only where its own C code goes wrong, so an engine that answers instead
 /// is right: `NextMethod()` hands the next method a `.Method` that is no string when the method
-/// was called directly, and the others are vector accessors applied to a value they do not fit.
-const REFERENCE_BUGS: [&str; 3] = [
+/// was called directly, its lexer reads a token of at most 8191 characters, and the others are
+/// vector accessors applied to a value they do not fit.
+const REFERENCE_BUGS: [&str; 4] = [
     "wrong value for .Method",
     "attempt access index ",
     "() can only be applied to a '",
+    "input buffer overflow",
 ];
 
 /// Whether an expression differs only because it runs into a bug of GNU R's.
 fn is_reference_bug(difference: &ExpressionDifference) -> bool {
-    difference
-        .reference
-        .iter()
-        .any(|entry| REFERENCE_BUGS.iter().any(|bug| entry.contains(bug)))
+    difference.reference.iter().any(|entry| {
+        REFERENCE_BUGS.iter().any(|bug| entry.contains(bug)) || compares_factor_codes(entry)
+    })
+}
+
+/// Whether `entry` is the warning for a factor compared with an object of another class whose
+/// comparison method differs. GNU R then compares the bare values, and reads a factor's integer
+/// codes as doubles.
+fn compares_factor_codes(entry: &str) -> bool {
+    entry
+        .split_once("Incompatible methods (")
+        .and_then(|(_, rest)| rest.split_once(") for "))
+        .is_some_and(|(methods, operator)| {
+            let operator = operator.trim_start_matches(['"', '\\']);
+            (methods.contains("Ops.factor") || methods.contains("Ops.ordered"))
+                && operator.starts_with(['<', '>', '=', '!'])
+        })
 }
 
 /// The failure report for one seed: the program, every engine's difference, and the commands

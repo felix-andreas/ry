@@ -1,0 +1,2 @@
+# A list matrix shows at most 99 bytes of a string.
+for (k in c(50,97,98,99,100,101,102,103,110,120,200,1500)) { n <- strrep("a", k); m <- matrix(list(n,"b"),2); print(m); print(list(n)[1]); s <- strrep("\u00e4", k); print(matrix(list(s,"b"),2)); print(data.frame(a=I(list(n,1)))); print(format(list(n, s))); print(matrix(list(strrep("a\n", k)),1)); print(matrix(list(strrep("\u65e5", k),"b"),2)); print(m, quote=FALSE) }

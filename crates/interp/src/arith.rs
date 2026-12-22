@@ -565,12 +565,12 @@ unsafe fn do_compare_numeric_version(call: &Call<'_>) -> R<Sexp> {
 /// `colSums(x, n, p, na.rm)` and friends over an `n` by `p` matrix.
 unsafe fn margin_sums(call: &Call<'_>, rows: bool, mean: bool) -> R<Sexp> {
     let matrix = values::materialize(call.arg(0))?;
-    let row_count = values::as_integer_scalar_warning(call.arg(1))?;
-    if row_count == NA_INTEGER || row_count < 0 {
+    let row_count = crate::random::vector_size(call.arg(1))?;
+    if row_count < 0 {
         return Err(error("invalid 'n' argument"));
     }
-    let col_count = values::as_integer_scalar_warning(call.arg(2))?;
-    if col_count == NA_INTEGER || col_count < 0 {
+    let col_count = crate::random::vector_size(call.arg(2))?;
+    if col_count < 0 {
         return Err(error("invalid 'p' argument"));
     }
     let na_rm = values::as_logical_scalar(call.arg(3));
@@ -1385,7 +1385,11 @@ unsafe fn arithmetic(call: &Call<'_>, op: Op) -> R<Sexp> {
 unsafe fn unary_arithmetic(call: &Call<'_>, op: Op, operand: Sexp) -> R<Sexp> {
     let operand = values::materialize(operand)?;
     if !matches!(op, Op::Add | Op::Subtract) {
-        return Err(call.error("invalid unary operator".to_string()));
+        return Err(call.error(match operand.kind() {
+            SexpType::Logical | SexpType::Integer | SexpType::Real => "invalid unary operator",
+            SexpType::Complex => "invalid complex unary operator",
+            _ => "invalid argument to unary operator",
+        }));
     }
     // The usual `-1` or `-x` on a plain scalar, before the vector machinery.
     if op == Op::Subtract && operand.length() == 1 && kernels::plain(operand) {
@@ -2208,11 +2212,17 @@ unsafe fn comparison(call: &Call<'_>, comparison: Comparison) -> R<Sexp> {
         (SexpType::List, SexpType::List) => {
             return Err(call.error("comparison of these types is not implemented"));
         }
-        // GNU R's `isInteger` is false for a factor, which leaves it no type to share either.
+        // GNU R's `isInteger` is false for a factor, which leaves it no type to share with a
+        // list or another factor either.
         (SexpType::List, SexpType::Integer) if values::inherits(right, "factor") => {
             return Err(call.error("comparison of these types is not implemented"));
         }
         (SexpType::Integer, SexpType::List) if values::inherits(left, "factor") => {
+            return Err(call.error("comparison of these types is not implemented"));
+        }
+        (SexpType::Integer, SexpType::Integer)
+            if values::inherits(left, "factor") && values::inherits(right, "factor") =>
+        {
             return Err(call.error("comparison of these types is not implemented"));
         }
         (SexpType::List, other) | (other, SexpType::List) => other,
@@ -2389,12 +2399,10 @@ unsafe fn logic(call: &Call<'_>, is_and: bool) -> R<Sexp> {
         relational_attributes(left, right, result)?;
         return Ok(result);
     }
-    let valid = |value: Sexp| {
-        value == nil()
-            || matches!(
-                value.kind(),
-                SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::Complex
-            )
+    let valid = |value: Sexp| match value.kind() {
+        SexpType::Integer => !values::inherits(value, "factor"),
+        SexpType::Nil | SexpType::Logical | SexpType::Real | SexpType::Complex => true,
+        _ => false,
     };
     if !valid(left) || !valid(right) {
         return Err(call.error(
@@ -3102,7 +3110,9 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     if digits.is_some_and(|digits| length(digits) == 0) {
         return Err(call.error("invalid second argument of length 0"));
     }
+    // GNU R coerces the digits of a complex `x`, so text parses with a warning.
     if let Some(digits) = digits
+        && !(operand.kind() == SexpType::Complex && digits.kind() == SexpType::String)
         && !matches!(
             digits.kind(),
             SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::Complex
@@ -3194,12 +3204,7 @@ unsafe fn round_complex(
     for index in 0..count {
         let z = values::complexes(operand)[index % operand_count];
         let digits = values::complexes(digits)[index % digits_count].r;
-        values::complexes_mut(result)[index] = if digits.is_nan() {
-            Rcomplex {
-                r: NA_REAL,
-                i: NA_REAL,
-            }
-        } else if significant {
+        values::complexes_mut(result)[index] = if significant {
             signif_complex(z, digits)
         } else {
             Rcomplex {
@@ -3303,7 +3308,8 @@ unsafe fn round_recycled(operand: Sexp, digits: Sexp, significant: bool) -> R<Se
             round(x, digit)
         };
     }
-    let source = if operand_count >= digits_count {
+    // An empty `x` gives an empty result, which keeps its attributes.
+    let source = if operand_count == count {
         operand
     } else {
         digits
@@ -4407,10 +4413,16 @@ unsafe fn is_na_scalar(value: Sexp) -> R<Sexp> {
 
 unsafe fn do_any_na(call: &Call<'_>) -> R<Sexp> {
     let operand = values::materialize(call.arg(0))?;
-    let recursive = call
-        .args
-        .get(1)
-        .is_some_and(|arg| values::as_logical_scalar(arg.value) == 1);
+    // Only a list that is not a data frame has elements to go into, so only it reads the flag.
+    let recursive = match call.args.get(1) {
+        Some(flag)
+            if matches!(operand.kind(), SexpType::List | SexpType::Pairlist)
+                && !values::inherits(operand, "data.frame") =>
+        {
+            values::strict_flag(flag.value, call.call)?
+        }
+        _ => false,
+    };
     scalar_bool(any_na(operand, recursive)?)
 }
 
@@ -4466,26 +4478,31 @@ unsafe fn do_colon(call: &Call<'_>) -> R<Sexp> {
     if length(from) == 0 || length(to) == 0 {
         return Err(call.error("argument of length 0"));
     }
-    for operand in [from, to] {
-        if length(operand) > 1 {
-            // GNU R reads the variable on every such call, so a script can switch the check on
-            // and off; reading it only here keeps the common scalar call free of the lookup.
-            let strict = std::env::var("_R_CHECK_LENGTH_COLON_")
-                .is_ok_and(|value| matches!(value.as_str(), "TRUE" | "true" | "True" | "T"));
-            if strict {
-                return Err(call.error("numerical expression has length > 1"));
-            }
-            conditions::warning_call(
-                call.call,
-                format!(
-                    "numerical expression has {} elements: only the first used",
-                    length(operand)
-                ),
-            )?;
+    // GNU R warns about the first operand with several elements only.
+    if let Some(operand) = [from, to].into_iter().find(|operand| length(*operand) > 1) {
+        // GNU R reads the variable on every such call, so a script can switch the check on
+        // and off; reading it only here keeps the common scalar call free of the lookup.
+        let strict = std::env::var("_R_CHECK_LENGTH_COLON_")
+            .is_ok_and(|value| matches!(value.as_str(), "TRUE" | "true" | "True" | "T"));
+        if strict {
+            return Err(call.error("numerical expression has length > 1"));
         }
+        conditions::warning_call(
+            call.call,
+            format!(
+                "numerical expression has {} elements: only the first used",
+                length(operand)
+            ),
+        )?;
     }
-    let start = values::as_real_scalar(from);
-    let end = values::as_real_scalar(to);
+    let mut ends = [0.0; 2];
+    for (end, operand) in ends.iter_mut().zip([from, to]) {
+        if operand.kind() == SexpType::Raw {
+            return Err(error("unimplemented type 'raw' in 'asReal'\n"));
+        }
+        *end = values::as_real_scalar_warning(operand)?;
+    }
+    let [start, end] = ends;
     if start.is_nan() || end.is_nan() {
         return Err(call.error("NA/NaN argument"));
     }
@@ -5362,7 +5379,11 @@ unsafe fn math2_values(
         ) && !values::inherits(value, "factor")
     };
     if !numeric(left) || !numeric(right) {
-        let message = "non-numeric argument to mathematical function";
+        let message = if left.kind() == SexpType::Complex {
+            "unimplemented complex function"
+        } else {
+            "non-numeric argument to mathematical function"
+        };
         return Err(match call {
             Some(call) => crate::unwind::error_in(call, message),
             None => error(message),
@@ -5781,7 +5802,21 @@ fn true_mask(chunk: &[i32]) -> u64 {
 }
 
 unsafe fn which_extreme(call: &Call<'_>, is_max: bool) -> R<Sexp> {
-    let operand = values::materialize(call.arg(0))?;
+    let mut operand = call.arg(0);
+    // GNU R looks for the extreme of an object among its `xtfrm` keys, except of a data frame,
+    // which `xtfrm` refuses.
+    if operand.is_object() && !values::inherits(operand, "data.frame") {
+        let keys = values::call(values::install("xtfrm")?, &[operand])?;
+        operand = crate::eval::eval(keys, call.env()?)?;
+        crate::heap().root(operand);
+        if !matches!(
+            operand.kind(),
+            SexpType::Integer | SexpType::Logical | SexpType::Real
+        ) {
+            return alloc(SexpType::Integer, 0);
+        }
+    }
+    let operand = values::materialize(operand)?;
     // GNU R keeps the first of equal values, so the extreme is found in one pass that vectorizes
     // and its first position in a second.
     let found = match operand.kind() {
@@ -5825,6 +5860,14 @@ unsafe fn do_is_unsorted(call: &Call<'_>) -> R<Sexp> {
     let operand = values::materialize(call.arg(0))?;
     let strictly = values::require_flag(call.arg(2), "strictly")?;
     let count = length(operand);
+    if !operand.kind().is_atomic() {
+        if !operand.is_object() {
+            return values::scalar_logical(NA_LOGICAL);
+        }
+        // GNU R leaves an object that is no atomic vector to its `[` and comparison methods.
+        let compared = values::call(values::install(".gtn")?, &[operand, call.arg(2)])?;
+        return crate::eval::eval(compared, call.env()?);
+    }
     // GNU R's `isUnsorted` flags a pair only when `x[i] > x[i + 1]` (`>=` when `strictly`), so
     // a NaN is never out of order, and an integer `NA`, the smallest `int`, sorts first.
     let in_order = match operand.kind() {
@@ -5855,6 +5898,17 @@ unsafe fn do_is_unsorted(call: &Call<'_>) -> R<Sexp> {
                 &values::char_str(operand.element(index - 1)),
                 &values::char_str(operand.element(index)),
             ),
+            // GNU R's `ccmp` orders the imaginary parts where the real ones are equal.
+            SexpType::Complex => {
+                let before = complex_at(operand, index - 1);
+                let after = complex_at(operand, index);
+                before
+                    .r
+                    .partial_cmp(&after.r)
+                    .filter(|ordering| ordering.is_ne())
+                    .or_else(|| before.i.partial_cmp(&after.i))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }
             _ => real_at(operand, index - 1)
                 .partial_cmp(&real_at(operand, index))
                 .unwrap_or(std::cmp::Ordering::Equal),
@@ -5873,31 +5927,37 @@ fn do_pack_bits<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'
         Some("raw") => 8,
         Some("integer") => 32,
         Some("double") => 64,
-        _ => return Err(arguments.error("invalid 'type' argument")),
+        _ => return Err(error("invalid 'type' argument")),
     };
     if handles::length(context, kind) != 1 {
         return Err(error("invalid 'type' argument"));
     }
+    if !matches!(
+        bits.r_type(),
+        SexpType::Raw | SexpType::Logical | SexpType::Integer
+    ) {
+        return Err(error("argument 'x' must be raw, integer or logical"));
+    }
     let count = handles::length(context, bits);
     if !count.is_multiple_of(width) {
-        return Err(arguments.error(format!("argument 'x' must be a multiple of {width} long")));
+        return Err(error(format!(
+            "argument 'x' must be a multiple of {width} long"
+        )));
     }
     let not_standard = || error("internal error: an expanded vector has no standard form");
     let flags: Vec<u8> = match bits.r_type() {
-        _ if count == 0 => Vec::new(),
         SexpType::Raw => {
             let raw = dense::<Raw>(context, bits)?.ok_or_else(not_standard)?;
             raw.as_slice(context).iter().map(|byte| byte & 1).collect()
         }
         SexpType::Logical => {
             let logicals = dense::<Logical>(context, bits)?.ok_or_else(not_standard)?;
-            integer_flags(arguments, logicals.as_slice(context))?
+            integer_flags(logicals.as_slice(context))?
         }
-        SexpType::Integer => {
+        _ => {
             let integers = dense::<Integer>(context, bits)?.ok_or_else(not_standard)?;
-            integer_flags(arguments, integers.as_slice(context))?
+            integer_flags(integers.as_slice(context))?
         }
-        _ => return Err(arguments.error("argument 'x' must be raw, integer or logical")),
     };
     let packed = flags.chunks_exact(width).map(|chunk| {
         chunk
@@ -5932,9 +5992,9 @@ fn do_pack_bits<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'
 }
 
 /// The low bit of each logical or integer, refusing an `NA`.
-fn integer_flags(arguments: &Args<'_, '_>, values: &[i32]) -> R<Vec<u8>> {
+fn integer_flags(values: &[i32]) -> R<Vec<u8>> {
     if values.contains(&NA_INTEGER) {
-        return Err(arguments.error("argument 'x' must not contain NAs"));
+        return Err(error("argument 'x' must not contain NAs"));
     }
     Ok(values.iter().map(|&value| (value & 1) as u8).collect())
 }

@@ -1,0 +1,87 @@
+[stdout]
+| # -1 
+| ||002|Tue|1704164645 
+| ||002|Tue|1704164645 
+| zz||002|Tue|1704164645 zz 
+| # 0 
+| UTC|+0000|002|Tue|1704164645 
+| UTC|+0000|002|Tue|1704164645 
+| zz|+0001|002|Tue|1704164645 zz 
+| # 1 
+| UTC|+0000|002|Tue|1704161045 
+| UTC|+0000|002|Tue|1704161045 
+| zz|+0001|002|Tue|1704161045 zz 
+| # Europe/Berlin -1 
+| ||002|Tue|1704161045 Europe/Berlin 
+| ||002|Tue|1704161045 Europe/Berlin 
+| zz||002|Tue|1704161045 zz 
+| # Europe/Berlin 0 
+| CET|+0000|002|Tue|1704161045 Europe/Berlin 
+| CET|+0000|002|Tue|1704161045 Europe/Berlin 
+| zz|+0001|002|Tue|1704161045 zz 
+| # Europe/Berlin 1 
+| CEST|+0000|002|Tue|1704157445 Europe/Berlin 
+| CEST|+0000|002|Tue|1704157445 Europe/Berlin 
+| zz|+0001|002|Tue|1704157445 zz 
+| # Europe/Berlin AA BB -1 
+| ||002|Tue|1704161045 Europe/Berlin 
+| ||002|Tue|1704161045 Europe/Berlin 
+| zz||002|Tue|1704161045 zz 
+| # Europe/Berlin AA BB 0 
+| CET|+0000|002|Tue|1704161045 AA 
+| CET|+0000|002|Tue|1704161045 AA 
+| zz|+0001|002|Tue|1704161045 zz 
+| # Europe/Berlin AA BB 1 
+| CEST|+0000|002|Tue|1704157445 BB 
+| CEST|+0000|002|Tue|1704157445 BB 
+| zz|+0001|002|Tue|1704157445 zz 
+| # UTC -1 
+| ||002|Tue|1704164645 UTC 
+| ||002|Tue|1704164645 UTC 
+| zz||002|Tue|1704164645 zz 
+| # UTC 0 
+| UTC|+0000|002|Tue|1704164645 UTC 
+| UTC|+0000|002|Tue|1704164645 UTC 
+| zz|+0001|002|Tue|1704164645 zz 
+| # UTC 1 
+| UTC|+0000|002|Tue|1704161045 UTC 
+| UTC|+0000|002|Tue|1704161045 UTC 
+| zz|+0001|002|Tue|1704161045 zz 
+| #  -1 
+| ||002|Tue|1704164645 
+| ||002|Tue|1704164645 
+| zz||002|Tue|1704164645 zz 
+| #  0 
+| UTC|+0000|002|Tue|1704164645 
+| UTC|+0000|002|Tue|1704164645 
+| zz|+0001|002|Tue|1704164645 zz 
+| #  1 
+| UTC|+0000|002|Tue|1704161045 
+| UTC|+0000|002|Tue|1704161045 
+| zz|+0001|002|Tue|1704161045 zz 
+| 101 Fri 5 5 Friday 14 14 15 2024 02 UTC 
+| 101 Fri 5 5 Friday 14 14 15 2024 02 04 UTC 
+| 101 ? 2 9 02 UTC 
+| 101 ? -2 -2147483648 02 UTC 
+| -2147483647 Mon 1 1 02 UTC 
+| 401 Mon 1 1 02 UTC 
+| 008 Mon 1 1 02 60 UTC 
+| 008 Mon 1 1 02 01 UTC 
+| 008 Mon 1 1 02 03 UTC 
+| 008 Mon 1 1 31 03 UTC 
+| 101 Fri 5 5 Friday 14 14 15 2024 02 CET 
+| 101 Fri 5 5 Friday 14 14 15 2024 02 04 CET 
+| 101 ? 2 9 02 CET 
+| 101 ? -2 -2147483648 02 CET 
+| -2147483647 Mon 1 1 02 CET 
+| 401 Mon 1 1 02 CET 
+| 008 Mon 1 1 02 60 CET 
+| 008 Mon 1 1 02 01 CET 
+| 008 Mon 1 1 02 03 CET 
+| 008 Mon 1 1 31 03 CET 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

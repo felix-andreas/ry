@@ -1375,6 +1375,15 @@ pub fn bytes_spelling(bytes: &[u8]) -> String {
     text
 }
 
+/// The width a cell of a `kind` vector is padded to when its column is `width` wide. GNU R
+/// writes a number or a logical into a buffer of 1000 bytes, which ends the padding there.
+pub fn padded_width(kind: SexpType, width: usize) -> usize {
+    match kind {
+        SexpType::Logical | SexpType::Integer | SexpType::Real => width.min(999),
+        _ => width,
+    }
+}
+
 /// Pads `text` to `width` display columns, on the left (right-justified) or the right.
 pub fn pad(text: &str, width: usize, left: bool) -> String {
     let current = display_width(text);
@@ -1700,7 +1709,7 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
                 }
                 items = items
                     .into_iter()
-                    .map(|item| pad(&item, min_width, true))
+                    .map(|item| pad(&item, padded_width(vector.kind(), min_width), true))
                     .collect();
             }
             items.into_iter().map(Some).collect()
@@ -1819,7 +1828,7 @@ unsafe fn format_numbers(
                 let spaces = out.len() - out.trim_start().len();
                 out.drain(..spaces);
             }
-            pad_start(out, min_width);
+            pad_start(out, padded_width(vector.kind(), min_width));
             values::set_mkchar(result, index, out)?;
             Ok(true)
         })?;
@@ -2006,14 +2015,18 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn do_format_info(call: &Call<'_>) -> R<Sexp> {
     let vector = values::materialize(call.arg(0))?;
-    let digits = call.arg(1);
-    let nsmall = values::as_integer_scalar_warning(call.arg(2))?.max(0) as usize;
-    let mut settings = if digits == nil() {
+    let mut settings = if call.arg(1) == nil() {
         Settings::current()
     } else {
-        Settings::with_digits(values::as_integer_scalar(digits).clamp(1, 22) as usize)
+        match values::as_integer_scalar_warning(call.arg(1))? {
+            digits @ 1..=22 => Settings::with_digits(digits as usize),
+            _ => return Err(error("invalid 'digits' argument")),
+        }
     };
-    settings.nsmall = nsmall;
+    settings.nsmall = match values::as_integer_scalar_warning(call.arg(2))? {
+        nsmall @ 0..=20 => nsmall as usize,
+        _ => return Err(error("invalid 'nsmall' argument")),
+    };
     match vector.kind() {
         SexpType::Real => {
             let format = format_real_common(values::reals(vector), settings);

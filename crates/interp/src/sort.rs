@@ -1211,7 +1211,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
     if x.kind() == SexpType::Raw && !x.is_object() {
         return Err(error("raw vectors cannot be sorted"));
     }
-    if !matches!(
+    let sortable = matches!(
         x.kind(),
         SexpType::Logical
             | SexpType::Integer
@@ -1219,9 +1219,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
             | SexpType::Complex
             | SexpType::Raw
             | SexpType::String
-    ) {
-        return Err(unimplemented_type(x, "greater"));
-    }
+    );
     let requested = values::as_real_scalar_warning(call.arg(1))?;
     if requested.is_nan() || requested < 0.0 {
         return Err(error("invalid 'length(xx)' value"));
@@ -1243,7 +1241,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
         Ties::Min => (start + 1) as f64,
         Ties::Max => (end + 1) as f64,
     };
-    let mut ranks = vec![0.0; count];
+    let mut ranks = vec![1.0; count];
     let rank_column = match x.kind() {
         SexpType::Logical | SexpType::Integer | SexpType::Real => column(x),
         SexpType::String if count == length(x) => {
@@ -1256,7 +1254,8 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
         .and_then(|column| sort_keys(&column, false, true));
     if let Some(keys) = keys {
         rank_by_keys(keys, &rank_of, &mut ranks);
-    } else {
+    } else if sortable || count > 1 {
+        // GNU R compares nothing below two elements, so it does not look at their type either.
         let column = column(x).ok_or_else(|| unimplemented_type(x, "greater"))?;
         let mut order: Vec<usize> = (0..count).collect();
         order.sort_by(|&left, &right| column.compare(left, right, true));
@@ -3266,6 +3265,9 @@ pub(crate) unsafe fn duplicated_elements(
     }
     let x = values::materialize(x)?;
     let count = length(x);
+    if count == 0 {
+        return Ok(Bits::new(0));
+    }
     let list = matches!(x.kind(), SexpType::List | SexpType::Expression);
     // A list's incomparables are elements compared with `identical()`, as GNU R coerces them to
     // the type of `x`.

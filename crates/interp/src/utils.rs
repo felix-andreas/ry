@@ -2010,7 +2010,6 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
         for row in 0..rows {
             if row_names != nil() {
                 write_element(row_names, row, quote_row_names, &settings, &mut output)?;
-                end_piece(&mut ends, &output);
                 output.extend_from_slice(&separator);
                 end_piece(&mut ends, &output);
             }
@@ -2286,32 +2285,31 @@ unsafe fn do_octal_size(call: &NativeCall<'_>) -> R<Sexp> {
 /// `charClass(x, class)`: whether each character of `x` (a string, or code points) belongs to
 /// the named character class.
 unsafe fn do_char_class(call: &NativeCall<'_>) -> R<Sexp> {
-    let x = call.arg(0);
-    let characters: Vec<Option<char>> = match x.kind() {
-        SexpType::String if length(x) == 1 => values::string_at(x, 0)
-            .map(|text| text.chars().map(Some).collect())
-            .unwrap_or_default(),
-        SexpType::Integer | SexpType::Real => {
-            let codes = coerce_vector(x, SexpType::Integer)?;
-            values::ints(codes)
-                .iter()
-                .map(|code| u32::try_from(*code).ok().and_then(char::from_u32))
-                .collect()
-        }
-        _ => {
-            return Err(error(
-                "argument 'x' must be a length-1 character vector or an integer vector",
-            ));
-        }
-    };
-    let class = values::require_str(call.arg(1), "class")?;
+    let (x, class) = (call.arg(0), call.arg(1));
+    if class.kind() != SexpType::String || length(class) != 1 {
+        return Err(error("argument 'class' must be a character string"));
+    }
+    // GNU R reads an `NA` here as the text "NA".
+    let class = values::char_str(class.element(0));
     let members = match class.as_ref() {
         "word" => None,
-        name => crate::strings::posix_class(name, true),
+        name => crate::strings::posix_class(name),
     }
     .ok_or_else(|| error(format!("character class \"{class}\" is invalid")))?;
     let members = regex::Regex::new(&format!("^[{members}]$"))
         .map_err(|failure| error(format!("character class \"{class}\": {failure}")))?;
+    let characters: Vec<Option<char>> = if x.kind() == SexpType::String {
+        if length(x) != 1 {
+            return Err(error("argument 'x' must be a length-1 character vector"));
+        }
+        values::char_str(x.element(0)).chars().map(Some).collect()
+    } else {
+        let codes = coerce_vector(x, SexpType::Integer)?;
+        values::ints(codes)
+            .iter()
+            .map(|code| u32::try_from(*code).ok().and_then(char::from_u32))
+            .collect()
+    };
     let result = alloc(SexpType::Logical, characters.len())?;
     for (index, character) in characters.iter().enumerate() {
         values::ints_mut(result)[index] = character.map_or(NA_LOGICAL, |character| {

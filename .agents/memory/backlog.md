@@ -1348,19 +1348,19 @@ overhead, not allocation.
 - **Differences the fuzz kinds report**:
   - *DataFrame:* a named string argument is not renamed: `DataFrame.select(t, d = "b")` (also `with_columns`, `group_by`) gives column `b`, though a string is short for `Expr.col` and a name renames (`reference/dataframes.mdx`); the frame kind names only expressions.
   - *The call an error or warning of a primitive names.* A primitive called inside another call reports itself (`` tryCatch(`dimnames<-`(1:3, list()), error = conditionCall) ``); GNU R names the enclosing closure call unless the caller is byte-compiled.
-  - Other messages: `matrix(sum)`, `x <- NULL; x[3] <- sum`, `qr.influence(1:3, 2)`, TRE's reasons (`regexpr("(", "a")`).
   - `sys.calls()` lacks `paste`'s frame while a promise is forced inside it.
-  - `print(1:10, max = 0)` prints one element, GNU R none.
-  - `D(expression(), "x")` returns `NA` (GNU R: an error); `forceAndCall("a", sum, 1, 2)` does not warn.
+  - `D(expression(), "x")` returns `NA` (GNU R: an error).
   - `structure(1:.Machine$integer.max, names = letters[1:8])` is killed for memory (GNU R: "cannot allocate").
   - *Parser.* `oracle::parser::known_difference` leaves the grammar ones out of `--kind parser`; an entry leaves both with its fix.
-    - ry accepts what GNU R rejects: `1 < 2 < 3`; `=` assignment in an argument, a condition, an index or a default (`if (a = b) c`, `f(TRUE = 1)`); `::` after anything but a name or a string (`a::b::c`); a line break after an operand of an `if` branch inside parentheses or brackets (`(if (a) b`, line break, `+ c)`), which GNU R's lexer returns as a token there; `function(y, ) 1` (decide whether the trailing comma is ry syntax).
+    - ry accepts what GNU R rejects: `=` assignment in an argument, a condition, an index or a default (`if (a = b) c`, `f(TRUE = 1)`); `::` after anything but a name or a string (`a::b::c`); a line break after an operand of an `if` branch inside parentheses or brackets (`(if (a) b`, line break, `+ c)`), which GNU R's lexer returns as a token there; `function(y, ) 1` (decide whether the trailing comma is ry syntax).
     - Raw strings: as an argument name (`c(r"(a)" = 1)` assigns `a` and returns an unnamed value; GNU R names the argument) and after `$` or `@` (`x$r"(a)"` is a syntax error; GNU R reads `x$a`). The parser takes only a plain string there.
     - Both refuse, in different words: `f(_ = 1)` and `_::a` (GNU R: `unexpected '='`, `unexpected '::'`; ry: `invalidPlaceholder`). A lexer warning is lost when the text then fails to parse (`.2L '`).
     - `'\ud800'` is U+FFFD without a warning (GNU R: bytes `ed a0 80` and "unpaired surrogate"); `parse(text = "\xe4")` (GNU R: `expression()`); byte columns of `parse(text =)` for unmarked non-ASCII; `ry run -` does not read standard input.
   - *Files (`--kind io`).* `substr()` of a latin1 string is UTF-8; no "unable to translate" warning from regex and `strsplit` on an undefined Windows-1252 byte; C-level error messages are not cut at `warning.length` outside `scan`; `file(encoding = "UTF-8-BOM")`; `readChar` on invalid UTF-8; ASCII `serialize` and `save` of ALTREP forms; an "ASCII" output connection writes the text before an unconvertible character; `deparse()` output is marked UTF-8; embedded-NUL warnings of `read.table`, `scan`, `readLines`; UTF-8 read as UTF-16LE warns once more; `parse(encoding = "latin1")` of a gz file; a name over 8192 bytes (GNU R: `input buffer overflow`); `writeLines(intToUtf8(0x10FF80), f)` writes `80 0a` (GNU R `f4 8f be 80 0a`); invalid bytes in `scan(text = "\xff1")`, `` parse(text = "`\xff`") ``, the message of `parse(text = "a\tb\xc3")` and `writeChar` of a cut sequence with `eos = NULL`.
   - *Console.* A piped line that is not UTF-8 ends `ry repl` silently (`read_piped_line`, `console.rs`); GNU R: "invalid multibyte character in parser". A piped `ry repl` runs on after an error (GNU R: "Execution halted").
-  - *Regex.* TRE's `ignore.case` folds by full case mapping: `grepl("ǆ", "ǅ")`, `grepl("ß", "ẞ")`, `grepl("k", "\u212a")` are TRUE (GNU R: FALSE). With `useBytes = TRUE` a POSIX class takes every high byte as punctuation: `gsub("[[:punct:]]", ".", "é", useBytes = TRUE)` (GNU R reads a byte as its Latin-1 character).
+  - *Regex.* TRE's `ignore.case` folds by full case mapping: `grepl("ǆ", "ǅ")`, `grepl("ß", "ẞ")`, `grepl("k", "\u212a")` are TRUE (GNU R: FALSE). In byte mode `ignore.case` folds ASCII letters only (`grepRaw(as.raw(0xE4), as.raw(0xC4), ignore.case = TRUE)`; GNU R folds Latin-1). `\\<`, `\\>` and `\\b` take Unicode's word characters, GNU R `[[:alnum:]_]`. `$` in `grepRaw()` matches at the end only, GNU R's also before a zero byte.
+  - *Serialized forms.* `sort()` returns a plain vector, where GNU R wraps the result with its sortedness, and `class<-` on a compact sequence that a variable holds keeps no compact form, so the bytes of `serialize()` (and `digest()` of them) differ from GNU R's.
+  - *Accepted.* Printed output of a complex matrix cell beyond 999 columns; the call a warning names when a builtin is called through a computed function; the class (`evalError`, `getvarError`) of some conditions; GNU R's vector size messages ("long vectors not supported"); a factor compared with an object of another class, where GNU R reads the codes as doubles; `scan(n =)` reading ahead on a connection
 - A builtin generic passes an S3 method promises of the call's code where GNU R passes values: with `length.cls <- function(x) deparse(substitute(x))`, `length(obj)` is `"obj"` on ry and the deparsed object on GNU R, and `` `names<-.cls` `` sees `substitute(value)` as `v` where GNU R sees `"a"`. The same in every tier (`dispatch.rs`, `internal_dispatch`).
 - `mapply` and `Map` pass the function values, where GNU R passes promises whose code is `dots[[2L]][[1L]]`: `Map(function(a, b) deparse(substitute(b)), 1:2, 3:4)` gives `"3L"` and `"4L"` on ry (`envir.rs`, `do_mapply`).
 - A compiled `x[i] <- v` decides between the builtin and a method by reading `x` before the subscripts run (`bytecode.rs`, `element_assignment`). A subscript that turns `x` into an object as a side effect (`x[{class(x) <<- "k"; 1}] <- v` from a nested function) dispatches on GNU R and runs the builtin compiled. Nothing real is known to do this.
@@ -1368,15 +1368,11 @@ overhead, not allocation.
 - A closure that keeps the value promise of a replacement call run by `eval::complex_assign` sees the caller's later change of the variable: with `` `cb<-` <- function(x, value) { x$cb <- function() value; x } ``, `f <- function() { obj <- list(); v <- c(5, 6); cb(obj, 1 + 1) <- v; v[1] <- 99; obj$cb() }` gives `99 6`. GNU R's byte code gives `5 6` and its AST evaluator `99 6`. Compiled, a setter with constant arguments (`cb(obj) <- v`) runs through `replace_with_closure`, whose promises count, and gives `5 6`.
 - `lapply`'s element calls read the `X` the internal was called with, so a `FUN` that rebinds `X` in `lapply`'s frame through `parent.frame()` changes nothing (`ElementCalls::plain`, `envir.rs`), where GNU R reads the new `X` for the next element. Removing `FUN` there, a non-function `FUN`, and a warning from a special `FUN` report the call `FUN(X[[i]], ...)` where GNU R reports the `lapply(...)` call.
 - `` lapply(list(1, 2), `repeat`) `` loops forever where GNU R raises an arity error, and `` `(`(x, ...) `` with an empty `...` raises "2 arguments passed to '('".
-- `m[3e10, 1] <- 5` on a matrix is "subscript out of bounds" where GNU R warns and assigns nothing.
 - `environmentIsLocked(baseenv())` is `FALSE` on ry and `TRUE` on GNU R, and a new binding in
   base succeeds where GNU R fails (`lockEnvironment` leaves base's frame unlocked); base's
   bindings are locked as GNU R locks them.
 - Smaller differences in complex assignments, each the same in every tier: `exists("*tmp*")` in
-  a subscript is `FALSE` (GNU R binds `*tmp*` for the length of the assignment); `..1[1] <- 1`
-  fails with "object '..1' not found" where GNU R says "..1 used in an incorrect context";
-  `e$b <- 2` for a new name on an expression vector keeps an expression where GNU R makes a
-  list; and `p$v <- 1` on an S4 object without a method says "no '$<-' method for this S4 class" where
+  a subscript is `FALSE` (GNU R binds `*tmp*` for the length of the assignment); and `p$v <- 1` on an S4 object without a method says "no '$<-' method for this S4 class" where
   GNU R says "no method for assigning subsets of this S4 class" against the generated call.
 - Closures over equal but distinct body copies compile again. `Bodies` (`crates/interp/src/bytecode.rs`) shares code by body identity, but a lambda inside a testthat `expect_*()` argument is a fresh copy of its expression at each evaluation, so `testthat_full` compiles about 43 bodies per warm iteration (about 4M Ir of its 629M). GNU R's JIT cache hashes the structure and confirms with `identical`, so it shares them. A structural lookup at the compile decision, confirming with a deep compare of body, formals and srcref, would close it.
 - `readChar` reads one byte per device call: an 11 MB file takes 150 ms against GNU R's 29 ms (`readChar(f, file.size(f))`). Its ceiling on measured workloads is 0%, since `testthat_full`, the strings app and the report app never call it, so a bulk read (one device read per string) waits for a workload that does.
@@ -2690,26 +2686,6 @@ The end-to-end guard rests on the corpus suites.
 - **Benchmark modules end to end** (`just bench-frames`; `r-runtime.md`, "Real code: the benchmark modules"). The DataFrame variants in the `tables`, `market_data` and `trials` templates take 11.6 s typed, against 17.8 s for data.table on ry and 20.4 s on GNU R, at 1e7 rows.
 - **Migration fuzz** (`just bench-migrate`). At 300,000 lines only finance has data.table code to rewrite: `ry migrate data-table --write` makes 826 rewrites in 398 files, and the 821 table module instances give the same checksums after migration.
 - **Editor latency on column strings.** Completion inside `Expr.col("")` at the end of a 1,650-line pipeline script in a 30,000-line project takes about 30 ms for the first request after opening, 2 ms settled, and 2 ms at the median (14 ms at the 95th percentile) right after typing in the string, in a release build. A debug build is about 25 times slower.
-
-## Open: differences from GNU R that `oracle fuzz` finds
-
-Thirteen causes, found with 60 fresh seeds over four kinds against GNU R 4.6.2, where 19 of the 60 programs hit at least one. Each snippet gives ry's result, then GNU R's. Silent wrong values come first. Fix these, then run several hundred fresh seeds of each kind and fix what they find.
-
-- `file.path(as.Date("2024-01-31"), "x")`: `"19753/x"`, `"2024-01-31/x"`. `file.path(factor("q"), "x")`: `"1/x"`, `"q/x"`.
-- `x <- c(1, 2); x[c("", "")] <- 9; length(x)`: 3, 4 (an empty name never matches, itself included).
-- `as.character(structure(5L, levels = "a", class = "factor"))`: `NA`, error "malformed factor".
-- `intToUtf8(factor("a"))`: `"\001"`, error "must be an integer vector".
-- `rbind(list(1), sum)`: a 2x1 matrix, error "cannot coerce type 'builtin'".
-- `rep.int(factor(character(0)), c(1L, 1L))` (reached through `stack()`): an empty factor, error "invalid 'times' value".
-- `dim(nchar(matrix(list(1, 2), 1)))`: `1 2`, `NULL`.
-- `x <- structure(list(1), note = "n"); x$b <- 2; names(attributes(x))`: `note, names`, `names, note`.
-- `Map(function(a, b) a, 1:3, 1:2)` and `mapply`: no warning, "longer argument not a multiple of length of shorter" (8 of the 60 programs).
-- `sprintf("%g", 1+2i)`: error "unsupported type", `"1"` with a warning.
-- `order(as.raw(255))` (reached through `factor()`): error "unimplemented type 'raw'", `1`.
-- Printing `"\U01e240"` (an unassigned code point): the raw character, `"\U{01e240}"`.
-- `log2(0i)`: the warning names `"log"`, `"log2"`.
-
-The generators also emit GNU R quirks they should avoid (`development/design/fuzzing.md`): an alternative that matches empty in `gregexpr(perl = TRUE)` on non-ASCII text, a non-ASCII column name in a printed `table()`, and `round()` of a zero-column complex matrix. `compiler::cmpfun` accepts an invalid assignment target such as `(1 == b) <- 2`, which GNU R's compiler refuses even inside `quote`.
 
 ## Open: the runtime
 

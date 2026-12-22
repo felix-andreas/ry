@@ -1,0 +1,146 @@
+[stdout]
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A2", ...), className = "A2", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A2"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| [[1]]
+| class generator function for class “A1” from package ‘.GlobalEnv’
+| function (...) 
+| new("A1", ...)
+| 
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+[messages]
+[warnings]
+[errors]
+[value]
+closure
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = structure("A1", package = ".GlobalEnv"), 
+|     package = ".GlobalEnv")

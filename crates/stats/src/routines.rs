@@ -1239,7 +1239,10 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
                 .map(|(_, item)| item)
                 .collect(),
             SexpType::Nil => continue,
-            kind if kind.is_atomic() => vec![value],
+            kind if kind.is_atomic() || kind == SexpType::Expression => {
+                record(value, matrix_shape(value).0, &mut columns)?;
+                continue;
+            }
             _ => {
                 return Err(call.error(format!(
                     "invalid 'type' ({}) of argument",
@@ -1248,14 +1251,12 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
             }
         };
         for item in items {
-            if !item.kind().is_atomic() {
-                return Err(call.error(format!(
-                    "invalid 'type' ({}) of argument",
-                    item.kind().name()
-                )));
+            if !(item.kind().is_atomic()
+                || matches!(item.kind(), SexpType::List | SexpType::Expression))
+            {
+                return Err(call.error("invalid 'type' (unknown) of argument"));
             }
-            let rows = matrix_shape(item).0;
-            record(item, rows, &mut columns)?;
+            record(item, matrix_shape(item).0, &mut columns)?;
         }
     }
     let Some(count) = cases else {
@@ -1263,6 +1264,16 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
     };
     let mut complete = vec![1; count];
     for (value, rows) in columns {
+        if matches!(
+            value.kind(),
+            SexpType::Raw | SexpType::List | SexpType::Expression
+        ) && !(rows == 0 || length(value) == 0)
+        {
+            return Err(call.error(format!(
+                "invalid 'type' ({}) of argument",
+                value.kind().name()
+            )));
+        }
         if rows == 0 {
             continue;
         }
@@ -1350,12 +1361,6 @@ unsafe fn complex_copy(call: &NativeCall<'_>, z: Sexp) -> R<Sexp> {
 /// `nextn(n, factors)`: for each `n`, the smallest integer at least `n` that factors entirely
 /// into `factors`.
 unsafe fn nextn(call: &NativeCall<'_>) -> R<Sexp> {
-    if !matches!(
-        call.arg(0).kind(),
-        SexpType::Integer | SexpType::Real | SexpType::Nil
-    ) {
-        return Err(call.error("'n' must have typeof(.) \"integer\" or \"double\""));
-    }
     let factors = integer_values(call.arg(1))?;
     if factors.is_empty() {
         return Err(call.error("no factors"));
@@ -1365,6 +1370,12 @@ unsafe fn nextn(call: &NativeCall<'_>) -> R<Sexp> {
         .any(|&factor| factor == NA_INTEGER || factor <= 1)
     {
         return Err(call.error("invalid factors"));
+    }
+    if !matches!(
+        call.arg(0).kind(),
+        SexpType::Integer | SexpType::Real | SexpType::Nil
+    ) {
+        return Err(call.error("'n' must have typeof(.) \"integer\" or \"double\""));
     }
     let next = |value: u64| {
         let mut candidate = value.max(1);

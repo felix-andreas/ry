@@ -1,0 +1,170 @@
+[stdout]
+| $p
+| $p[[1]]
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] "a"
+| 
+| $b
+| NULL
+| 
+| attr(,"class")
+| [1] "tagged"
+| 
+| $p[[2]]
+| [1] 1
+| 
+| 
+| $first
+| $first$value
+| $first$value$value
+| $first$value$value[[1]]
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] "a"
+| 
+| $b
+| NULL
+| 
+| attr(,"class")
+| [1] "tagged"
+| 
+| $first$value$value[[2]]
+| [1] 1
+| 
+| 
+| 
+| 
+| $first
+| $first$value
+| $first$value$value
+| $first$value$value[[1]]
+| [[1]]
+| [1] 1
+| 
+| $b
+| [1] 2
+| 
+| $b
+| [1] 02
+| 
+| attr(,"class")
+| [1] "tagged"
+| 
+| $first$value$value[[2]]
+| [1] 1
+| 
+| 
+| 
+| 
+| List of 4
+|  $  : chr " 2 "
+|  $  : chr NA
+|  $  : chr " 2 "
+|  $ b: NULL
+| $first
+| $first$value
+| $first$value$value
+| $first$value$value[[1]]
+| [[1]]
+| [1] " 2 "
+| 
+| [[2]]
+| [1] NA
+| 
+| [[3]]
+| [1] " 2 "
+| 
+| $b
+| NULL
+| 
+| 
+| $first$value$value[[2]]
+| [1] 1
+| 
+| 
+| 
+| 
+| [[1]]
+| [1] " 2 "
+| 
+| [[2]]
+| [1] NA
+| 
+| [[3]]
+| [1] " 2 "
+| 
+| $b
+| NULL
+| 
+| $first
+| $first$value
+| $first$value$value
+| $first$value$value[[1]]
+| [[1]]
+| [1] " 2 "
+| 
+| [[2]]
+| [1] NA
+| 
+| [[3]]
+| [1] " 2 "
+| 
+| $b
+| [1] ff
+| 
+| $c
+| [1] 1
+| 
+| 
+| $first$value$value[[2]]
+| [1] 1
+| 
+| 
+| 
+| 
+| [1] "... used in a situation where it does not exist"
+| [1] "... used in a situation where it does not exist"
+| (function(...) f_2(...))(c(1, 2))
+| [1] "... used in a situation where it does not exist"
+| f_2(a = ..1)
+| [1] 1
+| f_2(a = 1)
+| f_2(a = 1)
+| match.call()
+| f_2(a = 1)
+| f_2(a = 1)
+| [1] 1
+| [1] "... used in a situation where it does not exist"
+| [1] "... used in a situation where it does not exist"
+| (function(...) f_2(...))(1, 2, 3)
+| [1] "... used in a situation where it does not exist"
+| f_2(a = 1, b = 2, 3)
+| [1] 1
+| [1] "... used in a situation where it does not exist"
+| [1] "... used in a situation where it does not exist"
+| g(1, 2)
+| [1] "... used in a situation where it does not exist"
+| f_2(a = 1, b = 2)
+| [1] 1
+| [1] "... used in a situation where it does not exist"
+| [1] "... used in a situation where it does not exist"
+| (function(...) f_2(...))(c(1, 2))
+| [1] "... used in a situation where it does not exist"
+| f_2(a = ..1)
+| $value
+| [1] 1
+| 
+| $visible
+| [1] TRUE
+| 
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| list(value = 1, visible = TRUE)
