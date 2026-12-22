@@ -1495,7 +1495,11 @@ pub fn environment_from<'s>(
             environment_at(context, position, call)
         }
         SexpType::String => {
-            let name = required_text(context, value, "pos")?.into_owned();
+            let name = required_text(context, value, "pos")?;
+            if let Some(environment) = permanent_environment(&name) {
+                return Ok(environment);
+            }
+            let name = name.into_owned();
             environment_named(context, &name, call)
         }
         SexpType::List => {
@@ -1553,17 +1557,22 @@ fn environment_at<'s>(
         .ok_or_else(|| handles::error_in(call, "invalid 'pos' argument"))
 }
 
+/// The two search-path entries whose names no attribute holds. They answer for a borrowed name,
+/// before the walk over the other entries needs a copy of it.
+fn permanent_environment<'s>(name: &str) -> Option<Local<'s, Environment>> {
+    match name {
+        ".GlobalEnv" => Some(handles::global_environment()),
+        "package:base" => Some(handles::base_environment()),
+        _ => None,
+    }
+}
+
+/// The attached environment that `search()` shows as `name`.
 fn environment_named<'s>(
     context: &mut Cx<'s>,
     name: &str,
     call: Local<'s>,
 ) -> R<Local<'s, Environment>> {
-    if name == ".GlobalEnv" {
-        return Ok(handles::global_environment());
-    }
-    if name == "package:base" {
-        return Ok(handles::base_environment());
-    }
     for environment in search_list(context) {
         if search_label(context, environment.value()) == name {
             return Ok(environment);
@@ -1583,11 +1592,13 @@ fn do_as_environment<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
         SexpType::Integer | SexpType::Real => environments_at(context, value, call),
         SexpType::String => {
             let name = match handles::dense::<Str>(context, value)? {
-                Some(names) if !names.is_empty() => {
-                    handles::text(names.get(context, 0)).into_owned()
-                }
-                _ => "NA".to_owned(),
+                Some(names) if !names.is_empty() => handles::text(names.get(context, 0)),
+                _ => Cow::Borrowed("NA"),
             };
+            if let Some(environment) = permanent_environment(&name) {
+                return Ok(environment.value());
+            }
+            let name = name.into_owned();
             Ok(environment_named(context, &name, call)?.value())
         }
         _ => Ok(environment_from(context, value, call)?.value()),

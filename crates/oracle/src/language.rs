@@ -1189,7 +1189,8 @@ fn regex_statement(writer: &mut Writer) -> String {
 /// The text of an R expression of at most `depth` levels, built to parse whatever its parts
 /// are: a part that needs them gets parentheses in the template. A comparison and an assignment
 /// always do, because GNU R refuses a chained comparison and, in its byte compiler, an
-/// assignment to what precedence makes of `a | b <- c`. `loops` allows `while` and
+/// assignment to what precedence makes of `a | b <- c`. So does a pipe, whose right side must be
+/// a call and not the `^` of `a |> f() ^ b`. `loops` allows `while` and
 /// `repeat`, which an expression that is evaluated must not hold.
 fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
     const LEAVES: [&str; 32] = [
@@ -1274,7 +1275,7 @@ fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
         "function(p, q = A) B",
         "function(...) A",
         "\\(p) A",
-        "A |> f()",
+        "(A |> f())",
         "A |> f(k = B)",
         "-A^B",
         "(-A)^B",
