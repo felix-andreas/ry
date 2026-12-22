@@ -136,11 +136,11 @@ A review of ry's architecture and code quality from outside the tracks that buil
 findings with file and line evidence, what a greenfield start would build differently, where ry is
 below the state of the art, a measured cold build, and the order in which to act.
 
-### [Why the code bases run at 1.5x](/development/design/codebase-gap/)
+### [Why the code bases run at 1.7x](/development/design/codebase-gap/)
 
-A profile of the three real-world code bases against GNU R, closure by closure: where ry is slower
-than GNU R, why package code gains less than the other suites, an Amdahl table of the causes, the
-ceiling with all of them fixed, and the order to fix them in.
+A profile of the three benchmark code bases against GNU R, closure by closure: where the time goes,
+what each mechanism costs, where ry is slower than GNU R, an Amdahl table of the causes, and the
+order to fix them in.
 
 ### [The runtime fuzzer](/development/design/fuzzing/)
 
