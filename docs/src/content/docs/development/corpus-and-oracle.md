@@ -114,8 +114,9 @@ body, a call site's plan, a reused frame. Only the first pass's outcome is compa
 second starts from another state. The second pass must finish: a crash or a failed runtime check
 in it fails the case. The driver does this when `ORACLE_PASSES` is above 1, printing a marker line
 before each later pass, which the oracle cuts standard output at. A case that cannot run twice in
-one process (it leaves standard output diverted, or consumes something the first pass used up)
-says so in a leading `# oracle: runs once` comment, and these engines run it once.
+one process (it leaves standard output diverted, prints as the session ends, or consumes something
+the first pass used up) says so in a leading `# oracle: runs once` comment, and these engines run
+it once.
 
 A case that reads or changes the collection stress setting itself (`gctorture`, `gctorture2`)
 prints something else under a stressed engine by design. It says so in a leading

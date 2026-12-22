@@ -1,0 +1,12 @@
+[stdout]
+| st :  E Sys.setFileTime("nope", a) 'time' must be of length at least one 
+| st :  E Sys.setFileTime("nope", a) invalid 'time' argument 
+| st :  E as.POSIXlt.character(x, tz, ...) character string is not in a standard unambiguous format 
+| st :  FALSE 
+| st :  FALSE 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL
