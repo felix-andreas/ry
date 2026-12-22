@@ -32,7 +32,7 @@ use {
     crate::routines::{integer_values, real_values},
     heap::object::{NA_REAL, Sexp, SexpType},
     interp::{builtin_libraries::NativeCall, eval, random, unwind::R, values},
-    std::collections::HashMap,
+    std::{collections::HashMap, mem},
 };
 
 /// Calls the stats function `name` (as the calling R code sees it) on numeric arguments and
@@ -724,8 +724,9 @@ pub unsafe fn smirnov_sim(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `Fexact(x, pars, workspace, mult)`: the p-value of Fisher's exact test for an r x c table, the
 /// total probability of the tables with the observed margins that are at most `1 + 1e-7` times as
-/// likely as the observed one. It is always exact; `pars`'s hybrid approximation and the workspace
-/// limits do not apply.
+/// likely as the observed one. It is always exact; `pars`'s hybrid approximation does not apply.
+/// The workspace bounds the steps and the memory of the search, and a table that needs more is an
+/// error as in GNU R, because callers catch that error to simulate the p-value instead.
 ///
 /// A table's probability is a constant times the product of `1 / x!` over its cells, so the search
 /// works with `-sum(log(x!))`, the table's value. Tables are built column by column as paths
@@ -763,6 +764,10 @@ pub unsafe fn fexact(call: &NativeCall<'_>) -> R<Sexp> {
     if row_sums.len() < 2 || column_sums.len() < 2 {
         return values::real_vector(&[1.0]);
     }
+    // A node is one remaining sum per row, so the shorter side makes far fewer nodes.
+    if row_sums.len() > column_sums.len() {
+        mem::swap(&mut row_sums, &mut column_sums);
+    }
     row_sums.sort_unstable();
     // Wide columns early make the bounds bite sooner.
     column_sums.sort_unstable_by(|left, right| right.cmp(left));
@@ -770,12 +775,18 @@ pub unsafe fn fexact(call: &NativeCall<'_>) -> R<Sexp> {
         + column_sums.iter().map(|&sum| factorial[sum]).sum::<f64>()
         - factorial[total];
     let threshold = observed + 1e-7f64.ln_1p();
+    let workspace = values::as_integer_scalar(call.arg(2)).max(0) as usize;
+    // At the default workspace, the hardest tables GNU R solves take a third of the steps and 60%
+    // of the stored paths.
+    let mut steps = workspace.saturating_mul(5_000);
+    let most_paths = workspace.saturating_mul(25);
     let mut p_value = Neumaier::default();
     let mut stage: HashMap<Vec<usize>, PastPaths> = HashMap::new();
     stage.insert(row_sums, PastPaths::start());
     for (index, &column_sum) in column_sums.iter().enumerate() {
         let remaining = &column_sums[index..];
         let mut next: HashMap<Vec<usize>, PastPaths> = HashMap::new();
+        let mut stored = 0;
         for (node, paths) in stage {
             if index + 1 == column_sums.len() {
                 let last = -node.iter().map(|&sum| factorial[sum]).sum::<f64>();
@@ -807,7 +818,8 @@ pub unsafe fn fexact(call: &NativeCall<'_>) -> R<Sexp> {
                 continue;
             }
             let mut cells = vec![0; node.len()];
-            column_choices(&node, column_sum, 0, &mut cells, &mut |cells| {
+            let searched = column_choices(&node, column_sum, 0, &mut cells, &mut |cells| {
+                steps = steps.checked_sub(NODE_COST + open.len())?;
                 let mut child: Vec<usize> = node
                     .iter()
                     .zip(cells)
@@ -816,15 +828,26 @@ pub unsafe fn fexact(call: &NativeCall<'_>) -> R<Sexp> {
                 child.sort_unstable();
                 let step = -cells.iter().map(|&count| factorial[count]).sum::<f64>();
                 let entry = next.entry(child).or_default();
+                let known = entry.values.len();
                 for &(value, multiplicity) in &open {
                     entry.add(value + step, multiplicity);
                 }
+                stored += entry.values.len() - known;
+                (stored <= most_paths).then_some(())
             });
+            if searched.is_none() {
+                return Err(call.error(format!(
+                    "FEXACT error 7: a workspace of {workspace} is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'"
+                )));
+            }
         }
         stage = next;
     }
     values::real_vector(&[p_value.total()])
 }
+
+/// The steps that building and finding a node cost; extending a path costs one.
+const NODE_COST: usize = 16;
 
 /// The paths that reach one node, by value: equal values, up to rounding, merge into one
 /// entry with the number of paths behind it.
@@ -848,26 +871,27 @@ impl PastPaths {
 }
 
 /// Calls `visit` with every column of cells summing to `left` from row `row` on, each cell
-/// capped by its remaining row sum in `node`.
+/// capped by its remaining row sum in `node`, until `visit` returns `None`.
 fn column_choices(
     node: &[usize],
     left: usize,
     row: usize,
     cells: &mut [usize],
-    visit: &mut impl FnMut(&[usize]),
-) {
+    visit: &mut impl FnMut(&[usize]) -> Option<()>,
+) -> Option<()> {
     if row + 1 == node.len() {
         if left <= node[row] {
             cells[row] = left;
-            visit(cells);
+            visit(cells)?;
         }
-        return;
+        return Some(());
     }
     let capacity_after: usize = node[row + 1..].iter().sum();
     for count in left.saturating_sub(capacity_after)..=left.min(node[row]) {
         cells[row] = count;
-        column_choices(node, left - count, row + 1, cells, visit);
+        column_choices(node, left - count, row + 1, cells, visit)?;
     }
+    Some(())
 }
 
 /// Compensated summation, so thousands of small probabilities add up without drift.
