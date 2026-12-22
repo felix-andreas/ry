@@ -270,9 +270,7 @@ pub unsafe fn print_value(value: Sexp, options: &PrintOptions, tag: &mut String)
                     // empty one, on a line of its own, as a 1-D table does.
                     let dimnames_names = values::names(get_attr(value, symbols().dimnames));
                     if dimnames_names != nil() {
-                        let title = values::string_at(dimnames_names, 0)
-                            .map(|text| text.into_owned())
-                            .unwrap_or_default();
+                        let title = dimension_title(values::string_at(dimnames_names, 0));
                         out(&format!("{title}\n"));
                     }
                     print_vector(value, options)?
@@ -283,6 +281,11 @@ pub unsafe fn print_value(value: Sexp, options: &PrintOptions, tag: &mut String)
         _ => out("<unknown>\n"),
     }
     print_attributes(value, options, tag)
+}
+
+/// The text of an array's dimension title or of a slice's name, where a missing one prints as `NA`.
+fn dimension_title(title: Option<Cow<'_, str>>) -> String {
+    title.map_or_else(|| "NA".to_owned(), Cow::into_owned)
 }
 
 unsafe fn print_primitive(value: Sexp) -> R<()> {
@@ -701,16 +704,12 @@ unsafe fn print_matrix_rows(
     };
     let dimnames_names = values::names(dimnames);
     let row_title = if dimnames_names != nil() {
-        values::string_at(dimnames_names, 0)
-            .map(|text| text.into_owned())
-            .unwrap_or_default()
+        dimension_title(values::string_at(dimnames_names, 0))
     } else {
         String::new()
     };
     let col_title = if dimnames_names != nil() && length(dimnames_names) > 1 {
-        values::string_at(dimnames_names, 1)
-            .map(|text| text.into_owned())
-            .unwrap_or_default()
+        dimension_title(values::string_at(dimnames_names, 1))
     } else {
         String::new()
     };
@@ -893,8 +892,8 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
         crate::heap().root(leading);
         if dimnames_names != nil() {
             let titles = values::string_vector(&[
-                &values::string_at(dimnames_names, 0).unwrap_or_default(),
-                &values::string_at(dimnames_names, 1).unwrap_or_default(),
+                &dimension_title(values::string_at(dimnames_names, 0)),
+                &dimension_title(values::string_at(dimnames_names, 1)),
             ])?;
             values::set_attr(leading, symbols().names, titles)?;
         }
@@ -932,15 +931,13 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
                 nil()
             };
             if names != nil() {
-                let name = values::string_at(names, position)
-                    .map(|text| text.into_owned())
-                    .unwrap_or_default();
+                let name = dimension_title(values::string_at(names, position));
                 // Named dimnames label each slice `dimension = name`, even when the dimension's
                 // own name is empty.
                 if dimnames_names == nil() {
                     parts.push(name);
                 } else {
-                    let title = values::string_at(dimnames_names, dimension).unwrap_or_default();
+                    let title = dimension_title(values::string_at(dimnames_names, dimension));
                     parts.push(format!("{title} = {name}"));
                 }
             } else {
