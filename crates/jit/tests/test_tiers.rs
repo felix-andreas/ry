@@ -1294,6 +1294,27 @@ fn stepped_closure_calls_agree_with_tier_zero() {
             ],
             "evaluate(plain)",
         ),
+        // Compiled code computes arithmetic and comparisons on the caller's variables for the
+        // push, and leaves it what may warn or keep an `NA` or `NaN` payload: an overflow, an
+        // `NA` or `NaN` operand, `%%` on a double or a negative integer.
+        (
+            "callee <- function(a, b, c, d, e, f) if (e) c(a, b, c, d, f) else c(d, c, b, a, f)
+             caller <- function(n, y) {
+               s <- 0; i <- 0L
+               while (i < n) { i <- i + 1L; s <- s + sum(callee(i + y, i * 2L, i / y, y %% i, i < y, y - 1)) }
+               s
+             }",
+            &[
+                "caller(30L, 2.5)",
+                "caller(30L, NA_integer_)",
+                "caller(30L, NaN)",
+                "caller(30L, -7L)",
+                "caller(30L, Inf)",
+                "caller(30L, .Machine$integer.max)",
+                "caller(30L, 1e300)",
+            ],
+            "caller(30L, 2L)",
+        ),
     ];
     syntax::testing::enable_invariants();
     let mut outcomes = Vec::new();

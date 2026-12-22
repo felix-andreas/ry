@@ -890,7 +890,7 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// every layer the guard adds is paid by every recursion.
 ///
 /// `given` holds `count` argument values the compiled caller computed for the site's
-/// arguments by position, `NULL` where it computed none ([`bytecode::simple_field`]), or is
+/// arguments by position, `NULL` where it computed none ([`bytecode::simple_steps`]), or is
 /// null when it computed none at all.
 pub unsafe extern "C" fn jit_direct_call(
     activation: *mut Activation,
@@ -930,6 +930,10 @@ unsafe fn direct_call(
         let heap = heap();
         let epoch = heap.binding_epoch();
         let mark = heap.handle_mark();
+        // Boxed by compiled code without a root, and the push allocates before it reads them.
+        for value in given.into_iter().flatten().flatten() {
+            heap.root(*value);
+        }
         let caller: *mut Activation = activation;
         let stepped = bytecode::call_compiled(
             &mut (*caller).stepper,
@@ -3175,6 +3179,21 @@ unsafe fn boxed(activation: *mut Activation, make: impl FnOnce() -> R<Sexp>) -> 
                 }
             },
         )
+    }
+}
+
+/// A scalar of type code `kind` holding `bits`, allocated without collecting, or null when the
+/// heap has no room: compiled code holds the simple arguments it computed unrooted until the
+/// call's frame push roots them ([`bytecode::call_compiled`]).
+pub unsafe extern "C" fn jit_scalar_uncollected(kind: i32, bits: i64) -> *mut Header {
+    let kind = if kind == SexpType::Integer as i32 {
+        SexpType::Integer
+    } else {
+        SexpType::Real
+    };
+    match unsafe { heap().alloc_scalar_uncollected(kind, [bits as u64, 0]) } {
+        Ok(value) => value.as_ptr(),
+        Err(_) => std::ptr::null_mut(),
     }
 }
 

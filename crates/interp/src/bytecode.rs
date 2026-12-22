@@ -7375,7 +7375,9 @@ pub unsafe fn run_promise_on_slots(
         mark,
         loops: &mut [],
     };
-    let result = execute_code(&mut machine, 0);
+    // A promise's code may force the caller's argument, whose code forces its caller's, so a
+    // chain of lazy arguments as deep as the calls nests one activation per call here.
+    let result = eval::on_large_stack(|| execute_code(&mut machine, 0));
     let state = interp();
     state.srcref = srcref;
     state.slot_owner = previous_owner;
@@ -7516,44 +7518,100 @@ unsafe fn simple_value<const SETTLE: bool>(
     }
 }
 
-/// The frame slot and field name of argument `code` when [`SIMPLE_ARGUMENT`] marks it and it
-/// is exactly `x$name` on a variable `x` of the caller's slots, with a name
-/// [`element_access::exact_field_name`] accepts: the shape compiled code computes itself and
-/// hands [`call_compiled`] ([`simple_value`]'s answer for it is the same element).
-pub unsafe fn simple_field(code: Sexp) -> Option<(usize, Sexp)> {
+/// One instruction of argument code that [`SIMPLE_ARGUMENT`] marks, as compiled code that
+/// computes the argument itself reads it ([`simple_steps`]). Registers are below
+/// [`SIMPLE_REGISTERS`].
+#[derive(Clone, Copy, Debug)]
+pub enum SimpleStep {
+    Constant {
+        register: usize,
+        value: Sexp,
+    },
+    /// A variable of the caller's frame, read from its slot.
+    Slot {
+        register: usize,
+        slot: usize,
+    },
+    /// The base function `symbol` names must be `expected`.
+    Guard {
+        symbol: Sexp,
+        expected: Sexp,
+    },
+    Arithmetic {
+        register: usize,
+        operator: Arith,
+        left: usize,
+        right: usize,
+    },
+    /// `$`'s element `name` of `subject`, with a name [`element_access::exact_field_name`]
+    /// accepts, so a comparison of name pointers finds it.
+    Field {
+        register: usize,
+        subject: usize,
+        name: Sexp,
+    },
+    Return {
+        register: usize,
+    },
+}
+
+/// The instructions of argument `code` when [`SIMPLE_ARGUMENT`] marks it: what compiled code
+/// computes itself and hands [`call_compiled`], where it must answer as [`simple_value`] does
+/// or leave the argument to it. `None` for a field name compiled code cannot compare.
+pub unsafe fn simple_steps(code: Sexp) -> Option<SmallVec<[SimpleStep; 8]>> {
     if code.kind() != SexpType::Bytecode || !code.has_gp(SIMPLE_ARGUMENT) {
         return None;
     }
     let words = values::ints(code.car());
     let constants = code.cdr();
     let slot_map = values::ints(pool_entry(constants, SLOTS).element(0));
-    let mut subject = None;
-    let mut field = None;
+    let mut steps = SmallVec::new();
     let mut at = 0;
     while let Some(&word) = words.get(at) {
-        let index = (word as u32 & OP_MASK) as usize;
         let operand = |index: usize| words.get(at + 1 + index).map(|&word| word as usize);
-        match OPS.get(index)? {
-            Op::GetVar if subject.is_none() => {
-                let slot = *slot_map.get(operand(2)?)?;
-                subject = Some((operand(0)?, usize::try_from(slot).ok()?));
-            }
-            Op::Field if field.is_none() => {
-                let (register, slot) = subject?;
+        let register =
+            |index: usize| operand(index).filter(|&register| register < SIMPLE_REGISTERS);
+        let step = match op_of(word as u32)? {
+            Op::Constant => Some(SimpleStep::Constant {
+                register: register(0)?,
+                value: pool_entry(constants, operand(1)?),
+            }),
+            Op::GetVar => Some(SimpleStep::Slot {
+                register: register(0)?,
+                slot: usize::try_from(*slot_map.get(operand(2)?)?).ok()?,
+            }),
+            Op::Guard => Some(SimpleStep::Guard {
+                symbol: pool_entry(constants, operand(0)?),
+                expected: pool_entry(constants, operand(1)?),
+            }),
+            Op::Arithmetic => Some(SimpleStep::Arithmetic {
+                register: register(1)?,
+                operator: ARITHS.get(operand(0)?)?.0,
+                left: register(2)?,
+                right: register(3)?,
+            }),
+            Op::Field => {
                 let name = pool_entry(constants, operand(2)?).car();
-                if operand(1)? != register || !element_access::exact_field_name(Gc::adopt(name)) {
+                if !element_access::exact_field_name(Gc::adopt(name)) {
                     return None;
                 }
-                field = Some((operand(0)?, slot, name));
+                Some(SimpleStep::Field {
+                    register: register(0)?,
+                    subject: register(1)?,
+                    name,
+                })
             }
             Op::Return => {
-                let (register, slot, name) = field?;
-                return (operand(0)? == register).then_some((slot, name));
+                steps.push(SimpleStep::Return {
+                    register: register(0)?,
+                });
+                return Some(steps);
             }
-            Op::Visible | Op::Fused | Op::Unfused => {}
+            Op::Visible | Op::Fused | Op::Unfused => None,
             _ => return None,
-        }
-        at += INSTRUCTION_LENGTHS[index] as usize;
+        };
+        steps.extend(step);
+        at += INSTRUCTION_LENGTHS[(word as u32 & OP_MASK) as usize] as usize;
     }
     None
 }
@@ -9938,7 +9996,12 @@ unsafe fn push_planned_frame<
         let value = if kind == ARGUMENT_VALUE {
             expression
         } else {
-            let eager_value = if !eager || kind < ARGUMENT_CODE || written >= 64 {
+            let eager_value = if !eager
+                || kind < ARGUMENT_CODE
+                || written >= 64
+                || ((*row).never_eager & (1 << written) != 0
+                    && !syntax::testing::invariants_enabled())
+            {
                 None
             } else if kind == ARGUMENT_CODE {
                 // Code that reads only the caller's slots computes the value the callee would
@@ -9946,32 +10009,44 @@ unsafe fn push_planned_frame<
                 if BY_NAME || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
                     None
                 } else {
-                    // Rooted, because the arguments bound after it allocate.
-                    let value = match given.and_then(|given| given.get(index).copied().flatten()) {
+                    // Rooted, because the arguments bound after it allocate. The caller rooted
+                    // what compiled code computed.
+                    match given.and_then(|given| given.get(index).copied().flatten()) {
                         Some(value) => {
                             if syntax::testing::invariants_enabled() {
-                                assert_eq!(
-                                    simple_value::<false>(
-                                        expression,
-                                        state.machine.function,
-                                        state.machine.header
-                                    ),
-                                    Some(value),
+                                let computed = simple_value::<false>(
+                                    expression,
+                                    state.machine.function,
+                                    state.machine.header,
+                                );
+                                assert!(
+                                    computed.is_some_and(|computed| computed == value
+                                        || (computed.kind() == value.kind()
+                                            && matches!(
+                                                value.kind(),
+                                                SexpType::Integer | SexpType::Real
+                                            )
+                                            && computed.is_plain_scalar(value.kind(), nil)
+                                            && value.is_plain_scalar(value.kind(), nil)
+                                            && *computed.data().cast::<u64>()
+                                                == *value.data().cast::<u64>())),
                                     "compiled code computed another value for an argument"
                                 );
                             }
                             Some(value)
                         }
-                        None => simple_value::<false>(
-                            expression,
-                            state.machine.function,
-                            state.machine.header,
-                        ),
-                    };
-                    if let Some(value) = value {
-                        crate::heap().root(value);
+                        None => {
+                            let value = simple_value::<false>(
+                                expression,
+                                state.machine.function,
+                                state.machine.header,
+                            );
+                            if let Some(value) = value {
+                                crate::heap().root(value);
+                            }
+                            value
+                        }
                     }
-                    value
                 }
             } else if BY_NAME {
                 effects::eager_argument(expression, caller_env)
@@ -10088,7 +10163,44 @@ unsafe fn push_planned_frame<
         );
     }
     let formals = (shape.formals as usize).min(sources_len);
-    if eager_args != 0 {
+    // With no blocked formal, and every formal some first read follows bound to a plain atomic
+    // value, `effects::demoted`'s shortcut demotes nothing and no argument goes into `...`.
+    let keeps = eager_args != 0
+        && (*row).flags & PLAN_UNBLOCKED != 0
+        && 'keeps: {
+            let mut reads = (*row).order_reads;
+            while reads != 0 {
+                let index = reads.trailing_zeros() as usize;
+                reads &= reads - 1;
+                if index >= sources_len {
+                    continue;
+                }
+                let source = *sources.add(index);
+                if source < 0 {
+                    if source != eval::LITERAL_DEFAULT {
+                        break 'keeps false;
+                    }
+                    continue;
+                }
+                let value = (*args.add(source as usize)).value;
+                if value == missing_value
+                    || value.is_object()
+                    || !matches!(
+                        value.kind(),
+                        SexpType::Logical
+                            | SexpType::Integer
+                            | SexpType::Real
+                            | SexpType::Complex
+                            | SexpType::String
+                            | SexpType::Raw
+                    )
+                {
+                    break 'keeps false;
+                }
+            }
+            true
+        };
+    if eager_args != 0 && (!keeps || syntax::testing::invariants_enabled()) {
         // A formal's first read can follow R code (`effects::demoted`), and an argument
         // that goes into `...` is read later, so either is demoted back to a reference.
         let formal_sources = std::slice::from_raw_parts(sources, sources_len);
@@ -10140,6 +10252,14 @@ unsafe fn push_planned_frame<
             }
             demote
         };
+        assert!(
+            !keeps || demote == 0,
+            "the plan's order of evaluation keeps arguments the callee's demotes"
+        );
+        assert!(
+            eager_args & (*row).never_eager & !demote == 0,
+            "the plan's order of evaluation demotes arguments the callee's keeps"
+        );
         if demote != 0
             && let Err(unwind) = demote_arguments::<BY_NAME, SPREAD>(
                 args, demote, first, kinds, site_count, dots_count, caller_env, owner,
@@ -10191,12 +10311,9 @@ unsafe fn push_planned_frame<
         value.increment_refcount();
         window.add(1 + index).write(value);
     }
-    for index in formals..slots {
-        window.add(1 + index).write(unbound);
-    }
-    for index in 1 + slots..end - header {
-        window.add(index).write(nil);
-    }
+    // As wide stores: `Sexp` is a plain pointer, and nothing reads these words before here.
+    std::slice::from_raw_parts_mut(window.add(1 + formals), slots - formals).fill(unbound);
+    std::slice::from_raw_parts_mut(window.add(1 + slots), end - header - 1 - slots).fill(nil);
     interp.calls_ever = interp.calls_ever.wrapping_add(1);
     let previous_owner = interp.slot_owner;
     let frame = Frame {
@@ -10302,6 +10419,42 @@ unsafe fn demote_arguments<const BY_NAME: bool, const SPREAD: bool>(
 #[inline(never)]
 unsafe fn site_effect_free(row: *mut PlanRow, function: Sexp) -> R<bool> {
     let holds = effects::effect_free(function)?;
+    if holds {
+        // The callee's order of evaluation, kept so that a call need not reach it through the
+        // body's summary to learn that no argument it reads now is demoted.
+        let order = effects::order_words(function);
+        let (blocked, reads) = match order {
+            [blocked, reads, ..] => (*blocked as u32, *reads as u32),
+            _ => (u32::MAX, u32::MAX),
+        };
+        let ordered = (*row).sources_len as usize
+            <= ((*row).shape.formals as usize).min(effects::ORDERED_FORMALS);
+        let sources_len = (*row).sources_len as usize;
+        let sources = &interp().bytecode.call_plans.pool
+            [(*row).sources_at as usize..(*row).sources_at as usize + sources_len];
+        let formals = ((*row).shape.formals as usize).min(sources_len);
+        let mut never_eager = 0u64;
+        for (index, &source) in sources.iter().enumerate() {
+            let words = order.get(2 + 3 * index..2 + 3 * index + 3);
+            let always = index >= formals
+                || index >= effects::ORDERED_FORMALS
+                || match words {
+                    Some(&[_, plain, atomic]) => (plain | atomic) as u32 & effects::BLOCKED != 0,
+                    _ => true,
+                };
+            if always && (0..64).contains(&source) {
+                never_eager |= 1 << source;
+            }
+        }
+        (*row).never_eager = never_eager;
+        (*row).order_reads = reads;
+        (*row).flags = ((*row).flags & !PLAN_UNBLOCKED)
+            | if blocked == 0 && ordered {
+                PLAN_UNBLOCKED
+            } else {
+                0
+            };
+    }
     // The answer holds for every later call of a closure with the same body and enclosure
     // while the binding epoch stays: the body has no summary, or its proof is kept for that
     // enclosure. A proof kept for the enclosure's home holds for the enclosure only while no
@@ -12593,6 +12746,14 @@ struct PlanRow {
     /// How many `for` loops the body has.
     loops: u16,
     flags: u8,
+    /// The formals some formal's first read follows ([`effects::order_words`]'s second word),
+    /// kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
+    order_reads: u32,
+    /// The positions of the arguments an effect-free callee's order of evaluation always
+    /// demotes to references ([`effects::demoted`]): those of formals whose first read can
+    /// follow R code whatever the arguments are, and those that go into `...`. A call binds
+    /// them to references without computing their values.
+    never_eager: u64,
 }
 
 /// The [`PlanRow::flags`] bit set once the kinds of the site's arguments are worked out.
@@ -12614,6 +12775,10 @@ const PLAN_FAST_BY_NAME: u8 = 8;
 /// frame's `...` slot or -1 ([`SPREAD_SLOT`]), how many arguments `...` held ([`SPREAD_COUNT`])
 /// and their names, two words each ([`tag_words`]).
 const PLAN_SPREAD: u8 = 16;
+/// The [`PlanRow::flags`] bit set when the effect-free callee's formals are all ordered and
+/// none is blocked, so that only the values of the formals in [`PlanRow::order_reads`] can
+/// demote an argument read when the call starts.
+const PLAN_UNBLOCKED: u8 = 32;
 
 const SPREAD_AT: usize = 0;
 const SPREAD_SLOT: usize = 1;
@@ -12716,6 +12881,8 @@ impl CallPlans {
                     shape: eval::CallShape::default(),
                     loops: 0,
                     flags: 0,
+                    order_reads: 0,
+                    never_eager: 0,
                 });
                 self.misses.push(0);
                 self.capacities.push(0);
@@ -12747,6 +12914,8 @@ impl CallPlans {
             shape: *shape,
             loops: u16::try_from(loop_count(body)).unwrap_or(u16::MAX),
             flags: if spread.is_empty() { 0 } else { PLAN_SPREAD },
+            order_reads: 0,
+            never_eager: 0,
         };
         id
     }
