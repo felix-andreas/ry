@@ -248,7 +248,7 @@ unsafe fn list_element_as_charsxp(element: Sexp) -> R<Sexp> {
             Ok(text)
         };
     }
-    values::mkchar(&deparse::deparse_for_coercion(element)?)
+    values::mkchar_native(&deparse::deparse_for_coercion(element)?)
 }
 
 /// Element `index` of an atomic vector as a `CHARSXP`, formatted as `as.character` does.

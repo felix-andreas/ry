@@ -503,6 +503,15 @@ pub unsafe fn mkchar(text: &str) -> R<Sexp> {
     }
 }
 
+/// [`mkchar`] without the UTF-8 mark, for deparsed text, which GNU R leaves in the native encoding.
+pub unsafe fn mkchar_native(text: &str) -> R<Sexp> {
+    let bytes = unescape_invalid_bytes(text);
+    mkchar_bytes(
+        bytes.as_deref().unwrap_or(text.as_bytes()),
+        Encoding::Native,
+    )
+}
+
 pub unsafe fn mkchar_bytes(bytes: &[u8], encoding: Encoding) -> R<Sexp> {
     let heap = crate::heap();
     let object = heap.mk_char(bytes, encoding)?;

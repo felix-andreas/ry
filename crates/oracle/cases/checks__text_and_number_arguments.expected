@@ -1,0 +1,238 @@
+[stdout]
+| E strptime("caf\xe9", "%Y-%m-%d", tz = "GMT") invalid multibyte input string 
+| E strptime(c("2024-01-02", "caf\xe9"), "%Y-%m-%d", tz = "GMT") invalid multibyte input string 
+| E strptime(xx, ff, tz = "GMT") invalid multibyte input string 
+| E strptime(x, format, tz = "GMT") invalid multibyte input string 
+| E strptime("2024", "%Y\xe9") invalid multibyte format string 
+| [1]  0.0000000+0.000000i  0.0000000+0.000000i  0.0000000+0.000000i
+| [4]  1.3169579+1.570796i -0.9624237-1.570796i  0.8813736+0.000000i
+| [7] -0.8813736+0.000000i
+| Inf -Inf 
+| Inf Inf 
+| Inf -Inf 
+| -Inf Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| Inf -Inf 
+| Inf Inf 
+| Inf -Inf 
+| -Inf Inf 
+| Inf 0.6366198 
+| Inf 0.6366198 
+| Inf 0.6366198 
+| Inf 0.6366198 
+| 0.6366198 -Inf 
+| 0.6366198 -Inf 
+| 0.6366198 Inf 
+| 0.6366198 Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| Inf Inf 
+| -Inf Inf 
+| Inf -Inf 
+| -Inf -Inf 
+| 1 -Inf 
+| 1 Inf 
+| 1 Inf 
+| 1 -Inf 
+| 1 Inf 
+| 1 -Inf 
+| 1 -Inf 
+| 1 Inf 
+| , , 1
+| 
+|                      [,1]                [,2]
+| [1,] 0.5535744+0.4023595i 1.216483+0.3059439i
+| [2,] 1.0172220+0.4023595i 1.311223+0.2388779i
+| 
+|              [,1]        [,2]         [,3]
+| [1,] 0.7853982+0i 1.249046+0i 0.7853982+0i
+| [2,] 1.1071487+0i 1.325818+0i 1.1071487+0i
+| , , 1
+| 
+|        [,1]                [,2]
+| [1,] 0+Infi 1.570796+0.3465736i
+| [2,] 0+Infi 1.570796+0.5493061i
+| 
+|            a 
+| 0+0.5493061i
+|              [,1]         [,2]         [,3]
+| [1,] 0.7853982+0i 0.3217506+0i 0.7853982+0i
+| [2,] 0.4636476+0i 0.2449787+0i 0.4636476+0i
+|              [,1]         [,2]
+| [1,] 0-      Infi 0-0.3465736i
+| [2,] 0-0.5493061i 0-0.2554128i
+| [1] NaN+NaNi NaN+NaNi NaN+NaNi
+| [1] Inf+NaNi NaN+NaNi NaN+NaNi
+| [1] 1e+200+1e+200i    NaN+   Infi
+| [1] NaN+NaNi
+| [1] "a"
+| [1] "a"  "de"
+| [1] "a" "d"
+| character(0)
+| E strtrim("a", numeric()) invalid 'width' argument 
+| E anyNA() anyNA takes 1 or 2 arguments 
+| E anyNA(1, 2, 3) anyNA takes 1 or 2 arguments 
+| E is.na() 0 arguments passed to 'is.na' which requires 1 
+| E anyNA(recursive = TRUE) supplied argument name 'recursive' does not match 'x' 
+| E format.info(list(1)) atomic vector arguments only 
+| E format.info(sum) atomic vector arguments only 
+| E format.info(quote(a)) atomic vector arguments only 
+| [1] TRUE
+| [1] TRUE
+| E anyNA(y = 1) supplied argument name 'y' does not match 'x' 
+| E anyNA(1, y = TRUE) unused argument (y = TRUE) 
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| E anyNA(, TRUE) argument 1 is empty 
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| E anyNA(1, 1, 1) anyNA takes 1 or 2 arguments 
+| E strptime(strrep("a", 1100), "%Y") input string is too long 
+| E strptime("2024", strrep("%Y", 600)) format string is too long 
+| [1] "2024-12-22 UTC"
+| E strptime(x, "%Y") translating strings with "bytes" encoding is not allowed 
+| [1] NA
+| E strptime(c("2024", x), "%Y") translating strings with "bytes" encoding is not allowed 
+| E format.info(NULL) atomic vector arguments only 
+| [1] 2
+| E format.info(expression(a)) atomic vector arguments only 
+| E format.info(globalenv()) atomic vector arguments only 
+| [1] 3
+| [1] 2
+| [1] 0
+| [1] 1
+| W format.info(as.raw(1), digits = "a") NAs introduced by coercion 
+| E format.info(as.raw(1), digits = "a") invalid 'digits' argument 
+| E format.info(1, digits = 30) invalid 'digits' argument 
+| E format.info(sum, digits = 30) invalid 'digits' argument 
+| E format.info(sum, nsmall = 30) invalid 'nsmall' argument 
+| W encodeString(1:3, "a", 0) NAs introduced by coercion 
+| E encodeString(1:3, "a", 0) invalid 'quote' value 
+| W encodeString("a", "a", 0) NAs introduced by coercion 
+| E encodeString("a", "a", 0) invalid 'quote' value 
+| E encodeString("a", -1, 0) invalid 'width' value 
+| E encodeString("a", -1) invalid 'width' value 
+| W encodeString("a", "x", justify = "none") NAs introduced by coercion 
+| [1] "a"
+| E print(e) invalid 'width' value 
+| E print(e) invalid 'justify' value 
+| E print(e) invalid 'justify' value 
+| E print(e) invalid 'justify' value 
+| W encodeString("a", quote = "ab") only the first character of 'quote' will be used 
+| [1] "aaa"
+| W runif("sum", 1:2) NAs introduced by coercion 
+| E runif("sum", 1:2) invalid arguments 
+| E runif("a", "b") invalid arguments 
+| E runif(2, "b", "c") invalid arguments 
+| numeric(0)
+| E runif("a", list(1)) invalid arguments 
+| E runif("a", list("k")) invalid arguments 
+| E runif(2, list(1), 2) invalid arguments 
+| E runif("a", 1, list(1, 2)) invalid arguments 
+| E runif("a", sum) invalid arguments 
+| E runif(2, sum) invalid arguments 
+| E rnorm("a", "b") invalid arguments 
+| E rnorm("a", list("b")) invalid arguments 
+| E 1/rate non-numeric argument to binary operator 
+| E 1/rate non-numeric argument to binary operator 
+| E runif(-1, sum) invalid arguments 
+| E runif(-1, "a") invalid arguments 
+| E rnorm(2, NULL) invalid arguments 
+| E rnorm(0, "a") invalid arguments 
+| E rnorm(0, sum) invalid arguments 
+| E strtrim(letters[1:7], 1:4) invalid 'width' argument 
+| [1] "a" "b" "c" "d"
+| E strtrim(letters[1:4], 1:3) invalid 'width' argument 
+| E strtrim("a", c(1, NA)) invalid 'width' argument 
+| character(0)
+| E strtrim(c("a", "b"), c(1, 2, -1)) invalid 'width' argument 
+| W strtrim("a", "b") NAs introduced by coercion 
+| E strtrim("a", "b") invalid 'width' argument 
+| W asinh(complex(real = Inf, imaginary = 0)) NaNs produced in function "asinh" 
+| [1] Inf
+| W f(z) NaNs produced in function "asinh" 
+| [1] Inf+NaNi
+| W f(z) NaNs produced in function "asinh" 
+| [1] -Inf+NaNi
+| W f(z) NaNs produced in function "asinh" 
+| [1] -Inf+NaNi
+| [1] NaN+NaNi
+| [1] NaN+NaNi
+| W f(z) NaNs produced in function "asinh" 
+| [1] Inf+NaNi
+| W f(z) NaNs produced in function "asinh" 
+| [1] -Inf+NaNi
+| [1] NA
+| [1] 691.4687+0i
+| [1] 1.443635+0i
+| [1] 1.316958+1.570796i
+| W f(z) NaNs produced in function "acosh" 
+| [1] -Inf+NaNi
+| W f(z) NaNs produced in function "acosh" 
+| [1] Inf+NaNi
+| W f(z) NaNs produced in function "acosh" 
+| [1] Inf+NaNi
+| [1] NaN+NaNi
+| [1] NaN+NaNi
+| W f(z) NaNs produced in function "acosh" 
+| [1] Inf+NaNi
+| W f(z) NaNs produced in function "acosh" 
+| [1] -Inf+NaNi
+| [1] NA
+| W f(z) NaNs produced in function "acosh" 
+| [1] -Inf+NaNi
+| [1] -1.316958+0i
+| [1] 1.443635+1.570796i
+| W f(z) NaNs produced in function "atanh" 
+| [1] NaN+NaNi
+| W f(z) NaNs produced in function "atanh" 
+| [1] NaN+NaNi
+| [1] 0+1.570796i
+| [1] NaN+NaNi
+| [1] NaN+NaNi
+| [1] 0+1.570796i
+| [1] 0-1.570796i
+| [1] NA
+| W f(z) NaNs produced in function "atanh" 
+| [1] NaN+NaNi
+| [1] 0.5493061-1.570796i
+| [1] 0+1.107149i
+| [1] 1+0i
+| [1] -1+0i
+| W f(z) NaNs produced in function "tanh" 
+| [1] 0+NaNi
+| [1] NaN+NaNi
+| [1] NaN+NaNi
+| [1] 1+0i
+| W f(z) NaNs produced in function "tanh" 
+| [1] NaN+NaNi
+| [1] NA
+| [1] 1+0i
+| [1] 0.9640276+0i
+| [1] 0-2.18504i
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

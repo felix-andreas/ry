@@ -498,7 +498,8 @@ unsafe fn print_named_vector(
         text.push('\n');
         if vector.kind() == SexpType::Complex {
             // GNU R prints named complex values at their own width, unpadded to the names and
-            // without a trailing gap, but an NA at the common width.
+            // without a trailing gap, but an NA at the common width. A NaN imaginary part is not
+            // padded either.
             for index in chunk_start..chunk_end {
                 if index > chunk_start {
                     text.push_str(&" ".repeat(options.gap));
@@ -506,6 +507,10 @@ unsafe fn print_named_vector(
                 let value = values::complexes(vector)[index];
                 match values::is_na(value.r) || values::is_na(value.i) {
                     true => text.push_str(&pad(&items[index], width, true)),
+                    false if value.i.is_nan() => {
+                        let (real, _) = items[index].split_once('+').unwrap_or((&items[index], ""));
+                        text.push_str(&format!("{real}+NaNi"));
+                    }
                     false => text.push_str(&items[index]),
                 }
             }
@@ -866,14 +871,14 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
     let max_reached = slice > 0 && options.max < slice * slices;
     let (shown_slices, last_rows, last_cols) = if max_reached && truncates_columns {
         let shown = options.max.div_ceil(slice);
-        let remaining = options.max - slice * (shown - 1);
+        let remaining = options.max - slice * shown.saturating_sub(1);
         match remaining < cols {
             true => (shown, 1, remaining),
             false => (shown, remaining / cols, cols),
         }
     } else if max_reached && cols > 0 {
         let shown = options.max.div_ceil(slice);
-        let last_rows = (options.max - slice * (shown - 1)) / cols;
+        let last_rows = (options.max - slice * shown.saturating_sub(1)) / cols;
         if last_rows == 0 {
             (shown - 1, rows, cols)
         } else {

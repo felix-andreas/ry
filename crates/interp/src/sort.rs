@@ -1403,10 +1403,19 @@ unsafe fn do_any_duplicated(call: &Call<'_>) -> R<Sexp> {
 /// `match(x, table, nomatch, incomparables)`. Both sides are converted to a common type first:
 /// character when either is character or of a later type (lists and raw vectors included),
 /// otherwise the higher of the two numeric types. Factors match by their labels, and other
-/// classed objects by what `mtfrm()` makes of them.
+/// classed objects by what `mtfrm()` makes of them. Strings match a Date as the dates they spell.
 pub(crate) unsafe fn do_match(call: &Call<'_>) -> R<Sexp> {
-    let x = match_operand(call.arg(0), call)?;
-    let table = match_operand(call.arg(1), call)?;
+    let (mut x, mut table) = (call.arg(0), call.arg(1));
+    let spells_dates = |text: Sexp, dates: Sexp| {
+        text.kind() == SexpType::String && values::inherits(dates, "Date")
+    };
+    if spells_dates(x, table) {
+        x = dates_of_strings(x)?;
+    } else if spells_dates(table, x) {
+        table = dates_of_strings(table)?;
+    }
+    let x = match_operand(x, call)?;
+    let table = match_operand(table, call)?;
     let nomatch = values::as_integer_scalar_warning(call.arg(2))?;
     let count = length(x);
     if count == 0 {
@@ -3944,6 +3953,15 @@ unsafe fn match_operand(object: Sexp, call: &Call<'_>) -> R<Sexp> {
         return Err(error("'match' requires vector arguments"));
     }
     Ok(operand)
+}
+
+unsafe fn dates_of_strings(strings: Sexp) -> R<Sexp> {
+    let convert = values::install("as.Date.character")?;
+    let format = values::scalar_string("%Y-%m-%d")?;
+    eval::eval(
+        values::call(convert, &[strings, format])?,
+        values::base_env(),
+    )
 }
 
 unsafe fn identical_skipping(x: Sexp, y: Sexp, flags: &IdenticalFlags, skipped: &[Sexp]) -> bool {

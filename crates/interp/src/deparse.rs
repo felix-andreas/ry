@@ -2098,7 +2098,11 @@ pub(crate) unsafe fn do_deparse(call: &Call<'_>) -> R<Sexp> {
         usize::MAX
     };
     let lines = deparse_warning(object, cutoff, opts, backtick, max_lines)?;
-    values::string_vector(&lines)
+    let result = values::alloc(SexpType::String, lines.len())?;
+    for (index, line) in lines.iter().enumerate() {
+        crate::heap().set_element(result, index, values::mkchar_native(line)?);
+    }
+    Ok(result)
 }
 
 /// `.Internal(dump(list, file, envir, opts, evaluate))`: writes `name <-` and the deparsed value

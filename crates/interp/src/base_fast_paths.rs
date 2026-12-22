@@ -4100,11 +4100,11 @@ fn date_days(
         .iter(context)
         .map(|text| (!handles::is_na(text)).then(|| handles::text(text)))
         .collect();
-    // `strptime()` turns these into infinite times.
+    // `strptime()` turns the infinities into infinite times, and refuses invalid and long texts.
     if texts
         .iter()
         .flatten()
-        .any(|text| text == "Inf" || text == "-Inf")
+        .any(|text| text == "Inf" || text == "-Inf" || text.len() > 1000 || !text.is_ascii())
     {
         return None;
     }
@@ -4123,6 +4123,9 @@ fn date_days(
                 return None;
             }
             let format = handles::text(format);
+            if format.len() > 1000 || !format.is_ascii() {
+                return None;
+            }
             days.push(match text {
                 None => NA_REAL,
                 Some(text) => match date_from_text(text, &format, true) {

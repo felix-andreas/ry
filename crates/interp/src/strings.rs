@@ -1858,6 +1858,7 @@ fn do_strtrim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     let widths = handles::integer_vector(context, arguments.value(1))?;
     if !text.is_empty()
         && (widths.is_empty()
+            || widths.len() < text.len() && !text.len().is_multiple_of(widths.len())
             || widths
                 .as_slice(context)
                 .iter()

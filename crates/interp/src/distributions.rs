@@ -696,15 +696,15 @@ unsafe fn random_vector<S: Sampler>(
     integer: bool,
     conditions: Conditions,
 ) -> R<Option<Sexp>> {
-    let count = random_count(argument(args, 0))?;
     let parameters = args.len().saturating_sub(1).min(3);
+    if !(1..=parameters).all(|index| is_numeric(argument(args, index))) {
+        return Err(error("invalid arguments"));
+    }
+    let count = random_count(argument(args, 0))?;
     let mut operands = [nil(); 3];
     let mut lengths = [0usize; 3];
     for index in 0..parameters {
         let original = materialize(argument(args, index + 1))?;
-        if !is_numeric(original) {
-            return Err(error("invalid arguments"));
-        }
         operands[index] = coerce_vector(original, SexpType::Real)?;
         lengths[index] = length(original);
     }

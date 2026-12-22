@@ -60,6 +60,7 @@ unsafe extern "C" {
     fn clog(z: Rcomplex) -> Rcomplex;
     fn ccosh(z: Rcomplex) -> Rcomplex;
     fn csinh(z: Rcomplex) -> Rcomplex;
+    fn ctanh(z: Rcomplex) -> Rcomplex;
 }
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -2798,12 +2799,12 @@ unsafe fn complex_math(call: &Call<'_>, function: Math, operand: Sexp) -> R<Sexp
             Math::Cos => ccos(z),
             Math::Sin => csin(z),
             Math::Tan => complex_tan(z),
+            Math::Tanh => ctanh(z),
             Math::Acos => complex_acos(z),
             Math::Asin => complex_asin(z),
             Math::Atan => complex_atan(z),
             Math::Cosh => ccosh(z),
             Math::Sinh => csinh(z),
-            Math::Tanh => times_minus_i(complex_tan(times_i(z))),
             Math::Acosh => times_i(complex_acos(z)),
             Math::Asinh => times_minus_i(complex_asin(times_i(z))),
             Math::Atanh => times_minus_i(complex_atan(times_i(z))),
@@ -2827,12 +2828,14 @@ unsafe fn complex_math(call: &Call<'_>, function: Math, operand: Sexp) -> R<Sexp
 
 // GNU R's corrections of the C99 complex functions, from its `complex.c`.
 
+/// `z * I` as the full complex product, which decides the sign of a zero part and makes the
+/// other part of an infinite one NaN.
 fn times_i(z: Rcomplex) -> Rcomplex {
-    Rcomplex { r: -z.i, i: z.r }
+    complex_multiply(z, Rcomplex { r: 0.0, i: 1.0 })
 }
 
 fn times_minus_i(z: Rcomplex) -> Rcomplex {
-    Rcomplex { r: z.i, i: -z.r }
+    complex_multiply(Rcomplex { r: -0.0, i: -1.0 }, z)
 }
 
 /// Far from the real axis the imaginary part of the tangent is `±1`, which some C libraries
@@ -3462,7 +3465,11 @@ unsafe fn cumulative(call: &Call<'_>, kind: Cumulative) -> R<Sexp> {
                         r: accumulator.r + z.r,
                         i: accumulator.i + z.i,
                     },
-                    _ => complex_multiply(accumulator, z),
+                    // The plain formula, without the recovery of infinite products.
+                    _ => Rcomplex {
+                        r: accumulator.r * z.r - accumulator.i * z.i,
+                        i: accumulator.r * z.i + accumulator.i * z.r,
+                    },
                 };
                 values::complexes_mut(result)[index] = accumulator;
             }
@@ -4412,14 +4419,37 @@ unsafe fn is_na_scalar(value: Sexp) -> R<Sexp> {
 }
 
 unsafe fn do_any_na(call: &Call<'_>) -> R<Sexp> {
-    let operand = values::materialize(call.arg(0))?;
+    let (x, flag) = match call.args {
+        [x] => {
+            let name = values::symbol_name(x.tag);
+            if x.tag != nil() && !"x".starts_with(name.as_ref()) {
+                return Err(call.error(format!(
+                    "supplied argument name '{name}' does not match 'x'"
+                )));
+            }
+            (x.value, None)
+        }
+        [_, _] => {
+            let (matched, unused) = call.match_args(&["x", "recursive"])?;
+            if let [argument, ..] = &unused[..] {
+                let name = values::symbol_name(argument.tag);
+                return Err(call.error(format!(
+                    "unused argument {}",
+                    crate::deparse::unused_arguments(&[(Some(&name), argument.value)])
+                )));
+            }
+            (matched[0].unwrap_or(nil()), matched[1])
+        }
+        _ => return Err(call.error("anyNA takes 1 or 2 arguments")),
+    };
+    let operand = values::materialize(x)?;
     // Only a list that is not a data frame has elements to go into, so only it reads the flag.
-    let recursive = match call.args.get(1) {
+    let recursive = match flag {
         Some(flag)
             if matches!(operand.kind(), SexpType::List | SexpType::Pairlist)
                 && !values::inherits(operand, "data.frame") =>
         {
-            values::strict_flag(flag.value, call.call)?
+            values::strict_flag(flag, call.call)?
         }
         _ => false,
     };
@@ -5317,8 +5347,7 @@ unsafe fn do_atan2(call: &Call<'_>) -> R<Sexp> {
     }
     let left_length = length(left);
     let right_length = length(right);
-    check_conformable(left, right, call.call)?;
-    let count = recycled_length(call.call, left_length, right_length)?;
+    let count = left_length.max(right_length);
     let result = alloc(SexpType::Complex, count)?;
     let mut undefined = false;
     for index in 0..count {
@@ -5351,7 +5380,8 @@ unsafe fn do_atan2(call: &Call<'_>) -> R<Sexp> {
             angle
         };
     }
-    binary_attributes(left, right, result)?;
+    let longer = if count == left_length { left } else { right };
+    values::copy_most_attributes(longer, result, true)?;
     if undefined {
         conditions::warning_call(call.call, "NaNs produced in function \"atan2\"")?;
     }

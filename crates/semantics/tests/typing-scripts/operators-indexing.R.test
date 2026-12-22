@@ -321,6 +321,7 @@ logical
 1L < 2L < 3L
 #++++
 logical
+8..9 error[syntax-error] comparisons can't be chained; join them with `&&` or put parentheses around one
 
 #---- bracket_single_on_function_rejected
 f <- function(x) x

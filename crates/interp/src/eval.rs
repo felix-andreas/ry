@@ -3129,9 +3129,9 @@ unsafe fn check_argument_names(definition: &BuiltinDef, call: Sexp, args: &[Arg]
         "+", "-", "*", "/", "^", "%%", "%/%", "%*%", "==", "!=", "<", ">", "<=", ">=", "&", "|",
         "!",
     ];
-    // `round` and `signif` count and match their own arguments, as GNU R's do.
+    // `round`, `signif` and `anyNA` count and match their own arguments, as GNU R's do.
     if OPERATORS.contains(&definition.name)
-        || matches!(definition.name, "round" | "signif")
+        || matches!(definition.name, "round" | "signif" | "anyNA")
         || (definition.arity >= 0 && args.len() != definition.arity as usize)
     {
         return Ok(());

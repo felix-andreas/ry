@@ -1,0 +1,4 @@
+# Deparsed text carries no encoding mark.
+print(Encoding(deparse(f))); print(Encoding(deparse(args(f)))); print(Encoding(capture.output(f)));tf<-tempfile();dput(f,tf);print(Encoding(readLines(tf)))
+print(Encoding(deparse("é")));print(Encoding(deparse("é",backtick=TRUE,width.cutoff=20)));print(Encoding(deparse(quote(`a é`))));g<-function(x) deparse(substitute(x));print(Encoding(g(é)));print(Encoding(sQuote(g(é))))
+é<-1;print(identical(g(é),"é"));print(match(g(é),"é"));print(unique(c(g(é),"é")));l<-list(1);l[[g(é)]]<-2;print(l$é);print(Encoding(as.character(quote(é))));print(Encoding(dimnames(table(é))|>names()));print(Encoding(colnames(cbind(é,1))));tryCatch(match.arg(g(é),"b"),error=function(e)print(Encoding(conditionMessage(e))));print(Encoding(format(quote(é+1))));print(Encoding(all.names(quote(é+1))));print(Encoding(encodeString("é")));print(Encoding(toString(list(quote(é)))))

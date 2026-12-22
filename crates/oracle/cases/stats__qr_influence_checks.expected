@@ -81,16 +81,9 @@
 |      [,1]
 | [1,]  NaN
 | 
-| $hat
-| [1] 0
-| 
-| $sigma
-|      [,1]
-| [1,]    0
-| 
 [messages]
 [warnings]
 [errors]
 [value]
 list
-| list(hat = 0, sigma = structure(0, dim = c(1L, 1L)))
+| list(hat = 1, sigma = structure(NaN, dim = c(1L, 1L)))

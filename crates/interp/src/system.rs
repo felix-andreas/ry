@@ -3133,6 +3133,16 @@ fn parse_offset(input: &mut &str) -> Result<i64, bool> {
 }
 
 unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
+    unsafe fn check_time_text(charsxp: Sexp, role: &str) -> R<()> {
+        values::refuse_bytes_in(charsxp)?;
+        if !charsxp.has_gp(gp::LATIN1) && std::str::from_utf8(charsxp.bytes()).is_err() {
+            return Err(error(format!("invalid multibyte {role} string")));
+        }
+        if values::char_str(charsxp).chars().count() > 1000 {
+            return Err(error(format!("{role} string is too long")));
+        }
+        Ok(())
+    }
     let texts = call.arg(0);
     let formats = call.arg(1);
     if texts.kind() != SexpType::String {
@@ -3160,13 +3170,21 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
     let mut parsed = Vec::with_capacity(count);
     let mut warnings = Vec::new();
     for index in 0..count {
+        let text = texts.element(index % length(texts));
+        if text == values::na_string() {
+            parsed.push(None);
+            continue;
+        }
+        let format = formats.element(index % length(formats));
+        check_time_text(text, "input")?;
         // GNU R reads an NA format as the text "NA".
-        let format = values::string_at(formats, index % length(formats))
-            .map_or_else(|| "NA".to_owned(), |text| text.into_owned());
-        parsed.push(match values::string_at(texts, index % length(texts)) {
-            Some(text) => parse_time(&text, &format, &tz, &mut warnings)?,
-            None => None,
-        });
+        check_time_text(format, "format")?;
+        parsed.push(parse_time(
+            &values::char_str(text),
+            &values::char_str(format),
+            &tz,
+            &mut warnings,
+        )?);
     }
     let seconds: Vec<f64> = parsed
         .iter()

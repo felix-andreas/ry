@@ -1305,7 +1305,7 @@ fn encode_into(result: &mut String, text: &str, quote: Option<char>) {
             '\u{b}' => result.push_str("\\v"),
             '\\' => result.push_str("\\\\"),
             '\0' => result.push_str("\\0"),
-            character if Some(character) == quote => {
+            '"' | '\'' | '`' if Some(character) == quote => {
                 result.push('\\');
                 result.push(character);
             }
@@ -1942,7 +1942,15 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
     if vector.kind() != SexpType::String {
         return Err(error("a character vector argument expected"));
     }
-    let width = call.arg(1);
+    // GNU R treats `width = NULL` like `width = NA`: pad to the widest element.
+    let requested = if call.arg(1) == nil() {
+        NA_INTEGER
+    } else {
+        values::as_integer_scalar_warning(call.arg(1))?
+    };
+    if requested != NA_INTEGER && requested < 0 {
+        return Err(error("invalid 'width' value"));
+    }
     let quote = match call.arg(2) {
         quote if quote.kind() == SexpType::String && length(quote) == 1 => {
             values::first_string(quote).unwrap_or_default()
@@ -1954,6 +1962,9 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
     }
     let quote = quote.chars().next();
     let justify_mode = values::as_integer_scalar_warning(call.arg(3))?;
+    if !(0..=3).contains(&justify_mode) {
+        return Err(error("invalid 'justify' value"));
+    }
     let na_encode = match values::as_logical_scalar(call.arg(4)) {
         NA_LOGICAL => return Err(error("invalid 'na.encode' value")),
         na_encode => na_encode != 0,
@@ -1966,15 +1977,6 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
             None => na_encode.then(|| if quote.is_some() { "NA" } else { "<NA>" }.to_owned()),
         })
         .collect();
-    // GNU R treats `width = NULL` like `width = NA`: pad to the widest element.
-    let requested = if width == nil() {
-        NA_INTEGER
-    } else {
-        values::as_integer_scalar_warning(width)?
-    };
-    if requested != NA_INTEGER && requested < 0 {
-        return Err(error("invalid 'width' value"));
-    }
     let target = if requested == NA_INTEGER {
         encoded
             .iter()
@@ -2028,6 +2030,8 @@ unsafe fn do_format_info(call: &Call<'_>) -> R<Sexp> {
         _ => return Err(error("invalid 'nsmall' argument")),
     };
     match vector.kind() {
+        SexpType::Raw => values::scalar_integer(2),
+        kind if !kind.is_atomic() || vector == nil() => Err(error("atomic vector arguments only")),
         SexpType::Real => {
             let format = format_real_common(values::reals(vector), settings);
             values::integer_vector(&[
