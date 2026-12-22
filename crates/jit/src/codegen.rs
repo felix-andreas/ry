@@ -1804,9 +1804,11 @@ impl<'p> Translator<'p> {
         if let Some((mode, forget)) = step {
             let result = if matches!(fast, Fast::Direct { .. }) {
                 let (given, count) = self.given_arguments(position);
+                // SAFETY: the plan was made for `code`, whose call plans the site's class is.
+                let site = unsafe { bytecode::call_site_class(self.frame.code.cdr(), pc) };
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
-                    runtime::jit_direct_call as *const () as usize,
+                    runtime::direct_call_entry(site),
                     &[I64, I64, I64, I64],
                     Some(I32),
                     &[self.frame.activation, pc, given, count],
