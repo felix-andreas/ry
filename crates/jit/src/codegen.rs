@@ -1804,8 +1804,14 @@ impl<'p> Translator<'p> {
         if let Some((mode, forget)) = step {
             let result = if matches!(fast, Fast::Direct { .. }) {
                 let (given, count) = self.given_arguments(position);
-                // SAFETY: the plan was made for `code`, whose call plans the site's class is.
-                let site = unsafe { bytecode::call_site_class(self.frame.code.cdr(), pc) };
+                // SAFETY: `code` is a compiled body, whose constants hold its feedback words.
+                let site = unsafe {
+                    let constants = self.frame.code.cdr();
+                    let words = values::ints(constants.element(bytecode::FEEDBACK));
+                    words.get(pc + 1).map_or(bytecode::GENERIC_SITE, |&word| {
+                        bytecode::plan_class(constants, pc, word)
+                    })
+                };
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
                     runtime::direct_call_entry(site),

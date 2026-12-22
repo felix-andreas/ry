@@ -1351,6 +1351,74 @@ fn stepped_closure_calls_agree_with_tier_zero() {
     assert_eq!(outcomes[0], outcomes[1]);
 }
 
+/// Every site class of the push (`bytecode::site_class`) agrees across the tiers, with the
+/// class checked against its plan at each push under `enable_invariants()`. A class's sites
+/// pass up to three arguments, each a variable in the caller's slots, code on them or a
+/// constant, and its callee keeps the arguments in order. Beside each one, a callee with a
+/// defaulted formal, an argument the callee never forces, and an error raised while forcing an
+/// argument take the generic push from the same site.
+#[test]
+fn site_classes_agree_across_tiers() {
+    let kinds = ["v", "(v + 2L)", "7L"];
+    let formals = ["a", "b", "c"];
+    let mut programs = Vec::new();
+    for arity in 0..=3u32 {
+        for class in 0..3usize.pow(arity) {
+            let arguments: Vec<String> = (0..arity as usize)
+                .map(|index| {
+                    kinds[class / 3usize.pow(index as u32) % 3].replace('v', &format!("v{index}"))
+                })
+                .collect();
+            let used = &formals[..arity as usize];
+            let body = if arity == 0 {
+                "t <- 1L; t".to_owned()
+            } else {
+                format!("t <- 0L; t <- t + {}; t * 10L + a", used.join(" * 3L + "))
+            };
+            programs.push(format!(
+                "callee <- function({formals}) {{ {body} }}
+                 caller <- function(n) {{
+                   s <- 0L; i <- 0L; v0 <- 1L; v1 <- 2L; v2 <- 3L
+                   while (i < n) {{ i <- i + 1L; v0 <- v0 + 1L; s <- s + callee({arguments}) }}
+                   s
+                 }}",
+                formals = used.join(", "),
+                arguments = arguments.join(", "),
+            ));
+        }
+    }
+    let rebinds = [
+        "callee <- function(a, b = 5L, c = 6L) a + b + c",
+        "callee <- function(a, b, c) 1L",
+        "callee <- function(a, b, c) { if (a > 20L) stop('large ', a); a }",
+    ];
+    syntax::testing::enable_invariants();
+    let mut outcomes = Vec::new();
+    with_interpreter(|| unsafe {
+        for mode in [Mode::Off, Mode::Stress] {
+            jit::install_mode(mode);
+            let mut results = Vec::new();
+            for program in &programs {
+                run(program);
+                for _ in 0..25 {
+                    results.push(run("caller(30L)"));
+                }
+                for rebind in rebinds {
+                    run(rebind);
+                    results.push(run("caller(30L)"));
+                }
+                interp::heap().update_policy(|policy| policy.stress = GcStress::EveryAllocation);
+                results.push(run(program));
+                results.push(run("caller(30L)"));
+                interp::heap().update_policy(|policy| policy.stress = GcStress::Off);
+            }
+            outcomes.push(results);
+        }
+        jit::install_mode(Mode::Off);
+    });
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
 /// A callee tier 1 refuses stays in tier 0 while the loop that calls it compiles. The compiled
 /// loop enters it in place on every iteration, and the callee's return must come back to the
 /// compiled code rather than run the rest of the caller in tier 0. `wrap` takes `...` so that

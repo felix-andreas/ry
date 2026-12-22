@@ -8004,15 +8004,11 @@ pub unsafe fn call_compiled<const SITE: u8>(
     }
 }
 
-/// The class of the call site at `pc` in the code whose constants are `constants`
-/// ([`GENERIC_SITE`] when its plan has none), whose instance of the push each tier calls.
+/// The class of the call site at `pc` in the code whose constants are `constants`, whose
+/// feedback word is `word` ([`GENERIC_SITE`] when its plan has none): the instance of the push
+/// each tier calls.
 #[inline]
-pub unsafe fn call_site_class(constants: Sexp, pc: usize) -> u8 {
-    let feedback = pool_entry(constants, FEEDBACK);
-    if pc + 1 >= feedback.length() as usize {
-        return GENERIC_SITE;
-    }
-    let word = *feedback.data().cast::<i32>().add(pc + 1);
+pub fn plan_class(constants: Sexp, pc: usize, word: i32) -> u8 {
     let rows = &interp().bytecode.call_plans.rows;
     match rows.get((word as usize).wrapping_sub(1)) {
         Some(row) if word > 0 && row.owner == constants && row.site as usize == pc => row.class,
@@ -9317,7 +9313,7 @@ macro_rules! fast_paths {
             $(table[Op::$op as usize] = $name;)*
             table[Op::Argument as usize] = fast_get_var;
             table[Op::Subscript as usize] = fast_get_var;
-            table[Op::CallGeneric as usize] = fast_call_generic;
+            table[Op::CallGeneric as usize] = fast_call_generic::<GENERIC_SITE>;
             table[Op::CallRebinding as usize] = fast_call_rebinding;
             table[Op::Return as usize] = fast_return;
             table
@@ -9531,25 +9527,23 @@ unsafe fn settle_reference(promise: Sexp) -> Option<Sexp> {
 /// one. A call under a hook flag leaves at the first test for [`call_generic_hooked`], so the
 /// paths after it test no flag, and a summarized call passes through no handler that declines
 /// it.
-unsafe fn fast_call_generic(state: &mut Activation<'_, '_>, at: usize) {
-    if activity::hooks() != 0 {
-        become call_generic_hooked(state, at)
-    }
-    let class = call_site_class(state.constants, at);
-    if class != GENERIC_SITE {
-        become SITE_CALLS[class as usize](state, at)
-    }
-    if let Some(next) = call_fast::<false, false, false, UNHOOKED, GENERIC_SITE>(state, at) {
-        if next == STOP {
-            return;
+///
+/// The instance for [`GENERIC_SITE`] is the handler. It leaves a site whose plan has a class
+/// ([`PlanRow::class`]) for that class's instance, whose push is specialized to it.
+unsafe fn fast_call_generic<const SITE: u8>(state: &mut Activation<'_, '_>, at: usize) {
+    if SITE == GENERIC_SITE {
+        if activity::hooks() != 0 {
+            become call_generic_hooked(state, at)
         }
-        dispatch!(state, next);
+        let feedback = pool_entry(state.constants, FEEDBACK);
+        if at + 1 < feedback.length() as usize {
+            let word = *feedback.data().cast::<i32>().add(at + 1);
+            let class = plan_class(state.constants, at, word);
+            if class != GENERIC_SITE {
+                become SITE_CALLS[class as usize](state, at)
+            }
+        }
     }
-    become call_generic_by_name(state, at)
-}
-
-/// [`fast_call_generic`] at a site of the class `SITE` ([`PlanRow::class`]).
-unsafe fn fast_call_site<const SITE: u8>(state: &mut Activation<'_, '_>, at: usize) {
     if let Some(next) = call_fast::<false, false, false, UNHOOKED, SITE>(state, at) {
         if next == STOP {
             return;
@@ -9559,7 +9553,7 @@ unsafe fn fast_call_site<const SITE: u8>(state: &mut Activation<'_, '_>, at: usi
     become call_generic_by_name(state, at)
 }
 
-/// The instances of [`fast_call_site`] by site class, the generic one first.
+/// The instances of [`fast_call_generic`] by site class, the generic one first.
 static SITE_CALLS: [Handler; 1 + SITE_CLASSES] = site_calls!(
     0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33
     34 35 36 37 38 39 40
@@ -9567,7 +9561,7 @@ static SITE_CALLS: [Handler; 1 + SITE_CLASSES] = site_calls!(
 
 macro_rules! site_calls {
     ($($class:literal)*) => {
-        [$(fast_call_site::<$class>),*]
+        [$(fast_call_generic::<$class>),*]
     };
 }
 use site_calls;
@@ -9630,7 +9624,7 @@ unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
             if *slots.add(position) == target {
                 let value = *state.header.add(1 + position);
                 if !matches!(value.kind(), SexpType::Record | SexpType::List) && !value.is_array() {
-                    become fast_call_generic(state, at)
+                    become fast_call_generic::<GENERIC_SITE>(state, at)
                 }
                 break;
             }
@@ -12920,7 +12914,10 @@ fn site_class(kinds: &[i32], sources: &[i32], formals: usize) -> u8 {
     if kinds.len() > SITE_ARGUMENTS
         || formals != kinds.len()
         || sources.len() != kinds.len()
-        || sources.iter().enumerate().any(|(index, &source)| source != index as i32)
+        || sources
+            .iter()
+            .enumerate()
+            .any(|(index, &source)| source != index as i32)
     {
         return GENERIC_SITE;
     }
