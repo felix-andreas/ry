@@ -38,7 +38,9 @@ use {
         },
     },
     interp::{
+        builtins::BuiltinDef,
         bytecode::{self, Arith, Op, SimpleStep, interp_layout},
+        eval::builtin_def,
         values,
     },
     rustc_hash::{FxHashMap, FxHashSet},
@@ -1733,7 +1735,7 @@ impl<'p> Translator<'p> {
                 // `refine` records the result's type when its check fails, but it checks no
                 // unrefined type, so then the step records it.
                 let record = dst.is_some_and(|(_, ty)| !refined(ty));
-                self.call_builtin_quietly(pc, record, refining, failed)?;
+                self.call_builtin_quietly(position, before, record, refining, failed)?;
                 if inlined {
                     // A call without a frame runs no R code, so tier 0 takes the call in the
                     // frame the exit builds.
@@ -7124,27 +7126,77 @@ impl<'p> Translator<'p> {
         Ok([handled, stepped, declined])
     }
 
-    /// Runs the builtin call at `pc` through [`runtime::jit_call_builtin`], recording the
-    /// result's type when `record` is set, and goes on at `called`. An error leaves through
-    /// `failed`. The block this leaves the builder in is reached when the helper declined the
-    /// call, so nothing ran.
-    fn call_builtin_quietly(
+    /// Runs the builtin call at `position`, recording the result's type when `record` is set,
+    /// and goes on at `called`. An error leaves through `failed`. The block this leaves the
+    /// builder in is reached when the call was declined, so nothing ran.
+    ///
+    /// A positional call of a builtin the plan knows runs through
+    /// [`runtime::jit_call_positional`], with the builtin and the call as constants; any other
+    /// call runs through [`runtime::jit_call_builtin`], which looks both up.
+    unsafe fn call_builtin_quietly(
         &mut self,
-        pc: usize,
+        position: usize,
+        before: &StateRef<'p>,
         record: bool,
         called: Label,
         failed: Label,
     ) -> Result<(), Refusal> {
-        let pc = iconst(&mut self.builder, pc);
-        let record = self.builder.ins().iconst(I32, i64::from(record));
-        let result = self
-            .call(
+        let inst = &self.frame.plan.insts[position];
+        let words = self.frame.code.car();
+        let result = if let Ty::Fun(function) = before.registers[inst.operand(1)]
+            && let Ok(definition) = builtin_def(function)
+            && values::ints(words)
+                .get(inst.pc)
+                .is_some_and(|&word| bytecode::positional_word(word as u32))
+        {
+            let constants = self.frame.code.cdr();
+            let cell = constants
+                .element(bytecode::FEEDBACK)
+                .data()
+                .cast::<i32>()
+                .add(inst.pc);
+            let cell = iconst(&mut self.builder, cell as usize);
+            // The call records the result's type always when `record` is set, and otherwise
+            // while tier 0 profiles the body.
+            let feedback = if record {
+                cell
+            } else {
+                let profile = constants.element(bytecode::PROFILE).data().cast::<i32>();
+                let recording = iconst(
+                    &mut self.builder,
+                    profile.add(bytecode::profile::RECORDING) as usize,
+                );
+                let recording = self.builder.ins().load(I32, flags(), recording, 0);
+                let zero = iconst(&mut self.builder, 0);
+                self.builder.ins().select(recording, cell, zero)
+            };
+            let word = words.data().cast::<i32>().add(inst.pc);
+            let call = runtime_constant(self.frame.code, inst.operand(2));
+            let arguments = [
+                self.frame.activation,
+                iconst(&mut self.builder, word as usize),
+                iconst(&mut self.builder, function.as_ptr() as usize),
+                iconst(&mut self.builder, definition as *const BuiltinDef as usize),
+                iconst(&mut self.builder, call.as_ptr() as usize),
+                feedback,
+            ];
+            self.call(
+                runtime::jit_call_positional as *const () as usize,
+                &[I64; 6],
+                Some(I32),
+                &arguments,
+            )
+        } else {
+            let pc = iconst(&mut self.builder, inst.pc);
+            let record = self.builder.ins().iconst(I32, i64::from(record));
+            self.call(
                 runtime::jit_call_builtin as *const () as usize,
                 &[I64, I64, I32],
                 Some(I32),
                 &[self.frame.activation, pc, record],
             )
-            .ok_or(Refusal("a helper without a result"))?;
+        }
+        .ok_or(Refusal("a helper without a result"))?;
         let ok = self
             .builder
             .ins()

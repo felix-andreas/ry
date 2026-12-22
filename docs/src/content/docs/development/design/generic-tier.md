@@ -95,7 +95,7 @@ around the instruction that compiled code keeps in machine registers.
 | Starting a `for` loop | About 260 fewer: compiled code sets up the sequence and the counter itself. Loops of one, three and ten passes over `seq_len` leave 262 to 397 unexplained once their passes are priced | `SAVING_PER_LOOP_START` (260) |
 | A read through tier 0's fast handler | `x <- a$p` 65 fewer with its assignment, so the read itself costs about 30 more | `FAST_READ_COST` (30) |
 | A store through tier 0's fast handler | `x$p <- a` 128 more | `FAST_STORE_COST` (130) |
-| A builtin call through its direct entry | `trunc(a)` 158 more, `max(a, 1)` 151 more: the arguments are boxed again for the call | `DIRECT_ENTRY_COST` (155) |
+| A builtin call whose signals wait for tier 0 | 20 to 62 fewer: `trunc(a)` 605 against tier 0's 641, `c(a, 1)` 739 against 794, `dim(m)` 205 against 267, and with a named argument `c(u = a, v = 1)` 1,699 against 1,747 and `round(a, digits = 1L)` 2,193 against 2,213 | None: the model counts the call for nothing |
 | A statement tier 0 runs as one fused pass (`x <- a * 2 + 1` on a vector) | 165 more: compiled code calls the pass through a helper. The model charges the statement's instructions as steps instead, which is more | |
 | An inlined body, a native call or a traversal | The call and its boxing, estimated at 1,000 fewer | `SAVING_PER_CALL` |
 
@@ -247,7 +247,7 @@ the compile (`jit.rs`, `unpaid`). The saving is counted in tier-0 instructions t
 | The start of a `for` loop | `SAVING_PER_LOOP_START` |
 | A read through tier 0's fast handler | Minus `FAST_READ_COST` |
 | A store through tier 0's fast handler | Minus `FAST_STORE_COST` |
-| A builtin call through its direct entry | Minus `DIRECT_ENTRY_COST` |
+| A builtin call whose signals wait for tier 0 | Nothing |
 | A step | Minus `STEP_COST` |
 | A closure call handed to tier 0 | Minus `CALL_STEP_COST` |
 | A closure call into another callee's compiled code | Minus `DIRECT_CALL_COST` |
@@ -359,11 +359,18 @@ with attributes, runs as tier 0's step. The step dispatches only when an operand
 which it tests, so in a call inlined without its frame it needs no frame and the callee keeps its
 inlined form. An operand whose type the planner does not know keeps the step opaque.
 
-Every other builtin call from compiled code is one helper call with its signals deferred. The
-helper tests the arguments itself for a value that could run R code, and a builtin that has a
-condition to signal while a handler waits abandons the call, so the body leaves and tier 0 signals
-under the real frame. The call therefore needs no handler test and no write-back of the variables
-before it, with or without handlers established.
+Every other builtin call from compiled code is one helper call with its signals deferred. A builtin
+that has a condition to signal while a handler waits abandons the call, so the body leaves and
+tier 0 signals under the real frame. The call therefore needs no handler test and no write-back of
+the variables before it, with or without handlers established. The helper tests the arguments
+first: one that could run R code (an object, an environment, an ALTREP vector) sends the call to
+the validated step instead.
+
+When the arguments are positional and the plan knows the builtin, compiled code passes the
+builtin's definition and the call expression as constants to `jit_call_positional`. That helper
+makes the call with `call_positional`, the function tier 0 uses for the same instruction, so both
+tiers choose the builtin's entry the same way. Every other call goes through `jit_call_builtin`,
+which runs tier 0's instruction.
 
 ### Stretches (stage 3, planned)
 

@@ -8134,9 +8134,9 @@ impl Default for Stepper {
 /// is established unless the call's activation has no frame, where nothing is signalled. The
 /// handler's body runs here directly rather than through the step
 /// table, so only the parts of the activation the call reads are loaded, and the call costs
-/// what tier 0's handler costs. A builtin's direct entry records the result's type when
-/// `record` is set, and otherwise only while tier 0 profiles; any other call records it, as
-/// every stepped instruction does.
+/// what tier 0's handler costs. A positional call records the result's type when `record` is
+/// set, and otherwise only while tier 0 profiles; any other call records it, as every stepped
+/// instruction does.
 #[inline(always)]
 pub unsafe fn call_builtin_step(
     stepper: &mut Stepper,
@@ -8145,35 +8145,29 @@ pub unsafe fn call_builtin_step(
     record: bool,
 ) -> R<()> {
     let code = machine.code.car().data().cast::<i32>().cast_const();
-    // A positional call of a builtin with a direct entry reads only its registers, so it runs
-    // without the activation, which costs as much to build as the call itself. Under an
-    // observer a declined entry would be observed twice, so the full path takes it; a profile
-    // summary counts a direct entry only when it answers (`eval::call_direct`).
-    if positional_word(*code.add(pc) as u32) && activity::observers() == 0 {
+    // A positional call reads only its registers, so it runs without the activation, which
+    // costs as much to build as a short call itself.
+    if positional_word(*code.add(pc) as u32) {
         let constants = machine.code.cdr();
         let registers = register_address(machine.base);
         let operand = |index: usize| *code.add(pc + 1 + index) as usize;
-        let definition = eval::builtin_def(*registers.add(operand(1)))?;
-        let values = std::slice::from_raw_parts(registers.add(operand(3)), operand(4));
-        let value = if let [value] = values
-            && let Some(unary) = definition.unary
-            && let Some(value) = unary(*value)?
-        {
-            interp().visible = true;
-            Some(value)
-        } else if definition.direct.is_some() && definition.checks.replacement == Replacement::None
-        {
-            eval::call_direct(definition, pool_entry(constants, operand(2)), values)?
-        } else {
-            None
-        };
-        if let Some(value) = value {
-            if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
-                *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
-            }
-            *registers.add(operand(0)) = value;
-            return Ok(());
-        }
+        let function = *registers.add(operand(1));
+        return call_positional(
+            eval::builtin_def(function)?,
+            function,
+            pool_entry(constants, operand(2)),
+            std::slice::from_raw_parts(registers.add(operand(3)), operand(4)),
+            || CallSite {
+                interp: interp(),
+                header: register_address(machine.header),
+            },
+            |value| {
+                if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
+                    *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
+                }
+                *registers.add(operand(0)) = value;
+            },
+        );
     }
     let state = stepper.state(machine);
     let instruction = Instruction {
@@ -11568,7 +11562,7 @@ unsafe fn positional_call_builtin(state: &mut Activation<'_, '_>, at: usize) {
 /// Whether `word` is one of the forms of [`Op::CallBuiltin`] the compiler emits for a call
 /// whose arguments are positional.
 #[inline(always)]
-fn positional_word(word: u32) -> bool {
+pub fn positional_word(word: u32) -> bool {
     word == POSITIONAL_CALL_BUILTIN_WORD || word == STANDARD_GENERIC_CALL_WORD
 }
 
@@ -12106,28 +12100,65 @@ unsafe fn op_call_builtin_positional(
         instruction.operand(4),
     );
     let definition = eval::builtin_def(function)?;
+    let (interp, header) = (&raw const state.interp, &raw const state.header);
+    call_positional(
+        definition,
+        function,
+        call,
+        values,
+        || CallSite {
+            interp: *interp,
+            header: *header,
+        },
+        |value| {
+            state.record(instruction.at, value);
+            instruction.output(0, value);
+            Flow::Next
+        },
+    )
+}
+
+/// What [`call_positional`] reads of the calling activation.
+pub struct CallSite {
+    pub interp: *mut Interp,
+    pub header: *const Sexp,
+}
+
+/// Calls the builtin `function`, defined by `definition`, for `call` with the positional
+/// arguments `values`, which are registers of the calling activation: through the builtin's
+/// unary or direct entry, or the full call where neither answers. The caller releases the
+/// handles the call roots.
+///
+/// Each path passes its value to `finish` and reads `site` only where it needs it, because
+/// joining the paths or reading the activation before the entry runs costs every builtin call
+/// in tier 0 several instructions.
+#[inline(always)]
+pub unsafe fn call_positional<T>(
+    definition: &'static BuiltinDef,
+    function: Sexp,
+    call: Sexp,
+    values: &[Sexp],
+    site: impl Fn() -> CallSite,
+    finish: impl FnOnce(Sexp) -> T,
+) -> R<T> {
     if let [value] = values
         && let Some(unary) = definition.unary
         && let Some(value) = unary(*value)?
     {
-        (*state.interp).visible = true;
-        state.record(instruction.at, value);
-        instruction.output(0, value);
-        return Ok(Flow::Next);
+        (*site().interp).visible = true;
+        return Ok(finish(value));
     }
     if definition.direct.is_some()
         && definition.checks.replacement == Replacement::None
         && let Some(value) = eval::call_direct(definition, call, values)?
     {
-        state.record(instruction.at, value);
-        instruction.output(0, value);
-        return Ok(Flow::Next);
+        return Ok(finish(value));
     }
-    // The arguments copy the registers `first..first + count`, which keep the same values,
-    // rooted, until this instruction writes its result: a nested call's registers start above
-    // this frame's, and growing the register file carries them over. So they need no root of
-    // their own.
-    let env = *state.header;
+    let env = *site().header;
+    // The arguments copy the registers, which keep the same values, rooted, until the
+    // instruction writes its result: a nested call's registers start above this frame's, and
+    // growing the register file carries them over. So they need no root of their own.
+    //
     // Every dispatch needs an object (or an S4 value, for `c`) among the arguments, except the
     // matrix products' argument count error.
     let dispatches = definition.generic != Generic::None
@@ -12151,9 +12182,7 @@ unsafe fn op_call_builtin_positional(
             }
         },
     )?;
-    state.record(instruction.at, value);
-    instruction.output(0, value);
-    Ok(Flow::Next)
+    Ok(finish(value))
 }
 
 /// Whether a call's arguments suit the builtin's direct entry: none is empty, and none is named
@@ -13839,7 +13868,7 @@ unsafe fn slot_use_method(
 ///
 /// `target` is the slot that `target <- call` assigns when the call's first argument reads it
 /// (`x <- f(x, ...)`): the builtin may then update that value in place when the slot holds its
-/// only reference (see [`slot_reusable`]).
+/// only reference ([`slot_owns`]).
 unsafe fn slot_builtin_call(
     state: &Activation<'_, '_>,
     call: Sexp,
@@ -13903,25 +13932,21 @@ unsafe fn slot_builtin_call(
     }
     match target {
         Some(slot) if definition.reuses_first_argument => {
-            let reusable = slot_reusable(state, slot, &args);
+            // The update may happen in place when no other argument is the same object and the
+            // slot owns it. A slot frame without an environment is visible to nothing else, so
+            // the slot's reference is the binding's; a value bound through a promise stays
+            // shared with the promise, which the call's argument list still holds.
+            let reusable = args.split_first().and_then(|(first, others)| {
+                let subject = first.value;
+                (*slot == subject
+                    && others.iter().all(|other| other.value != subject)
+                    && slot_owns(state, subject))
+                .then_some(subject)
+            });
             eval::call_builtin_reusing(definition, call, function, &args, env, reusable).map(Some)
         }
         _ => eval::call_builtin(definition, call, function, &args, env).map(Some),
     }
-}
-
-/// The first argument of `x <- f(x, ...)` when the update may happen in place: `slot`, the slot
-/// of `x`, holds the value itself and is its only reference, no other argument is the same
-/// object, and no register of the slot frame's expressions holds it uncounted. A slot frame
-/// without an environment is visible to nothing else, so the slot's reference is the binding's;
-/// a value bound through a promise stays shared with the promise, which the call's argument
-/// list still holds.
-unsafe fn slot_reusable(state: &Activation<'_, '_>, slot: *mut Sexp, args: &[Arg]) -> Option<Sexp> {
-    let subject = args.first()?.value;
-    if *slot != subject || args[1..].iter().any(|arg| arg.value == subject) {
-        return None;
-    }
-    slot_owns(state, subject).then_some(subject)
 }
 
 /// Whether a value a slot of the frame holds directly is that slot's alone: its only reference

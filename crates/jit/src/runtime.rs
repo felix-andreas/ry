@@ -18,7 +18,7 @@ use {
     },
     interp::{
         Signalling, arith,
-        builtins::Arg,
+        builtins::{Arg, BuiltinDef},
         bytecode::{
             self, FEEDBACK, LoopState, Machine, PROFILE, StepEnd, Stepper, TIER1, feedback, profile,
         },
@@ -923,7 +923,7 @@ pub unsafe extern "C" fn jit_direct_call<const SITE: u8>(
 }
 
 /// The address of [`jit_direct_call`]'s instance for the site class `class`
-/// ([`bytecode::call_site_class`]).
+/// ([`bytecode::plan_class`]).
 pub fn direct_call_entry(class: u8) -> usize {
     let entry = DIRECT_CALLS.get(class as usize).unwrap_or(&DIRECT_CALLS[0]);
     *entry as *const () as usize
@@ -1051,6 +1051,66 @@ pub unsafe extern "C" fn jit_call_builtin(
             });
             match called {
                 Some(Ok(())) => outcome::OK,
+                Some(Err(unwind)) => {
+                    park(activation, unwind);
+                    outcome::FAILED
+                }
+                None => outcome::FAILED,
+            }
+        })
+    }
+}
+
+/// Runs the positional builtin call `call` of `function`, defined by `definition`, which are
+/// known when the code is compiled ([`bytecode::call_positional`]), and otherwise answers
+/// as [`jit_call_builtin`] does. `word` is the instruction, whose operands name the registers of
+/// the arguments and the result. The result's type is recorded in `feedback` unless it is null.
+pub unsafe extern "C" fn jit_call_positional(
+    activation: *mut Activation,
+    word: *const i32,
+    function: Sexp,
+    definition: *const BuiltinDef,
+    call: Sexp,
+    feedback: *mut i32,
+) -> i32 {
+    unsafe {
+        checked(activation, outcome::FAILED, |activation| {
+            let operand = |index: usize| *word.add(1 + index) as usize;
+            debug_assert_eq!(*activation.registers.add(operand(1)), function);
+            debug_assert_eq!(
+                machine(activation).code.cdr().element(operand(2)),
+                call,
+                "compiled code passed another call than its instruction's"
+            );
+            let arguments =
+                std::slice::from_raw_parts(activation.registers.add(operand(3)), operand(4));
+            if arguments.iter().any(|&argument| observed(argument)) {
+                return outcome::OBSERVED;
+            }
+            let header = activation.header;
+            let called = step_unsignalled(true, || {
+                scoped(|| {
+                    bytecode::call_positional(
+                        &*definition,
+                        function,
+                        call,
+                        arguments,
+                        || bytecode::CallSite {
+                            interp: interp::interp(),
+                            header,
+                        },
+                        |value| value,
+                    )
+                })
+            });
+            match called {
+                Some(Ok(value)) => {
+                    if !feedback.is_null() {
+                        *feedback |= bytecode::value_kind(value) as i32;
+                    }
+                    *activation.registers.add(operand(0)) = value;
+                    outcome::OK
+                }
                 Some(Err(unwind)) => {
                     park(activation, unwind);
                     outcome::FAILED

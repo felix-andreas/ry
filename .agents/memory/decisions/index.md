@@ -510,6 +510,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - A direct call enters loop-free compiled code without tier 0's machine
 - A direct call's argument demotion is settled in the plan, and its frame stays tier 0's
 - Both tiers push a call's frame through an instance specialized to the site's class
+- Compiled code calls a known builtin with tier 0's positional call
 
 ## Heap and collector
 
