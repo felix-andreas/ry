@@ -1291,7 +1291,7 @@ pub fn set_attribute_named<T: Vector>(
 /// Whether `value` has no attribute and no tags that read as names, which is the common case
 /// a caller tests inline before it pays the call to [`copy_named`].
 #[inline]
-fn is_bare(context: &Cx<'_>, value: Local<'_>) -> bool {
+pub fn is_bare(context: &Cx<'_>, value: Local<'_>) -> bool {
     !matches!(value.r_type(), SexpType::Pairlist | SexpType::Language)
         && value.attributes(context).r_type() == SexpType::Nil
 }

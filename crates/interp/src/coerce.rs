@@ -349,18 +349,13 @@ pub unsafe fn coerce_vector_quiet(
         SexpType::Pairlist | SexpType::Language | SexpType::Dots => {
             return coerce_pairlist(object, kind, warnings);
         }
-        SexpType::Environment if kind == SexpType::List => {
-            return Err(error(
-                "cannot coerce type 'environment' to vector of type 'list'",
-            ));
+        SexpType::Environment => {
+            return Err(error("environments cannot be coerced to other types"));
         }
         SexpType::List | SexpType::Expression => {
             coerce_list(object, kind, SexpType::List, warnings)?
         }
         _ if source.is_atomic() => coerce_atomic(object, kind, warnings)?,
-        SexpType::Closure | SexpType::Builtin | SexpType::Special if kind == SexpType::List => {
-            return values::list_vector(&[object]);
-        }
         _ => {
             return Err(error(format!(
                 "cannot coerce type '{}' to vector of type '{}'",
@@ -386,14 +381,14 @@ pub unsafe fn coerce_vector_quiet(
 unsafe fn coerce_symbol(symbol: Sexp, kind: SexpType) -> R<Sexp> {
     match kind {
         SexpType::String => values::scalar_string_charsxp(symbol.car()),
-        SexpType::List | SexpType::Expression => {
+        SexpType::Expression => {
             let result = alloc(kind, 1)?;
             values::set_elt(result, 0, symbol);
             Ok(result)
         }
         SexpType::Language => values::call(symbol, &[]),
         _ => Err(error(format!(
-            "cannot coerce type 'symbol' to vector of type '{}'",
+            "'symbol' object cannot be coerced to type '{}'",
             kind.name()
         ))),
     }
@@ -473,17 +468,20 @@ unsafe fn coerce_list(
         _ if kind.is_atomic() => {
             // GNU R's `isVectorizable`: every element is a vector, a list included, of length
             // at most one. An empty vector or a list element becomes NA.
-            for index in 0..count {
-                let element = list.element(index);
-                let vector = element.kind().is_atomic()
-                    || matches!(element.kind(), SexpType::List | SexpType::Expression);
-                if !(vector && length(element) <= 1) {
-                    return Err(error(format!(
-                        "'{}' object cannot be coerced to type '{}'",
-                        source.name(),
-                        kind.name()
-                    )));
-                }
+            // An expression vector never is.
+            let vectorizable = list.kind() == SexpType::List
+                && (0..count).all(|index| {
+                    let element = list.element(index);
+                    (element.kind().is_atomic()
+                        || matches!(element.kind(), SexpType::List | SexpType::Expression))
+                        && length(element) <= 1
+                });
+            if !vectorizable {
+                return Err(error(format!(
+                    "'{}' object cannot be coerced to type '{}'",
+                    source.name(),
+                    kind.name()
+                )));
             }
             let result = alloc(kind, count)?;
             for index in 0..count {
@@ -839,21 +837,9 @@ pub unsafe fn number_as_charsxp(numbers: Sexp, index: usize, scipen: i32) -> R<S
     }
 }
 
-/// A factor's labels as a character vector.
+/// A factor's labels as a character vector, with the factor's names.
 pub unsafe fn factor_as_character(factor: Sexp) -> R<Sexp> {
-    let levels = values::get_attr(factor, symbols().levels);
-    let codes = values::materialize(factor)?;
-    let count = length(codes);
-    let result = alloc(SexpType::String, count)?;
-    for index in 0..count {
-        let code = values::ints(codes)[index];
-        let charsxp = if code == NA_INTEGER || code < 1 || code as usize > length(levels) {
-            na_string()
-        } else {
-            levels.element(code as usize - 1)
-        };
-        values::set_elt(result, index, charsxp);
-    }
+    let result = factor_labels(factor)?;
     let names = values::get_attr(factor, symbols().names);
     if names != nil() {
         values::set_attr(result, symbols().names, names)?;
@@ -883,20 +869,54 @@ pub fn mode_type(mode: &str) -> Option<SexpType> {
 /// `as.vector(x, mode)`: converts and drops attributes, except a list's names.
 pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
     let object = values::plain(object)?;
+    if object.kind() == SexpType::Object {
+        return Err(error("no method for coercing this S4 class to a vector"));
+    }
     if mode == "any" {
         if object.kind().is_atomic() && values::has_attributes(object) {
             let copy = values::shallow_duplicate(object)?;
             values::clear_attributes(copy);
             return Ok(copy);
         }
-        if object.kind() == SexpType::Pairlist || object.kind() == SexpType::Language {
-            return coerce_vector(object, SexpType::List);
+        if matches!(
+            object.kind(),
+            SexpType::Symbol
+                | SexpType::Environment
+                | SexpType::Closure
+                | SexpType::Builtin
+                | SexpType::Special
+        ) {
+            return Err(error(format!(
+                "cannot coerce type '{}' to vector of type 'any'",
+                object.kind().name()
+            )));
         }
         return Ok(object);
     }
     let Some(kind) = mode_type(mode) else {
         return Err(error("invalid 'mode' argument"));
     };
+    if object.kind() == SexpType::Symbol {
+        match kind {
+            SexpType::Symbol => return Ok(object),
+            SexpType::List => return values::list_vector(&[object]),
+            _ => {}
+        }
+    }
+    if object.kind() == SexpType::Language && matches!(kind, SexpType::Pairlist | SexpType::Symbol)
+    {
+        return Err(error(format!(
+            "'language' object cannot be coerced to type '{}'",
+            kind.name()
+        )));
+    }
+    if kind != SexpType::Closure && !converts_as(object, kind) {
+        return Err(error(format!(
+            "cannot coerce type '{}' to vector of type '{}'",
+            object.kind().name(),
+            kind.name()
+        )));
+    }
     if kind == SexpType::Symbol {
         values::refuse_bytes(object)?;
         // A missing first element names the symbol `NA`, as GNU R's `installTrChar` of
@@ -939,6 +959,19 @@ pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
         return Ok(copy);
     }
     Ok(result)
+}
+
+/// Whether `as.vector` and its kin convert a value of `object`'s type to `kind`. The coercion
+/// itself refuses a few of these with another message.
+unsafe fn converts_as(object: Sexp, kind: SexpType) -> bool {
+    match object.kind() {
+        SexpType::Symbol => matches!(
+            kind,
+            SexpType::Symbol | SexpType::String | SexpType::Expression
+        ),
+        SexpType::Environment | SexpType::Closure | SexpType::Builtin | SexpType::Special => false,
+        _ => true,
+    }
 }
 
 // The builtins.
@@ -1163,9 +1196,10 @@ unsafe fn as_type(call: &Call<'_>, kind: SexpType) -> R<Sexp> {
     if object.kind() == kind && !values::has_attributes(object) {
         return Ok(object);
     }
-    if object.kind() == SexpType::Environment {
+    if !converts_as(object, kind) {
         return Err(call.error(format!(
-            "cannot coerce type 'environment' to vector of type '{}'",
+            "cannot coerce type '{}' to vector of type '{}'",
+            object.kind().name(),
             kind.name()
         )));
     }
@@ -1469,23 +1503,29 @@ pub unsafe fn na_of(kind: SexpType) -> R<Sexp> {
     Ok(result)
 }
 
-/// The labels of a factor's codes, `NA` for a missing or out-of-range code.
+/// The labels of a factor's codes, for `as.character`.
 pub unsafe fn as_character_factor(factor: Sexp) -> R<Sexp> {
     if !values::inherits(factor, "factor") || factor.kind() != SexpType::Integer {
         return Err(error("attempting to coerce non-factor"));
     }
-    let levels = values::get_attr(factor, values::symbols().levels);
+    factor_labels(factor)
+}
+
+/// The labels of a factor's codes, `NA` for a missing one. A code with no level is an error.
+unsafe fn factor_labels(factor: Sexp) -> R<Sexp> {
+    let levels = values::get_attr(factor, symbols().levels);
     if levels.kind() != SexpType::String {
         return Err(error("malformed factor"));
     }
-    let codes = values::ints(factor);
-    let level_count = values::length(levels);
-    let result = values::alloc(SexpType::String, codes.len())?;
-    for (index, &code) in codes.iter().enumerate() {
-        let label = if code >= 1 && (code as usize) <= level_count {
-            levels.element(code as usize - 1)
-        } else {
-            values::na_string()
+    let codes = values::materialize(factor)?;
+    let count = length(codes);
+    let level_count = length(levels);
+    let result = alloc(SexpType::String, count)?;
+    for index in 0..count {
+        let label = match values::ints(codes)[index] {
+            NA_INTEGER => na_string(),
+            code if code >= 1 && code as usize <= level_count => levels.element(code as usize - 1),
+            _ => return Err(error("malformed factor")),
         };
         values::set_elt(result, index, label);
     }

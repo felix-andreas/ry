@@ -1,0 +1,22 @@
+[stdout]
+| [1] "argument 'x' must be an integer vector"
+| [1] ""
+| [1] NA
+| [1] "\001"
+| [1] "A"
+| [1] "a"
+| [1] "argument 'x' must be an integer vector"
+| [1] "a"
+| [1] "'symbol' object cannot be coerced to type 'integer'"
+| [1] "cannot coerce type 'builtin' to vector of type 'integer'"
+| [1] "ab"
+| [1] "'list' object cannot be coerced to type 'integer'"
+| [1] ""
+[messages]
+[warnings]
+- NAs introduced by coercion (in intToUtf8("a"))
+- imaginary parts discarded in coercion (in intToUtf8(0+1i))
+[errors]
+[value]
+character
+| ""

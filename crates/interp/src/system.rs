@@ -166,10 +166,14 @@ pub const BUILTINS: &[BuiltinDef] = &[
         scalar_string(&text)
     }),
     internal("file.exists", 1, |call| unsafe {
-        map_paths(call, |path| Path::new(path).exists())
+        map_paths(call, "invalid 'file' argument", |path| {
+            Path::new(path).exists()
+        })
     }),
     internal("dir.exists", 1, |call| unsafe {
-        map_paths(call, |path| Path::new(path).is_dir())
+        map_paths(call, "invalid filename argument", |path| {
+            Path::new(path).is_dir()
+        })
     }),
     internal("file.info", 2, do_file_info),
     internal("list.files", -1, do_list_files),
@@ -189,16 +193,20 @@ pub const BUILTINS: &[BuiltinDef] = &[
             dir_name(&crate::connections::expand_path(path), cfg!(windows))
         })
     }),
-    internal("file.path", 2, do_file_path),
+    internal("file.path", 2, safe!(do_file_path)),
     internal("tempfile", 3, do_tempfile),
     internal("tempdir", 1, do_tempdir),
     internal("unlink", 4, do_unlink).invisible(),
     internal("file.remove", 1, |call| unsafe {
-        map_paths(call, |path| std::fs::remove_file(path).is_ok())
+        map_paths(call, "invalid first filename", |path| {
+            std::fs::remove_file(path).is_ok()
+        })
     }),
     internal("file.rename", 2, do_file_rename),
     internal("file.create", 2, |call| unsafe {
-        map_paths(call, |path| std::fs::write(path, b"").is_ok())
+        map_paths(call, "invalid filename argument", |path| {
+            std::fs::write(path, b"").is_ok()
+        })
     }),
     internal("file.append", 2, do_file_append),
     internal("file.copy", 6, do_file_copy),
@@ -747,8 +755,12 @@ unsafe fn map_strings_bool(call: &Call<'_>, function: impl Fn(&str) -> bool) -> 
     Ok(result)
 }
 
-unsafe fn map_paths(call: &Call<'_>, function: impl Fn(&str) -> bool) -> R<Sexp> {
+/// One logical per path of the first argument; `refusal` is the error for one that holds none.
+unsafe fn map_paths(call: &Call<'_>, refusal: &str, function: impl Fn(&str) -> bool) -> R<Sexp> {
     let paths = call.arg(0);
+    if paths.kind() != SexpType::String {
+        return Err(call.error(refusal));
+    }
     let count = length(paths);
     let result = alloc(SexpType::Logical, count)?;
     for index in 0..count {
@@ -3444,36 +3456,53 @@ unsafe fn do_normalize_path(call: &Call<'_>) -> R<Sexp> {
     Ok(result)
 }
 
-unsafe fn do_file_path(call: &Call<'_>) -> R<Sexp> {
-    let parts = call.arg(0);
-    let separator = values::first_string(call.arg(1))
-        .map(|text| text.into_owned())
-        .unwrap_or_else(|| "/".into());
-    let count = parts.length() as usize;
-    let pieces: Vec<Sexp> = (0..count)
-        .map(|index| crate::coerce::coerce_vector(parts.element(index), SexpType::String))
-        .collect::<R<_>>()?;
-    if pieces.iter().any(|piece| length(*piece) == 0) {
-        return alloc(SexpType::String, 0);
+fn do_file_path<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let Some(parts) = handles::dense::<List>(context, arguments.value(0))? else {
+        return Err(error("invalid first argument, must be a list"));
+    };
+    let separator = match handles::dense::<Str>(context, arguments.value(1))? {
+        Some(separator) if !separator.is_empty() && !handles::is_na(separator.get(context, 0)) => {
+            handles::text(separator.get(context, 0)).into_owned()
+        }
+        _ => return Err(error("invalid separator")),
+    };
+    let mut pieces: SmallVec<[Local<'s, Str>; 4]> = SmallVec::with_capacity(parts.len());
+    for index in 0..parts.len() {
+        let part = context.root(parts.get(context, index));
+        let piece = if handles::is_object(part) && part.r_type() != SexpType::String {
+            let environment = arguments.environment(context)?;
+            let argument = handles::quoted_value(context, part)?;
+            let converted =
+                handles::call_function(context, "as.character", &[argument], environment)?;
+            handles::dense::<Str>(context, converted)?
+                .ok_or_else(|| error("non-string argument to .Internal(file.path)"))?
+        } else {
+            handles::character_vector(context, part)?
+        };
+        pieces.push(piece);
     }
-    let longest = pieces.iter().map(|piece| length(*piece)).max().unwrap_or(0);
-    let result = alloc(SexpType::String, longest)?;
+    if pieces.iter().any(|piece| piece.is_empty()) {
+        return Ok(context.alloc::<Str>(0)?.finish().value());
+    }
+    let longest = pieces.iter().map(|piece| piece.len()).max().unwrap_or(0);
+    let mut result = context.alloc::<Str>(longest)?;
     let mut path = String::new();
     for index in 0..longest {
         path.clear();
-        for (position, &piece) in pieces.iter().enumerate() {
+        for (position, piece) in pieces.iter().enumerate() {
             if position > 0 {
                 path.push_str(&separator);
             }
-            match values::string_at(piece, index % length(piece)) {
-                Some(text) => path.push_str(&text),
-                None => path.push_str("NA"),
+            let text = piece.get(context, index % piece.len());
+            if handles::is_na(text) {
+                path.push_str("NA");
+            } else {
+                path.push_str(&handles::text(text));
             }
         }
-        let charsxp = values::mkchar(&path)?;
-        crate::heap().set_element(result, index, charsxp);
+        handles::set_text(context, &mut result, index, &path)?;
     }
-    Ok(result)
+    Ok(result.finish().value())
 }
 
 /// ry translates no messages, so binding a domain to a directory changes nothing and keeps no

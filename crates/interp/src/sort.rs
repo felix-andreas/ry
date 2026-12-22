@@ -956,14 +956,16 @@ pub(crate) unsafe fn do_order(call: &Call<'_>) -> R<Sexp> {
             return Err(error("argument lengths differ"));
         }
     }
+    // Fewer than two rows are never compared, so any type is in order.
+    if count < 2 {
+        return one_based(&[0][..count]);
+    }
     let keys = keys
         .iter()
         .map(|&key| values::materialize(key))
         .collect::<R<Vec<Sexp>>>()?;
-    if count > 1 {
-        for &key in &keys {
-            values::refuse_bytes(key)?;
-        }
+    for &key in &keys {
+        values::refuse_bytes(key)?;
     }
     // GNU R's `orderVector1` and `listgreater` have no raw case. Strings become their ranks
     // in collation order, so every key but a complex one sorts as integers by the radix sort.

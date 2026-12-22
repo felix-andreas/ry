@@ -17,7 +17,8 @@ use {
         values::{self, alloc, length, nil, symbols},
     },
     heap::object::{NA_INTEGER, NA_LOGICAL, Rcomplex, Sexp, SexpType, gp, is_na_real},
-    std::{cell::RefCell, cmp::Ordering, fmt::Write},
+    regex_syntax::hir::{Class, HirKind},
+    std::{cell::RefCell, cmp::Ordering, fmt::Write, sync::LazyLock},
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -1311,16 +1312,37 @@ fn encode_into(result: &mut String, text: &str, quote: Option<char>) {
             character if (character as u32) < 0x20 || character as u32 == 0x7f => {
                 result.push_str(&format!("\\{:03o}", character as u32));
             }
-            character if ('\u{80}'..='\u{9f}').contains(&character) => {
-                result.push_str(&format!("\\u{:04x}", character as u32));
-            }
+            character if character.is_ascii() => result.push(character),
             // A byte that is not valid UTF-8, carried as its stand-in character.
             character if let Some(byte) = values::escaped_byte(character) => {
                 push_invalid_byte(result, byte);
             }
-            character => result.push(character),
+            character if is_printable(character) => result.push(character),
+            character => match character as u32 {
+                point @ ..=0xffff => result.push_str(&format!("\\u{point:04x}")),
+                point => result.push_str(&format!("\\U{{{point:06x}}}")),
+            },
         }
     }
+}
+
+/// Whether glibc's `iswprint` accepts a character past ASCII, which decides whether GNU R prints
+/// it or its code point: it refuses the control characters, the line and paragraph separators
+/// and every code point Unicode assigns no character.
+fn is_printable(character: char) -> bool {
+    static UNPRINTABLE: LazyLock<Vec<(char, char)>> = LazyLock::new(|| {
+        let class = regex_syntax::parse(r"[\p{Cc}\p{Zl}\p{Zp}\p{Cn}]");
+        match class.map(|class| class.into_kind()) {
+            Ok(HirKind::Class(Class::Unicode(class))) => class
+                .ranges()
+                .iter()
+                .map(|range| (range.start(), range.end()))
+                .collect(),
+            parsed => panic!("the unprintable characters are a class: {parsed:?}"),
+        }
+    });
+    let after = UNPRINTABLE.partition_point(|&(first, _)| first <= character);
+    after == 0 || UNPRINTABLE[after - 1].1 < character
 }
 
 /// A byte that is not valid UTF-8, as GNU R escapes it: `\xNN` in a UTF-8 locale, and in octal

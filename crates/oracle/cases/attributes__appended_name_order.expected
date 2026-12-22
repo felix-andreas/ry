@@ -1,0 +1,34 @@
+[stdout]
+| [1] "names" "note" 
+| [1] "note"  "names"
+| [1] "note"  "names"
+| [1] "note"  "names"
+| [1] "note"  "names"
+| [1] "note"
+| [1] "names" "class"
+| [1] "names" "class" "z"    
+| [1] "names" "z"    
+| $names
+| [1] ""  "a"
+| 
+| $names
+| [1] ""  ""  "a"
+| 
+| $z
+| [1] 1
+| 
+| $names
+| [1] NA  "a"
+| 
+| $z
+| [1] 3
+| 
+| $z
+| [1] 3
+| 
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| list(z = 3)

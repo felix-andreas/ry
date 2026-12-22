@@ -1,0 +1,25 @@
+[stdout]
+| [1] "malformed factor"
+| [1] "malformed factor"
+| [1] "malformed factor"
+| [1] NA
+| [1] "malformed factor"
+| [1] "a" NA 
+| [1] "malformed factor"
+| [1] "malformed factor"
+| [1] NA
+| [1] "malformed factor"
+| [1] "malformed factor"
+| [1] 5
+| [1] NA
+| 
+| a 
+| 0 
+| [1] "a"
+| logical(0)
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| logical(0)

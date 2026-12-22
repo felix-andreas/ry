@@ -185,7 +185,7 @@ fn element_inline<'s>(context: &mut Cx<'s>, vector: Local<'s>, index: usize) -> 
         SexpType::Complex => dense_element::<Complex>(context, vector, index),
         SexpType::Raw => dense_element::<Raw>(context, vector, index),
         SexpType::I64 => dense_element::<I64>(context, vector, index),
-        _ => Err(error("object is not subsettable")),
+        _ => Err(not_subsettable_error(context, None, vector)),
     }
 }
 
@@ -492,7 +492,7 @@ fn select_iter<'s>(
         SexpType::String => gathered::<Str>(context, vector, positions, count),
         SexpType::List => gathered::<List>(context, vector, positions, count),
         SexpType::Expression => gathered::<Expression>(context, vector, positions, count),
-        _ => Err(error("object is not subsettable")),
+        _ => Err(not_subsettable_error(context, None, vector)),
     }
 }
 
@@ -1128,9 +1128,10 @@ pub(crate) fn resolve_subscript<'s>(
                 match found {
                     Some(found) => positions.push(found),
                     None if assigning => {
-                        let existing = appended
-                            .iter()
-                            .position(|&name| !is_na(wanted) && same_text(name, wanted));
+                        // An empty name, like NA, matches nothing, so each adds an element.
+                        let existing = appended.iter().position(|&name| {
+                            !is_na(wanted) && !wanted.bytes().is_empty() && same_text(name, wanted)
+                        });
                         let slot = match existing {
                             Some(existing) => extent + existing,
                             None => {
@@ -5689,10 +5690,50 @@ pub(crate) fn assign_dollar<'s>(
         write_names(context, &mut assigned, extent, &[name])?;
         return Ok(assigned.finish());
     }
+    // GNU R's `$<-` builds the longer list with its names first, so they come before the
+    // attributes a list without names carries.
+    if value.r_type() != SexpType::Nil
+        && !handles::is_bare(context, list)
+        && names_of(context, list)?.r_type() == SexpType::Nil
+    {
+        if let Some(list) = dense::<List>(context, list)? {
+            return first_named_element(context, list, name, value);
+        }
+        if let Some(list) = dense::<Expression>(context, list)? {
+            return first_named_element(context, list, name, value);
+        }
+    }
     let mut index = context.alloc::<Str>(1)?;
     index.set(context, 0, name);
     let index = index.finish().value();
     assign_subset2(context, list, &[index], value, call)
+}
+
+/// `vector`, which has attributes and no names, one element longer: `value`, named `name`.
+fn first_named_element<'s, T: Elements>(
+    context: &mut Cx<'s>,
+    vector: Local<'s, T>,
+    name: Local<'s, handles::Chars>,
+    value: Local<'s>,
+) -> R<Local<'s>>
+where
+    Local<'s>: Pointer<T::Element>,
+{
+    let count = vector.len();
+    let mut result = handles::alloc_with_room::<T>(context, count + 1)?;
+    handles::copy_prefix(context, vector, &mut result, count)?;
+    result.set(context, count, value);
+    let mut names = handles::alloc_with_room::<Str>(context, count + 1)?;
+    names.set(context, count, name);
+    let mut result = result.owned().value();
+    set_attribute(
+        context,
+        &mut result,
+        symbol(|symbols| symbols.names),
+        names.finish().value(),
+    )?;
+    handles::copy_most_attributes(context, vector.value(), &mut result, false)?;
+    Ok(result.finish())
 }
 
 /// `list(...)`: the arguments as a list, named by their tags when any has one.
@@ -7405,7 +7446,8 @@ fn bind<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, by_row: bool) -> R<L
         return Ok(null());
     }
     // An argument that is no vector makes the result a list, as in GNU R: a call or pairlist
-    // binds its elements, and anything else (a symbol, a function) is one element.
+    // binds its elements. `cbind` repeats anything else (a symbol, a function) `length()` times,
+    // which for an environment counts its variables, and `rbind` refuses to coerce it below.
     for item in &mut items {
         match item.value.r_type() {
             SexpType::Nil
@@ -7420,16 +7462,25 @@ fn bind<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, by_row: bool) -> R<L
             SexpType::Language | SexpType::Pairlist => {
                 item.value = coerce(context, item.value, SexpType::List)?;
             }
+            _ if by_row => {}
             _ => {
-                let mut wrapped = context.alloc::<List>(1)?;
-                wrapped.set(context, 0, item.value);
+                let count = handles::length(context, item.value);
+                let mut wrapped = context.alloc::<List>(count)?;
+                for index in 0..count {
+                    wrapped.set(context, index, item.value);
+                }
                 item.value = wrapped.finish().value();
             }
         }
     }
     // Starting below raw, so that binding only raw vectors gives a raw matrix.
     let kind = match items.iter().fold(SexpType::Nil, |kind, item| {
-        coerce::higher_type(kind, item.value.r_type())
+        let own = match item.value.r_type() {
+            SexpType::Expression => SexpType::Expression,
+            own if own == SexpType::Nil || own.is_atomic() => own,
+            _ => SexpType::List,
+        };
+        coerce::higher_type(kind, own)
     }) {
         SexpType::Nil => SexpType::Logical,
         SexpType::Expression => {

@@ -1,0 +1,95 @@
+[stdout]
+| a + b
+| $a
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| [1] "pairlist"
+| f(x = 1)
+| a + b
+| attr(,"z")
+| [1] 1
+| a + b
+| attr(,"class")
+| [1] "zz"
+| ~a
+| [1] "'data' must be of a vector type, was 'language'"
+| a + b
+| [[1]]
+| `+`
+| 
+| [[2]]
+| a
+| 
+| [[3]]
+| b
+| 
+| [1] ""  "x"
+| $x
+| 
+| 
+| $y
+| [1] 2
+| 
+| $z
+| [1] 1
+| 
+| [1] "'list' object cannot be coerced to type 'integer'"
+| [1] "'list' object cannot be coerced to type 'double'"
+| [1] "'list' object cannot be coerced to type 'double'"
+| [1] "1" "a"
+| [1] "invalid 'type' (expression) of argument"
+| [1] "'list' object cannot be coerced to type 'integer'"
+| [1]  1 NA NA
+| [1] "'list' object cannot be coerced to type 'logical'"
+| any character cannot coerce type 'symbol' to vector of type 'any' 
+| integer character cannot coerce type 'symbol' to vector of type 'integer' 
+| character character a 
+| list list 
+| pairlist character cannot coerce type 'symbol' to vector of type 'pairlist' 
+| symbol symbol 
+| raw character cannot coerce type 'symbol' to vector of type 'raw' 
+| any language 
+| integer character 'language' object cannot be coerced to type 'integer' 
+| character character + a b 
+| list list 
+| pairlist character 'language' object cannot be coerced to type 'pairlist' 
+| symbol character 'language' object cannot be coerced to type 'symbol' 
+| raw character 'language' object cannot be coerced to type 'raw' 
+| any character cannot coerce type 'builtin' to vector of type 'any' 
+| integer character cannot coerce type 'builtin' to vector of type 'integer' 
+| character character cannot coerce type 'builtin' to vector of type 'character' 
+| list character cannot coerce type 'builtin' to vector of type 'list' 
+| pairlist character cannot coerce type 'builtin' to vector of type 'pairlist' 
+| symbol character cannot coerce type 'builtin' to vector of type 'symbol' 
+| raw character cannot coerce type 'builtin' to vector of type 'raw' 
+| any character cannot coerce type 'environment' to vector of type 'any' 
+| integer character cannot coerce type 'environment' to vector of type 'integer' 
+| character character cannot coerce type 'environment' to vector of type 'character' 
+| list character cannot coerce type 'environment' to vector of type 'list' 
+| pairlist character cannot coerce type 'environment' to vector of type 'pairlist' 
+| symbol character cannot coerce type 'environment' to vector of type 'symbol' 
+| raw character cannot coerce type 'environment' to vector of type 'raw' 
+| any character cannot coerce type 'closure' to vector of type 'any' 
+| integer character cannot coerce type 'closure' to vector of type 'integer' 
+| character character cannot coerce type 'closure' to vector of type 'character' 
+| list character cannot coerce type 'closure' to vector of type 'list' 
+| pairlist character cannot coerce type 'closure' to vector of type 'pairlist' 
+| symbol character cannot coerce type 'closure' to vector of type 'symbol' 
+| raw character cannot coerce type 'closure' to vector of type 'raw' 
+| [1] "cannot coerce type 'symbol' to vector of type 'integer'"
+| [[1]]
+| a
+| 
+| [1] "cannot coerce type 'environment' to vector of type 'logical'"
+| [1] "cannot coerce type 'builtin' to vector of type 'double'"
+| [1] "no method for coercing this S4 class to a vector"
+[messages]
+[warnings]
+- NAs introduced by coercion (in doTryCatch(return(expr), name, parentenv, handler))
+[errors]
+[value]
+character
+| "no method for coercing this S4 class to a vector"

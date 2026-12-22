@@ -1,0 +1,25 @@
+[stdout]
+| [1] "2024-01-31/x"
+| [1] "q/x"
+| [1] "1/x/a" "2/x/2"
+| [1] "a/x"
+| [1] "a/b"
+| [1] "a/b"
+| [1] "p-b" "q-b"
+| character(0)
+| [1] "a/NA"
+| [1] "NA/b"
+| [1] "cannot coerce type 'builtin' to vector of type 'character'"
+| [1] "+/b" "a/b" "b/b"
+| [1] "x/b"   "1:2/b"
+| [1] "a"
+| [1] "invalid separator"
+| [1] "invalid separator"
+| character(0)
+| [1] "non-string argument to .Internal(file.path)"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "non-string argument to .Internal(file.path)"

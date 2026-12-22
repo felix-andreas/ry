@@ -2891,6 +2891,16 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         })?;
         result.set(context, index, value);
     }
+    if longest > 0 {
+        for &length in &lengths {
+            if !longest.is_multiple_of(length) {
+                conditions::warn(
+                    context,
+                    "longer argument not a multiple of length of shorter",
+                )?;
+            }
+        }
+    }
     Ok(result.finish().value())
 }
 

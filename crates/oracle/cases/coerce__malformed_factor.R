@@ -1,0 +1,6 @@
+t <- function(e) print(tryCatch(e, error = function(e) conditionMessage(e)))
+t(as.character(structure(5L, levels = "a", class = "factor")))
+t(as.character(structure(c(NA,0L), levels = "a", class = "factor")))
+t(as.character(structure(1L, class = "factor")))
+t(as.vector(structure(5L, levels = "a", class = "factor")))
+for (i in 1) t(for (k in structure(c(1L,5L), levels="a", class="factor")) print(k)); t(as.character(structure(c(1L,NA), levels="a", class="factor"))); t(paste(structure(5L, levels = "a", class = "factor"))); t(print(structure(5L, levels = "a", class = "factor"))); t(c("a")[structure(5L, levels = "a", class = "factor")]); t(match("a", structure(5L, levels = "a", class = "factor"))); t(unlist(list(structure(5L, levels = "a", class = "factor")))); t(ifelse(TRUE, structure(5L, levels = "a", class = "factor"),1)); t(as.vector(structure(5L, levels = "a", class = "factor"), "character")); t(table(structure(5L, levels = "a", class = "factor")));t(levels(structure(0L, levels = "a", class = "factor"))); t(structure(0L, levels = "a", class = "factor") == "a")

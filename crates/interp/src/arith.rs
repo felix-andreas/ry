@@ -2633,12 +2633,21 @@ unsafe fn math1(call: &Call<'_>, function: Math) -> R<Sexp> {
                 kernels::math(function, Some(numbers(operand)), values::reals_mut(result));
             values::copy_most_attributes(operand, result, true)?;
             if produced_nan {
-                conditions::warning_call(call.call, "NaNs produced")?;
+                warn_of_nan(function, call.call)?;
             }
             Ok(result)
         }
         SexpType::Complex => complex_math(call, function, operand),
         _ => Err(call.error("non-numeric argument to mathematical function")),
+    }
+}
+
+/// The warning of a math function that made a NaN from a number, against its own `call`. GNU R's
+/// `log2` and `log10` alone name the closure that called them.
+pub unsafe fn warn_of_nan(function: Math, call: Sexp) -> R<()> {
+    match function {
+        Math::Log2 | Math::Log10 => conditions::warning("NaNs produced"),
+        _ => conditions::warning_call(call, "NaNs produced"),
     }
 }
 
@@ -2660,8 +2669,8 @@ unsafe fn complex_math(call: &Call<'_>, function: Math, operand: Sexp) -> R<Sexp
     // GNU R names an unimplemented function before it reads any element, so an empty vector
     // fails too.
     match function {
-        Math::Log2 => return complex_log(call, operand, Some(2.0)),
-        Math::Log10 => return complex_log(call, operand, Some(10.0)),
+        Math::Log2 => return complex_log(operand, "log2", Some(2.0)),
+        Math::Log10 => return complex_log(operand, "log10", Some(10.0)),
         Math::Sqrt
         | Math::Exp
         | Math::Cos
@@ -2843,7 +2852,7 @@ unsafe fn do_log(call: &Call<'_>) -> R<Sexp> {
             }
             Ok(result)
         }
-        SexpType::Complex => complex_log(call, operand, None),
+        SexpType::Complex => complex_log(operand, "log", None),
         _ => Err(call.error("non-numeric argument to mathematical function")),
     }
 }
@@ -2912,7 +2921,7 @@ unsafe fn complex_log_base(operand: Sexp, base: Sexp) -> R<Sexp> {
 
 /// `log` of a complex vector: GNU R takes `clog` for one argument and `clog(x) / clog(base)`
 /// for two, and only the first passes `NA` through. `log2` and `log10` are the second.
-unsafe fn complex_log(call: &Call<'_>, operand: Sexp, base: Option<f64>) -> R<Sexp> {
+unsafe fn complex_log(operand: Sexp, name: &str, base: Option<f64>) -> R<Sexp> {
     let count = length(operand);
     let result = values::alloc_uninit(SexpType::Complex, count)?;
     let divisor = base.map(|base| clog(Rcomplex { r: base, i: 0.0 }));
@@ -2935,7 +2944,7 @@ unsafe fn complex_log(call: &Call<'_>, operand: Sexp, base: Option<f64>) -> R<Se
     }
     values::copy_most_attributes(operand, result, true)?;
     if produced_nan {
-        conditions::warning_call(call.call, "NaNs produced in function \"log\"")?;
+        conditions::warning(format!("NaNs produced in function \"{name}\""))?;
     }
     Ok(result)
 }
@@ -4606,8 +4615,11 @@ unsafe fn whole_sequence(count: usize, term: impl Fn(usize) -> f64) -> R<Sexp> {
 
 /// A classed `x` that has no `rep.int` or `rep_len` method of its own repeats through its
 /// class's `rep` method when there is one, as in GNU R: that is how a `Date` or a `difftime`
-/// keeps its class.
+/// keeps its class. A factor repeats in the internal code, whatever its `rep` method does.
 unsafe fn rep_classed(call: &Call<'_>, count: &str, tagged: bool) -> R<Option<Sexp>> {
+    if values::inherits(call.arg(0), "factor") {
+        return Ok(None);
+    }
     let classes = values::class_attr(call.arg(0));
     let mut has_method = false;
     for index in 0..length(classes) {
@@ -4889,8 +4901,17 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
             object.kind().name()
         )));
     }
-    let times = coerce_vector(call.arg(1), SexpType::Real)?;
+    if !is_replicable(call.arg(1)) {
+        return Err(call.error(format!(
+            "invalid type ({}) for 'times' (must be a vector)",
+            call.arg(1).kind().name()
+        )));
+    }
     let count = length(object);
+    if length(call.arg(1)) != 1 && length(call.arg(1)) != count {
+        return Err(call.error("invalid 'times' value"));
+    }
+    let times = coerce_vector(call.arg(1), SexpType::Real)?;
     let plan = if length(times) == 1 {
         let repeat = values::as_real_scalar(times);
         if repeat.is_nan() || repeat < 0.0 {
@@ -4904,7 +4925,7 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
             return keep_factor(object, result);
         }
         RepPlan::Cycle { total }
-    } else if length(times) == count {
+    } else {
         let mut counts = Vec::with_capacity(count);
         let mut total = 0usize;
         for index in 0..count {
@@ -4919,8 +4940,6 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
             counts.push(repeat as usize);
         }
         RepPlan::Counts { counts, total }
-    } else {
-        return Err(call.error("invalid 'times' value"));
     };
     keep_factor(object, select_repeated(object, &plan, count, 1)?)
 }
@@ -4996,7 +5015,11 @@ unsafe fn do_rep_len(call: &Call<'_>) -> R<Sexp> {
     if !replicable(object) {
         return Err(call.error("attempt to replicate non-vector"));
     }
-    let out = values::as_integer_scalar(call.arg(1));
+    let out = if length(call.arg(1)) == 1 {
+        values::as_integer_scalar_warning(call.arg(1))?
+    } else {
+        NA_INTEGER
+    };
     if out == NA_INTEGER || out < 0 {
         return Err(error("invalid 'length.out' value"));
     }
@@ -5012,7 +5035,12 @@ unsafe fn do_rep_len(call: &Call<'_>) -> R<Sexp> {
     let plan = RepPlan::Cycle {
         total: out as usize,
     };
-    keep_factor(object, select_repeated(object, &plan, count, 1)?)
+    let result = select_repeated(object, &plan, count, 1)?;
+    // GNU R fills from an empty vector before it copies the factor attributes.
+    if count == 0 {
+        return Ok(result);
+    }
+    keep_factor(object, result)
 }
 
 /// Whether `rep` can repeat `object`: GNU R's vectors and `NULL`, so a function or an S4

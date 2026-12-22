@@ -412,7 +412,15 @@ fn do_nchar<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
             }
         };
     }
-    handles::copy_shape(context, x, &mut result)?;
+    // Coercing a list to character drops its dimensions, so only its names are left to copy.
+    if x.r_type().is_atomic() {
+        handles::copy_shape(context, x, &mut result)?;
+    } else {
+        let names = handles::names_of(context, x)?;
+        if names.r_type() != SexpType::Nil {
+            handles::set_attribute_named(context, &mut result, "names", names)?;
+        }
+    }
     Ok(result.finish().value())
 }
 
@@ -832,8 +840,6 @@ struct FormatArgument<'s> {
     length: usize,
     /// `as.character(value)`, for `%s`.
     text: Option<Local<'s, Str>>,
-    /// Whether a double vector holds only whole numbers, which `%d` requires.
-    whole: Option<bool>,
 }
 
 fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
@@ -872,7 +878,6 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
             kind,
             length: handles::length(context, value),
             text: None,
-            whole: None,
         });
     }
     let format_count = formats.len();
@@ -1204,8 +1209,33 @@ fn format_conversion<'s>(
         }
     };
     let argument = &mut arguments[conversion.argument as usize];
+    if row == 0 {
+        convert_argument(context, conversion.kind, argument, call)?;
+    }
     let index = row % argument.length;
     let value = argument.value;
+    let (fits, formats) = match value.r_type() {
+        SexpType::Logical => (
+            matches!(conversion.kind, 'd' | 'i'),
+            "%d or %i for logical objects",
+        ),
+        SexpType::Integer => (
+            matches!(conversion.kind, 'd' | 'i' | 'o' | 'x' | 'X'),
+            "%d, %i, %o, %x or %X for integer objects",
+        ),
+        SexpType::Real => (
+            matches!(conversion.kind, 'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G'),
+            "%f, %e, %g or %a for numeric objects",
+        ),
+        SexpType::String => (conversion.kind == 's', "%s for character objects"),
+        _ => return Err(error("unsupported type")),
+    };
+    if !fits {
+        return Err(error(format!(
+            "invalid format '{}'; use format {formats}",
+            spec_as_run(conversion.text, star)
+        )));
+    }
     let begin = out.len();
     if let Some(negative) = negative_precision
         && conversion.kind == 's'
@@ -1213,15 +1243,7 @@ fn format_conversion<'s>(
         push_unparsed(out, conversion, width, negative, 's');
         return Ok(());
     }
-    if conversion.kind == 's' {
-        let text = match argument.text {
-            Some(text) => text,
-            None => {
-                let text = as_character(context, value, |context| call.environment(context))?;
-                argument.text = Some(text);
-                text
-            }
-        };
+    if let Some(text) = value.standard::<Str>() {
         let chars = text.get(context, index);
         let text = if handles::is_na(chars) {
             Cow::Borrowed("NA")
@@ -1243,57 +1265,8 @@ fn format_conversion<'s>(
         }
         return Ok(());
     }
-    let integer_conversion = matches!(conversion.kind, 'd' | 'i' | 'o' | 'x' | 'X');
-    match value.r_type() {
-        SexpType::String => {
-            return Err(error(format!(
-                "invalid format '{}'; use format %s for character objects",
-                spec_as_run(conversion.text, star)
-            )));
-        }
-        SexpType::Logical | SexpType::Integer | SexpType::Real => {}
-        _ => return Err(error("unsupported type")),
-    }
-    if integer_conversion {
-        let integer = match value.standard::<Real>() {
-            Some(numbers) => {
-                let whole = match argument.whole {
-                    Some(whole) => whole,
-                    None => {
-                        // GNU R takes a double for `%d` when C's `(int) x == x` holds for every
-                        // element or it is `NA`, so NaN, the infinities and 2^31 fail while -2^31
-                        // passes and then becomes NA in the coercion, which warns once.
-                        let numbers = numbers.as_slice(context);
-                        let whole = numbers.iter().all(|&number| {
-                            is_na_real(number)
-                                || (number == number.trunc()
-                                    && (-2147483648.0..2147483648.0).contains(&number))
-                        });
-                        argument.whole = Some(whole);
-                        if whole && numbers.contains(&-2147483648.0) {
-                            conditions::warn(
-                                context,
-                                "NAs introduced by coercion to integer range",
-                            )?;
-                        }
-                        whole
-                    }
-                };
-                if !whole {
-                    return Err(error(format!(
-                        "invalid format '{}'; use format %f, %e, %g or %a for numeric objects",
-                        spec_as_run(conversion.text, star)
-                    )));
-                }
-                let number = numbers.as_slice(context)[index];
-                if is_na_real(number) || number == -2147483648.0 {
-                    NA_INTEGER
-                } else {
-                    number as i32
-                }
-            }
-            None => integer_elements(context, value)[index],
-        };
+    if value.r_type() != SexpType::Real {
+        let integer = integer_elements(context, value)[index];
         if let Some(negative) = negative_precision {
             // An integer NA goes through `%s`, so the echo names that conversion.
             let kind = if integer == NA_INTEGER {
@@ -1313,17 +1286,10 @@ fn format_conversion<'s>(
         }
         return push_integer(out, integer, conversion, width, left, precision);
     }
-    let number = match value.standard::<Real>() {
-        Some(numbers) => numbers.as_slice(context)[index],
-        None => {
-            let integer = integer_elements(context, value)[index];
-            if integer == NA_INTEGER {
-                values::na_real()
-            } else {
-                f64::from(integer)
-            }
-        }
-    };
+    let numbers = value
+        .standard::<Real>()
+        .ok_or_else(|| error("internal error: a number that is not a double vector"))?;
+    let number = numbers.as_slice(context)[index];
     if !number.is_finite() {
         // GNU R prints the specials through `%s`, which keeps the width but not the precision,
         // after putting the sign or space the flags ask for in front.
@@ -1348,6 +1314,56 @@ fn format_conversion<'s>(
         return Ok(());
     }
     push_real(out, number, conversion, width, left, precision)
+}
+
+/// Replaces an argument by the vector the conversion `kind` prints. GNU R does this in the first
+/// row only, so a later format that reads the argument finds the converted vector, and refuses
+/// it when its own conversion prints another type.
+fn convert_argument<'s>(
+    context: &mut Cx<'s>,
+    kind: char,
+    argument: &mut FormatArgument<'s>,
+    call: &Args<'_, 's>,
+) -> R<()> {
+    let value = argument.value;
+    let converted = match (kind, value.r_type()) {
+        ('s', SexpType::String) => return Ok(()),
+        ('s', _) => match argument.text {
+            Some(text) => text.value(),
+            None => as_character(context, value, |context| call.environment(context))?.value(),
+        },
+        ('d' | 'i' | 'o' | 'x' | 'X', SexpType::Real) => {
+            // C's `(int) x == x` for every element that is not `NA`, so NaN, the infinities and
+            // 2^31 fail while -2^31 passes and then becomes NA in the coercion, which warns.
+            let whole = value.standard::<Real>().is_some_and(|numbers| {
+                numbers.as_slice(context).iter().all(|&number| {
+                    is_na_real(number)
+                        || (number == number.trunc()
+                            && (-2147483648.0..2147483648.0).contains(&number))
+                })
+            });
+            if !whole {
+                return Ok(());
+            }
+            handles::coerce(context, value, SexpType::Integer)?
+        }
+        ('d' | 'i' | 'o' | 'x' | 'X', _) | (_, SexpType::Real | SexpType::String) => {
+            return Ok(());
+        }
+        _ => {
+            argument.text = None;
+            if handles::is_object(value) {
+                let environment = call.environment(context)?;
+                let quoted = handles::quoted_value(context, value)?;
+                handles::call_function(context, "as.double", &[quoted], environment)?
+            } else {
+                handles::coerce(context, value, SexpType::Real)?
+            }
+        }
+    };
+    argument.value = handles::materialize(context, converted)?;
+    argument.length = handles::length(context, converted);
+    Ok(())
 }
 
 /// A specification the way GNU R hands it to C, which is how its error messages show it: without
@@ -2423,7 +2439,11 @@ fn single_string<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
 }
 
 fn do_int_to_utf8<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let points = handles::integer_vector(context, arguments.value(0))?;
+    let points = arguments.value(0);
+    if points.r_type() == SexpType::Integer && handles::inherits(context, points, "factor") {
+        return Err(error("argument 'x' must be an integer vector"));
+    }
+    let points = handles::integer_vector(context, points)?;
     let multiple = is_true(context, arguments.value(1));
     let surrogate_pairs = is_true(context, arguments.value(2));
     if multiple {
@@ -5105,7 +5125,7 @@ pub(crate) unsafe fn flag(value: Sexp) -> bool {
 /// for vctrs, whose `as.character` method refuses a class with no cast to character. Only that
 /// dispatch needs the caller's environment, so `environment` is asked for then, and a slot frame
 /// keeps its slots otherwise.
-fn as_character<'s>(
+pub(crate) fn as_character<'s>(
     context: &mut Cx<'s>,
     value: Local<'s>,
     environment: impl FnOnce(&mut Cx<'s>) -> R<Local<'s, Environment>>,

@@ -1,0 +1,25 @@
+[stdout]
+| [1] 1
+| [1] "unimplemented type 'raw' in 'orderVector1'\n"
+| [1] "unimplemented type 'raw' in 'orderVector1'\n"
+| [1] "unimplemented type 'raw' in 'listgreater'\n"
+| [1] "unimplemented type 'raw' in 'orderVector1'\n"
+| [1] "raw vectors cannot be sorted"
+| [1] "First arg is type 'raw', not yet supported"
+| [1] "unimplemented type 'raw' in 'orderVector1'\n"
+| [1] "raw vectors cannot be sorted"
+| [1] "unimplemented type 'raw' in 'orderVector1'\n"
+| [1] 1
+| integer(0)
+| [1] "unimplemented type 'raw' in 'listgreater'\n"
+| [1] 1 2
+| [1] "unimplemented type 'raw' in 'listgreater'\n"
+| integer(0)
+| [1] 1
+| [1] "unimplemented type 'list' in 'orderVector1'\n"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "unimplemented type 'list' in 'orderVector1'\n"

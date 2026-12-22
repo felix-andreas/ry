@@ -1,0 +1,25 @@
+[stdout]
+| NULL
+|      [,1] [,2]
+| [1,]    1    1
+| a b 
+| 1 2 
+| a 
+| 1 
+| [1] 1 1
+| [1] 1 1
+| u v 
+| 1 1 
+| a b 
+| 1 1 
+| [1] TRUE TRUE
+| [1] TRUE TRUE
+| [1] 1
+| [1] TRUE
+| [1] TRUE TRUE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| c(TRUE, TRUE)
