@@ -238,7 +238,8 @@ pub unsafe fn css(call: &NativeCall<'_>) -> R<Sexp> {
 }
 
 /// `getQ0(phi, theta)`: the stationary covariance of the ARMA state, the solution of
-/// `P = T P T' + R R'` for the companion transition `T` and `R = (1, theta)`.
+/// `P = T P T' + R R'` for the companion transition `T` and `R = (1, theta)`. The solution is
+/// exact, so it serves `getQ0bis(phi, theta, tol)` too.
 pub unsafe fn get_q0(call: &NativeCall<'_>) -> R<Sexp> {
     let phi = real_values(call.arg(0))?;
     let theta = real_values(call.arg(1))?;
@@ -246,12 +247,6 @@ pub unsafe fn get_q0(call: &NativeCall<'_>) -> R<Sexp> {
     let covariance = stationary_covariance(&phi, &theta, r)
         .ok_or_else(|| call.error("the stationary covariance is singular"))?;
     real_matrix(&covariance, r, r)
-}
-
-/// `getQ0bis(phi, theta, tol)`: the same covariance, which this implementation computes
-/// exactly either way.
-pub unsafe fn get_q0_bis(call: &NativeCall<'_>) -> R<Sexp> {
-    get_q0(call)
 }
 
 /// Solves the Lyapunov equation for the symmetric `r` by `r` covariance, with its upper

@@ -14,6 +14,7 @@ use {
         builtins::{BuiltinDef, Call, internal},
         connections::{multibyte_length, utf8_sequence_length},
         format::{encode_bytes, encode_string},
+        handles::{self, Args, Cx, Local, Str, safe},
         platform,
         unwind::{ErrorClass, R, RError, Unwind, error},
         values::{self, alloc, escaped_byte, holds_stand_in, install, missing_arg, nil, symbols},
@@ -35,7 +36,7 @@ use {
 pub const BUILTINS: &[BuiltinDef] = &[
     internal("parse", 6, do_parse),
     internal("str2lang", 1, do_str2lang),
-    internal("str2expression", 1, do_str2expression),
+    internal("str2expression", 1, safe!(do_str2expression)),
 ];
 
 /// The host's rewrite of the text of a file that `source()` or `parse(file = )` reads, given
@@ -2956,6 +2957,19 @@ pub unsafe fn truncate_parse(expressions: Sexp, count: i32) -> R<Sexp> {
     Ok(truncated)
 }
 
+fn do_str2expression<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let lines = handles::dense::<Str>(context, arguments.value(0))?
+        .ok_or_else(|| arguments.error("argument must be character"))?;
+    let mut text = String::new();
+    for index in 0..lines.len() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(&handles::text(lines.get(context, index)));
+    }
+    handles::parse_text(context, &text, "<text>")
+}
+
 unsafe fn do_str2lang(call: &Call<'_>) -> R<Sexp> {
     let text = call.arg(0);
     if text.kind() != SexpType::String {
@@ -2970,16 +2984,4 @@ unsafe fn do_str2lang(call: &Call<'_>) -> R<Sexp> {
         1 => Ok(expressions.element(0)),
         count => Err(call.error(format!("parsing result not of length one, but {count}"))),
     }
-}
-
-unsafe fn do_str2expression(call: &Call<'_>) -> R<Sexp> {
-    let text = call.arg(0);
-    if text.kind() != SexpType::String {
-        return Err(call.error("argument must be character"));
-    }
-    let lines: Vec<String> = values::strings(text)
-        .into_iter()
-        .map(|line| line.unwrap_or_else(|| "NA".into()))
-        .collect();
-    parse_text(&lines.join("\n"), "<text>")
 }

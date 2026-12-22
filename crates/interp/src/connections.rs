@@ -77,11 +77,32 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("sockSelect", 3, do_sock_select),
     internal("socketTimeout", 2, do_socket_timeout),
     internal("rawConnectionValue", 1, |call| unsafe {
-        raw_connection_value(call.arg(0))
+        let (slot, con) = resolve_con(call.arg(0))?;
+        let builtin = entry(slot).is_some_and(|entry| entry.builtin);
+        match device(con) {
+            Ok(Device::Raw(raw)) if builtin => {
+                if (*con).canwrite == 0 {
+                    return Err(error("'con' is not an output rawConnection"));
+                }
+                raw_vector(&raw.data)
+            }
+            _ => Err(error("'con' is not a rawConnection")),
+        }
     }),
     internal("textConnection", 5, do_text_connection),
     internal("textConnectionValue", 1, |call| unsafe {
-        text_connection_value(call.arg(0))
+        let (slot, con) = resolve_con(call.arg(0))?;
+        let builtin = entry(slot).is_some_and(|entry| entry.builtin);
+        match device(con) {
+            Ok(Device::TextOutput(output)) if builtin => {
+                let count = values::length(output.lines);
+                text_lines_with_room(output.lines, count, count)
+            }
+            Ok(Device::TextInput(_)) if builtin => {
+                Err(error("'con' is not an output textConnection"))
+            }
+            _ => Err(error("'con' is not a textConnection")),
+        }
     }),
     internal("open", 3, do_open).invisible(),
     internal("close", 2, |call| unsafe { close(call.arg(0)) }).invisible(),
@@ -128,7 +149,13 @@ pub const BUILTINS: &[BuiltinDef] = &[
     })
     .invisible(),
     internal("getConnection", 1, do_get_connection),
-    internal("getAllConnections", 0, |_| unsafe { all_connections() }),
+    internal("getAllConnections", 0, |_| unsafe {
+        let slots: Vec<i32> = (0..NCONNECTIONS)
+            .filter(|&slot| entry(slot).is_some())
+            .map(|slot| slot as i32)
+            .collect();
+        values::integer_vector(&slots)
+    }),
     internal("sink", 4, do_sink).invisible(),
     internal("sink.number", 1, do_sink_number),
     internal("readline", 1, do_readline),
@@ -2277,7 +2304,14 @@ unsafe fn do_truncate(call: &Call<'_>) -> R<Sexp> {
     if (*con).isopen == 0 {
         return Err(error("can only truncate an open connection"));
     }
-    method_truncate(con)?;
+    let method = (*con)
+        .truncate
+        .ok_or_else(|| error("truncation not enabled for this connection"))?;
+    if is_method(method, builtin_truncate as VoidMethod) {
+        device_truncate(con)?;
+    } else {
+        call_native(con, NativeMethod::Void(method))?;
+    }
     Ok(nil())
 }
 
@@ -2350,35 +2384,6 @@ unsafe fn do_push_back(call: &Call<'_>) -> R<Sexp> {
     Ok(nil())
 }
 
-/// `rawConnectionValue(con)`: everything written so far.
-unsafe fn raw_connection_value(con: Sexp) -> R<Sexp> {
-    let (slot, con) = resolve_con(con)?;
-    let builtin = entry(slot).is_some_and(|entry| entry.builtin);
-    match device(con) {
-        Ok(Device::Raw(raw)) if builtin => {
-            if (*con).canwrite == 0 {
-                return Err(error("'con' is not an output rawConnection"));
-            }
-            raw_vector(&raw.data)
-        }
-        _ => Err(error("'con' is not a rawConnection")),
-    }
-}
-
-/// `textConnectionValue(con)`: the completed lines written so far.
-unsafe fn text_connection_value(con: Sexp) -> R<Sexp> {
-    let (slot, con) = resolve_con(con)?;
-    let builtin = entry(slot).is_some_and(|entry| entry.builtin);
-    match device(con) {
-        Ok(Device::TextOutput(output)) if builtin => {
-            let count = values::length(output.lines);
-            text_lines_with_room(output.lines, count, count)
-        }
-        Ok(Device::TextInput(_)) if builtin => Err(error("'con' is not an output textConnection")),
-        _ => Err(error("'con' is not a textConnection")),
-    }
-}
-
 /// `getConnection(what)`.
 unsafe fn do_get_connection(call: &Call<'_>) -> R<Sexp> {
     let slot = values::as_integer_scalar_warning(call.arg(0))?;
@@ -2389,15 +2394,6 @@ unsafe fn do_get_connection(call: &Call<'_>) -> R<Sexp> {
         Some(slot) => connection_object(slot),
         None => Err(error(format!("there is no connection {slot}"))),
     }
-}
-
-/// `getAllConnections()`: the slots in use, ascending.
-unsafe fn all_connections() -> R<Sexp> {
-    let slots: Vec<i32> = (0..NCONNECTIONS)
-        .filter(|&slot| entry(slot).is_some())
-        .map(|slot| slot as i32)
-        .collect();
-    values::integer_vector(&slots)
 }
 
 /// `sink(con, closeOnExit, type, split)`: diverts output to connection `con`, or ends the
@@ -2664,13 +2660,9 @@ impl CatOutput {
     }
 }
 
-/// Writes text to a connection as `cat(text, file = file, sep = "")` does.
-pub unsafe fn cat_text(file: Sexp, text: &[u8]) -> R<()> {
-    cat_pieces(file, text, &[])
-}
-
-/// [`cat_text`] with the piece ends [`print_pieces`] takes.
-unsafe fn cat_pieces(file: Sexp, text: &[u8], ends: &[usize]) -> R<()> {
+/// Writes text to a connection as `cat(text, file = file, sep = "")` does, with the piece ends
+/// [`print_pieces`] takes.
+pub unsafe fn cat_pieces(file: Sexp, text: &[u8], ends: &[usize]) -> R<()> {
     print_pieces(file, text, ends)?;
     // GNU R flushes the connection after `cat`, so a reader opened on the same file sees the
     // text at once, although `writeLines` stays buffered. A connection `print` opened is
@@ -4235,16 +4227,6 @@ unsafe fn method_seek(
     Ok(result)
 }
 
-unsafe fn method_truncate(con: Rconnection) -> R<()> {
-    let method = (*con)
-        .truncate
-        .ok_or_else(|| error("truncation not enabled for this connection"))?;
-    if is_method(method, builtin_truncate as VoidMethod) {
-        return device_truncate(con);
-    }
-    call_native(con, NativeMethod::Void(method))
-}
-
 unsafe fn method_fflush(con: Rconnection) -> R<c_int> {
     let Some(method) = (*con).fflush else {
         return Ok(0);
@@ -4337,7 +4319,7 @@ unsafe extern "C" fn builtin_close(con: Rconnection) {
 }
 
 /// The device itself is dropped when the slot is freed, so destroy has nothing left to do.
-unsafe extern "C" fn builtin_destroy(_con: Rconnection) {}
+extern "C" fn builtin_destroy(_con: Rconnection) {}
 
 unsafe extern "C" fn builtin_fgetc(con: Rconnection) -> c_int {
     from_native(|| device_fgetc(con))
@@ -4417,7 +4399,7 @@ unsafe extern "C" fn null_close(con: Rconnection) {
     (*con).isopen = 0;
 }
 
-unsafe extern "C" fn null_destroy(_con: Rconnection) {}
+extern "C" fn null_destroy(_con: Rconnection) {}
 
 unsafe extern "C" fn custom_fgetc(con: Rconnection) -> c_int {
     from_native(|| method_fgetc_internal(con))
@@ -4440,7 +4422,7 @@ unsafe extern "C" fn null_truncate(_con: Rconnection) {
     from_native(|| Err::<(), _>(error("truncation not enabled for this connection")))
 }
 
-unsafe extern "C" fn null_fflush(_con: Rconnection) -> c_int {
+extern "C" fn null_fflush(_con: Rconnection) -> c_int {
     0
 }
 
@@ -4958,7 +4940,7 @@ unsafe fn device_open(con: Rconnection) -> R<bool> {
                     }
                     // GNU R prints this without a line break and then fails the open.
                     LoadSource::Url { .. } => {
-                        cat_text(stderr_connection()?, b"can only open URLs for reading")?;
+                        cat_pieces(stderr_connection()?, b"can only open URLs for reading", &[])?;
                         return Ok(false);
                     }
                 }

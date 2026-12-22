@@ -10,7 +10,9 @@ use {
         builtins::{BuiltinDef, Call, internal},
         coerce::{coerce_vector, factor_as_character},
         conditions::warning,
-        eval, records, standard_library,
+        eval,
+        handles::{Args, Cx, Local, safe, text_vector},
+        records, standard_library,
         subset::select_elements,
         unwind::{R, error},
         values::{
@@ -62,7 +64,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("identical", 9, do_identical),
     internal("sorted_fpass", 3, do_sorted_fpass),
     internal("icuSetCollate", -1, do_icu_set_collate).invisible(),
-    internal("icuGetCollate", 1, do_icu_get_collate),
+    internal("icuGetCollate", 1, safe!(do_icu_get_collate)),
     // The libR host replaces this with a real wrapper for package code.
     internal("wrap_meta", 3, |call| Ok(call.arg(0))),
 ];
@@ -561,16 +563,6 @@ unsafe fn do_icu_set_collate(call: &Call<'_>) -> R<Sexp> {
     Ok(nil())
 }
 
-/// `icuGetCollate(type)`: the locale of the open collator, `"ASCII"`, or `"ICU not in use"`.
-unsafe fn do_icu_get_collate(_call: &Call<'_>) -> R<Sexp> {
-    let label = match &*collator().0 {
-        Collation::CodePoint { ascii: true } => "ASCII".to_owned(),
-        Collation::CodePoint { ascii: false } | Collation::Strcoll => "ICU not in use".to_owned(),
-        Collation::Icu(icu) => icu.locale.clone(),
-    };
-    values::scalar_string(&label)
-}
-
 /// GNU R's `ATtable`: the names and values `icuSetCollate` accepts. Its `"default "` entry is
 /// left out because `UCOL_DEFAULT` is negative, which `do_ICUset` treats as not found.
 #[derive(Clone, Copy)]
@@ -644,6 +636,16 @@ impl Default for IdenticalFlags {
 /// Whether `x` and `y` are identical in the sense of R's `identical()`.
 pub unsafe fn identical(x: Sexp, y: Sexp, flags: &IdenticalFlags) -> bool {
     identical_skipping(x, y, flags, &[])
+}
+
+/// `icuGetCollate(type)`: the locale of the open collator, `"ASCII"`, or `"ICU not in use"`.
+fn do_icu_get_collate<'s>(context: &mut Cx<'s>, _arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let label = match &*collator().0 {
+        Collation::CodePoint { ascii: true } => "ASCII".to_owned(),
+        Collation::CodePoint { ascii: false } | Collation::Strcoll => "ICU not in use".to_owned(),
+        Collation::Icu(icu) => icu.locale.clone(),
+    };
+    Ok(text_vector(context, &[label])?.value())
 }
 
 pub(crate) unsafe fn do_sort(call: &Call<'_>) -> R<Sexp> {
@@ -1408,6 +1410,14 @@ pub(crate) unsafe fn do_match(call: &Call<'_>) -> R<Sexp> {
     let (mut x, mut table) = (call.arg(0), call.arg(1));
     let spells_dates = |text: Sexp, dates: Sexp| {
         text.kind() == SexpType::String && values::inherits(dates, "Date")
+    };
+    let dates_of_strings = |strings: Sexp| -> R<Sexp> {
+        let convert = values::install("as.Date.character")?;
+        let format = values::scalar_string("%Y-%m-%d")?;
+        eval::eval(
+            values::call(convert, &[strings, format])?,
+            values::base_env(),
+        )
     };
     if spells_dates(x, table) {
         x = dates_of_strings(x)?;
@@ -3953,15 +3963,6 @@ unsafe fn match_operand(object: Sexp, call: &Call<'_>) -> R<Sexp> {
         return Err(error("'match' requires vector arguments"));
     }
     Ok(operand)
-}
-
-unsafe fn dates_of_strings(strings: Sexp) -> R<Sexp> {
-    let convert = values::install("as.Date.character")?;
-    let format = values::scalar_string("%Y-%m-%d")?;
-    eval::eval(
-        values::call(convert, &[strings, format])?,
-        values::base_env(),
-    )
 }
 
 unsafe fn identical_skipping(x: Sexp, y: Sexp, flags: &IdenticalFlags, skipped: &[Sexp]) -> bool {

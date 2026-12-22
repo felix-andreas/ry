@@ -625,20 +625,6 @@ pub unsafe fn install_charsxp(name: Sexp) -> R<Sexp> {
     install_bytes(name.bytes())
 }
 
-/// The symbol whose name is the text of the `CHARSXP` `name`, as GNU R's `installTrChar`
-/// gives: a string in another encoding installs under its UTF-8 text, and `NA_STRING` installs
-/// as `NA`, as GNU R's `installTrChar` does.
-pub unsafe fn install_charsxp_text(name: Sexp) -> R<Sexp> {
-    if name == na_string() {
-        return install("NA");
-    }
-    if name.has_gp(gp::ASCII) {
-        return install_charsxp(name);
-    }
-    refuse_bytes_in(name)?;
-    install(&char_str(name))
-}
-
 pub unsafe fn scalar_logical(value: i32) -> R<Sexp> {
     let known = crate::heap().known();
     Ok(match value {
@@ -828,7 +814,7 @@ unsafe fn other_length(object: Sexp) -> usize {
     match object.kind() {
         SexpType::Nil => 0,
         SexpType::Pairlist | SexpType::Language | SexpType::Dots => pairlist_length(object),
-        SexpType::Environment => env_length(object),
+        SexpType::Environment => crate::heap().bound_symbols(object).len(),
         SexpType::Record => match records::native_kind(object) {
             NativeKind::Dict | NativeKind::Set => standard_library::entry_count(object),
             NativeKind::Record | NativeKind::Tuple | NativeKind::Tag => object.record_slot_count(),
@@ -854,10 +840,6 @@ pub unsafe fn pairlist_length(mut list: Sexp) -> usize {
         list = list.cdr();
     }
     count
-}
-
-pub unsafe fn env_length(env: Sexp) -> usize {
-    crate::heap().bound_symbols(env).len()
 }
 
 /// Asks the class's `Length` method, without materializing the elements. `length` cannot
@@ -1379,10 +1361,6 @@ pub unsafe fn strings(object: Sexp) -> Vec<Option<String>> {
     (0..length(object))
         .map(|index| string_at(object, index).map(Cow::into_owned))
         .collect()
-}
-
-pub unsafe fn is_string_scalar(object: Sexp) -> bool {
-    object.kind() == SexpType::String && length(object) == 1
 }
 
 /// The first element of a character vector as text.

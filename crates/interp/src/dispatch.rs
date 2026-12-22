@@ -1018,7 +1018,9 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
     }
     // As in GNU R, the innermost call must be the generic's own: `UseMethod` in an argument
     // that another function forces, as in `try(UseMethod("f"))`, dispatches nothing.
-    let Some(position) = innermost_frame_of(env) else {
+    let frames = &interp().frames;
+    let innermost = frames.len().checked_sub(1);
+    let Some(position) = innermost.filter(|&position| frames[position].owns(env)) else {
         return Err(call.error("'UseMethod' used in an inappropriate fashion"));
     };
     let (frame_call, function) = {
@@ -1090,13 +1092,6 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
         env,
         value: result,
     }))
-}
-
-/// The position of the innermost frame when it is the call that runs in `env`.
-unsafe fn innermost_frame_of(env: Sexp) -> Option<usize> {
-    let frames = &interp().frames;
-    let position = frames.len().checked_sub(1)?;
-    frames[position].owns(env).then_some(position)
 }
 
 /// The `UseMethod` call `site`, whose first argument is the generic's name, from the slot frame

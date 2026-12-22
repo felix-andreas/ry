@@ -63,6 +63,19 @@ unsafe extern "C" {
     fn ctanh(z: Rcomplex) -> Rcomplex;
 }
 
+/// A binary operator's entry: the arity check and strict mode around the kernel for `$operation`.
+macro_rules! operator {
+    ($name:literal, $class:ident, $kernel:ident, $operation:path) => {
+        builtin($name, -1, |call| unsafe {
+            strict(call, OperatorClass::$class, |call| {
+                $kernel(call, $operation)
+            })
+        })
+        .generic(Generic::Ops)
+        .reusing_first_argument()
+    };
+}
+
 pub const BUILTINS: &[BuiltinDef] = &[
     internal("intToBits", 1, safe!(do_int_to_bits)),
     internal("rawToBits", 1, safe!(do_raw_to_bits)),
@@ -70,21 +83,8 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("numToInts", 1, safe!(do_num_to_ints)),
     internal("packBits", 2, safe!(do_pack_bits)),
     internal("rawShift", 2, safe!(do_raw_shift)),
-    builtin("+", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Add)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("-", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Subtract)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument()
-    .unary(|operand| unsafe {
+    operator!("+", Arithmetic, arithmetic, Op::Add),
+    operator!("-", Arithmetic, arithmetic, Op::Subtract).unary(|operand| unsafe {
         // `-1L` in a subscript runs on every iteration of a loop, so the attribute-free numeric
         // scalar negates without the argument list.
         if operand.is_altrep()
@@ -103,83 +103,17 @@ pub const BUILTINS: &[BuiltinDef] = &[
             _ => Ok(None),
         }
     }),
-    builtin("*", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Multiply)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("/", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Divide)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("^", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Power)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("%%", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::Modulo)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("%/%", -1, |call| unsafe {
-        strict(call, OperatorClass::Arithmetic, |call| {
-            arithmetic(call, Op::IntegerDivide)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("==", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::Equal)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("!=", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::NotEqual)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("<", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::Less)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin(">", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::Greater)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin("<=", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::LessEqual)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
-    builtin(">=", -1, |call| unsafe {
-        strict(call, OperatorClass::Comparison, |call| {
-            comparison(call, Comparison::GreaterEqual)
-        })
-    })
-    .generic(Generic::Ops)
-    .reusing_first_argument(),
+    operator!("*", Arithmetic, arithmetic, Op::Multiply),
+    operator!("/", Arithmetic, arithmetic, Op::Divide),
+    operator!("^", Arithmetic, arithmetic, Op::Power),
+    operator!("%%", Arithmetic, arithmetic, Op::Modulo),
+    operator!("%/%", Arithmetic, arithmetic, Op::IntegerDivide),
+    operator!("==", Comparison, comparison, Comparison::Equal),
+    operator!("!=", Comparison, comparison, Comparison::NotEqual),
+    operator!("<", Comparison, comparison, Comparison::Less),
+    operator!(">", Comparison, comparison, Comparison::Greater),
+    operator!("<=", Comparison, comparison, Comparison::LessEqual),
+    operator!(">=", Comparison, comparison, Comparison::GreaterEqual),
     builtin("&", 2, |call| unsafe {
         strict(call, OperatorClass::Logic, |call| logic(call, true))
     })
@@ -4816,10 +4750,11 @@ unsafe fn sequence_by(
     };
     let step = values::as_real_scalar_warning(single(by, "by")?)?;
     let span = end - start;
-    if span == 0.0 && end == 0.0 {
-        if let Some(to) = to {
-            return Ok(to);
-        }
+    if span == 0.0
+        && end == 0.0
+        && let Some(to) = to
+    {
+        return Ok(to);
     }
     // `to - from` overflows for endpoints near the double range, while the quotient taken term
     // by term stays finite.

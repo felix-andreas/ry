@@ -5752,10 +5752,9 @@ pub(crate) fn assign_dollar<'s>(
     if value.r_type() != SexpType::Nil
         && !handles::is_bare(context, list)
         && names_of(context, list)?.r_type() == SexpType::Nil
+        && let Some(list) = dense::<List>(context, list)?
     {
-        if let Some(list) = dense::<List>(context, list)? {
-            return first_named_element(context, list, name, value);
-        }
+        return first_named_element(context, list, name, value);
     }
     let mut index = context.alloc::<Str>(1)?;
     index.set(context, 0, name);
@@ -6505,20 +6504,6 @@ pub fn assign_attribute<'s>(
         return assign_row_names(context, object, value);
     }
     set_attribute(context, object, name, value)
-}
-
-/// [`assign_attribute`] for raw callers, with `call` as [`set_dimnames`] takes it.
-///
-/// # Safety
-///
-/// As for [`set_dimnames`], with `symbol` a symbol.
-pub unsafe fn set_attribute_checked(object: Sexp, symbol: Sexp, value: Sexp, call: Sexp) -> R<()> {
-    handles::with(|context| {
-        let mut object = Owned::assume(handles::adopt(context, object));
-        let value = handles::adopt(context, value);
-        let call = (call != unbound()).then(|| handles::adopt(context, call));
-        assign_attribute(context, &mut object, Gc::adopt(symbol), value, call)
-    })
 }
 
 /// GNU R's `tspgets`: the start, end and frequency `value` of a time series as a plain double

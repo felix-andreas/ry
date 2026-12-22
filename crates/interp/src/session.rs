@@ -6,8 +6,10 @@
 
 use {
     crate::{
-        builtins::{BuiltinDef, Call, internal},
-        conditions, eval, interp, print, scope,
+        builtins::{BuiltinDef, internal},
+        conditions, eval,
+        handles::{self, Args, Cx, Local, Symbol, safe},
+        interp, print, scope,
         unwind::{Jump, R, Unwind, error},
         values::{self, base_env, base_namespace, global_env, length, nil},
         write_console,
@@ -17,7 +19,7 @@ use {
     syntax::{SyntaxKind, SyntaxNode},
 };
 
-pub const BUILTINS: &[BuiltinDef] = &[internal("mkUnbound", 1, do_mk_unbound).invisible()];
+pub const BUILTINS: &[BuiltinDef] = &[internal("mkUnbound", 1, safe!(do_mk_unbound)).invisible()];
 
 /// How a session starts.
 pub struct StartOptions {
@@ -179,7 +181,7 @@ unsafe fn start_from_image(
         base_env(),
     )?;
     if site_profile.is_none() && user_profile.is_none() {
-        remove_library_site()?;
+        eval_text(REMOVE_LIBRARY_SITE, global_env())?;
     } else {
         // GNU R's order: the profiles and `.First()` run with only `methods`, `Autoloads` and base
         // attached, then `.First.sys()` attaches the default packages in front of what they
@@ -224,7 +226,7 @@ unsafe fn start_from_image(
         if let Some(site) = site_profile {
             source_file(&site, base_env())?;
         }
-        remove_library_site()?;
+        eval_text(REMOVE_LIBRARY_SITE, global_env())?;
         if let Some(user) = user_profile {
             source_file(&user, global_env())?;
         }
@@ -316,6 +318,12 @@ if (!require(pkg, quietly = !getOption(\"verbose\", FALSE), warn.conflicts = FAL
     warning(gettextf(\"package %s in options(\\\"defaultPackages\\\") was not found\", sQuote(pkg)), \
             call. = FALSE, domain = NA)";
 
+/// The base profile binds `.Library.site` in the global environment too, so that a site profile
+/// can assign it directly; GNU R removes it from there afterwards.
+const REMOVE_LIBRARY_SITE: &str = "\
+if (exists(\".Library.site\", envir = globalenv(), inherits = FALSE)) \
+    rm(\".Library.site\", envir = globalenv())";
+
 /// Calls `.First()` when the global environment or the search path behind it binds a closure
 /// of that name, as GNU R does after the user profile.
 const CALL_FIRST: &str =
@@ -343,17 +351,6 @@ unsafe fn lock_base_bindings(lock: bool) -> R<()> {
             cell.set_gp_bits(gp::BINDING_LOCKED, lock && !open.contains(&symbol));
         }
     }
-    Ok(())
-}
-
-/// The base profile binds `.Library.site` in the global environment too, so that a site profile
-/// can assign it directly; GNU R's global environment no longer holds it afterwards.
-unsafe fn remove_library_site() -> R<()> {
-    eval_text(
-        "if (exists(\".Library.site\", envir = globalenv(), inherits = FALSE)) \
-         rm(\".Library.site\", envir = globalenv())",
-        global_env(),
-    )?;
     Ok(())
 }
 
@@ -424,7 +421,7 @@ unsafe fn start_slowly(
     if let Some(site) = site_profile {
         source_file(&site, base_env())?;
     }
-    remove_library_site()?;
+    eval_text(REMOVE_LIBRARY_SITE, global_env())?;
     if let Some(user) = user_profile {
         source_file(&user, global_env())?;
     }
@@ -1409,13 +1406,13 @@ pub unsafe fn report_toplevel(unwind: Unwind) {
     }
 }
 
-unsafe fn do_mk_unbound(call: &Call<'_>) -> R<Sexp> {
-    let symbol = call.arg(0);
-    if symbol.kind() != SexpType::Symbol {
-        return Err(call.error("not a symbol"));
-    }
-    crate::heap().remove_binding(base_env(), symbol)?;
-    Ok(nil())
+fn do_mk_unbound<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let symbol = arguments
+        .value(0)
+        .downcast::<Symbol>()
+        .ok_or_else(|| arguments.error("not a symbol"))?;
+    handles::remove_binding(context, handles::base_environment(), symbol)?;
+    Ok(handles::null())
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@
 39 crates/interp/src/annotations.rs
 3 crates/interp/src/apply_results.rs
 7 crates/interp/src/approximate.rs
-181 crates/interp/src/arith.rs
+176 crates/interp/src/arith.rs
 37 crates/interp/src/arrays.rs
 1 crates/interp/src/attribute_access.rs
 5 crates/interp/src/base_fast_paths.rs
@@ -57,7 +57,7 @@
 3 crates/interp/src/parallel.rs
 1 crates/interp/src/parse_data.rs
 10 crates/interp/src/pcre.rs
-49 crates/interp/src/platform.rs
+48 crates/interp/src/platform.rs
 25 crates/interp/src/print.rs
 27 crates/interp/src/profile_summary.rs
 37 crates/interp/src/random.rs
@@ -70,7 +70,7 @@
 213 crates/interp/src/standard_library.rs
 4 crates/interp/src/strings.rs
 43 crates/interp/src/subset.rs
-148 crates/interp/src/system.rs
+147 crates/interp/src/system.rs
 29 crates/interp/src/testing.rs
 19 crates/interp/src/tools.rs
 9 crates/interp/src/unwind.rs

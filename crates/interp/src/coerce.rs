@@ -355,7 +355,21 @@ pub unsafe fn coerce_vector_quiet(
             }
             return alloc(kind, 0);
         }
-        SexpType::Symbol => return coerce_symbol(object, kind),
+        SexpType::Symbol => {
+            return match kind {
+                SexpType::String => values::scalar_string_charsxp(object.car()),
+                SexpType::Expression => {
+                    let result = alloc(kind, 1)?;
+                    values::set_elt(result, 0, object);
+                    Ok(result)
+                }
+                SexpType::Language => values::call(object, &[]),
+                _ => Err(error(format!(
+                    "'symbol' object cannot be coerced to type '{}'",
+                    kind.name()
+                ))),
+            };
+        }
         SexpType::Record | SexpType::I64 => {
             return Err(error(crate::records::boundary_message("the value", object)));
         }
@@ -389,22 +403,6 @@ pub unsafe fn coerce_vector_quiet(
         }
     }
     Ok(result)
-}
-
-unsafe fn coerce_symbol(symbol: Sexp, kind: SexpType) -> R<Sexp> {
-    match kind {
-        SexpType::String => values::scalar_string_charsxp(symbol.car()),
-        SexpType::Expression => {
-            let result = alloc(kind, 1)?;
-            values::set_elt(result, 0, symbol);
-            Ok(result)
-        }
-        SexpType::Language => values::call(symbol, &[]),
-        _ => Err(error(format!(
-            "'symbol' object cannot be coerced to type '{}'",
-            kind.name()
-        ))),
-    }
 }
 
 unsafe fn coerce_pairlist(list: Sexp, kind: SexpType, warnings: &mut CoercionWarnings) -> R<Sexp> {
@@ -941,7 +939,26 @@ unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
         if values::is_function(object) {
             return Ok(object);
         }
-        return as_function(object);
+        // A function that returns the value. A pairlist's last element is the body and the others
+        // are the formal arguments, where one without a tag names a required argument.
+        let mut formals = Vec::new();
+        let mut body = object;
+        if object.kind() == SexpType::Pairlist {
+            let mut items = values::pairlist_items(object);
+            body = items.pop().map_or(nil(), |(_, value)| value);
+            for (tag, value) in items {
+                formals.push(if tag == nil() {
+                    (
+                        coerce_vector(value, SexpType::Symbol)?,
+                        values::missing_arg(),
+                    )
+                } else {
+                    (tag, value)
+                });
+            }
+        }
+        let formals = values::pairlist(&formals, SexpType::Pairlist)?;
+        return crate::eval::make_closure(formals, body, nil(), values::global_env());
     }
     let result = if object.kind() == kind {
         object
@@ -963,30 +980,6 @@ unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
         return Ok(copy);
     }
     Ok(result)
-}
-
-/// GNU R's `as.vector(x, "function")` of a value that is no function: a function that returns it.
-/// A pairlist's last element is the body and the others are the formal arguments, where one
-/// without a tag names a required argument.
-unsafe fn as_function(object: Sexp) -> R<Sexp> {
-    let mut formals = Vec::new();
-    let mut body = object;
-    if object.kind() == SexpType::Pairlist {
-        let mut items = values::pairlist_items(object);
-        body = items.pop().map_or(nil(), |(_, value)| value);
-        for (tag, value) in items {
-            formals.push(if tag == nil() {
-                (
-                    coerce_vector(value, SexpType::Symbol)?,
-                    values::missing_arg(),
-                )
-            } else {
-                (tag, value)
-            });
-        }
-    }
-    let formals = values::pairlist(&formals, SexpType::Pairlist)?;
-    crate::eval::make_closure(formals, body, nil(), values::global_env())
 }
 
 /// Whether `as.vector` and its kin convert a value of `object`'s type to `kind`. The coercion
@@ -1512,23 +1505,6 @@ pub fn higher_type(left: SexpType, right: SexpType) -> SexpType {
     } else {
         right
     }
-}
-
-pub unsafe fn na_of(kind: SexpType) -> R<Sexp> {
-    let result = alloc(kind, 1)?;
-    match kind {
-        SexpType::Logical | SexpType::Integer => values::ints_mut(result)[0] = NA_INTEGER,
-        SexpType::Real => values::reals_mut(result)[0] = NA_REAL,
-        SexpType::Complex => {
-            values::complexes_mut(result)[0] = Rcomplex {
-                r: NA_REAL,
-                i: NA_REAL,
-            }
-        }
-        SexpType::String => values::set_elt(result, 0, na_string()),
-        _ => {}
-    }
-    Ok(result)
 }
 
 /// The labels of a factor's codes, for `as.character`.

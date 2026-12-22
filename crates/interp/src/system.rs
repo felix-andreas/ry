@@ -325,14 +325,12 @@ pub const BUILTINS: &[BuiltinDef] = &[
     builtin("enc2native", 1, do_enc2native),
     builtin("enc2utf8", 1, do_enc2utf8),
     internal("iconv", 6, do_iconv),
-    internal("validUTF8", 1, |call| unsafe {
-        valid_strings(call, |_| false)
-    }),
-    internal("validEnc", 1, |call| unsafe {
-        valid_strings(call, |charsxp| {
-            charsxp.has_gp(heap::object::gp::LATIN1) || charsxp.has_gp(heap::object::gp::BYTES)
-        })
-    }),
+    internal("validUTF8", 1, valid_strings::<0>),
+    internal(
+        "validEnc",
+        1,
+        valid_strings::<{ heap::object::gp::LATIN1 | heap::object::gp::BYTES }>,
+    ),
     internal("as.POSIXlt", 2, do_as_posixlt),
     internal("as.POSIXct", 2, safe!(do_as_posixct)),
     internal("format.POSIXlt", -1, safe!(do_format_posixlt)),
@@ -956,7 +954,8 @@ pub(crate) unsafe fn do_sys_getenv(call: &Call<'_>) -> R<Sexp> {
     values::refuse_bytes(call.arg(0))?;
     values::refuse_bytes(call.arg(1))?;
     let names = call.arg(0);
-    if names.kind() != SexpType::String || !values::is_string_scalar(call.arg(1)) {
+    let unset = call.arg(1);
+    if names.kind() != SexpType::String || unset.kind() != SexpType::String || length(unset) != 1 {
         return Err(error("wrong type for argument"));
     }
     if length(names) == 0 {
@@ -3133,7 +3132,7 @@ fn parse_offset(input: &mut &str) -> Result<i64, bool> {
 }
 
 unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
-    unsafe fn check_time_text(charsxp: Sexp, role: &str) -> R<()> {
+    let check_time_text = |charsxp: Sexp, role: &str| -> R<()> {
         values::refuse_bytes_in(charsxp)?;
         if !charsxp.has_gp(gp::LATIN1) && std::str::from_utf8(charsxp.bytes()).is_err() {
             return Err(error(format!("invalid multibyte {role} string")));
@@ -3142,7 +3141,7 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
             return Err(error(format!("{role} string is too long")));
         }
         Ok(())
-    }
+    };
     let texts = call.arg(0);
     let formats = call.arg(1);
     if texts.kind() != SexpType::String {
@@ -6339,8 +6338,8 @@ fn set_modified_time(path: &str, seconds: f64) -> std::io::Result<()> {
     crate::platform::set_file_times(Path::new(path), time)
 }
 
-/// Whether each string is `exempt`, `NA` or valid UTF-8.
-unsafe fn valid_strings(call: &Call<'_>, exempt: impl Fn(Sexp) -> bool) -> R<Sexp> {
+/// Whether each string is `NA`, valid UTF-8 or marked with an encoding in the `EXEMPT` bits.
+unsafe fn valid_strings<const EXEMPT: u16>(call: &Call<'_>) -> R<Sexp> {
     let strings = call.arg(0);
     if strings.kind() != SexpType::String {
         return Err(error("invalid 'x' argument"));
@@ -6349,7 +6348,7 @@ unsafe fn valid_strings(call: &Call<'_>, exempt: impl Fn(Sexp) -> bool) -> R<Sex
     for index in 0..length(strings) {
         let charsxp = strings.element(index);
         let valid = charsxp == values::na_string()
-            || exempt(charsxp)
+            || charsxp.gp() & EXEMPT != 0
             || std::str::from_utf8(charsxp.bytes()).is_ok();
         values::ints_mut(result)[index] = valid as i32;
     }

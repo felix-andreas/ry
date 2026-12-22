@@ -162,7 +162,7 @@ pub const ROUTINES: &[(&str, NativeFn)] = &[
     ("ARIMA_Like", arima::arima_like),
     ("ARIMA_CSS", arima::css),
     ("getQ0", arima::get_q0),
-    ("getQ0bis", arima::get_q0_bis),
+    ("getQ0bis", arima::get_q0),
     ("KalmanLike", arima::kalman_like),
     ("KalmanFore", arima::kalman_fore),
     ("KalmanSmooth", arima::kalman_smooth),

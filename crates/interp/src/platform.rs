@@ -327,6 +327,15 @@ mod imp {
                 .collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
+        // SAFETY: `getlogin` and `getpwuid` return null or a C string that stays valid until the
+        // next call, which is copied before then.
+        let (login, user, effective_user) = unsafe {
+            (
+                c_string(libc::getlogin()),
+                account(libc::getuid()),
+                account(libc::geteuid()),
+            )
+        };
         SystemName {
             sysname: field(&name.sysname),
             release: field(&name.release),
@@ -336,11 +345,9 @@ mod imp {
             // GNU R reads the login name from the terminal session and the two user names from
             // the password database, so a process without a controlling terminal still knows
             // its user.
-            // SAFETY: `getlogin` and `getpwuid` return null or a C string that stays valid
-            // until the next call, which is copied before then.
-            login: unsafe { c_string(libc::getlogin()) },
-            user: unsafe { account(libc::getuid()) },
-            effective_user: unsafe { account(libc::geteuid()) },
+            login,
+            user,
+            effective_user,
         }
     }
 

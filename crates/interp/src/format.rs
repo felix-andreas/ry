@@ -1915,25 +1915,15 @@ pub(crate) unsafe fn format_c_vector(
                     insert_fill(text, 0, ' ', shortfall);
                 }
             }
-            store_string(result, index, text, &mut memo)?;
+            if text.is_ascii() {
+                values::set_elt(result, index, memo.mk_char(text.as_bytes())?);
+            } else {
+                values::set_mkchar(result, index, text)?;
+            }
         }
         Ok(())
     })?;
     Ok(result)
-}
-
-unsafe fn store_string(
-    vector: Sexp,
-    index: usize,
-    text: &str,
-    memo: &mut values::StringMemo<'_>,
-) -> R<()> {
-    if text.is_ascii() {
-        values::set_elt(vector, index, memo.mk_char(text.as_bytes())?);
-        Ok(())
-    } else {
-        values::set_mkchar(vector, index, text)
-    }
 }
 
 /// `encodeString(x, width, quote, na.encode, justify)`.
