@@ -773,27 +773,61 @@ pub fn find_interval(
 /// `pretty(lo, up, n, min.n, shrink.sml, c(high.u.bias, u5.bias, f.min), eps.correct, bounds)`:
 /// GNU R's rule for round tick values covering `[lo, up]` in about `n` steps.
 unsafe fn do_pretty(call: &Call<'_>) -> R<Sexp> {
-    let biases = call.arg(5);
-    let high_bias = crate::arith::real_at(biases, 0);
-    let five_bias = if length(biases) > 1 {
-        crate::arith::real_at(biases, 1)
-    } else {
-        0.5 + 1.5 * high_bias
+    let finite = |index: usize, name: &str| -> R<f64> {
+        let value = values::as_real_scalar_warning(call.arg(index))?;
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(error(format!("invalid '{name}' argument")))
+        }
     };
+    let low = finite(0, "l")?;
+    let high = finite(1, "u")?;
+    let count = values::as_integer_scalar_warning(call.arg(2))?;
+    if count < 0 {
+        return Err(error("invalid 'n' argument"));
+    }
+    let min_count = values::as_integer_scalar_warning(call.arg(3))?;
+    if !(0..=count).contains(&min_count) {
+        return Err(error("invalid 'min.n' argument"));
+    }
+    let shrink = finite(4, "shrink.sml")?;
+    if shrink <= 0.0 {
+        return Err(error("invalid 'shrink.sml' argument"));
+    }
+    let biases = coerce_vector(call.arg(5), SexpType::Real)?;
+    let bias = |index: usize, name: &str, zero_allowed: bool| -> R<f64> {
+        match values::reals(biases).get(index) {
+            Some(&value) if value.is_finite() && (value > 0.0 || zero_allowed && value == 0.0) => {
+                Ok(value)
+            }
+            _ => Err(error(format!("invalid '{name}' argument"))),
+        }
+    };
+    let high_bias = bias(0, "high.u.bias", true)?;
+    let five_bias = bias(1, "u5.bias", true)?;
+    // GNU R before 4.2 passes no smallest factor.
     let smallest_factor = if length(biases) > 2 {
-        crate::arith::real_at(biases, 2)
+        bias(2, "f.min", false)?
     } else {
         20.0
     };
-    let bounds = values::as_logical_scalar(call.arg(7)) != 0;
+    let eps_correction = values::as_integer_scalar_warning(call.arg(6))?;
+    if !(0..=2).contains(&eps_correction) {
+        return Err(error("'eps.correct' must be 0, 1, or 2"));
+    }
+    let bounds = match values::as_logical_scalar(call.arg(7)) {
+        NA_LOGICAL => return Err(error("'bounds' must be TRUE or FALSE")),
+        flag => flag != 0,
+    };
     let result = pretty(
-        values::as_real_scalar_warning(call.arg(0))?,
-        values::as_real_scalar_warning(call.arg(1))?,
-        values::as_integer_scalar_warning(call.arg(2))?.max(0),
-        values::as_integer_scalar_warning(call.arg(3))?.max(0),
-        values::as_real_scalar_warning(call.arg(4))?,
+        low,
+        high,
+        count,
+        min_count,
+        shrink,
         [high_bias, five_bias, smallest_factor],
-        values::as_integer_scalar_warning(call.arg(6))?,
+        eps_correction,
         bounds,
     );
     for message in result.warnings {
@@ -4411,7 +4445,13 @@ unsafe fn any_na(operand: Sexp, recursive: bool) -> R<bool> {
             }
             false
         }
-        _ => false,
+        SexpType::Raw | SexpType::Nil => false,
+        kind => {
+            return Err(error(format!(
+                "anyNA() applied to non-(list or vector) of type '{}'",
+                kind.name()
+            )));
+        }
     })
 }
 
@@ -5100,18 +5140,18 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
     }
     let count = length(object);
     if length(call.arg(1)) != 1 && length(call.arg(1)) != count {
-        return Err(call.error("invalid 'times' value"));
+        return Err(error("invalid 'times' value"));
     }
     let times = coerce_vector(call.arg(1), SexpType::Real)?;
     let plan = if length(times) == 1 {
         let repeat = values::as_real_scalar(times);
         if repeat.is_nan() || repeat < 0.0 {
-            return Err(call.error("invalid 'times' value"));
+            return Err(error("invalid 'times' value"));
         }
         let total = count
             .checked_mul(repeat as usize)
             .filter(|&total| total <= LONGEST_REPETITION)
-            .ok_or_else(|| call.error("invalid 'times' value"))?;
+            .ok_or_else(|| error("invalid 'times' value"))?;
         if let Some(result) = repeat_plain(object, total)? {
             return keep_factor(object, result);
         }
@@ -5122,12 +5162,12 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
         for index in 0..count {
             let repeat = crate::arith::real_at(times, index);
             if repeat.is_nan() || repeat < 0.0 {
-                return Err(call.error("invalid 'times' value"));
+                return Err(error("invalid 'times' value"));
             }
             total = total
                 .checked_add(repeat as usize)
                 .filter(|&total| total <= LONGEST_REPETITION)
-                .ok_or_else(|| call.error("invalid 'times' value"))?;
+                .ok_or_else(|| error("invalid 'times' value"))?;
             counts.push(repeat as usize);
         }
         RepPlan::Counts { counts, total }

@@ -70,7 +70,7 @@ use {
         rmath::*,
         unwind::{R, Unwind, error},
         values::{
-            alloc, alloc_uninit, as_integer_scalar, copy_attributes, get_attr, inherits,
+            alloc, alloc_uninit, as_integer_scalar_warning, copy_attributes, get_attr, inherits,
             integer_vector, ints, ints_mut, length, list_vector, materialize, nil, reals,
             reals_mut, set_attr, symbols,
         },
@@ -851,11 +851,11 @@ unsafe fn random_result(drawn: Sexp, integer: bool) -> R<Sexp> {
 /// `rmultinom(n, size, prob)`: `n` draws of the counts of `size` objects put into
 /// `length(prob)` boxes, as the columns of an integer matrix.
 unsafe fn rmultinom_routine(n: Sexp, size: Sexp, prob: Sexp) -> R<Sexp> {
-    let draws = as_integer_scalar(n);
+    let draws = as_integer_scalar_warning(n)?;
+    let size = as_integer_scalar_warning(size)?;
     if draws == NA_INTEGER || draws < 0 {
         return Err(error("invalid first argument 'n'"));
     }
-    let size = as_integer_scalar(size);
     if size == NA_INTEGER || size < 0 {
         return Err(error("invalid second argument 'size'"));
     }

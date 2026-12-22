@@ -2872,6 +2872,12 @@ pub(crate) fn subset2_value<'s>(
     let count = handles::length(context, index);
     let list = matches!(object.r_type(), SexpType::List | SexpType::Expression);
     if count > 1 && list {
+        if !index.r_type().is_atomic() {
+            return Err(call_error(
+                call,
+                format!("invalid subscript type '{}'", index.r_type().name()),
+            ));
+        }
         // Recursive indexing: each subscript goes one level deeper, through calls and
         // pairlists as well as lists, as GNU R's `isPairList` lets it.
         let mut current = object;
@@ -4246,6 +4252,7 @@ fn delete_elements<'s>(
         .copied()
         .unwrap_or_else(handles::missing_argument);
     let stretch = logical_stretch(context, index);
+    let original = object;
     let mut object = object;
     if stretch > handles::length(context, object) {
         object = grow(context, object, None, stretch, false)?.finish();
@@ -4253,6 +4260,9 @@ fn delete_elements<'s>(
     let count = handles::length(context, object);
     let names = handles::names_of(context, object)?;
     let (positions, _) = resolve_subscript(context, index, count, names, true, Some(call))?;
+    if positions.is_empty() {
+        return Ok(original);
+    }
     let needed = positions
         .iter()
         .filter(|&&position| position != NA_POSITION)
@@ -6205,6 +6215,12 @@ fn assign_dim<'s>(
             "invalid first argument, must be vector (list or atomic)",
         ));
     }
+    if !dims.r_type().is_atomic() {
+        return Err(call_error(
+            call,
+            "invalid second argument, must be vector or NULL",
+        ));
+    }
     let dims = handles::coerce(context, dims, SexpType::Integer)?;
     let extents = handles::integer_vector(context, dims)?;
     let object_length = handles::length(context, target) as i64;
@@ -6619,16 +6635,20 @@ pub(crate) fn do_set_attributes<'s>(
 
 // Matrices and arrays.
 
+/// Refuses `data` that is no vector, for `matrix()` and `array()`.
+fn check_matrix_data(data: Local<'_>) -> R<()> {
+    if data.r_type().is_atomic() || matches!(data.r_type(), SexpType::List | SexpType::Expression) {
+        return Ok(());
+    }
+    Err(error(format!(
+        "'data' must be of a vector type, was '{}'",
+        handles::type_name(data)
+    )))
+}
+
 fn do_matrix<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let data = materialize(context, arguments.value(0))?;
-    if !(data.r_type().is_atomic()
-        || matches!(data.r_type(), SexpType::List | SexpType::Expression))
-    {
-        return Err(error(format!(
-            "'data' must be of a vector type, was '{}'",
-            handles::type_name(data)
-        )));
-    }
+    check_matrix_data(data)?;
     let by_row = match handles::logical_scalar(context, arguments.value(3)) {
         NA_LOGICAL => return Err(error("invalid 'byrow' argument")),
         by_row => by_row == 1,
@@ -6822,6 +6842,7 @@ fn with_dimnames<'s>(
 
 fn do_array<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let data = materialize(context, arguments.value(0))?;
+    check_matrix_data(data)?;
     let dims = handles::integer_vector(context, arguments.value(1))?;
     let extents = dims.as_slice(context);
     let total = if crate::system::r_at_least_release(4, 6, 2) {
@@ -8308,6 +8329,9 @@ fn diagonal<'s, T: Atomic>(
 fn do_short_row_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
     let kind = handles::integer_scalar_warning(context, arguments.value(1))?;
+    if !(0..=2).contains(&kind) {
+        return Err(error("invalid 'type' argument"));
+    }
     let row_names = get_attribute(context, object, symbol(|symbols| symbols.row_names));
     if kind == 0 {
         return Ok(context.root(row_names));

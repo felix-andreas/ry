@@ -1,0 +1,22 @@
+[stdout]
+| error: 'data' must be of a vector type, was 'NULL' 
+| error: 'data' must be of a vector type, was 'language' 
+| error: 'data' must be of a vector type, was 'pairlist' 
+| error: 'data' must be of a vector type, was 'NULL' 
+|      [,1] [,2]
+| [1,] 1    2   
+| expression(a, b)
+| error: invalid second argument, must be vector or NULL 
+| error: invalid second argument, must be vector or NULL 
+| error: invalid second argument, must be vector or NULL 
+| error: invalid second argument, must be vector or NULL 
+| [1] "6"
+| error: invalid subscript type 'language' 
+| error: invalid subscript type 'language' 
+| error: invalid subscript type 'list' 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

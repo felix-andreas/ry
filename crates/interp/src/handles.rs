@@ -1200,6 +1200,13 @@ pub fn is_bytes(chars: Gc<'_, Chars>) -> bool {
     chars.has_mark(gp::BYTES)
 }
 
+/// Fails as GNU R does when a builtin that needs the characters of `strings` finds one declared
+/// as bytes and not ASCII. A value that is no character vector passes.
+pub fn refuse_bytes(_context: &Cx<'_>, strings: Local<'_>) -> R<()> {
+    // SAFETY: the vector is rooted, and reading its strings allocates nothing the caller holds.
+    unsafe { values::refuse_bytes(strings.raw()) }
+}
+
 /// The truelength of `chars`, which code such as data.table's C uses to mark the strings it has
 /// seen, and `make.unique` too.
 #[inline]

@@ -2333,6 +2333,9 @@ unsafe fn do_flush_console(_: &NativeCall<'_>) -> R<Sexp> {
 /// `nsl(hostname)`: the host's IPv4 address, or `NULL` with a warning when it does not resolve.
 unsafe fn do_nsl(call: &NativeCall<'_>) -> R<Sexp> {
     use std::net::ToSocketAddrs;
+    if call.arg(0).kind() != SexpType::String || length(call.arg(0)) != 1 {
+        return Err(error("'hostname' must be a character vector of length 1"));
+    }
     let host = values::require_str(call.arg(0), "hostname")?;
     let address = (host.as_ref(), 0)
         .to_socket_addrs()

@@ -1,0 +1,17 @@
+[stdout]
+| [1] "a"  "b"  "c"  ".d"
+| [1] "a" "b" "c"
+| [1] "z" "a" "b" "c"
+| [1] 1
+| [1] "a" "b" "y" "z"
+| [1] "a" "b" "d" "c"
+| error: names(x) must be a character vector of the same length as x 
+| error: attempt to use zero-length variable name 
+| [1] "a" "b"
+| <environment: R_EmptyEnv>
+[messages]
+[warnings]
+[errors]
+[value]
+environment
+| <environment>

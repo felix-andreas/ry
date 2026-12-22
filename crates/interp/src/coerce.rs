@@ -1533,8 +1533,11 @@ pub unsafe fn na_of(kind: SexpType) -> R<Sexp> {
 
 /// The labels of a factor's codes, for `as.character`.
 pub unsafe fn as_character_factor(factor: Sexp) -> R<Sexp> {
-    if !values::inherits(factor, "factor") || factor.kind() != SexpType::Integer {
+    if !values::inherits(factor, "factor") {
         return Err(error("attempting to coerce non-factor"));
+    }
+    if factor.kind() != SexpType::Integer {
+        return Err(error("malformed factor"));
     }
     factor_labels(factor)
 }

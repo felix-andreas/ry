@@ -84,10 +84,6 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
         _ => return Err(call.error("invalid tag")),
     };
     let hessian = values::as_logical_scalar(call.arg(4)) == 1;
-    let variables: Vec<Sexp> = names
-        .iter()
-        .map(|name| values::install(name))
-        .collect::<R<_>>()?;
     let count = names.len();
 
     let mut table = Subexpressions {
@@ -95,6 +91,10 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
         tag: tag.clone(),
     };
     let f_index = table.find(call, values::duplicate(expression)?)?;
+    let variables: Vec<Sexp> = names
+        .iter()
+        .map(|name| values::install(name))
+        .collect::<R<_>>()?;
     let mut d_index = vec![0usize; count];
     let mut d2_index = Vec::new();
     for i in 0..count {

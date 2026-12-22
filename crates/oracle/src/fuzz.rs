@@ -1408,7 +1408,11 @@ pub fn compare_engines(
                     &engine.name(),
                     &outcome,
                 ) {
-                    let expressions = differing_expressions(reference_outcome, &outcome)
+                    let differences = differing_expressions(reference_outcome, &outcome);
+                    if !differences.is_empty() && differences.iter().all(is_reference_bug) {
+                        continue;
+                    }
+                    let expressions = differences
                         .iter()
                         .take(64)
                         .filter_map(|difference| {
@@ -1446,6 +1450,23 @@ pub fn compare_engines(
         }
     }
     (divergences, unavailable)
+}
+
+/// Messages GNU R raises only where its own C code goes wrong, so an engine that answers instead
+/// is right: `NextMethod()` hands the next method a `.Method` that is no string when the method
+/// was called directly, and the others are vector accessors applied to a value they do not fit.
+const REFERENCE_BUGS: [&str; 3] = [
+    "wrong value for .Method",
+    "attempt access index ",
+    "() can only be applied to a '",
+];
+
+/// Whether an expression differs only because it runs into a bug of GNU R's.
+fn is_reference_bug(difference: &ExpressionDifference) -> bool {
+    difference
+        .reference
+        .iter()
+        .any(|entry| REFERENCE_BUGS.iter().any(|bug| entry.contains(bug)))
 }
 
 /// The failure report for one seed: the program, every engine's difference, and the commands

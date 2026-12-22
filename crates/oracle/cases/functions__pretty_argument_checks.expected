@@ -1,0 +1,23 @@
+[stdout]
+| error: invalid 'n' argument 
+| error: invalid 'n' argument 
+| error: invalid 'min.n' argument 
+| warning: NAs introduced by coercion 
+| error: invalid 'min.n' argument 
+| error: invalid 'shrink.sml' argument 
+| error: invalid 'high.u.bias' argument 
+| error: non-numeric argument to binary operator 
+| error: invalid 'u5.bias' argument 
+| error: 'eps.correct' must be 0, 1, or 2 
+| error: 'bounds' must be TRUE or FALSE 
+| warning: NAs introduced by coercion 
+| numeric(0)
+| error: invalid 'u' argument 
+| [1] 0.5 1.0 1.5 2.0 2.5 3.0
+| [1]   0 100
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| c(0, 100)

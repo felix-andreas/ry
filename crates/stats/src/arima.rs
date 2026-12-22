@@ -654,9 +654,9 @@ pub unsafe fn arima_like(call: &NativeCall<'_>) -> R<Sexp> {
 /// `c(s2, mean log variance)`, or with `op` a list of those values, the standardized
 /// residuals and the filtered states. With `update` the filtered model is attached.
 pub unsafe fn kalman_like(call: &NativeCall<'_>) -> R<Sexp> {
-    let y = real_values(call.arg(0))?;
+    let y = observations(call)?;
     let model_list = values::duplicate(call.arg(1))?;
-    let use_prior_until = values::as_integer_scalar(call.arg(2));
+    let use_prior_until = values::as_integer_scalar_warning(call.arg(2))?;
     let full = values::as_logical_scalar(call.arg(3)) == 1;
     let update = values::as_logical_scalar(call.arg(4)) == 1;
     let mut model = Model::read(call, model_list)?;
@@ -697,9 +697,18 @@ pub unsafe fn kalman_like(call: &NativeCall<'_>) -> R<Sexp> {
     Ok(result)
 }
 
+/// The series of a Kalman filter routine, which must be a double vector.
+unsafe fn observations(call: &NativeCall<'_>) -> R<Vec<f64>> {
+    match call.arg(0) {
+        y if y.kind() == SexpType::Real => real_values(y),
+        _ => Err(call.error("invalid argument type")),
+    }
+}
+
 /// `KalmanFore(n.ahead, mod, update)`: forecasts and their variances.
 pub unsafe fn kalman_fore(call: &NativeCall<'_>) -> R<Sexp> {
-    let steps = values::as_integer_scalar(call.arg(0)).max(0) as usize;
+    let steps = usize::try_from(values::as_integer_scalar_warning(call.arg(0))?)
+        .map_err(|_| call.error("negative length vectors are not allowed"))?;
     let model_list = values::duplicate(call.arg(1))?;
     let update = values::as_logical_scalar(call.arg(2)) == 1;
     let mut model = Model::read(call, model_list)?;
@@ -732,9 +741,9 @@ pub unsafe fn kalman_fore(call: &NativeCall<'_>) -> R<Sexp> {
 /// `KalmanSmooth(y, mod, nit)`: the fixed-interval smoothed states and their variances, by
 /// the filter and de Jong's backward recursion; a missing observation contributes nothing.
 pub unsafe fn kalman_smooth(call: &NativeCall<'_>) -> R<Sexp> {
-    let y = real_values(call.arg(0))?;
+    let y = observations(call)?;
     let model_list = values::duplicate(call.arg(1))?;
-    let use_prior_until = values::as_integer_scalar(call.arg(2));
+    let use_prior_until = values::as_integer_scalar_warning(call.arg(2))?;
     let mut model = Model::read(call, model_list)?;
     let n = y.len();
     let size = model.size;

@@ -36,6 +36,20 @@ use {
     },
 };
 
+/// The builtin `$function`, which reads its strings as text, so it refuses one declared as bytes
+/// in any argument before it runs.
+macro_rules! translated {
+    ($function:path) => {{
+        unsafe fn entry(call: &Call<'_>) -> R<Sexp> {
+            for index in 0..call.args.len() {
+                values::refuse_bytes(call.arg(index))?;
+            }
+            $function(call)
+        }
+        entry
+    }};
+}
+
 pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryThreadPoolStarted", 0, safe!(do_thread_pool_started)),
     builtin(".ry_view", 2, do_ry_view).invisible(),
@@ -97,7 +111,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("file.link", 2, |call| unsafe {
         link_paths(call, "link", |from, to| std::fs::hard_link(from, to))
     }),
-    internal("setFileTime", 2, do_sys_set_file_time).invisible(),
+    internal("setFileTime", 2, translated!(do_sys_set_file_time)).invisible(),
     // GNU R's `R_ShowFiles` sends each header, a blank line, the file and a newline through the
     // pager; ry's console is the pager, so the same text goes to the console.
     internal("file.show", 5, |call| unsafe {
@@ -145,7 +159,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("R.home", 0, |_| unsafe { scalar_string(&r_home()) }),
     internal("Sys.getenv", 2, do_sys_getenv),
     internal("Sys.setenv", 2, do_sys_setenv).invisible(),
-    internal("Sys.unsetenv", 1, do_sys_unsetenv).invisible(),
+    internal("Sys.unsetenv", 1, translated!(do_sys_unsetenv)).invisible(),
     internal("commandArgs", 0, |_| unsafe {
         string_vector(&interp().command_args)
     }),
@@ -175,10 +189,10 @@ pub const BUILTINS: &[BuiltinDef] = &[
             Path::new(path).is_dir()
         })
     }),
-    internal("file.info", 2, do_file_info),
-    internal("list.files", -1, do_list_files),
-    internal("list.dirs", 3, do_list_dirs),
-    internal("normalizePath", 3, do_normalize_path),
+    internal("file.info", 2, translated!(do_file_info)),
+    internal("list.files", -1, translated!(do_list_files)),
+    internal("list.dirs", 3, translated!(do_list_dirs)),
+    internal("normalizePath", 3, translated!(do_normalize_path)),
     internal("path.expand", 1, |call| unsafe {
         if call.arg(0).kind() != SexpType::String {
             return Err(error("invalid 'path' argument"));
@@ -196,7 +210,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("file.path", 2, safe!(do_file_path)),
     internal("tempfile", 3, do_tempfile),
     internal("tempdir", 1, do_tempdir),
-    internal("unlink", 4, do_unlink).invisible(),
+    internal("unlink", 4, translated!(do_unlink)).invisible(),
     internal("file.remove", 1, |call| unsafe {
         map_files(call, "invalid first filename", true, "remove", |path| {
             // As C's `remove()`, which also removes an empty directory.
@@ -207,7 +221,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
             }
         })
     }),
-    internal("file.rename", 2, do_file_rename),
+    internal("file.rename", 2, translated!(do_file_rename)),
     internal("file.create", 2, |call| unsafe {
         let show_warnings = values::as_logical_scalar(call.arg(1)) == 1;
         map_files(
@@ -218,19 +232,19 @@ pub const BUILTINS: &[BuiltinDef] = &[
             |path| std::fs::write(path, b""),
         )
     }),
-    internal("file.append", 2, do_file_append),
-    internal("file.copy", 6, do_file_copy),
-    internal("dir.create", 4, do_dir_create).invisible(),
-    internal("file.access", 2, do_file_access),
+    internal("file.append", 2, translated!(do_file_append)),
+    internal("file.copy", 6, translated!(do_file_copy)),
+    internal("dir.create", 4, translated!(do_dir_create)).invisible(),
+    internal("file.access", 2, translated!(do_file_access)),
     internal("getwd", 0, |_| unsafe {
         scalar_string(&working_directory())
     }),
-    internal("setwd", 1, do_setwd).invisible(),
-    internal("Sys.glob", 2, do_sys_glob),
-    internal("Sys.readlink", 1, do_sys_readlink),
+    internal("setwd", 1, translated!(do_setwd)).invisible(),
+    internal("Sys.glob", 2, translated!(do_sys_glob)),
+    internal("Sys.readlink", 1, translated!(do_sys_readlink)),
     internal("Sys.which", 1, do_sys_which),
     internal("ryOsVersion", 0, do_os_version),
-    internal("Sys.chmod", 3, do_sys_chmod).invisible(),
+    internal("Sys.chmod", 3, translated!(do_sys_chmod)).invisible(),
     internal("Sys.umask", 1, do_sys_umask).keep_visibility(),
     internal("Sys.getpid", 0, |_| unsafe {
         scalar_integer(std::process::id() as i32)
@@ -279,7 +293,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("mem.maxVSize", 1, |_| unsafe { scalar_real(f64::INFINITY) }),
     internal("mem.maxNSize", 1, |_| unsafe { scalar_real(f64::INFINITY) }),
     internal("quit", 3, do_quit),
-    internal("system", -1, do_system).keep_visibility(),
+    internal("system", -1, translated!(do_system)).keep_visibility(),
     internal("Cstack_info", 0, |_| unsafe { cstack_info() }),
     internal("setTimeLimit", 3, |call| unsafe {
         crate::time_limits::set_time_limit(
@@ -322,7 +336,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("as.POSIXlt", 2, do_as_posixlt),
     internal("as.POSIXct", 2, safe!(do_as_posixct)),
     internal("format.POSIXlt", -1, safe!(do_format_posixlt)),
-    internal("strptime", 3, do_strptime),
+    internal("strptime", 3, translated!(do_strptime)),
     internal("Date2POSIXlt", 2, do_date_to_posixlt),
     internal("POSIXlt2Date", 1, safe!(do_posixlt_to_date)),
     internal("balancePOSIXlt", 3, |call| unsafe {
@@ -720,6 +734,7 @@ unsafe fn map_strings(call: &Call<'_>, function: impl Fn(&str) -> String) -> R<S
     if paths.kind() != SexpType::String {
         return Err(error("a character vector argument expected"));
     }
+    values::refuse_bytes(paths)?;
     let count = length(paths);
     let result = alloc(SexpType::String, count)?;
     for index in 0..count {
@@ -766,6 +781,7 @@ unsafe fn map_paths(call: &Call<'_>, refusal: &str, function: impl Fn(&str) -> b
     if paths.kind() != SexpType::String {
         return Err(error(refusal));
     }
+    values::refuse_bytes(paths)?;
     let count = length(paths);
     let result = alloc(SexpType::Logical, count)?;
     for index in 0..count {
@@ -790,6 +806,7 @@ unsafe fn map_files(
     if paths.kind() != SexpType::String {
         return Err(error(refusal));
     }
+    values::refuse_bytes(paths)?;
     let result = alloc(SexpType::Logical, length(paths))?;
     for index in 0..length(paths) {
         let Some(path) = values::string_at(paths, index) else {
@@ -939,6 +956,8 @@ fn append_file(target: &str, source: &str) -> std::io::Result<()> {
 }
 
 pub(crate) unsafe fn do_sys_getenv(call: &Call<'_>) -> R<Sexp> {
+    values::refuse_bytes(call.arg(0))?;
+    values::refuse_bytes(call.arg(1))?;
     let names = call.arg(0);
     if names.kind() != SexpType::String || !values::is_string_scalar(call.arg(1)) {
         return Err(error("wrong type for argument"));
@@ -991,6 +1010,8 @@ unsafe fn environment_charsxp(value: &[u8]) -> R<Sexp> {
 }
 
 pub(crate) unsafe fn do_sys_setenv(call: &Call<'_>) -> R<Sexp> {
+    values::refuse_bytes(call.arg(0))?;
+    values::refuse_bytes(call.arg(1))?;
     let names = call.arg(0);
     let new_values = call.arg(1);
     if names.kind() != SexpType::String || new_values.kind() != SexpType::String {
@@ -3129,6 +3150,9 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
+    if call.arg(1).kind() != SexpType::String || length(call.arg(1)) != 1 {
+        return Err(error("invalid 'tz' value"));
+    }
     let dates = crate::coerce::coerce_vector(call.arg(0), SexpType::Real)?;
     let seconds: Vec<f64> = values::reals(dates)
         .iter()
@@ -3576,6 +3600,12 @@ fn do_file_path<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'
         } else {
             handles::character_vector(context, part)?
         };
+        if piece
+            .iter(context)
+            .any(|chars| handles::is_bytes(chars) && !chars.bytes().is_ascii())
+        {
+            return Err(error("strings with \"bytes\" encoding are not allowed"));
+        }
         pieces.push(piece);
     }
     if pieces.iter().any(|piece| piece.is_empty()) {
@@ -5678,6 +5708,7 @@ unsafe fn link_paths(
         if paths.kind() != SexpType::String {
             return Err(error(format!("invalid {which} filename")));
         }
+        values::refuse_bytes(paths)?;
     }
     let count = length(from).max(length(to));
     let result = alloc(SexpType::Logical, count)?;

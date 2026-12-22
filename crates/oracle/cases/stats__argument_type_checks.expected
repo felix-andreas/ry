@@ -1,0 +1,46 @@
+[stdout]
+| error: non-numeric argument 
+| error: non-numeric argument 
+| error: non-numeric argument 
+| [1] 1+0i
+| error: non-numeric argument 
+| error: 'n' must have typeof(.) "integer" or "double" 
+| error: 'n' must have typeof(.) "integer" or "double" 
+| integer(0)
+| error: invalid argument type 
+| error: invalid argument type 
+| error: invalid argument type 
+| error: negative length vectors are not allowed 
+| warning: NAs introduced by coercion 
+| error: negative length vectors are not allowed 
+| $Lik
+| [1] 0
+| 
+| $s2
+| [1] 1
+| 
+| warning: NAs introduced by coercion 
+| error: invalid 'xmin' value 
+| error: invalid function value in 'optimize' 
+| error: invalid function value in 'optimize' 
+| error: invalid function value in 'zeroin' 
+| warning: NAs introduced by coercion 
+| warning: NAs introduced by coercion 
+| error: non-finite finite-difference value [1] 
+| warning: NAs introduced by coercion 
+| warning: NAs introduced by coercion 
+| error: invalid first argument 'n' 
+| error: 'scal' must be a square, real matrix 
+| , , 1
+| 
+|      [,1]
+| [1,]  NaN
+| 
+| error: invalid expression in 'FindSubexprs' 
+| error: attempt to use zero-length variable name 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

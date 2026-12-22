@@ -612,6 +612,7 @@ pub unsafe fn install_charsxp(name: Sexp) -> R<Sexp> {
     if name.has_gp(gp::LATIN1) {
         return install(&char_str(name));
     }
+    refuse_bytes_in(name)?;
     install_bytes(name.bytes())
 }
 
@@ -625,6 +626,7 @@ pub unsafe fn install_charsxp_text(name: Sexp) -> R<Sexp> {
     if name.has_gp(gp::ASCII) {
         return install_charsxp(name);
     }
+    refuse_bytes_in(name)?;
     install(&char_str(name))
 }
 

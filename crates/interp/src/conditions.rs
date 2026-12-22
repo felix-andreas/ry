@@ -775,6 +775,7 @@ fn do_stop<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     } else {
         null()
     };
+    handles::refuse_bytes(context, arguments.value(1))?;
     let message = first_string(context, arguments.value(1))
         .map(Cow::into_owned)
         .unwrap_or_default();
@@ -791,6 +792,7 @@ fn do_stop<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 fn do_warning<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let use_call = logical_scalar(context, arguments.value(0)) != 0;
     let immediate = logical_scalar(context, arguments.value(1)) == 1;
+    handles::refuse_bytes(context, arguments.value(3))?;
     let message = first_string(context, arguments.value(3))
         .map(Cow::into_owned)
         .unwrap_or_default();
@@ -1472,6 +1474,7 @@ pub(crate) fn issue_warning(
 fn message_text<'s>(context: &mut Cx<'s>, message: Local<'s>) -> R<String> {
     match dense::<Str>(context, message)? {
         Some(message) if !message.is_empty() => {
+            handles::refuse_bytes(context, message.value())?;
             let first = message.get(context, 0);
             Ok(if is_na(first) {
                 "NA".to_owned()

@@ -874,11 +874,11 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
             "only {MAX_SPRINTF_ARGUMENTS} arguments are allowed"
         )));
     }
-    refuse_bytes(context, formats)?;
+    handles::refuse_bytes(context, formats.value())?;
     let mut arguments: SmallVec<[FormatArgument<'s>; 8]> = SmallVec::new();
     for position in 1..call.len() {
         if let Some(text) = handles::dense::<Str>(context, call.value(position))? {
-            refuse_bytes(context, text)?;
+            handles::refuse_bytes(context, text.value())?;
         }
     }
     for position in 1..call.len() {
@@ -1684,7 +1684,7 @@ fn change_case<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, upper: bool) 
     if all_ascii(context, text) {
         return change_ascii_case(context, x, text, upper);
     }
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     for (index, chars) in text.iter(context).enumerate() {
         if !handles::is_na(chars)
             && !chars.has_mark(gp::LATIN1)
@@ -1786,7 +1786,7 @@ fn do_chartr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     let Some(text) = handles::dense::<Str>(context, x)? else {
         return Err(error("invalid 'x' argument"));
     };
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     map_strings(context, x, text, |text| {
         Some(
             text.chars()
@@ -1834,6 +1834,7 @@ fn do_strtrim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     let Some(text) = handles::dense::<Str>(context, x)? else {
         return Err(error("strtrim() requires a character vector"));
     };
+    handles::refuse_bytes(context, text.value())?;
     let widths = handles::integer_vector(context, arguments.value(1))?;
     if !text.is_empty()
         && (widths.is_empty()
@@ -1896,6 +1897,14 @@ fn starts_or_ends_with<'s>(
         return Err(error("non-character object(s)"));
     };
     let (text_count, affix_count) = (x.len(), affix.len());
+    let single_ascii = affix_count == 1 && {
+        let only = affix.get(context, 0);
+        handles::is_na(only) || only.bytes().is_ascii()
+    };
+    if !single_ascii {
+        handles::refuse_bytes(context, x.value())?;
+        handles::refuse_bytes(context, affix.value())?;
+    }
     let count = if text_count == 0 || affix_count == 0 {
         0
     } else {
@@ -2076,7 +2085,7 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
         return Err(error("invalid 'allow_' value"));
     }
     let allow_underscore = allow_underscore == 1;
-    refuse_bytes(context, names)?;
+    handles::refuse_bytes(context, names.value())?;
     // GNU R decodes the first character, and the one after a leading dot, with `Mbrtowc`,
     // whose error shows the text, and the whole name with `mbstowcs`, whose error counts it.
     for (index, chars) in names.iter(context).enumerate() {
@@ -2150,7 +2159,7 @@ fn do_make_unique<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
         }
         _ => return Err(error("'sep' must be a character string")),
     };
-    refuse_bytes(context, names)?;
+    handles::refuse_bytes(context, names.value())?;
     make_unique_interned(context, names, separator.as_bytes())
 }
 
@@ -2304,7 +2313,7 @@ fn do_abbreviate<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     if use_classes == NA_INTEGER {
         return Err(error("invalid 'use.classes' argument"));
     }
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     let mut shortened_non_ascii = false;
     let mut result = context.alloc::<Str>(text.len())?;
     for index in 0..text.len() {
@@ -3073,10 +3082,10 @@ fn regexpr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, global: bool) -> 
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
     let use_bytes = use_bytes || has_bytes(context, &[pattern, text]);
-    let pattern = pattern_argument(context, pattern)?;
-    if handles::is_na(pattern.get(context, 0)) {
+    if pattern.is_some_and(|text| !text.is_empty() && handles::is_na(text.get(context, 0))) {
         return Err(error("invalid 'pattern' argument"));
     }
+    let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let (compiled, report) = {
         let pattern = pattern_text(context, pattern, use_bytes);
@@ -3322,10 +3331,10 @@ fn do_regexec<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
     let use_bytes = is_true(context, arguments.value(4)) || has_bytes(context, &[pattern, text]);
-    let pattern = pattern_argument(context, pattern)?;
-    if handles::is_na(pattern.get(context, 0)) {
+    if pattern.is_some_and(|text| !text.is_empty() && handles::is_na(text.get(context, 0))) {
         return Err(error("invalid 'pattern' argument"));
     }
+    let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let (compiled, report) = {
         let pattern = pattern_text(context, pattern, use_bytes);
@@ -5173,20 +5182,6 @@ pub(crate) fn as_character<'s>(
 #[inline]
 fn is_true(context: &mut Cx<'_>, value: Local<'_>) -> bool {
     handles::logical_scalar(context, value) == 1
-}
-
-/// Fails as GNU R does when a string marked as bytes and not ASCII would need a character
-/// reading.
-fn refuse_bytes(context: &Cx<'_>, text: Local<'_, Str>) -> R<()> {
-    if text
-        .iter(context)
-        .any(|chars| handles::is_bytes(chars) && !chars.bytes().is_ascii())
-    {
-        return Err(error(
-            "translating strings with \"bytes\" encoding is not allowed",
-        ));
-    }
-    Ok(())
 }
 
 /// Maps every non-`NA` element of the character vector `text`, which is `x` or its standard

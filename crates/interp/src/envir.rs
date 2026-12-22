@@ -1206,7 +1206,13 @@ pub fn list_to_environment<'s>(
 ) -> R<Local<'s, Environment>> {
     let enclosure = enclosure.unwrap_or_else(handles::base_environment);
     let environment = handles::new_environment(context, enclosure)?;
-    fill_environment(context, environment, list, EmptyName::Skip)?;
+    fill_environment(
+        context,
+        environment,
+        list,
+        EmptyName::Skip,
+        BindingOrder::Reversed,
+    )?;
     Ok(environment)
 }
 
@@ -1217,6 +1223,7 @@ fn fill_environment<'s>(
     environment: Local<'s, Environment>,
     list: Local<'s>,
     empty_name: EmptyName,
+    order: BindingOrder,
 ) -> R<()> {
     let names = handles::names_of(context, list)?;
     let Some(names) = handles::dense::<Str>(context, names)? else {
@@ -1225,7 +1232,11 @@ fn fill_environment<'s>(
     let Some(list) = handles::dense::<List>(context, list)? else {
         return Ok(());
     };
-    for index in 0..list.len() {
+    let positions: &mut dyn Iterator<Item = usize> = match order {
+        BindingOrder::Listed => &mut (0..list.len()),
+        BindingOrder::Reversed => &mut (0..list.len()).rev(),
+    };
+    for index in positions {
         let name = names.get(context, index);
         if name.bytes().is_empty() && !handles::is_na(name) {
             match empty_name {
@@ -1246,6 +1257,14 @@ enum EmptyName {
     Reject,
 }
 
+/// A frame lists its newest binding first, and GNU R's `eval` over a list makes a frame that
+/// lists the elements in their order, so that caller binds them from the last to the first.
+#[derive(Clone, Copy)]
+enum BindingOrder {
+    Listed,
+    Reversed,
+}
+
 fn do_list2env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let list = arguments.value(0);
     if list.r_type() != SexpType::List && list.r_type() != SexpType::Nil {
@@ -1261,7 +1280,13 @@ fn do_list2env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     let Some(environment) = arguments.value(1).downcast::<Environment>() else {
         return Err(error("'envir' argument must be an environment"));
     };
-    fill_environment(context, environment, list, EmptyName::Reject)?;
+    fill_environment(
+        context,
+        environment,
+        list,
+        EmptyName::Reject,
+        BindingOrder::Listed,
+    )?;
     Ok(environment.value())
 }
 
@@ -1463,7 +1488,18 @@ pub fn environment_from<'s>(
             let name = required_text(context, value, "pos")?.into_owned();
             environment_named(context, &name, call)
         }
-        SexpType::List => list_to_environment(context, value, Some(handles::empty_environment())),
+        SexpType::List => {
+            let list2env = handles::interned_symbol(handles::install_bytes(context, b"list2env")?);
+            let parent = handles::empty_environment();
+            let conversion = handles::call_of(
+                context,
+                list2env.value(),
+                &[value, handles::null(), parent.value()],
+            )?;
+            handles::evaluate(context, conversion.value(), handles::base_environment())?
+                .downcast::<Environment>()
+                .ok_or_else(|| error("internal error: list2env() returned no environment"))
+        }
         SexpType::Object if handles::is_s4(value) => {
             let data = handles::get_attribute(
                 context,
@@ -1586,7 +1622,13 @@ fn do_attach<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     // namespace leaves its own parent, the imports, in place.
     let environment = handles::new_environment(context, handles::empty_environment())?;
     if what.r_type() == SexpType::List {
-        fill_environment(context, environment, what, EmptyName::Skip)?;
+        fill_environment(
+            context,
+            environment,
+            what,
+            EmptyName::Skip,
+            BindingOrder::Listed,
+        )?;
     } else if let Some(source) = what.downcast::<Environment>() {
         for symbol in environment_symbols(context, source.read(context).value(), true, false) {
             let Some(binding) = handles::frame_binding(context, source, symbol) else {

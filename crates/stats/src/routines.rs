@@ -1291,7 +1291,7 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
 /// `fft(z, inverse)`: the unnormalized discrete Fourier transform of a vector, or of every
 /// dimension of an array.
 unsafe fn fft(call: &NativeCall<'_>) -> R<Sexp> {
-    let z = complex_copy(call.arg(0))?;
+    let z = complex_copy(call, call.arg(0))?;
     let inverse = fft_inverse(call);
     let data = values::complexes_mut(z);
     let result = match values::dims(z) {
@@ -1307,7 +1307,7 @@ unsafe fn mvfft(call: &NativeCall<'_>) -> R<Sexp> {
     let Some(dims) = values::dims(call.arg(0)).filter(|dims| dims.len() == 2) else {
         return Err(call.error("vector-valued (multivariate) series required"));
     };
-    let z = complex_copy(call.arg(0))?;
+    let z = complex_copy(call, call.arg(0))?;
     let inverse = fft_inverse(call);
     fft_columns(
         complex_doubles(values::complexes_mut(z)),
@@ -1332,7 +1332,13 @@ fn complex_doubles(values: &mut [heap::object::Rcomplex]) -> &mut [f64] {
 }
 
 /// A fresh complex copy of `z`, keeping its attributes.
-unsafe fn complex_copy(z: Sexp) -> R<Sexp> {
+unsafe fn complex_copy(call: &NativeCall<'_>, z: Sexp) -> R<Sexp> {
+    if !matches!(
+        z.kind(),
+        SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::Complex
+    ) {
+        return Err(call.error("non-numeric argument"));
+    }
     let converted = coerce_vector(z, SexpType::Complex)?;
     if converted == z {
         values::duplicate(z)
@@ -1344,6 +1350,12 @@ unsafe fn complex_copy(z: Sexp) -> R<Sexp> {
 /// `nextn(n, factors)`: for each `n`, the smallest integer at least `n` that factors entirely
 /// into `factors`.
 unsafe fn nextn(call: &NativeCall<'_>) -> R<Sexp> {
+    if !matches!(
+        call.arg(0).kind(),
+        SexpType::Integer | SexpType::Real | SexpType::Nil
+    ) {
+        return Err(call.error("'n' must have typeof(.) \"integer\" or \"double\""));
+    }
     let factors = integer_values(call.arg(1))?;
     if factors.is_empty() {
         return Err(call.error("no factors"));
@@ -4093,21 +4105,25 @@ fn robustness_weights(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 /// upper triangular factor column by column (a chi-square root on the diagonal, then standard
 /// normals above it), which is the order GNU R draws in, so seeded streams agree.
 unsafe fn r_wishart(call: &NativeCall<'_>) -> R<Sexp> {
-    let count = values::as_integer_scalar(call.arg(0));
+    let scale = call.arg(2);
+    let Some(dims) = values::dims(scale) else {
+        return Err(error(
+            "INTEGER() can only be applied to a 'integer', not a 'NULL'",
+        ));
+    };
+    let count = values::as_integer_scalar_warning(call.arg(0))?;
     let count = if count == NA_INTEGER || count <= 0 {
         1
     } else {
         count as usize
     };
-    let df = values::as_real_scalar(call.arg(1));
-    let scale = call.arg(2);
-    let p = match values::dims(scale) {
-        Some(dims) if scale.kind() == SexpType::Real && dims.len() == 2 && dims[0] == dims[1] => {
-            dims[0]
-        }
+    let df = values::as_real_scalar_warning(call.arg(1))?;
+    let p = match dims[..] {
+        [rows, columns] if scale.kind() == SexpType::Real && rows == columns => rows,
         _ => return Err(error("'scal' must be a square, real matrix")),
     };
-    if p == 0 || df.is_nan() || df < p as f64 {
+    // As in GNU R, missing degrees of freedom draw `NaN`.
+    if p == 0 || df < p as f64 {
         return Err(error("inconsistent degrees of freedom and dimension"));
     }
     let sigma = values::reals(scale);

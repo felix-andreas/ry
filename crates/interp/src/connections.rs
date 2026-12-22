@@ -120,7 +120,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     }),
     internal("pushBack", 4, do_push_back).invisible(),
     internal("pushBackLength", 1, |call| unsafe {
-        scalar_integer((*resolve_con(call.arg(0))?.1).nPushBack)
+        scalar_integer((*resolve_number(call.arg(0))?.1).nPushBack)
     }),
     internal("clearPushBack", 1, |call| unsafe {
         clear_push_back_lines(resolve_con(call.arg(0))?.1);
@@ -721,6 +721,7 @@ pub fn expand_path(path: &str) -> String {
 /// that holds compressed data reads decompressed with class `gzfile`, `bzfile` or `xzfile`.
 unsafe fn do_file(call: &Call<'_>) -> R<Sexp> {
     let description = values::require_str(call.arg(0), "description")?;
+    values::refuse_bytes(call.arg(0))?;
     let open = values::require_str(call.arg(1), "open")?.into_owned();
     let blocking = values::require_flag(call.arg(2), "blocking")?;
     let mut raw = values::require_flag(call.arg(5), "raw")?;
@@ -1577,7 +1578,12 @@ unsafe fn close(con: Sexp) -> R<Sexp> {
 
 /// `isOpen(con, rw)`, with `rw` 0 for either, 1 for reading and 2 for writing.
 unsafe fn do_is_open(call: &Call<'_>) -> R<Sexp> {
-    let con = resolve_con(call.arg(0))?.1;
+    let slot = values::as_integer_scalar_warning(call.arg(0))?;
+    let con = usize::try_from(slot)
+        .ok()
+        .and_then(entry)
+        .ok_or_else(|| error("invalid connection"))?
+        .con;
     let open = (*con).isopen != 0;
     scalar_bool(match values::as_integer_scalar_warning(call.arg(1))? {
         1 => open && (*con).canread != 0,

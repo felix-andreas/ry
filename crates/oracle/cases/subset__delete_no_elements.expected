@@ -1,0 +1,22 @@
+[stdout]
+| [1] 2 2
+| [1] 2 2
+| [1] 2 2
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] TRUE
+| 
+| [[3]]
+| NULL
+| 
+| error: malformed factor 
+| error: adding class "factor" to an invalid object 
+| [1] "a" "b"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| c("a", "b")

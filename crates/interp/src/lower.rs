@@ -2776,6 +2776,7 @@ unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
     let mut known_utf8 = declared_utf8;
     let source = if text != nil() {
         let text = crate::coerce::coerce_vector(text, SexpType::String)?;
+        values::refuse_bytes(text)?;
         known_utf8 |= utf8_locale()
             && (0..values::length(text)).all(|index| {
                 text.element(index)
