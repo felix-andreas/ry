@@ -1,0 +1,3 @@
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+for (x in list("a,b", c("a,b","1,2"), c("a,b","1,\"2"), c("a", "\"1"), "", character(0), c("a","1","\"2"), c("a\nb"), c("a","1","2","3","4","'5"), "\"a", c("a,b","1,2","3,4","5,6","7,8","9,10","\"11,2")))
+ { cat("--",x,"\n"); t(read.csv(text=x)); t(read.table(text=x)); t(read.table(text=x, header=TRUE,sep=",")); t(read.csv(text=x,header=FALSE)); t(scan(text=x,what="",quiet=TRUE)); t(count.fields(textConnection(x),sep=",")) }

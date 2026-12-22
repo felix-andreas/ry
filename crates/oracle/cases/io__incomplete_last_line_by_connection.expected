@@ -1,0 +1,130 @@
+[stdout]
+| file connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| file connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| file connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+| file connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'g' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| gzfile connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'g' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| gzfile connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'g' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| bzfile connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'b' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| xzfile connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'x' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| rawConnection connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'charToRaw(s)' 
+| textConnection connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 's' 
+| pipe connection 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'cat f' 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+| pipe connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'cat f' 
+| gzcon connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'gzcon(g)' 
+| file connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+| gzcon connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'gzcon(readBin("g", "raw", 100))' 
+| fifo connection 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+| file connection 
+| W readLines(con) incomplete final line found on 'f' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| W readLines(con) incomplete final line found on 'f' 
+| [1] "a,b"   "1,\"2"
+| file connection 
+| W readLines(con) incomplete final line found on 'f' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| file connection 
+| [1] "a,b"
+| [1] TRUE
+| character(0)
+| file connection 
+| W readLines(con) incomplete final line found on 'g' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| W readLines(con) incomplete final line found on 'g' 
+| [1] "a,b"   "1,\"2"
+| gzfile connection 
+| W readLines(con) incomplete final line found on 'g' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| W readLines(con) incomplete final line found on 'g' 
+| [1] "a,b"   "1,\"2"
+| gzfile connection 
+| W readLines(con) incomplete final line found on 'g' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| bzfile connection 
+| W readLines(con) incomplete final line found on 'b' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| W readLines(con) incomplete final line found on 'b' 
+| [1] "a,b"   "1,\"2"
+| xzfile connection 
+| W readLines(con) incomplete final line found on 'x' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| W readLines(con) incomplete final line found on 'x' 
+| [1] "a,b"   "1,\"2"
+| rawConnection connection 
+| W readLines(con) incomplete final line found on 'charToRaw(s)' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| textConnection connection 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| pipe connection 
+| [1] "a,b"
+| [1] TRUE
+| [1] "1,\"2a,b"
+| pipe connection 
+| [1] "a,b"
+| [1] TRUE
+| character(0)
+| gzcon connection 
+| W readLines(con) incomplete final line found on 'gzcon(g)' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| file connection 
+| W readLines(con) incomplete final line found on 'f' 
+| [1] "a,b"   "1,\"2"
+| [1] FALSE
+| character(0)
+| gzcon connection 
+| [1] "a,b"
+| [1] TRUE
+| character(0)
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

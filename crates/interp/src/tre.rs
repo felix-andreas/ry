@@ -67,6 +67,7 @@ use {
     regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind},
     smallvec::SmallVec,
     std::{cell::RefCell, cmp::Ordering},
+    syntax::is_letter,
 };
 
 /// TRE's automata for one pattern.
@@ -485,7 +486,8 @@ fn assertions_fail(assertions: u8, position: usize, previous: char, next: char) 
     if assertions == 0 {
         return false;
     }
-    let word = |character: char| character == '_' || character.is_alphanumeric();
+    let word =
+        |character: char| character == '_' || character.is_ascii_digit() || is_letter(character);
     (assertions & AT_LINE_START != 0 && position > 0)
         || (assertions & AT_LINE_END != 0 && next != '\0')
         || (assertions & AT_WORD_START != 0 && (word(previous) || !word(next)))

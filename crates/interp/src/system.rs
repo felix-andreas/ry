@@ -5417,7 +5417,9 @@ pub fn convert_to_utf8_prefix(from: &str, bytes: &[u8]) -> Option<(Vec<u8>, bool
         match stop {
             Ok(_) => return Some((output, true)),
             Err(IconvStop::OutputFull) => {}
-            Err(_) => return Some((output, false)),
+            // GNU R waits for the rest of a character the input ends inside of, and drops it.
+            Err(IconvStop::Incomplete) => return Some((output, true)),
+            Err(IconvStop::Invalid) => return Some((output, false)),
         }
     }
 }

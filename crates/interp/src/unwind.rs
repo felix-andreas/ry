@@ -398,7 +398,13 @@ pub fn jump(jump: Jump) -> Unwind {
 
 impl From<heap::HeapError> for Unwind {
     fn from(error: heap::HeapError) -> Unwind {
-        self::error(error.to_string())
+        match error {
+            // GNU R names no call for it, since the allocation is not the call's own mistake.
+            heap::HeapError::CannotAllocate { .. } => {
+                error_in(crate::values::nil(), error.to_string())
+            }
+            error => self::error(error.to_string()),
+        }
     }
 }
 

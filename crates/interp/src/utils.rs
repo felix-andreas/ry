@@ -1599,10 +1599,10 @@ fn count_fields(reader: &mut Reader<'_>, blank_lines_skip: bool) -> R<Option<Vec
             if fields == 0 {
                 fields += 1;
             }
-            if quoted_on != 0 {
-                if character == quote {
-                    quoted_on = 0;
-                }
+            // As in GNU R, the other quote character inside a quoted field takes over from the one
+            // that opened it, so `"it's"` leaves the quote open.
+            if quoted_on != 0 && character == quote {
+                quoted_on = 0;
             } else if reader.is_quote(character) {
                 quoted_on = lines + 1;
                 quote = character;
@@ -1998,16 +1998,26 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
     } else if length(x) != rows * columns {
         return Err(error("corrupt matrix -- dims do not match length"));
     }
+    let reencodes = crate::connections::reencodes(file)?;
     let mut output = Vec::new();
+    let mut ends = Vec::new();
+    let end_piece = |ends: &mut Vec<usize>, output: &[u8]| {
+        if reencodes {
+            ends.push(output.len());
+        }
+    };
     let written = (|| -> R<()> {
         for row in 0..rows {
             if row_names != nil() {
                 write_element(row_names, row, quote_row_names, &settings, &mut output)?;
+                end_piece(&mut ends, &output);
                 output.extend_from_slice(&separator);
+                end_piece(&mut ends, &output);
             }
             for (column, &quoted) in quote_columns.iter().enumerate() {
                 if column > 0 {
                     output.extend_from_slice(&separator);
+                    end_piece(&mut ends, &output);
                 }
                 let (vector, index) = if is_frame {
                     (x.element(column), row)
@@ -2016,6 +2026,7 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
                 };
                 if is_missing(vector, index) {
                     output.extend_from_slice(&na);
+                    end_piece(&mut ends, &output);
                     continue;
                 }
                 match levels.get(column).copied().flatten() {
@@ -2035,16 +2046,19 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
                     }
                     None => write_element(vector, index, quoted, &settings, &mut output)?,
                 }
+                end_piece(&mut ends, &output);
             }
             output.extend_from_slice(&eol);
+            end_piece(&mut ends, &output);
             if output.len() > 1 << 16 {
-                crate::connections::print(file, &output)?;
+                crate::connections::print_pieces(file, &output, &ends)?;
                 output.clear();
+                ends.clear();
             }
         }
         Ok(())
     })();
-    crate::connections::print(file, &output)?;
+    crate::connections::print_pieces(file, &output, &ends)?;
     written?;
     Ok(nil())
 }
@@ -2291,31 +2305,18 @@ unsafe fn do_char_class(call: &NativeCall<'_>) -> R<Sexp> {
         }
     };
     let class = values::require_str(call.arg(1), "class")?;
-    let test: fn(char) -> bool = match class.as_ref() {
-        "alnum" => char::is_alphanumeric,
-        "alpha" => char::is_alphabetic,
-        "blank" => |character| character == ' ' || character == '\t',
-        "cntrl" => char::is_control,
-        "digit" => |character| character.is_ascii_digit(),
-        "graph" => |character| !character.is_control() && !character.is_whitespace(),
-        "lower" => char::is_lowercase,
-        "print" => |character| !character.is_control(),
-        "punct" => |character| {
-            !character.is_control() && !character.is_whitespace() && !character.is_alphanumeric()
-        },
-        "space" => char::is_whitespace,
-        "upper" => char::is_uppercase,
-        "xdigit" => |character| character.is_ascii_hexdigit(),
-        _ => {
-            return Err(error(
-                "character class \"{class}\" is invalid".replace("{class}", &class),
-            ));
-        }
-    };
+    let members = match class.as_ref() {
+        "word" => None,
+        name => crate::strings::posix_class(name, true),
+    }
+    .ok_or_else(|| error(format!("character class \"{class}\" is invalid")))?;
+    let members = regex::Regex::new(&format!("^[{members}]$"))
+        .map_err(|failure| error(format!("character class \"{class}\": {failure}")))?;
     let result = alloc(SexpType::Logical, characters.len())?;
     for (index, character) in characters.iter().enumerate() {
-        values::ints_mut(result)[index] =
-            character.map_or(NA_LOGICAL, |character| test(character) as i32);
+        values::ints_mut(result)[index] = character.map_or(NA_LOGICAL, |character| {
+            members.is_match(character.encode_utf8(&mut [0; 4])) as i32
+        });
     }
     Ok(result)
 }

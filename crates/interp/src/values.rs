@@ -1097,12 +1097,17 @@ pub unsafe fn refuse_bytes(strings: Sexp) -> R<()> {
         return Ok(());
     }
     for index in 0..length(strings) {
-        let charsxp = strings.element(index);
-        if charsxp.has_gp(gp::BYTES) && !charsxp.bytes().is_ascii() {
-            return Err(crate::unwind::error(
-                "translating strings with \"bytes\" encoding is not allowed",
-            ));
-        }
+        refuse_bytes_in(strings.element(index))?;
+    }
+    Ok(())
+}
+
+/// [`refuse_bytes`] for the one string `charsxp`.
+pub unsafe fn refuse_bytes_in(charsxp: Sexp) -> R<()> {
+    if charsxp.has_gp(gp::BYTES) && !charsxp.bytes().is_ascii() {
+        return Err(crate::unwind::error(
+            "translating strings with \"bytes\" encoding is not allowed",
+        ));
     }
     Ok(())
 }

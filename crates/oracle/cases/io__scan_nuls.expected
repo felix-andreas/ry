@@ -1,0 +1,185 @@
+[stdout]
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "5"  "\n"
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "5"  "\n"
+| [1] "\"5\" \""
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| W scan(file, what = "", sep = sep, quote = quote, nlines = 1, quiet = TRUE,  EOF within quoted string 
+| [1] V1 V2 V3 V4
+| <0 rows> (or 0-length row.names)
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "5" "" 
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "5" "" 
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "\"5\" \""
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| W scan(file, what = "", sep = sep, quote = quote, nlines = 1, quiet = TRUE,  EOF within quoted string 
+| [1] V1 V2 V3 V4
+| <0 rows> (or 0-length row.names)
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "5"     "a\n\n"
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "5"     "a\n\n"
+| [1] "\"5\" \"a" ""         
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| W scan(file, what = "", sep = sep, quote = quote, nlines = 1, quiet = TRUE,  EOF within quoted string 
+| [1] V1 V2 V3 V4
+| <0 rows> (or 0-length row.names)
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "a" "b"
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "a" "b"
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "a \"b"
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| [1] V1 V2 V3
+| <0 rows> (or 0-length row.names)
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "\n"
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "\n"
+| [1] "\""
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| [1] V1
+| <0 rows> (or 0-length row.names)
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "x" "" 
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "x"  "\\"
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "\"x\" \"\\"
+| E read.table("f", header = FALSE) \ followed by EOF 
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| [1] "a\n b"
+| W scan("f", "", quiet = TRUE, sep = " ") EOF within quoted string 
+| [1] "a\n b"
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "'a" " b"
+| W read.table("f", header = FALSE) incomplete final line found by readTableHeader on 'f' 
+| E scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  line 1 did not have 2 elements 
+| W scan("f", "", quiet = TRUE) embedded nul(s) found in input 
+| [1] "a" "b" "c" "d"
+| W scan("f", "", quiet = TRUE, sep = ",") embedded nul(s) found in input 
+| [1] "a b" "c"  
+| W readLines("f") line 2 appears to contain an embedded nul 
+| [1] "a b" "c"  
+| [1] "a b" "c d"
+| [1] "a" "b" "c" "d"
+| W read.table("f") line 2 appears to contain embedded nulls 
+| E scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  line 2 did not have 2 elements 
+| W read.table("f", header = TRUE) line 2 appears to contain embedded nulls 
+| E scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  line 1 did not have 2 elements 
+| [1] 2 2
+|   a.b
+| 1 c d
+| W read.table("f", fill = TRUE) line 2 appears to contain embedded nulls 
+|   V1 V2
+| 1  a  b
+| 2  c   
+| W scan("f", "", quiet = TRUE) embedded nul(s) found in input 
+| [1] "X"   "foo"
+| W scan("f", "", quiet = TRUE, sep = ",") embedded nul(s) found in input 
+| [1] "X"   "foo"
+| W readLines("f") line 2 appears to contain an embedded nul 
+| [1] "X"   ""    "foo"
+| [1] "X"   ""    "foo"
+| [1] "X"   "foo"
+| W read.table("f") line 2 appears to contain embedded nulls 
+|    V1
+| 1   X
+| 2 foo
+| W read.table("f", header = TRUE) line 2 appears to contain embedded nulls 
+|     X
+| 1 foo
+| [1] 1 1 1
+|     X
+| 1 foo
+| W read.table("f", fill = TRUE) line 2 appears to contain embedded nulls 
+|    V1
+| 1   X
+| 2 foo
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| W scan("f", "", quiet = TRUE) embedded nul(s) found in input 
+| [1] "a"          "q z\n1 2 3"
+| W scan("f", "", quiet = TRUE, sep = ",") embedded nul(s) found in input 
+| [1] "a"     "1 2 3"
+| W readLines("f") line 1 appears to contain an embedded nul 
+| W readLines("f") line 2 appears to contain an embedded nul 
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "a"     ""      "1 2 3"
+| W readLines("f", skipNul = TRUE) incomplete final line found on 'f' 
+| [1] "ab"    "q z"   "1 2 3"
+| [1] "ab" "q"  "z"  "1"  "2"  "3" 
+| W read.table("f") line 1 appears to contain embedded nulls 
+| W read.table("f") line 2 appears to contain embedded nulls 
+| W read.table("f") incomplete final line found by readTableHeader on 'f' 
+| E scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  line 1 did not have 3 elements 
+| W read.table("f", header = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", header = TRUE) line 2 appears to contain embedded nulls 
+| W read.table("f", header = TRUE) incomplete final line found by readTableHeader on 'f' 
+| E read.table("f", header = TRUE) more columns than column names 
+| E count.fields("f") quoted string on line 2 terminated by EOF 
+| W read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'f' 
+|      ab
+| 1   q z
+| 2 1 2 3
+| W read.table("f", fill = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", fill = TRUE) line 2 appears to contain embedded nulls 
+| W read.table("f", fill = TRUE) incomplete final line found by readTableHeader on 'f' 
+|   V1 V2 V3
+| 1  a NA NA
+| 2  1  2  3
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| W scan("f", "", quiet = TRUE) embedded nul(s) found in input 
+| character(0)
+| W scan("f", "", quiet = TRUE, sep = ",") embedded nul(s) found in input 
+| character(0)
+| W readLines("f") line 1 appears to contain an embedded nul 
+| W readLines("f") incomplete final line found on 'f' 
+| [1] ""
+| character(0)
+| character(0)
+| W read.table("f") line 1 appears to contain embedded nulls 
+| W read.table("f") incomplete final line found by readTableHeader on 'f' 
+| E read.table("f") empty beginning of file 
+| W read.table("f", header = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", header = TRUE) incomplete final line found by readTableHeader on 'f' 
+| E read.table("f", header = TRUE) empty beginning of file 
+| E count.fields("f") quoted string on line 1 terminated by EOF 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| W read.table("f", fill = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", fill = TRUE) incomplete final line found by readTableHeader on 'f' 
+| E read.table("f", fill = TRUE) empty beginning of file 
+| W scan("f", "", quiet = TRUE) EOF within quoted string 
+| W scan("f", "", quiet = TRUE) embedded nul(s) found in input 
+| character(0)
+| W scan("f", "", quiet = TRUE, sep = ",") embedded nul(s) found in input 
+| character(0)
+| W readLines("f") line 1 appears to contain an embedded nul 
+| W readLines("f") line 2 appears to contain an embedded nul 
+| W readLines("f") incomplete final line found on 'f' 
+| [1] "" ""
+| [1] ""
+| character(0)
+| W read.table("f") line 1 appears to contain embedded nulls 
+| W read.table("f") line 2 appears to contain embedded nulls 
+| W read.table("f") incomplete final line found by readTableHeader on 'f' 
+| E read.table("f") empty beginning of file 
+| W read.table("f", header = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", header = TRUE) line 2 appears to contain embedded nulls 
+| W read.table("f", header = TRUE) incomplete final line found by readTableHeader on 'f' 
+| E read.table("f", header = TRUE) empty beginning of file 
+| E count.fields("f") quoted string on line 2 terminated by EOF 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| W read.table("f", fill = TRUE) line 1 appears to contain embedded nulls 
+| W read.table("f", fill = TRUE) line 2 appears to contain embedded nulls 
+| W read.table("f", fill = TRUE) incomplete final line found by readTableHeader on 'f' 
+| E read.table("f", fill = TRUE) empty beginning of file 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

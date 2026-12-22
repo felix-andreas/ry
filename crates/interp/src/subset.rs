@@ -1154,20 +1154,6 @@ pub(crate) fn resolve_subscript<'s>(
                 .collect();
             Ok((positions, new_names))
         }
-        SexpType::Symbol => {
-            let symbol = exact::<Symbol>(index)?;
-            let name = context.root(symbol.read(context).name());
-            let mut text = context.alloc::<Str>(1)?;
-            text.set(context, 0, name);
-            resolve_subscript(
-                context,
-                text.finish().value(),
-                extent,
-                names,
-                assigning,
-                call,
-            )
-        }
         SexpType::Complex => Err(call_error(call, "invalid subscript type 'complex'")),
         SexpType::List => Err(call_error(call, "invalid subscript type 'list'")),
         kind => Err(call_error(
@@ -3968,6 +3954,10 @@ pub(crate) fn assign_subset<'s>(
                 | SexpType::Language
                 | SexpType::Nil
         ) {
+            if let &[index] = indices {
+                let length = handles::length(context, value);
+                check_subscript(context, call, object, index, length)?;
+            }
             return Err(incompatible_types(
                 handles::type_name(object),
                 handles::type_name(value),
@@ -4056,13 +4046,17 @@ pub(crate) fn assign_subset<'s>(
     } else {
         1
     };
-    // GNU R's matrix and array assignments check the subscripts and the lengths before the
+    // GNU R checks the subscripts, and for a matrix or an array the lengths, before the
     // types, so a mismatch of types is reported only for an assignment that is otherwise sound.
     let target_kind = match subassign_type_fix(object.r_type(), value_kind) {
         Ok(kind) => kind,
         Err(mismatch) => {
-            if indices.len() >= 2 {
-                array_selections(context, call, object, indices, value_count)?;
+            match indices {
+                [] => {}
+                &[index] => check_subscript(context, call, object, index, value_count)?,
+                _ => {
+                    array_selections(context, call, object, indices, value_count)?;
+                }
             }
             return Err(mismatch);
         }
@@ -4149,17 +4143,8 @@ pub(crate) fn assign_subset<'s>(
     if scatter_plain(context, &mut result, index, value, value_count)? {
         return Ok(result.finish());
     }
-    let names = handles::names_of(context, result.get())?;
     let (mut positions, new_names) =
-        resolve_subscript(context, index, count, names, true, Some(call))?;
-    // A single value skips the NA positions, and a longer one cannot say which of its elements
-    // an NA position would have taken.
-    if value_count > 1 && positions.contains(&NA_POSITION) {
-        return Err(handles::error_in(
-            call,
-            "NAs are not allowed in subscripted assignments",
-        ));
-    }
+        vector_positions(context, call, result.get(), index, value_count)?;
     positions.retain(|position| *position != NA_POSITION);
     let stretch = logical_stretch(context, index);
     if positions.is_empty() && stretch <= count {
@@ -4167,14 +4152,6 @@ pub(crate) fn assign_subset<'s>(
     }
     if !positions.is_empty() && value_count == 0 {
         return Err(handles::error_in(call, "replacement has length zero"));
-    }
-    // GNU R attributes this warning to the current call, not the `[<-` call: the assignment at
-    // its own level, else the closure call, which for `NextMethod` is `NextMethod(.Generic)`.
-    if !positions.is_empty() && !positions.len().is_multiple_of(value_count) {
-        conditions::warn(
-            context,
-            "number of items to replace is not a multiple of replacement length",
-        )?;
     }
     let needed = positions
         .iter()
@@ -4186,10 +4163,59 @@ pub(crate) fn assign_subset<'s>(
         result = grow(context, result.get(), Some(result), needed, false)?;
         write_names(context, &mut result, count, &new_names)?;
     }
+    // GNU R attributes this warning to the current call, not the `[<-` call: the assignment at
+    // its own level, else the closure call, which for `NextMethod` is `NextMethod(.Generic)`.
+    if !positions.is_empty() && !positions.len().is_multiple_of(value_count) {
+        conditions::warn(
+            context,
+            "number of items to replace is not a multiple of replacement length",
+        )?;
+    }
     for (position, &target) in positions.iter().enumerate() {
         assign_element(context, &mut result, target, value, position % value_count)?;
     }
     Ok(result.finish())
+}
+
+/// The positions the one subscript `index` selects in `object` for an assignment of
+/// `value_count` elements, with the names of the positions past the end.
+fn vector_positions<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    object: Local<'s>,
+    index: Local<'s>,
+    value_count: usize,
+) -> R<(Positions, Vec<Local<'s, Chars>>)> {
+    let count = handles::length(context, object);
+    let names = handles::names_of(context, object)?;
+    let (positions, new_names) = resolve_subscript(context, index, count, names, true, Some(call))?;
+    // A single value skips the NA positions, and a longer one cannot say which of its elements
+    // an NA position would have taken.
+    if value_count > 1 && positions.contains(&NA_POSITION) {
+        return Err(handles::error_in(
+            call,
+            "NAs are not allowed in subscripted assignments",
+        ));
+    }
+    Ok((positions, new_names))
+}
+
+/// Raises the error GNU R gives for the one subscript `index` before it looks at the types of
+/// `object[index] <- value`.
+fn check_subscript<'s>(
+    context: &mut Cx<'s>,
+    call: Local<'s>,
+    object: Local<'s>,
+    index: Local<'s>,
+    value_count: usize,
+) -> R<()> {
+    if let Some(dims) = handles::dims(context, object)
+        && matrix_positions(context, object, &dims, index, Some(call))?.is_some()
+    {
+        return Ok(());
+    }
+    vector_positions(context, call, object, index, value_count)?;
+    Ok(())
 }
 
 /// An empty vector of the type `x[i] <- value` gives `x <- NULL` for a value of type `kind`.

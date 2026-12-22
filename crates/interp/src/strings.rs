@@ -26,6 +26,7 @@ use {
         unwind::{R, Unwind, error},
         values::{self, length, na_string, string_at},
     },
+    ::syntax::is_letter,
     fancy_regex::{Regex, RegexBuilder},
     heap::{
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp, is_na_real},
@@ -574,6 +575,9 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             result.set(context, index, handles::na());
             continue;
         }
+        let encoding = handles::encoding(chars);
+        let keeps_encoding =
+            replacement.bytes().is_ascii() || handles::encoding(replacement) == encoding;
         let current = handles::text(chars);
         let replacement = handles::text(replacement);
         let length_in_chars = current.chars().count() as i64;
@@ -593,7 +597,24 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
                 edited.push(character);
             }
         }
-        handles::set_text(context, &mut result, index, &edited)?;
+        // GNU R keeps the string's own encoding unless the replacement has another one; then it
+        // translates both, and the result has none declared.
+        let latin1 = (encoding == Encoding::Latin1 && keeps_encoding)
+            .then(|| {
+                edited
+                    .chars()
+                    .map(u8::try_from)
+                    .collect::<Result<Vec<u8>, _>>()
+            })
+            .and_then(Result::ok);
+        if let Some(bytes) = latin1 {
+            handles::set_bytes(context, &mut result, index, &bytes, Encoding::Latin1)?;
+        } else if keeps_encoding {
+            handles::set_text(context, &mut result, index, &edited)?;
+        } else {
+            let bytes = edited.as_bytes();
+            handles::set_bytes(context, &mut result, index, bytes, Encoding::Native)?;
+        }
     }
     Ok(result.finish().value())
 }
@@ -2087,7 +2108,7 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             let needs_prefix = match (characters.next(), characters.next()) {
                 (None, _) => true,
                 (Some('.'), Some(second)) => second.is_ascii_digit(),
-                (Some(first), _) => !(first.is_alphabetic() || first == '.'),
+                (Some(first), _) => !(is_letter(first) || first == '.'),
             };
             let mut made: String = if needs_prefix {
                 "X".to_owned()
@@ -2095,7 +2116,8 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
                 String::new()
             };
             made.extend(name.chars().map(|character| {
-                if character.is_alphanumeric()
+                if is_letter(character)
+                    || character.is_ascii_digit()
                     || character == '.'
                     || (allow_underscore && character == '_')
                 {
@@ -4639,7 +4661,7 @@ const POSIX_BLANK: &str = r"\t \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{205F
 const POSIX_ALPHA: &str = r"\p{Alphabetic}[\p{Nd}--[0-9]]";
 /// What glibc gives no class but `cntrl`: control characters, and code points Unicode has not
 /// assigned.
-const NOT_GRAPHIC: &str = r"\p{Cc}\p{Cn}\p{Cs}";
+const NOT_GRAPHIC: &str = r"\p{Cc}\p{Cn}";
 const WORD: &str = r"\p{Alphabetic}\p{Nd}_";
 /// TRE's `\d` is ASCII even though its other classes follow the locale.
 const DIGIT: &str = "0-9";
@@ -4886,7 +4908,7 @@ fn bracket_term(chars: &[char], index: usize) -> Option<(char, String, usize)> {
 /// alphabetic, a titlecase letter is both upper and lower case, the line and paragraph
 /// separators are control characters, and punctuation is every graphic character that is not
 /// alphanumeric. The ASCII ones are the `regex` crate's own `[:name:]` classes.
-fn posix_class(name: &str, unicode: bool) -> Option<String> {
+pub(crate) fn posix_class(name: &str, unicode: bool) -> Option<String> {
     const NAMES: &[&str] = &[
         "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
         "upper", "xdigit", "word",

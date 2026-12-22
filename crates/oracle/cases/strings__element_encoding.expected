@@ -1,0 +1,26 @@
+[stdout]
+| [1] "list(NA_integer_, \"a\\\\xffb\")"
+| [1] "\"a\\\\xffb\""
+| [1] "a\\xffb"
+| [1] "c(\"a\", \"a\\\\xffb\")"
+| E deparse(g) translating strings with "bytes" encoding is not allowed 
+| [1] "latin1"  "unknown"
+| [1] 5a 61 66 e9
+| [1] "unknown" "unknown"
+| [1] e2 82 ac 61 66 c3 a9
+| [1] "unknown"
+| [1] 5a 61 66 c3 a8
+| [1] 61 61 66 c3 a8
+| [1] c3 a8 62
+| [1] 61 66 c3 a8
+| [1] 62 61 66 c3 a8
+| [1] 41 41 46 c3 88
+| [1] 62 62 66 c3 a8
+| [1] 61 61 66
+| [1] 61 61 66 c3 a8 61
+[messages]
+[warnings]
+[errors]
+[value]
+raw
+| as.raw(c(0x61, 0x61, 0x66, 0xc3, 0xa8, 0x61))

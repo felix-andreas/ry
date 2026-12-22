@@ -1,0 +1,35 @@
+[stdout]
+| E dimnames(x) <- dn length of 'dimnames' [2] not equal to array extent 
+| , , 1
+| 
+|      a b
+| [1,] 1 3
+| [2,] 2 4
+| 
+| , , 2
+| 
+|      a b
+| [1,] 5 7
+| [2,] 6 8
+| 
+| E dimnames(x) <- dn length of 'dimnames' [2] not equal to array extent 
+| E dimnames(x) <- dn length of 'dimnames' [1] not equal to array extent 
+| E dimnames(x) <- dn length of 'dimnames' [1] not equal to array extent 
+| E `colnames<-`(`*tmp*`, value = "a") attempt to set 'colnames' on an object with less than two dimensions 
+| E dimnames(x) <- dn length of 'dimnames' [1] not equal to array extent 
+| $dim
+| [1] 4 3 4
+| 
+| $dim
+| [1] 4 3 4
+| 
+| E dimnames(x) <- dn length of 'dimnames' [2] not equal to array extent 
+| $dim
+| [1] 4 3 4
+| 
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| list(dim = c(4L, 3L, 4L))

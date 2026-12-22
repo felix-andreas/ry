@@ -42,6 +42,7 @@ use {
         ffi::{CStr, CString, c_char, c_int, c_void},
         fs::{File, OpenOptions},
         io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+        mem::ManuallyDrop,
         net::{Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs},
         path::PathBuf,
         ptr::null_mut,
@@ -542,7 +543,7 @@ pub unsafe fn flush_pending_writes() -> R<()> {
 
 /// Runs `read` over the unread text of the connection `file`, which advances the position it
 /// is given. A closed connection is opened for the call and closed after it, as GNU R's readers
-/// do; on an open one, the text `read` left is pushed back for the next reader.
+/// do; on an open one, the text `read` left waits for the next reader.
 pub unsafe fn with_input<T>(file: Sexp, read: impl FnOnce(&[u8], &mut usize) -> T) -> R<T> {
     let con = resolve_con(file)?.1;
     let was_open = (*con).isopen != 0;
@@ -553,12 +554,12 @@ pub unsafe fn with_input<T>(file: Sexp, read: impl FnOnce(&[u8], &mut usize) -> 
         if (*con).canread == 0 {
             return Err(error("cannot read from this connection"));
         }
-        read_text_rest(con)
+        text_ahead(con)
     })?;
     let mut position = 0;
-    let result = read(&text, &mut position);
-    if was_open && let Some(rest) = text.get(position..).filter(|rest| !rest.is_empty()) {
-        push_back_bytes(con, rest);
+    let result = read(text.unread(), &mut position);
+    if was_open {
+        skip_text(con, text, position)?;
     }
     Ok(result)
 }
@@ -635,6 +636,21 @@ pub unsafe fn is_text_mode(file: Sexp) -> R<bool> {
 
 /// Writes text to a connection the way `cat` and `write.table` do.
 pub unsafe fn print(file: Sexp, text: &[u8]) -> R<()> {
+    print_pieces(file, text, &[])
+}
+
+/// Whether text printed to `file` is converted to another encoding.
+pub unsafe fn reencodes(file: Sexp) -> R<bool> {
+    let con = resolve_con(file)?.1;
+    let builtin = (*con)
+        .write
+        .is_some_and(|method| is_method(method, builtin_write as WriteMethod));
+    Ok(builtin && matches!(device(con)?, Device::File(file) if file.text_encoding.is_some()))
+}
+
+/// [`print()`] for text that GNU R prints piece by piece, with the end of each piece in `ends`: a
+/// character the connection's encoding cannot hold drops the rest of its own piece only.
+pub unsafe fn print_pieces(file: Sexp, text: &[u8], ends: &[usize]) -> R<()> {
     let (slot, con) = resolve_con(file)?;
     // Writing to the current sink is ordinary output, which a split sink also shows.
     if interp()
@@ -650,7 +666,12 @@ pub unsafe fn print(file: Sexp, text: &[u8]) -> R<()> {
         if (*con).canwrite == 0 {
             return Err(error("cannot write to this connection"));
         }
-        method_print(con, text)
+        let mut start = 0;
+        for &end in ends {
+            method_print(con, &text[start..end])?;
+            start = end;
+        }
+        method_print(con, &text[start..])
     })
 }
 
@@ -1407,6 +1428,8 @@ unsafe fn do_gzcon(call: &Call<'_>) -> R<Sexp> {
     (*con).canread = (*inner).canread;
     (*con).canwrite = (*inner).canwrite;
     (*con).text = text as Rboolean;
+    // GNU R leaves this connection non-blocking, whatever the inner one is.
+    (*con).blocking = 0;
     (*con).ex_ptr = (*inner).ex_ptr;
     (*con).id = (*inner).id;
     if let Some(Some(slot_entry)) = entries().get_mut(slot) {
@@ -1506,7 +1529,10 @@ unsafe fn do_text_connection(call: &Call<'_>) -> R<Sexp> {
         open,
         open,
         device,
-        |_| {},
+        |con| {
+            // GNU R leaves a text connection non-blocking.
+            (*con).blocking = 0;
+        },
     )
 }
 
@@ -1631,14 +1657,18 @@ unsafe fn do_read_lines(call: &Call<'_>) -> R<Sexp> {
         // Reading to the end takes the device's bytes in blocks, which costs a fraction of
         // asking the connection for each character.
         let rest = if n < 0 && reads_device_bytes(con)? {
-            Some(read_text_rest(con)?)
+            let text = text_ahead(con)?;
+            for _ in 0..text.pending {
+                read_char(con)?;
+            }
+            Some(text)
         } else {
             None
         };
         let mut offset = 0;
         while n < 0 || (lines.len() as i64) < n {
             let (character, nul) = match &rest {
-                Some(text) => text_line(text, &mut offset, skip_nul, &mut line),
+                Some(text) => text_line(text.unread(), &mut offset, skip_nul, &mut line),
                 None => connection_line(con, skip_nul, &mut line)?,
             };
             if nul && warn {
@@ -2218,7 +2248,21 @@ unsafe fn do_seek(call: &Call<'_>) -> R<Sexp> {
         (*con).save = NO_SAVE;
         (*con).save2 = NO_SAVE;
     }
-    values::scalar_real(method_seek(con, position, origin, side)?)
+    // The device stands past the text it has given to `buff`.
+    let unread = ((*con).buff_stored_len - (*con).buff_pos) as f64;
+    if unread == 0.0 || matches!(side, SeekSide::Write) {
+        return values::scalar_real(method_seek(con, position, origin, side)?);
+    }
+    let current = method_seek(con, f64::NAN, SeekOrigin::Current, side)? - unread;
+    if !position.is_nan() {
+        take_buffer(con);
+        let position = match origin {
+            SeekOrigin::Current => position - unread,
+            SeekOrigin::Start | SeekOrigin::End => position,
+        };
+        method_seek(con, position, origin, side)?;
+    }
+    values::scalar_real(current)
 }
 
 /// `truncate(con)`: cuts the file at the current position.
@@ -2485,17 +2529,20 @@ unsafe fn do_cat(call: &Call<'_>) -> R<Sexp> {
             None => (if first { "NA" } else { "<NA>" }.into(), 4),
         }
     };
-    let mut output = String::new();
+    let mut output = CatOutput {
+        text: String::new(),
+        ends: Vec::new(),
+        reencodes: reencodes(file)?,
+    };
     let mut line_width = 0usize;
     let mut line_count = 0usize;
-    let break_line = |output: &mut String, line_width: &mut usize, line_count: &mut usize| {
-        output.push('\n');
+    let break_line = |output: &mut CatOutput, line_width: &mut usize, line_count: &mut usize| {
+        output.push_str("\n");
         *line_width = 0;
         if label_count > 0 {
             let (label, width) = label_at(*line_count, false);
             *line_width = width + 1;
-            output.push_str(&label);
-            output.push(' ');
+            output.push_str(&format!("{label} "));
         }
         *line_count += 1;
     };
@@ -2545,7 +2592,7 @@ unsafe fn do_cat(call: &Call<'_>) -> R<Sexp> {
             kind => {
                 // GNU R writes each object as it goes, so the objects before this one and the
                 // separator in front of it are already out when the error is raised.
-                cat_text(file, output.as_bytes())?;
+                cat_pieces(file, output.text.as_bytes(), &output.ends)?;
                 return Err(error(format!(
                     "argument {} (type '{}') cannot be handled by 'cat'",
                     item_index + 1,
@@ -2560,8 +2607,7 @@ unsafe fn do_cat(call: &Call<'_>) -> R<Sexp> {
         if item_index == 0 && label_count > 0 && fill_width.is_some() {
             let (label, width) = label_at(line_count, true);
             line_width += width + 1;
-            output.push_str(&label);
-            output.push(' ');
+            output.push_str(&format!("{label} "));
             line_count += 1;
         }
         let mut separator = separator_width(piece_count);
@@ -2588,15 +2634,38 @@ unsafe fn do_cat(call: &Call<'_>) -> R<Sexp> {
     // there was nothing to print.
     let newline_separator = (0..separator_count).any(|index| separator_at(index).contains('\n'));
     if fill_width.is_some() || newline_separator {
-        output.push('\n');
+        output.push_str("\n");
     }
-    cat_text(file, output.as_bytes())?;
+    cat_pieces(file, output.text.as_bytes(), &output.ends)?;
     Ok(nil())
+}
+
+/// What one `cat()` prints.
+struct CatOutput {
+    text: String,
+    /// The end of each piece GNU R prints on its own, recorded only when the connection
+    /// `reencodes`.
+    ends: Vec<usize>,
+    reencodes: bool,
+}
+
+impl CatOutput {
+    fn push_str(&mut self, piece: &str) {
+        self.text.push_str(piece);
+        if self.reencodes {
+            self.ends.push(self.text.len());
+        }
+    }
 }
 
 /// Writes text to a connection as `cat(text, file = file, sep = "")` does.
 pub unsafe fn cat_text(file: Sexp, text: &[u8]) -> R<()> {
-    print(file, text)?;
+    cat_pieces(file, text, &[])
+}
+
+/// [`cat_text`] with the piece ends [`print_pieces`] takes.
+unsafe fn cat_pieces(file: Sexp, text: &[u8], ends: &[usize]) -> R<()> {
+    print_pieces(file, text, ends)?;
     // GNU R flushes the connection after `cat`, so a reader opened on the same file sees the
     // text at once, although `writeLines` stays buffered. A connection `print` opened is
     // closed again, which flushed it already.
@@ -2958,6 +3027,7 @@ unsafe fn close_slot(slot: usize) -> R<c_int> {
 
 unsafe fn free_rconn(con: Rconnection, builtin: bool) {
     clear_push_back_lines(con);
+    take_buffer(con);
     if builtin && !(*con).private.is_null() {
         drop(Box::from_raw((*con).private as *mut Device));
     }
@@ -3086,6 +3156,7 @@ fn fifo_open(
 }
 
 unsafe fn open_con(con: Rconnection) -> R<()> {
+    take_buffer(con);
     if !method_open(con)? {
         let writes = parse_mode(&mode_of(con)).is_some_and(|mode| mode.write);
         if class_of(con) == "url-libcurl" && !writes {
@@ -3188,6 +3259,11 @@ unsafe fn read_char(con: Rconnection) -> R<c_int> {
         }
         return Ok(character as c_int);
     }
+    device_char(con)
+}
+
+/// One character of the device's text, which leaves the character after a lone `\r` in `save`.
+unsafe fn device_char(con: Rconnection) -> R<c_int> {
     if (*con).save != NO_SAVE {
         let character = (*con).save;
         (*con).save = NO_SAVE;
@@ -3208,30 +3284,96 @@ unsafe fn read_char(con: Rconnection) -> R<c_int> {
     Ok(character)
 }
 
-/// Whether pushback or a saved look-ahead character is still waiting to be read.
-unsafe fn has_buffered_input(con: Rconnection) -> bool {
-    (*con).save2 != NO_SAVE || (*con).nPushBack > 0 || (*con).save != NO_SAVE
+/// The text a read of an open connection has ahead of it, as [`read_char`] would deliver it.
+/// The device's text sits in one buffer that moves between the connection's `buff` and this
+/// value, so a reader that takes a few lines per call copies no text it leaves behind.
+struct TextAhead {
+    bytes: Vec<u8>,
+    /// Where the unread text starts in `bytes`.
+    start: usize,
+    /// How many of the unread bytes are copies of pushback and look-ahead, which the
+    /// connection keeps until [`skip_text`] drops them.
+    pending: usize,
 }
 
-/// Everything a text read would still see, as [`read_char`] would deliver it. A built-in
-/// device is read in bulk once the pushback and look-ahead are used up.
-unsafe fn read_text_rest(con: Rconnection) -> R<Vec<u8>> {
-    let mut text = Vec::new();
-    while has_buffered_input(con) {
-        let character = read_char(con)?;
-        if character == EOF {
-            return Ok(text);
-        }
-        text.push(character as u8);
+impl TextAhead {
+    fn unread(&self) -> &[u8] {
+        self.bytes.get(self.start..).unwrap_or_default()
     }
+}
+
+/// Reads the device to its end and returns all the unread text. The connection has to get the
+/// text back with [`skip_text`], unless it closes.
+unsafe fn text_ahead(con: Rconnection) -> R<TextAhead> {
+    let mut pending = Vec::new();
+    let mut ended = false;
+    if (*con).save2 != NO_SAVE {
+        pending.push((*con).save2 as u8);
+    }
+    for index in (0..(*con).nPushBack as usize).rev() {
+        let line = c_text(*(*con).PushBack.add(index));
+        let read = if index + 1 == (*con).nPushBack as usize {
+            (*con).posPushBack as usize
+        } else {
+            0
+        };
+        pending.extend_from_slice(line.get(read..).unwrap_or_default());
+    }
+    if (*con).save == EOF {
+        (*con).save = NO_SAVE;
+        ended = true;
+    } else if (*con).save != NO_SAVE {
+        pending.push((*con).save as u8);
+    }
+    let (mut bytes, mut start) = take_buffer(con);
+    if !ended && let Err(unwind) = read_device_text(con, &mut bytes) {
+        store_buffer(con, bytes, start);
+        return Err(unwind);
+    }
+    match start.checked_sub(pending.len()) {
+        Some(before) => {
+            if let Some(space) = bytes.get_mut(before..start) {
+                space.copy_from_slice(&pending);
+            }
+            start = before;
+        }
+        None => {
+            bytes.splice(..start, pending.iter().copied());
+            start = 0;
+        }
+    }
+    Ok(TextAhead {
+        bytes,
+        start,
+        pending: pending.len(),
+    })
+}
+
+/// Gives a connection its text back with the first `count` unread characters read.
+unsafe fn skip_text(con: Rconnection, text: TextAhead, count: usize) -> R<()> {
+    let TextAhead {
+        bytes,
+        start,
+        pending,
+    } = text;
+    let from_device = count.saturating_sub(pending);
+    store_buffer(con, bytes, start + pending + from_device);
+    for _ in 0..count.min(pending) {
+        read_char(con)?;
+    }
+    Ok(())
+}
+
+/// Appends the rest of the device's text to `text`. A built-in device is read in bulk.
+unsafe fn read_device_text(con: Rconnection, text: &mut Vec<u8>) -> R<()> {
     let builtin = (*con)
         .fgetc
         .is_some_and(|method| is_method(method, builtin_fgetc as IntMethod));
     if !builtin {
         loop {
-            let character = read_char(con)?;
+            let character = device_char(con)?;
             if character == EOF {
-                return Ok(text);
+                return Ok(());
             }
             text.push(character as u8);
         }
@@ -3243,15 +3385,15 @@ unsafe fn read_text_rest(con: Rconnection) -> R<Vec<u8>> {
     loop {
         let filled = text.len();
         text.resize(filled + block, 0);
-        let count = device_read(con, text.get_mut(filled..).unwrap_or_default())?;
-        text.truncate(filled + count);
-        if count == 0 {
+        let count = device_read(con, text.get_mut(filled..).unwrap_or_default());
+        text.truncate(filled + *count.as_ref().unwrap_or(&0));
+        if count? == 0 {
             break;
         }
         block = (block * 2).min(READ_CHUNK);
     }
     let Some(first) = memchr(b'\r', text.get(start..).unwrap_or_default()) else {
-        return Ok(text);
+        return Ok(());
     };
     // `read_char` reads the character after a `\r` to drop a `\n`. The bytes are folded in
     // place: the write position never passes the read position.
@@ -3285,7 +3427,48 @@ unsafe fn read_text_rest(con: Rconnection) -> R<Vec<u8>> {
         kept += 1;
     }
     text.truncate(kept);
-    Ok(text)
+    Ok(())
+}
+
+/// Takes the text a bulk read left in `buff`, with the position its unread part starts at.
+unsafe fn take_buffer(con: Rconnection) -> (Vec<u8>, usize) {
+    if (*con).buff.is_null() {
+        return (Vec::new(), 0);
+    }
+    let bytes = Vec::from_raw_parts((*con).buff, (*con).buff_stored_len, (*con).buff_len);
+    let position = (*con).buff_pos;
+    (*con).buff = null_mut();
+    (*con).buff_len = 0;
+    (*con).buff_stored_len = 0;
+    (*con).buff_pos = 0;
+    (bytes, position)
+}
+
+/// Leaves the text of `bytes` from `position` on for the next read, over an empty `buff`.
+unsafe fn store_buffer(con: Rconnection, bytes: Vec<u8>, position: usize) {
+    if position >= bytes.len() {
+        return;
+    }
+    let mut bytes = ManuallyDrop::new(bytes);
+    (*con).buff = bytes.as_mut_ptr();
+    (*con).buff_len = bytes.capacity();
+    (*con).buff_stored_len = bytes.len();
+    (*con).buff_pos = position;
+}
+
+/// Copies buffered text into `target` and returns how many bytes it held.
+unsafe fn read_buffer(con: Rconnection, target: &mut [u8]) -> usize {
+    let unread = (*con).buff_stored_len - (*con).buff_pos;
+    if unread == 0 {
+        return 0;
+    }
+    let count = unread.min(target.len());
+    std::ptr::copy_nonoverlapping((*con).buff.add((*con).buff_pos), target.as_mut_ptr(), count);
+    (*con).buff_pos += count;
+    if count == unread {
+        take_buffer(con);
+    }
+    count
 }
 
 unsafe fn pop_push_back(con: Rconnection) {
@@ -3984,6 +4167,10 @@ unsafe fn method_destroy(con: Rconnection) -> R<()> {
 }
 
 unsafe fn method_fgetc(con: Rconnection) -> R<c_int> {
+    let mut byte = [0];
+    if read_buffer(con, &mut byte) == 1 {
+        return Ok(byte[0] as c_int);
+    }
     let method = (*con).fgetc.ok_or_else(|| missing("getc"))?;
     if is_method(method, builtin_fgetc as IntMethod) {
         return device_fgetc(con);
@@ -5137,6 +5324,15 @@ unsafe fn device_fgetc(con: Rconnection) -> R<c_int> {
 
 /// Reads up to `buffer.len()` bytes, fewer only at the end of the data.
 unsafe fn device_read(con: Rconnection, buffer: &mut [u8]) -> R<usize> {
+    let buffered = read_buffer(con, buffer);
+    if buffered > 0 {
+        let rest = buffer.get_mut(buffered..).unwrap_or_default();
+        return Ok(if rest.is_empty() {
+            buffered
+        } else {
+            buffered + device_read(con, rest)?
+        });
+    }
     match device(con)? {
         Device::Standard(Standard::Input) => match crate::session::read_script_input(buffer) {
             Some(count) => Ok(count),

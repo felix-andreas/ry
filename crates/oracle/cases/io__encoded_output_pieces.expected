@@ -1,0 +1,22 @@
+[stdout]
+|  [1] 22 67 72 f6 df 65 22 0a 22 31 22 20 22 61 22 0a 22 32 22 20 22 0a
+| [1] "gr\xf6\xdfe" "1"           "a"           "2"           "\n"         
+|  [1] 22 67 72 f6 df 65 22 0a 22 32 22 20 22 0a 22 31 22 20 22 61 22 0a
+| [1] "ac\nx z\n"
+| [1] "acxz\n"
+| [1] "x y  zab"
+[messages]
+[warnings]
+- invalid char string in output conversion (in write.table(v, "f", fileEncoding = "latin1"))
+- EOF within quoted string (in scan("f", "", quiet = TRUE))
+- invalid char string in output conversion (in write.table(v[2:1, , drop = FALSE], "f", fileEncoding = "latin1"))
+- invalid char string in output conversion (in writeLines(c("a日b", "c"), con))
+- invalid char string in output conversion (in cat("x日\\n", "z\\n", file = con))
+- invalid char string in output conversion (in writeLines(c("a日b", "c"), con, sep = ""))
+- invalid char string in output conversion (in cat("x日\\n", "z\\n", file = con, sep = ""))
+- invalid char string in output conversion (in cat("x日", "y", "日", "z", file = con))
+- invalid char string in output conversion (in cat("x日", "y", "日", "z", file = con))
+[errors]
+[value]
+character
+| "x y  zab"

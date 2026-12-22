@@ -16,6 +16,7 @@ use {
         records::NativeKind,
     },
     std::cell::Cell,
+    syntax::is_letter,
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -264,7 +265,7 @@ pub fn is_syntactic(name: &str) -> bool {
     }
     let mut characters = name.chars();
     let first = characters.next().unwrap_or(' ');
-    if !(first.is_alphabetic() || first == '.') {
+    if !(is_letter(first) || first == '.') {
         return false;
     }
     if first == '.'
@@ -273,8 +274,9 @@ pub fn is_syntactic(name: &str) -> bool {
     {
         return false;
     }
-    name.chars()
-        .all(|character| character.is_alphanumeric() || character == '.' || character == '_')
+    name.chars().all(|character| {
+        is_letter(character) || character.is_ascii_digit() || matches!(character, '.' | '_')
+    })
 }
 
 /// A symbol's name, with backticks when it is not syntactic.
@@ -1449,6 +1451,9 @@ impl Deparser {
         if name == values::na_string() {
             self.print("\"NA\" = ");
             return;
+        }
+        if let Err(failure) = values::refuse_bytes_in(name) {
+            self.failure.get_or_insert(failure);
         }
         // GNU R writes the name as it is between the quotes, with no escapes.
         let text = char_str(name);

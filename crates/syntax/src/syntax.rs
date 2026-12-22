@@ -21,7 +21,8 @@ pub use {
     kind::SyntaxKind,
     lexer::{
         EscapeError, EscapeErrorKind, EscapePiece, I64TextError, NumberType, Token, exact_i64,
-        is_syntactic_name, lex, raw_string_content, split_number_suffix, unescape_quoted,
+        is_letter, is_syntactic_name, lex, raw_string_content, split_number_suffix,
+        unescape_quoted,
     },
     parser::{infix_binding_power, parse},
     text_size::{TextLen, TextRange, TextSize},

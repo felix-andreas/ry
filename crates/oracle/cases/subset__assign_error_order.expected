@@ -1,0 +1,28 @@
+[stdout]
+| E NULL cannot allocate vector of size 39.1 Gb 
+| E x[c(-1, 2)] <- quote(a) only 0's may be mixed with negative subscripts 
+| E x[["a", "b"]] <- 1 [[ ]] improper number of subscripts 
+| E x[c(-1, 2)] <- as.name("a") only 0's may be mixed with negative subscripts 
+| E l[c(-1, 2)] <- NULL only 0's may be mixed with negative subscripts 
+| E x[c(-1, NA)] <- 1L only 0's may be mixed with negative subscripts 
+| E x["a"] <- quote(a) incompatible types (from integer to symbol) in subassignment type fix 
+| E x[quote(a)] <- quote(b) invalid subscript type 'symbol' 
+| E x[5e+09] <- quote(b) incompatible types (from integer to symbol) in subassignment type fix 
+| E x[quote(a)] <- 1L invalid subscript type 'symbol' 
+| E x[quote(a)] <- quote(b) invalid subscript type 'symbol' 
+| E x[quote(a)] <- quote(b + 1) invalid subscript type 'symbol' 
+| E x[sum] <- sum invalid subscript type 'builtin' 
+| E x[list(1)] <- quote(b) invalid subscript type 'list' 
+| E x[[quote(a)]] <- quote(b) long vectors not supported yet: subassign.c:1861 
+| E x[quote(a)] invalid subscript type 'symbol' 
+| E l[quote(a)] <- 1L invalid subscript type 'symbol' 
+| E l[quote(a)] <- sum invalid subscript type 'symbol' 
+| E l[quote(a)] <- quote(a + b) invalid subscript type 'symbol' 
+| E l[quote(a)] <- NULL invalid subscript type 'symbol' 
+| E l[sum] <- list() invalid subscript type 'builtin' 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL
