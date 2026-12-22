@@ -2689,6 +2689,26 @@ The end-to-end guard rests on the corpus suites.
 - **Migration fuzz** (`just bench-migrate`). At 300,000 lines only finance has data.table code to rewrite: `ry migrate data-table --write` makes 826 rewrites in 398 files, and the 821 table module instances give the same checksums after migration.
 - **Editor latency on column strings.** Completion inside `Expr.col("")` at the end of a 1,650-line pipeline script in a 30,000-line project takes about 30 ms for the first request after opening, 2 ms settled, and 2 ms at the median (14 ms at the 95th percentile) right after typing in the string, in a release build. A debug build is about 25 times slower.
 
+## Open: differences from GNU R that `oracle fuzz` finds
+
+Thirteen causes, found with 60 fresh seeds (15 of each kind) against GNU R 4.6.2, where 19 of the 60 programs hit at least one. Each snippet gives ry's result, then GNU R's. Silent wrong values come first. Fix these, then run several hundred fresh seeds of each kind and fix what they find.
+
+- `file.path(as.Date("2024-01-31"), "x")`: `"19753/x"`, `"2024-01-31/x"`. `file.path(factor("q"), "x")`: `"1/x"`, `"q/x"`.
+- `x <- c(1, 2); x[c("", "")] <- 9; length(x)`: 3, 4 (an empty name never matches, itself included).
+- `as.character(structure(5L, levels = "a", class = "factor"))`: `NA`, error "malformed factor".
+- `intToUtf8(factor("a"))`: `"\001"`, error "must be an integer vector".
+- `rbind(list(1), sum)`: a 2x1 matrix, error "cannot coerce type 'builtin'".
+- `rep.int(factor(character(0)), c(1L, 1L))` (reached through `stack()`): an empty factor, error "invalid 'times' value".
+- `dim(nchar(matrix(list(1, 2), 1)))`: `1 2`, `NULL`.
+- `x <- structure(list(1), note = "n"); x$b <- 2; names(attributes(x))`: `note, names`, `names, note`.
+- `Map(function(a, b) a, 1:3, 1:2)` and `mapply`: no warning, "longer argument not a multiple of length of shorter" (8 of the 60 programs).
+- `sprintf("%g", 1+2i)`: error "unsupported type", `"1"` with a warning.
+- `order(as.raw(255))` (reached through `factor()`): error "unimplemented type 'raw'", `1`.
+- Printing `"\U01e240"` (an unassigned code point): the raw character, `"\U{01e240}"`.
+- `log2(0i)`: the warning names `"log"`, `"log2"`.
+
+The generators also emit GNU R quirks they should avoid (`development/design/fuzzing.md`): an alternative that matches empty in `gregexpr(perl = TRUE)` on non-ASCII text, a non-ASCII column name in a printed `table()`, and `round()` of a zero-column complex matrix. `compiler::cmpfun` accepts an invalid assignment target such as `(1 == b) <- 2`, which GNU R's compiler refuses even inside `quote`.
+
 ## Open: the runtime
 
 What steps 2 to 4 of `development/design/r-runtime.md` left for later, most pressing first.
