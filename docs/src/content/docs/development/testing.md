@@ -828,9 +828,14 @@ GNU R, tier 0 and the JIT, and under collection stress against ry unstressed. Me
 builtin, api, io and language programs run under tier 0 and the forced JIT, which must agree with
 each other, print no `DIFFERENT` and never crash (`fuzz_metamorphic_forms_agree_across_tiers`,
 `fuzz_builtins_agree_across_tiers`, `fuzz_api_calls_agree_across_tiers`,
-`fuzz_io_round_trips_agree_across_tiers`, `fuzz_language_constructs_agree_across_tiers`); their
-comparison with GNU R is the long run's, because ry differs from GNU R on many builtin and api
-programs and a default test must pass. Parser programs run under GNU R and tier 0, which must
+`fuzz_io_round_trips_agree_across_tiers`, `fuzz_language_constructs_agree_across_tiers`); the
+release gate's stress jobs compare the metamorphic and language kinds with GNU R, and the long run
+compares every kind, because ry differs from GNU R on some builtin, api and io programs and a gate
+must pass. The bounded passes and the gate replay fixed seeds, so a new kind of bug shows only in a
+run from a fresh base: `just fuzz-ci`, which the Fuzz workflow runs, takes the clock's time as its
+base and prints a replay command for each finding. An error entry in which GNU R itself is at fault
+(`REFERENCE_BUGS` in `fuzz.rs`), or that compares a factor's codes with another object, does not
+count as a difference. Parser programs run under GNU R and tier 0, which must
 agree on every fragment (`fuzz_parser_matches_gnu_r`). Frame programs run under GNU R with the model, tier 0 and the JIT, which must agree, together with fixed programs that pin past fixes (`fuzz_frame_queries_match_their_model`). A construct ry and GNU R are known to read
 differently is not generated: `oracle::parser::known_difference` names each one, the backlog
 lists it under "Differences the fuzz kinds report", and an entry leaves the function with its fix.

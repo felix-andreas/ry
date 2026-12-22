@@ -4248,7 +4248,6 @@ fn delete_elements<'s>(
         .copied()
         .unwrap_or_else(handles::missing_argument);
     let stretch = logical_stretch(context, index);
-    let original = object;
     let mut object = object;
     if stretch > handles::length(context, object) {
         object = grow(context, object, None, stretch, false)?.finish();
@@ -4257,7 +4256,7 @@ fn delete_elements<'s>(
     let names = handles::names_of(context, object)?;
     let (positions, _) = resolve_subscript(context, index, count, names, true, Some(call))?;
     if positions.is_empty() {
-        return Ok(original);
+        return Ok(object);
     }
     let needed = positions
         .iter()

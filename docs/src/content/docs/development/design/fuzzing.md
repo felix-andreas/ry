@@ -32,7 +32,8 @@ four things hold at once:
 3. **The finding is small.** A 200-line generated program is not a bug report. The same failure
    in five lines is.
 4. **There are enough executions, aimed well.** The eight seeds per kind in the default suite
-   keep the harness working. Thousands find the shallow bugs, and only feedback from the runtime
+   and the release gate's fixed seeds keep the harness working and old fixes in place, but they find
+   nothing new. Thousands find the shallow bugs, and only feedback from the runtime
    finds the deep ones.
 
 ## The ideas, and what ry does with each
