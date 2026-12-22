@@ -101,9 +101,9 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// loop [`SAVING_PER_LOOP_START`]. A call compiled code inlines into the caller's frame saves
 /// about [`SAVING_PER_CALL`], an estimate. Running an instruction through tier 0's fast handler
 /// costs more than tier 0 does: [`FAST_READ_COST`] for an element read and [`FAST_STORE_COST`]
-/// for a store, while a builtin call through its direct entry, which boxes the arguments again,
-/// costs [`DIRECT_ENTRY_COST`]. A body whose saving does not exceed these costs never compiles
-/// on its own, however hot it is; its calls from compiled code can still be inlined there.
+/// for a store. A builtin call whose signals wait for tier 0 costs about what tier 0's does, so
+/// it counts for nothing. A body whose saving does not exceed these costs never compiles on its
+/// own, however hot it is; its calls from compiled code can still be inlined there.
 ///
 /// A closure call whose callee has compiled code enters that code directly, through the frame
 /// tier 0 pushes for its own calls, and costs about [`DIRECT_CALL_COST`] more than tier 0's
@@ -142,7 +142,6 @@ const SAVING_PER_ASSIGNMENT: u64 = 75;
 const SAVING_PER_LOOP_START: u64 = 260;
 const FAST_READ_COST: u64 = 30;
 const FAST_STORE_COST: u64 = 130;
-const DIRECT_ENTRY_COST: u64 = 155;
 const DIRECT_CALL_COST: u64 = 140;
 const OWN_CALL_COST: u64 = 285;
 const SAVING_PER_CALL: u64 = 1000;
@@ -588,7 +587,6 @@ fn handed_back(work: Work) -> u64 {
         + CALL_STEP_COST * work.call_steps as u64
         + FAST_READ_COST * work.fast_reads as u64
         + FAST_STORE_COST * work.fast_stores as u64
-        + DIRECT_ENTRY_COST * work.direct_entries as u64
         + DIRECT_CALL_COST * work.direct_calls as u64
         + OWN_CALL_COST * work.own_calls as u64
         + WRITE_BACK_COST * work.writes as u64
@@ -1176,7 +1174,7 @@ unsafe fn compile_in<'a>(
                     eprintln!(
                         "jit: {} would leave to tier 0 ({} arithmetic, {} comparisons, {} native, \
                          {} calls, {} frames, {} assignments, {} fast reads, {} fast stores, \
-                         {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes; \
+                         {} steps, {} call steps, {} direct calls, {} own calls, {} writes; \
                          saving {} a call): {}",
                         describe(machine.code),
                         work.whole.arithmetic,
@@ -1187,7 +1185,6 @@ unsafe fn compile_in<'a>(
                         work.whole.assignments,
                         work.whole.fast_reads,
                         work.whole.fast_stores,
-                        work.whole.direct_entries,
                         work.whole.steps,
                         work.whole.call_steps,
                         work.whole.direct_calls,
@@ -1245,7 +1242,7 @@ unsafe fn compile_in<'a>(
         if logging() {
             let steps = tier0_steps(&plan, machine.code);
             eprintln!(
-                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} direct entries, {} steps, {} call steps, {} direct calls, {} own calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
+                "jit: compiled {} ({trigger:?}, {} words) in {} us (analysis {} us, codegen {} us; {size} bytes; {} speculations{}; {} arithmetic, {} comparisons, {} native, {} calls, {} assignments, {} fast reads, {} fast stores, {} steps, {} call steps, {} direct calls, {} own calls, {} writes, {} inlined, {} frames, {} loops; tier 0 runs: {})",
                 describe(machine.code),
                 values::ints(machine.code.car()).len(),
                 (planned + generated).as_micros(),
@@ -1260,7 +1257,6 @@ unsafe fn compile_in<'a>(
                 work.whole.assignments,
                 work.whole.fast_reads,
                 work.whole.fast_stores,
-                work.whole.direct_entries,
                 work.whole.steps,
                 work.whole.call_steps,
                 work.whole.direct_calls,

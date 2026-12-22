@@ -1531,9 +1531,6 @@ pub struct Work {
     pub fast_reads: usize,
     /// The stores into a vector compiled code runs through tier 0's fast handler.
     pub fast_stores: usize,
-    /// The builtin calls compiled code makes through the builtin's direct entry, which boxes
-    /// the arguments again for the call.
-    pub direct_entries: usize,
     /// The variables compiled code writes back to the frame before those instructions: one
     /// for each variable that may differ from the frame before each step that can read it.
     pub writes: usize,
@@ -1563,7 +1560,6 @@ impl Work {
             own_calls: self.own_calls + weight * other.own_calls,
             fast_reads: self.fast_reads + weight * other.fast_reads,
             fast_stores: self.fast_stores + weight * other.fast_stores,
-            direct_entries: self.direct_entries + weight * other.direct_entries,
             writes: self.writes + weight * other.writes,
             rewrites: self.rewrites + weight * other.rewrites,
             loads: self.loads + weight * other.loads,
@@ -1586,7 +1582,6 @@ impl Work {
             own_calls: self.own_calls.saturating_sub(part.own_calls),
             fast_reads: self.fast_reads.saturating_sub(part.fast_reads),
             fast_stores: self.fast_stores.saturating_sub(part.fast_stores),
-            direct_entries: self.direct_entries.saturating_sub(part.direct_entries),
             writes: self.writes.saturating_sub(part.writes),
             rewrites: self.rewrites.saturating_sub(part.rewrites),
             loads: self.loads.saturating_sub(part.loads),
@@ -1898,8 +1893,8 @@ impl Plan<'_> {
                     native: 1,
                     ..Work::default()
                 },
-                // A step that runs tier 0's fast handler, or a builtin's direct entry, makes
-                // no round trip through the stepping helper and writes nothing back.
+                // A step that runs tier 0's fast handler makes no round trip through the
+                // stepping helper and writes nothing back.
                 Action::Step {
                     fast: Fast::Read, ..
                 } => Work {
@@ -1913,13 +1908,11 @@ impl Plan<'_> {
                     fast_stores: 1,
                     ..Work::default()
                 },
+                // A builtin call whose signals wait costs about what tier 0's call does.
                 Action::Step {
                     effect: Effect::PureUnlessObserved,
                     ..
-                } if inst.op == Op::CallBuiltin => Work {
-                    direct_entries: 1,
-                    ..Work::default()
-                },
+                } if inst.op == Op::CallBuiltin => Work::default(),
                 // A step that may run R code writes back every variable that may be dirty.
                 Action::Step {
                     effect: Effect::Opaque,

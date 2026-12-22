@@ -8152,18 +8152,22 @@ pub unsafe fn call_builtin_step(
         let registers = register_address(machine.base);
         let operand = |index: usize| *code.add(pc + 1 + index) as usize;
         let function = *registers.add(operand(1));
-        let value = positional_call_value(
+        return call_positional(
             eval::builtin_def(function)?,
             function,
             pool_entry(constants, operand(2)),
             std::slice::from_raw_parts(registers.add(operand(3)), operand(4)),
-            *register_address(machine.header),
-        )?;
-        if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
-            *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
-        }
-        *registers.add(operand(0)) = value;
-        return Ok(());
+            || CallSite {
+                interp: interp(),
+                header: register_address(machine.header),
+            },
+            |value| {
+                if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
+                    *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
+                }
+                *registers.add(operand(0)) = value;
+            },
+        );
     }
     let state = stepper.state(machine);
     let instruction = Instruction {
@@ -12050,28 +12054,9 @@ unsafe fn op_call_builtin(state: &mut Activation<'_, '_>, instruction: Instructi
         instruction.output(0, value);
         return Ok(Flow::Next);
     }
-    // The direct entry takes no empty argument, and a named one only if it takes names. An entry
-    // that passes its arguments on by position ([`DirectNames::Ignored`]) leaves the name
-    // `PACKAGE`, which `.Call` reads, to the full call.
-    let suits_direct = || {
-        let mut cell = call.cdr();
-        while cell != nil() {
-            let tag = cell.tag();
-            if cell.car() == missing_arg()
-                || (tag != nil()
-                    && (definition.direct_names == DirectNames::Refused
-                        || (definition.direct_names == DirectNames::Ignored
-                            && tag == symbols().package_arg)))
-            {
-                return false;
-            }
-            cell = cell.cdr();
-        }
-        true
-    };
     if definition.direct.is_some()
         && definition.checks.replacement == Replacement::None
-        && suits_direct()
+        && direct_arguments(call.cdr(), definition.direct_names)
     {
         let values = std::slice::from_raw_parts(instruction.registers.add(first), count);
         if let Some(value) = eval::call_direct(definition, call, values)? {
@@ -12115,37 +12100,61 @@ unsafe fn op_call_builtin_positional(
         instruction.operand(4),
     );
     let definition = eval::builtin_def(function)?;
-    let value = positional_call_value(definition, function, call, values, *state.header)?;
-    state.record(instruction.at, value);
-    instruction.output(0, value);
-    Ok(Flow::Next)
+    let (interp, header) = (&raw const state.interp, &raw const state.header);
+    call_positional(
+        definition,
+        function,
+        call,
+        values,
+        || CallSite {
+            interp: *interp,
+            header: *header,
+        },
+        |value| {
+            state.record(instruction.at, value);
+            instruction.output(0, value);
+            Flow::Next
+        },
+    )
 }
 
-/// The value of the call `call` of the builtin `function`, defined by `definition`, with the
-/// positional arguments `values`: from the builtin's unary or direct entry, or from the full
-/// call where neither answers. `values` are registers of the calling activation, and `env` is
-/// what its header holds. The caller releases the handles the call roots.
+/// What [`call_positional`] reads of the calling activation.
+pub struct CallSite {
+    pub interp: *mut Interp,
+    pub header: *const Sexp,
+}
+
+/// Calls the builtin `function`, defined by `definition`, for `call` with the positional
+/// arguments `values`, which are registers of the calling activation: through the builtin's
+/// unary or direct entry, or the full call where neither answers. The caller releases the
+/// handles the call roots.
+///
+/// Each path passes its value to `finish` and reads `site` only where it needs it, because
+/// joining the paths or reading the activation before the entry runs costs every builtin call
+/// in tier 0 several instructions.
 #[inline(always)]
-pub unsafe fn positional_call_value(
+pub unsafe fn call_positional<T>(
     definition: &'static BuiltinDef,
     function: Sexp,
     call: Sexp,
     values: &[Sexp],
-    env: Sexp,
-) -> R<Sexp> {
+    site: impl Fn() -> CallSite,
+    finish: impl FnOnce(Sexp) -> T,
+) -> R<T> {
     if let [value] = values
         && let Some(unary) = definition.unary
         && let Some(value) = unary(*value)?
     {
-        interp().visible = true;
-        return Ok(value);
+        (*site().interp).visible = true;
+        return Ok(finish(value));
     }
     if definition.direct.is_some()
         && definition.checks.replacement == Replacement::None
         && let Some(value) = eval::call_direct(definition, call, values)?
     {
-        return Ok(value);
+        return Ok(finish(value));
     }
+    let env = *site().header;
     // The arguments copy the registers, which keep the same values, rooted, until the
     // instruction writes its result: a nested call's registers start above this frame's, and
     // growing the register file carries them over. So they need no root of their own.
@@ -12157,7 +12166,7 @@ pub unsafe fn positional_call_value(
             || values
                 .iter()
                 .any(|value| value.is_object() || value.has_gp(gp::S4_OBJECT)));
-    eval::with_positional_args(
+    let value = eval::with_positional_args(
         values.len(),
         |index| {
             values
@@ -12172,7 +12181,27 @@ pub unsafe fn positional_call_value(
                 eval::call_builtin_positional(definition, call, function, args, env)
             }
         },
-    )
+    )?;
+    Ok(finish(value))
+}
+
+/// Whether a call's arguments suit the builtin's direct entry: none is empty, and none is named
+/// unless the entry takes names. An entry that passes its arguments on by position
+/// ([`DirectNames::Ignored`]) leaves the name `PACKAGE`, which `.Call` reads, to the full call.
+#[inline]
+unsafe fn direct_arguments(mut cell: Sexp, names: DirectNames) -> bool {
+    while cell != nil() {
+        let tag = cell.tag();
+        if cell.car() == missing_arg()
+            || (tag != nil()
+                && (names == DirectNames::Refused
+                    || (names == DirectNames::Ignored && tag == symbols().package_arg)))
+        {
+            return false;
+        }
+        cell = cell.cdr();
+    }
+    true
 }
 
 #[inline(always)]
@@ -13839,7 +13868,7 @@ unsafe fn slot_use_method(
 ///
 /// `target` is the slot that `target <- call` assigns when the call's first argument reads it
 /// (`x <- f(x, ...)`): the builtin may then update that value in place when the slot holds its
-/// only reference (see [`slot_reusable`]).
+/// only reference ([`slot_owns`]).
 unsafe fn slot_builtin_call(
     state: &Activation<'_, '_>,
     call: Sexp,
@@ -13903,25 +13932,21 @@ unsafe fn slot_builtin_call(
     }
     match target {
         Some(slot) if definition.reuses_first_argument => {
-            let reusable = slot_reusable(state, slot, &args);
+            // The update may happen in place when no other argument is the same object and the
+            // slot owns it. A slot frame without an environment is visible to nothing else, so
+            // the slot's reference is the binding's; a value bound through a promise stays
+            // shared with the promise, which the call's argument list still holds.
+            let reusable = args.split_first().and_then(|(first, others)| {
+                let subject = first.value;
+                (*slot == subject
+                    && others.iter().all(|other| other.value != subject)
+                    && slot_owns(state, subject))
+                .then_some(subject)
+            });
             eval::call_builtin_reusing(definition, call, function, &args, env, reusable).map(Some)
         }
         _ => eval::call_builtin(definition, call, function, &args, env).map(Some),
     }
-}
-
-/// The first argument of `x <- f(x, ...)` when the update may happen in place: `slot`, the slot
-/// of `x`, holds the value itself and is its only reference, no other argument is the same
-/// object, and no register of the slot frame's expressions holds it uncounted. A slot frame
-/// without an environment is visible to nothing else, so the slot's reference is the binding's;
-/// a value bound through a promise stays shared with the promise, which the call's argument
-/// list still holds.
-unsafe fn slot_reusable(state: &Activation<'_, '_>, slot: *mut Sexp, args: &[Arg]) -> Option<Sexp> {
-    let subject = args.first()?.value;
-    if *slot != subject || args[1..].iter().any(|arg| arg.value == subject) {
-        return None;
-    }
-    slot_owns(state, subject).then_some(subject)
 }
 
 /// Whether a value a slot of the frame holds directly is that slot's alone: its only reference
