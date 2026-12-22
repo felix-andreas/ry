@@ -269,21 +269,6 @@ token level. The parser attaches a trailing comment *inside* an expression node,
 where a closing token goes has to look at tokens, never at whole elements. See
 `crates/format/src/format.rs` and the fixtures under `crates/format/tests/format/`.
 
-## Writing: one idea three ways
-
-`AGENTS.md`, "How to write", sets the rules for everything an agent writes. Here is one idea written
-three ways. The first packs five facts into one sentence behind a colon:
-
-> `x |> f(y)` is syntax R's own parser rewrites to `f(x, y)` before evaluation, and it types as exactly that call: the piped value becomes the first positional argument, every call rule above applies (arity, argument compatibility, overload selection), chains compose left to right, and a type error on the piped value blames the left-hand expression.
-
-The second overcorrects. Every sentence is short, and none of them says how it relates to the one before:
-
-> R's parser rewrites `x |> f(y)` into `f(x, y)` before it evaluates the code. ry types the pipe as that call and nothing else. The piped value becomes the first positional argument. All call rules above apply to it: arity, argument compatibility, and overload selection. Chains compose from left to right. If the piped value has a type error, ry reports it on the left-hand expression.
-
-The third is the one to write:
-
-> R's parser rewrites `x |> f(y)` into `f(x, y)` before anything runs, so the pipe types exactly like that call. The piped value becomes the first positional argument, and every call rule applies to it: arity, argument compatibility, and overload selection. A chain composes from left to right, and a type error in the piped value is reported on the left-hand expression.
-
 ## Comments
 
 Agents read whole source files, so every comment line costs context on every read. A Rust comment

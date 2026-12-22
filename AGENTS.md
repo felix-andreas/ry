@@ -73,23 +73,10 @@ Additional_repositories:
 
 ry must run these code bases, and its analysis must check them fast enough for incremental editing.
 
-# How to write
+# Writing
 
-These rules cover everything an agent writes: docs, code comments, commit messages and pull request descriptions. Aim for prose that is clear first and pleasant second. Clarity is also a correctness tool, because a reviewer cannot check a claim they cannot parse. `development/index.md`, "Writing: one idea three ways", shows the target style.
-
-- **Start where the reader is.** Decide who is reading and open with what they need most: the answer, the rule, or what changed. Background comes after.
-- **Teach in order.** Introduce a concept before you use it, and finish one idea before starting the next. When a small example is easier to grasp than the general rule, show the example first.
-- **Write connected prose.** One step of reasoning per sentence, but not a row of short, same-shaped sentences: the words that carry logic (because, so, but, unless) make the explanation. Vary sentence length.
-- **Be concrete, and dense.** A snippet with its real output beats a paragraph about it, and a table beats a list of similar sentences.
-- **Pick a natural subject, in the active voice.** In a specification the construct is the subject ("the pipe types as that call", not "ry types the pipe as that call"); name ry where the statement is about the tool, such as a diagnostic or a default. In pages for users, address the reader as "you".
-- **Say it literally first.** A metaphor never stands in for the mechanism; once the mechanism is plain, a comparison may help it stick.
-- **Use one name for one thing.** Coin no private terms, and define a term of art before you rely on it.
-- **Cut filler**: throat-clearing openers, empty hedges, closing flourishes. Motivation that makes the reader care is not filler.
 - **Write timelessly.** The README, the docs, memory entries and code comments say what is true, never how it changed, so avoid "stays", "now", "no longer", "still" and "previously", and never name milestones, phases, gates, process history, tickets, pull requests, commit hashes or "this session". A reader with no project history must understand every line, so explain reasons in domain terms. A change belongs in a commit message or the news page.
-- **Punctuate for the reader.** No em-dashes (use a comma, a colon, a parenthetical or a new sentence), few semicolons, and no aside longer than a few words.
-- **Match the form to the content.** A list for genuinely parallel items, prose for reasoning, a table when the reader compares items along the same columns. Do not introduce a list with a sentence that only counts it.
 - **Keep normative words exact in a specification.** "Must", "may", "is an error", and "is not supported" carry meaning, so do not soften them.
-- **In a commit message or pull request description, describe the change, not the text**: what changed, why it matters, and the details a reviewer needs.
 
 **Run the tool before you claim what it does.** Every statement about actual behavior, whether in a docs page, a memory document, or a commit message, must be confirmed by running the tool, not recalled or inferred from the code. Build a throwaway project (a `ry.toml` and one `.R` file) and read the real output, because a wrong claim looks exactly like a right one until a user trips over it. If you cannot verify a claim cheaply, mark it as unverified instead of asserting it. Before calling a design document done, have an adversarial reviewer subagent check it against the implementation and the settled decisions.
 
