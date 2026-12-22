@@ -1463,26 +1463,12 @@ pub unsafe fn format_vector(
         }
         SexpType::Complex => {
             let data = values::complexes(vector);
-            let (real, imaginary) = format_complex_common(data, settings);
-            let written = data
-                .iter()
-                .filter(|value| !is_na_real(value.r) && !is_na_real(value.i))
-                .count();
-            warn_decimal_width(2 * written)?;
-            let items: Vec<String> = data
-                .iter()
-                .map(|&value| {
-                    if is_na_real(value.r) || is_na_real(value.i) {
-                        na_string.to_owned()
-                    } else {
-                        format_complex_with(value, real, imaginary, settings.digits)
-                    }
-                })
-                .collect();
-            justify(items, true)
-                .into_iter()
-                .map(localize_decimal)
-                .collect()
+            format_complex_vector(
+                data,
+                format_complex_common(data, settings),
+                settings,
+                na_string,
+            )?
         }
         SexpType::String => {
             let items: Vec<String> = (0..count)
@@ -1522,6 +1508,31 @@ pub fn justify(items: Vec<String>, right: bool) -> Vec<String> {
 
 // The internals.
 
+/// The elements written with each part at its own width, and an `NA` as wide as a number.
+unsafe fn format_complex_vector(
+    data: &[Rcomplex],
+    (real, imaginary): (RealFormat, RealFormat),
+    settings: Settings,
+    na_string: &str,
+) -> R<Vec<String>> {
+    let written = data
+        .iter()
+        .filter(|value| !is_na_real(value.r) && !is_na_real(value.i))
+        .count();
+    warn_decimal_width(2 * written)?;
+    Ok(data
+        .iter()
+        .map(|&value| {
+            if is_na_real(value.r) || is_na_real(value.i) {
+                pad(na_string, real.width + imaginary.width + 2, true)
+            } else {
+                format_complex_with(value, real, imaginary, settings.digits)
+            }
+        })
+        .map(localize_decimal)
+        .collect())
+}
+
 /// `format(x, trim, digits, nsmall, width, justify, na.encode, scientific, decimal.mark)`.
 pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
     let vector = values::materialize(call.arg(0))?;
@@ -1536,7 +1547,7 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
     let mut settings = if digits == nil() {
         Settings::current()
     } else {
-        let digits = values::as_integer_scalar(digits);
+        let digits = values::as_integer_scalar_warning(digits)?;
         if digits == NA_INTEGER || !(1..=22).contains(&digits) {
             return Err(error(format!(
                 "invalid value {digits} for 'digits' argument"
@@ -1544,7 +1555,7 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
         }
         Settings::with_digits(digits as usize)
     };
-    let nsmall = values::as_integer_scalar(call.arg(3));
+    let nsmall = values::as_integer_scalar_warning(call.arg(3))?;
     if nsmall == NA_INTEGER || !(0..=20).contains(&nsmall) {
         return Err(error("invalid 'nsmall' argument"));
     }
@@ -1553,13 +1564,13 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
     let min_width = if width == nil() {
         0
     } else {
-        let width = values::as_integer_scalar(width);
+        let width = values::as_integer_scalar_warning(width)?;
         if width == NA_INTEGER {
             return Err(error("invalid 'width' argument"));
         }
         width.max(0) as usize
     };
-    let justify_mode = values::as_integer_scalar(call.arg(5));
+    let justify_mode = values::as_integer_scalar_warning(call.arg(5))?;
     if justify_mode == NA_INTEGER || !(0..=3).contains(&justify_mode) {
         return Err(error("invalid 'justify' argument"));
     }
@@ -1652,6 +1663,20 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
                 unsafe {
                     Ok(match format_numbers(vector, settings, trim, min_width)? {
                         Some(result) => Ok(result),
+                        // GNU R applies `trim` and `width` to each part of a complex number.
+                        None if vector.kind() == SexpType::Complex => {
+                            let data = values::complexes(vector);
+                            let (mut real, mut imaginary) = format_complex_common(data, settings);
+                            for part in [&mut real, &mut imaginary] {
+                                part.width = if trim { 0 } else { part.width }.max(min_width);
+                            }
+                            Err(format_complex_vector(
+                                data,
+                                (real, imaginary),
+                                settings,
+                                "NA",
+                            )?)
+                        }
                         None => Err(format_vector(vector, settings, false, "NA")?),
                     })
                 }
@@ -1666,16 +1691,19 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
                 }
                 Err(items) => items,
             };
-            if trim {
+            if vector.kind() != SexpType::Complex {
+                if trim {
+                    items = items
+                        .into_iter()
+                        .map(|item| item.trim_start().to_owned())
+                        .collect();
+                }
                 items = items
                     .into_iter()
-                    .map(|item| item.trim_start().to_owned())
+                    .map(|item| pad(&item, min_width, true))
                     .collect();
             }
-            items
-                .into_iter()
-                .map(|item| Some(pad(&item, min_width, true)))
-                .collect()
+            items.into_iter().map(Some).collect()
         }
         SexpType::Raw => format_vector(vector, settings, false, "NA")?
             .into_iter()
@@ -1820,15 +1848,15 @@ unsafe fn copy_format_attributes(vector: Sexp, result: Sexp) -> R<()> {
 pub(crate) unsafe fn do_format_c(call: &Call<'_>) -> R<Sexp> {
     let vector = call.arg(0);
     let mode = values::require_str(call.arg(1), "mode")?;
-    let width = values::as_integer_scalar(call.arg(2));
-    let digits = values::as_integer_scalar(call.arg(3));
+    let width = values::as_integer_scalar_warning(call.arg(2))?;
+    let digits = values::as_integer_scalar_warning(call.arg(3))?;
     let format = values::require_str(call.arg(4), "format")?;
     let flag = values::require_str(call.arg(5), "flag")?;
     if !matches!(
         vector.kind(),
         SexpType::Integer | SexpType::Real | SexpType::String
     ) {
-        return Err(call.error("unsupported type "));
+        return Err(error("unsupported type "));
     }
     format_c_vector(vector, &mode, width, digits, &format, &flag)
 }
@@ -1906,9 +1934,21 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
         return Err(error("a character vector argument expected"));
     }
     let width = call.arg(1);
-    let quote = values::first_string(call.arg(2)).and_then(|text| text.chars().next());
-    let justify_mode = values::as_integer_scalar(call.arg(3));
-    let na_encode = values::as_logical_scalar(call.arg(4)) != 0;
+    let quote = match call.arg(2) {
+        quote if quote.kind() == SexpType::String && length(quote) == 1 => {
+            values::first_string(quote).unwrap_or_default()
+        }
+        _ => return Err(error("invalid 'quote' value")),
+    };
+    if quote.chars().nth(1).is_some() {
+        crate::conditions::warning("only the first character of 'quote' will be used")?;
+    }
+    let quote = quote.chars().next();
+    let justify_mode = values::as_integer_scalar_warning(call.arg(3))?;
+    let na_encode = match values::as_logical_scalar(call.arg(4)) {
+        NA_LOGICAL => return Err(error("invalid 'na.encode' value")),
+        na_encode => na_encode != 0,
+    };
     let count = length(vector);
     let encoded: Vec<Option<String>> = (0..count)
         .map(|index| match values::string_at(vector, index) {
@@ -1921,7 +1961,7 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
     let requested = if width == nil() {
         NA_INTEGER
     } else {
-        values::as_integer_scalar(width)
+        values::as_integer_scalar_warning(width)?
     };
     if requested != NA_INTEGER && requested < 0 {
         return Err(error("invalid 'width' value"));
@@ -1967,7 +2007,7 @@ unsafe fn do_encode_string(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_format_info(call: &Call<'_>) -> R<Sexp> {
     let vector = values::materialize(call.arg(0))?;
     let digits = call.arg(1);
-    let nsmall = values::as_integer_scalar(call.arg(2)).max(0) as usize;
+    let nsmall = values::as_integer_scalar_warning(call.arg(2))?.max(0) as usize;
     let mut settings = if digits == nil() {
         Settings::current()
     } else {

@@ -1,0 +1,385 @@
+[stdout]
+| == NA 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE missing value where TRUE/FALSE needed 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE missing value where TRUE/FALSE needed 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE missing value where TRUE/FALSE needed 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE missing value where TRUE/FALSE needed 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] missing value where TRUE/FALSE needed 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] missing value where TRUE/FALSE needed 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] missing value where TRUE/FALSE needed 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] missing value where TRUE/FALSE needed 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE missing value where TRUE/FALSE needed 
+| [1] "a" "b"
+| == c(TRUE, FALSE) 
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E min(x, na.rm = na.rm) 'length = 2' in coercion to 'logical(1)' 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 1 1
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E min(x, na.rm = na.rm) 'length = 2' in coercion to 'logical(1)' 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 0 0
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E min(x, na.rm = na.rm) 'length = 2' in coercion to 'logical(1)' 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E min(x, na.rm = na.rm) 'length = 2' in coercion to 'logical(1)' 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 0 0
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| [1] 1 3
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| [1] 1 1
+| E any(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E all(x, na.rm = f) 'length = 2' in coercion to 'logical(1)' 
+| E min(x, na.rm = na.rm) 'length = 2' in coercion to 'logical(1)' 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] "a" "b"
+| == "sum" 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] "a" "b"
+| == 2 
+| [1] TRUE
+| [1] TRUE
+| [1] 1 1
+| [1] 1 1
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| [1] 0 0
+| [1] 0 0
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| [1] 0 0
+| [1] 0 0
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| [1] 1 3
+| [1] 1 3
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| [1]   1 Inf
+| [1] 1 1
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| [1] "a" "b"
+| [1] "a" "b"
+| [1] "a" "b"
+| == NULL 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] "a" "b"
+| == .Primitive("sum") 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] "a" "b"
+| == logical(0) 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is of length zero 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is of length zero 
+| [1] "a" "b"
+| == a + b 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] the condition has length > 1 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE the condition has length > 1 
+| [1] "a" "b"
+| == list(TRUE) 
+| [1] TRUE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 1 1
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] FALSE
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| W no non-missing arguments to min; returning Inf 
+| W no non-missing arguments to max; returning -Inf 
+| [1]  Inf -Inf
+| [1] FALSE
+| [1] FALSE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] 0 0
+| [1] TRUE
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 3
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| W coercing argument of type 'double' to logical 
+| [1] TRUE
+| E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| E if (finite) x <- x[is.finite(x)] else if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical 
+| [1] 1 1
+| W coercing argument of type 'character' to logical 
+| [1] FALSE
+| W coercing argument of type 'character' to logical 
+| [1] TRUE
+| E min(x, na.rm = na.rm) NA in coercion to boolean 
+| E if (finite) na.rm <- TRUE argument is not interpretable as logical 
+| [1] "a" "b"
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

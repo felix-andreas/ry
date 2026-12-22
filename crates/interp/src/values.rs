@@ -1825,6 +1825,21 @@ pub unsafe fn require_flag(object: Sexp, what: &str) -> R<bool> {
     }
 }
 
+/// A flag that GNU R reads with `asRbool`: more than one element, or a value that is neither
+/// `TRUE` nor `FALSE`, is an error against `call`.
+pub unsafe fn strict_flag(object: Sexp, call: Sexp) -> R<bool> {
+    if object.kind().is_atomic() && length(object) > 1 {
+        return Err(crate::unwind::error_in(
+            call,
+            format!("'length = {}' in coercion to 'logical(1)'", length(object)),
+        ));
+    }
+    match as_logical_scalar(object) {
+        NA_LOGICAL => Err(crate::unwind::error_in(call, "NA in coercion to boolean")),
+        value => Ok(value != 0),
+    }
+}
+
 /// The list's element named `name`, or `NULL`.
 pub unsafe fn list_get(list: Sexp, name: &str) -> Sexp {
     let names = names(list);

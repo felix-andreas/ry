@@ -805,7 +805,7 @@ unsafe fn text_encoding(encoding: Sexp) -> Option<String> {
 unsafe fn compressed_file(call: &Call<'_>, encoding: Compressed) -> R<Sexp> {
     let description = values::require_str(call.arg(0), "description")?;
     let open = values::require_str(call.arg(1), "open")?;
-    let compression = values::as_integer_scalar(call.arg(3));
+    let compression = values::as_integer_scalar_warning(call.arg(3))?;
     let valid = match encoding {
         Compressed::Xz => (-9..=9).contains(&compression),
         Compressed::Gzip | Compressed::Bzip2 => (0..=9).contains(&compression),
@@ -945,7 +945,7 @@ unsafe fn do_sock_select(call: &Call<'_>) -> R<Sexp> {
         return Err(error("not a list of sockets"));
     }
     let write = call.arg(1);
-    let timeout = values::as_real_scalar(call.arg(2));
+    let timeout = values::as_real_scalar_warning(call.arg(2))?;
     let mut handles = Vec::with_capacity(count);
     let mut buffered = vec![false; count];
     for (index, ready) in buffered.iter_mut().enumerate() {
@@ -988,7 +988,7 @@ unsafe fn do_sock_select(call: &Call<'_>) -> R<Sexp> {
 /// `timeout` unless that is negative.
 unsafe fn do_socket_timeout(call: &Call<'_>) -> R<Sexp> {
     let con = resolve(call.arg(0), "invalid 'socket' argument")?.1;
-    let timeout = values::as_real_scalar(call.arg(1));
+    let timeout = values::as_real_scalar_warning(call.arg(1))?;
     let Device::Socket(SocketDevice {
         timeout: current, ..
     }) = device(con)?
@@ -1352,7 +1352,7 @@ pub(crate) unsafe fn header_lines(headers: Sexp) -> Vec<String> {
 unsafe fn do_gzcon(call: &Call<'_>) -> R<Sexp> {
     let object = call.arg(0);
     let (slot, inner) = resolve_con(object)?;
-    let level = values::as_integer_scalar(call.arg(1));
+    let level = values::as_integer_scalar_warning(call.arg(1))?;
     if level == NA_INTEGER || !(0..=9).contains(&level) {
         return Err(error("'level' must be one of 0 ... 9"));
     }
@@ -1438,7 +1438,7 @@ unsafe fn do_text_connection(call: &Call<'_>) -> R<Sexp> {
             }
             // GNU R's `text_init` copies a string's own bytes for `encoding = "bytes"` and
             // translates it otherwise, which refuses a string declared as bytes.
-            let as_bytes = values::as_integer_scalar(call.arg(4)) == 2;
+            let as_bytes = values::as_integer_scalar_warning(call.arg(4))? == 2;
             if !as_bytes {
                 values::refuse_bytes(object)?;
             }
@@ -1553,7 +1553,7 @@ unsafe fn close(con: Sexp) -> R<Sexp> {
 unsafe fn do_is_open(call: &Call<'_>) -> R<Sexp> {
     let con = resolve_con(call.arg(0))?.1;
     let open = (*con).isopen != 0;
-    scalar_bool(match values::as_integer_scalar(call.arg(1)) {
+    scalar_bool(match values::as_integer_scalar_warning(call.arg(1))? {
         1 => open && (*con).canread != 0,
         2 => open && (*con).canwrite != 0,
         _ => open,
@@ -1564,7 +1564,9 @@ unsafe fn do_is_open(call: &Call<'_>) -> R<Sexp> {
 /// `readline(prompt)`: the console's next line, or in a script, as in GNU R, the prompt on a line
 /// of its own and an empty answer.
 unsafe fn do_readline(call: &Call<'_>) -> R<Sexp> {
-    let prompt = values::first_string(call.arg(0)).unwrap_or_default();
+    let prompt = crate::coerce::coerce_vector(call.arg(0), SexpType::String)?;
+    crate::heap().root(prompt);
+    let prompt = values::first_string(prompt).unwrap_or_default();
     if !crate::console_server::interactive() {
         crate::write_console(format!("{prompt}\n").as_bytes(), false);
         return values::scalar_string("");
@@ -1603,7 +1605,7 @@ pub unsafe fn console_scan_text(file: Sexp, max_items: i32) -> R<Option<Vec<u8>>
 
 unsafe fn do_read_lines(call: &Call<'_>) -> R<Sexp> {
     let con = resolve_con(call.arg(0))?.1;
-    let n = match values::as_integer_scalar(call.arg(1)) {
+    let n = match values::as_integer_scalar_warning(call.arg(1))? {
         NA_INTEGER => -1,
         n => n as i64,
     };
@@ -2055,7 +2057,7 @@ unsafe fn do_read_bin(call: &Call<'_>) -> R<Sexp> {
         "character" => BinaryType::Character,
         _ => return Err(error("invalid 'what' argument")),
     };
-    let count = values::as_real_scalar(call.arg(2));
+    let count = values::as_real_scalar_warning(call.arg(2))?;
     if count.is_nan() || count < 0.0 {
         return Err(error("invalid 'n' argument"));
     }
@@ -2201,13 +2203,13 @@ unsafe fn size_argument(value: Sexp) -> Option<i32> {
 /// the last used position, 1 for reading and 2 for writing. Moving discards pushback.
 unsafe fn do_seek(call: &Call<'_>) -> R<Sexp> {
     let con = resolve_con(call.arg(0))?.1;
-    let position = values::as_real_scalar(call.arg(1));
-    let origin = match values::as_integer_scalar(call.arg(2)) {
+    let position = values::as_real_scalar_warning(call.arg(1))?;
+    let origin = match values::as_integer_scalar_warning(call.arg(2))? {
         2 => SeekOrigin::Current,
         3 => SeekOrigin::End,
         _ => SeekOrigin::Start,
     };
-    let side = seek_side(values::as_integer_scalar(call.arg(3)));
+    let side = seek_side(values::as_integer_scalar_warning(call.arg(3))?);
     if (*con).isopen == 0 {
         return Err(error("connection is not open"));
     }
@@ -2275,7 +2277,7 @@ unsafe fn do_push_back(call: &Call<'_>) -> R<Sexp> {
     let newline = values::require_flag(call.arg(2), "newLine")?;
     // `encoding = "bytes"` (type 2) pushes every string back as the bytes it holds. The other
     // two re-encode Latin-1 text for the UTF-8 session and leave any other string's bytes alone.
-    let as_bytes = values::as_integer_scalar(call.arg(3)) == 2;
+    let as_bytes = values::as_integer_scalar_warning(call.arg(3))? == 2;
     let lines: Vec<Vec<u8>> = (0..values::length(data))
         .map(|index| {
             let charsxp = data.element(index);
@@ -2329,7 +2331,7 @@ unsafe fn text_connection_value(con: Sexp) -> R<Sexp> {
 
 /// `getConnection(what)`.
 unsafe fn do_get_connection(call: &Call<'_>) -> R<Sexp> {
-    let slot = values::as_integer_scalar(call.arg(0));
+    let slot = values::as_integer_scalar_warning(call.arg(0))?;
     match usize::try_from(slot)
         .ok()
         .filter(|&slot| entry(slot).is_some())

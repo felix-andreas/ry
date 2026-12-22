@@ -1,0 +1,903 @@
+[stdout]
+| grepl_ic1: E grepl(as.character(pattern), x NA in coercion to boolean
+| grepl_ic2: E grepl(as.character(pattern), x 'length = 2' in coercion to 'logical(1)'
+| grepl_ic3: E grepl(as.character(pattern), x NA in coercion to boolean
+| grepl_ic4: c(TRUE, FALSE)
+| grepl_ic5: E grepl(as.character(pattern), x NA in coercion to boolean
+| grepl_ic6: E grepl(as.character(pattern), x NA in coercion to boolean
+| grep_value1: E grep(pattern, x, ignore.case,  NA in coercion to boolean
+| grep_value2: E grep(pattern, x, ignore.case,  'length = 2' in coercion to 'logical(1)'
+| grep_value3: E grep(pattern, x, ignore.case,  NA in coercion to boolean
+| grep_value4: "a"
+| grep_value5: E grep(pattern, x, ignore.case,  NA in coercion to boolean
+| grep_value6: E grep(pattern, x, ignore.case,  NA in coercion to boolean
+| regexpr_ic1: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ic2: E regexpr(as.character(pattern), 'length = 2' in coercion to 'logical(1)'
+| regexpr_ic3: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ic4: structure(c(1L, -1L), match.length = c(1L, -1L), index.type = "chars", useBytes = TRUE)
+| regexpr_ic5: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ic6: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ub1: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ub2: E regexpr(as.character(pattern), 'length = 2' in coercion to 'logical(1)'
+| regexpr_ub3: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ub4: structure(c(1L, -1L), match.length = c(1L, -1L), index.type = "bytes", useBytes = TRUE)
+| regexpr_ub5: E regexpr(as.character(pattern), NA in coercion to boolean
+| regexpr_ub6: E regexpr(as.character(pattern), NA in coercion to boolean
+| gregexpr_p1: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_p2: E gregexpr(as.character(pattern) 'length = 2' in coercion to 'logical(1)'
+| gregexpr_p3: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_p4: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| gregexpr_p5: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_p6: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_f1: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_f2: E gregexpr(as.character(pattern) 'length = 2' in coercion to 'logical(1)'
+| gregexpr_f3: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_f4: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| gregexpr_f5: E gregexpr(as.character(pattern) NA in coercion to boolean
+| gregexpr_f6: E gregexpr(as.character(pattern) NA in coercion to boolean
+| sub_ic1: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_ic2: E sub(as.character(pattern), as. 'length = 2' in coercion to 'logical(1)'
+| sub_ic3: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_ic4: c("b", "b")
+| sub_ic5: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_ic6: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_p1: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_p2: E sub(as.character(pattern), as. 'length = 2' in coercion to 'logical(1)'
+| sub_p3: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_p4: c("b", "b")
+| sub_p5: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_p6: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_f1: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_f2: E sub(as.character(pattern), as. 'length = 2' in coercion to 'logical(1)'
+| sub_f3: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_f4: c("b", "b")
+| sub_f5: E sub(as.character(pattern), as. NA in coercion to boolean
+| sub_f6: E sub(as.character(pattern), as. NA in coercion to boolean
+| gsub_ub1: E gsub(as.character(pattern), as NA in coercion to boolean
+| gsub_ub2: E gsub(as.character(pattern), as 'length = 2' in coercion to 'logical(1)'
+| gsub_ub3: E gsub(as.character(pattern), as NA in coercion to boolean
+| gsub_ub4: c("b", "b")
+| gsub_ub5: E gsub(as.character(pattern), as NA in coercion to boolean
+| gsub_ub6: E gsub(as.character(pattern), as NA in coercion to boolean
+| strsplit_p1: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_p2: E strsplit(x, as.character(split 'length = 2' in coercion to 'logical(1)'
+| strsplit_p3: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_p4: list("", "b")
+| strsplit_p5: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_p6: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_f1: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_f2: E strsplit(x, as.character(split 'length = 2' in coercion to 'logical(1)'
+| strsplit_f3: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_f4: list("", "b")
+| strsplit_f5: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_f6: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_ub1: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_ub2: E strsplit(x, as.character(split 'length = 2' in coercion to 'logical(1)'
+| strsplit_ub3: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_ub4: list("", "b")
+| strsplit_ub5: E strsplit(x, as.character(split NA in coercion to boolean
+| strsplit_ub6: E strsplit(x, as.character(split NA in coercion to boolean
+| regexec_ic1: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ic2: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ic3: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ic4: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ic5: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ic6: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f1: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f2: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f3: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f4: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f5: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_f6: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ub1: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ub2: list(structure(1L, match.length = 1L, index.type = "bytes", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "bytes", useBytes = TRUE))
+| regexec_ub3: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ub4: list(structure(1L, match.length = 1L, index.type = "bytes", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "bytes", useBytes = TRUE))
+| regexec_ub5: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| regexec_ub6: list(structure(1L, match.length = 1L, index.type = "chars", useBytes = TRUE),     structure(-1L, match.length = -1L, index.type = "chars", useBytes = TRUE))
+| agrepl_ic1: c(TRUE, TRUE)
+| agrepl_ic2: c(TRUE, TRUE)
+| agrepl_ic3: c(TRUE, TRUE)
+| agrepl_ic4: c(TRUE, TRUE)
+| agrepl_ic5: c(TRUE, TRUE)
+| agrepl_ic6: c(TRUE, TRUE)
+| agrepl_f1: c(TRUE, TRUE)
+| agrepl_f2: c(TRUE, TRUE)
+| agrepl_f3: c(TRUE, TRUE)
+| agrepl_f4: c(TRUE, TRUE)
+| agrepl_f5: c(TRUE, TRUE)
+| agrepl_f6: c(TRUE, TRUE)
+| agrepl_ub1: c(TRUE, TRUE)
+| agrepl_ub2: c(TRUE, TRUE)
+| agrepl_ub3: c(TRUE, TRUE)
+| agrepl_ub4: c(TRUE, TRUE)
+| agrepl_ub5: c(TRUE, TRUE)
+| agrepl_ub6: c(TRUE, TRUE)
+| agrep_v1: 1:2
+| agrep_v2: c("a", "b")
+| agrep_v3: 1:2
+| agrep_v4: c("a", "b")
+| agrep_v5: 1:2
+| agrep_v6: 1:2
+| asS4_f1: E setS4Object(object, flag, comp NA in coercion to boolean
+| asS4_f2: E setS4Object(object, flag, comp 'length = 2' in coercion to 'logical(1)'
+| asS4_f3: E setS4Object(object, flag, comp NA in coercion to boolean
+| asS4_f4: getClass("S4")@prototype
+| asS4_f5: E setS4Object(object, flag, comp NA in coercion to boolean
+| asS4_f6: E setS4Object(object, flag, comp NA in coercion to boolean
+| asS4_c1: E asS4(1, TRUE, f) invalid 'complete' argument
+| asS4_c2: getClass("S4")@prototype
+| W NAs introduced by coercion 
+| asS4_c3: E asS4(1, TRUE, f) invalid 'complete' argument
+| asS4_c4: getClass("S4")@prototype
+| asS4_c5: E asS4(1, TRUE, f) invalid 'complete' argument
+| asS4_c6: E asS4(1, TRUE, f) invalid 'complete' argument
+| asS3_f1: E setS4Object(object, !as.logica NA in coercion to boolean
+| asS3_f2: E setS4Object(object, !as.logica 'length = 2' in coercion to 'logical(1)'
+| asS3_f3: E setS4Object(object, !as.logica NA in coercion to boolean
+| asS3_f4: 1
+| asS3_f5: E setS4Object(object, !as.logica NA in coercion to boolean
+| asS3_f6: E as.logical(flag) cannot coerce type 'builtin' to vector of type 'logical'
+| asS3_c1: E asS3(1, TRUE, f) invalid 'complete' argument
+| asS3_c2: 1
+| W NAs introduced by coercion 
+| asS3_c3: E asS3(1, TRUE, f) invalid 'complete' argument
+| asS3_c4: 1
+| asS3_c5: E asS3(1, TRUE, f) invalid 'complete' argument
+| asS3_c6: E asS3(1, TRUE, f) invalid 'complete' argument
+| dep_b1: E deparse(expr, width.cutoff, ba NA in coercion to boolean
+| dep_b2: E deparse(expr, width.cutoff, ba 'length = 2' in coercion to 'logical(1)'
+| dep_b3: E deparse(expr, width.cutoff, ba NA in coercion to boolean
+| dep_b4: "x"
+| dep_b5: "x"
+| dep_b6: E deparse(expr, width.cutoff, ba NA in coercion to boolean
+| W invalid 'cutoff' value for 'deparse', using default 
+| dep_w1: "1:3"
+| W invalid 'cutoff' value for 'deparse', using default 
+| dep_w2: "1:3"
+| W NAs introduced by coercion 
+| W invalid 'cutoff' value for 'deparse', using default 
+| dep_w3: "1:3"
+| W invalid 'cutoff' value for 'deparse', using default 
+| dep_w4: "1:3"
+| dep_w5: "1:3"
+| W invalid 'cutoff' value for 'deparse', using default 
+| dep_w6: "1:3"
+| dep_n1: "1:3"
+| dep_n2: "1:3"
+| W NAs introduced by coercion 
+| dep_n3: "1:3"
+| dep_n4: "1:3"
+| dep_n5: "1:3"
+| dep_n6: "1:3"
+| dep_c1: E - deparse option ‘NA’ is not recognized
+| dep_c2: E - deparse options ‘TRUE’, ‘FALSE’ are not recognized
+| dep_c3: E - deparse option ‘sum’ is not recognized
+| dep_c4: E - deparse option ‘2’ is not recognized
+| dep_c5: "1:3"
+| dep_c6: E as.character(control) cannot coerce type 'builtin' to vector of type 'character'
+| chartr1: E startsWith(v, f) non-character object(s)
+| chartr2: E startsWith(v, f) non-character object(s)
+| chartr3: c(FALSE, FALSE)
+| chartr4: E startsWith(v, f) non-character object(s)
+| chartr5: E startsWith(v, f) non-character object(s)
+| chartr6: E startsWith(v, f) non-character object(s)
+| nchar_a1: c(1L, 1L)
+| nchar_a2: c(1L, 1L)
+| nchar_a3: c(1L, 1L)
+| nchar_a4: c(1L, 1L)
+| nchar_a5: c(1L, 1L)
+| nchar_a6: c(1L, 1L)
+| nchar_k1: c(1L, 1L)
+| nchar_k2: c(1L, 1L)
+| nchar_k3: c(1L, 1L)
+| nchar_k4: c(1L, 1L)
+| nchar_k5: c(1L, 1L)
+| nchar_k6: c(1L, 1L)
+| nchar_t1: E nchar(v, type = f) invalid 'type' argument
+| nchar_t2: E nchar(v, type = f) invalid 'type' argument
+| nchar_t3: E nchar(v, type = f) invalid 'type' argument
+| nchar_t4: E nchar(v, type = f) invalid 'type' argument
+| nchar_t5: E nchar(v, type = f) invalid 'type' argument
+| nchar_t6: E nchar(v, type = f) invalid 'type' argument
+| enc_q1: E encodeString(v, quote = f) invalid 'quote' value
+| enc_q2: E encodeString(v, quote = f) invalid 'quote' value
+| W only the first character of 'quote' will be used 
+| enc_q3: c("sas", "sbs")
+| enc_q4: E encodeString(v, quote = f) invalid 'quote' value
+| enc_q5: E encodeString(v, quote = f) invalid 'quote' value
+| enc_n1: E encodeString(v, na.encode = f) invalid 'na.encode' value
+| enc_n2: c("a", "b")
+| enc_n3: E encodeString(v, na.encode = f) invalid 'na.encode' value
+| enc_n4: c("a", "b")
+| enc_n5: E encodeString(v, na.encode = f) invalid 'na.encode' value
+| enc_n6: E encodeString(v, na.encode = f) invalid 'na.encode' value
+| enc_w1: c("a", "b")
+| enc_w2: c("a", "b")
+| W NAs introduced by coercion 
+| enc_w3: c("a", "b")
+| enc_w4: c("a ", "b ")
+| enc_w5: c("a", "b")
+| enc_w6: c("a", "b")
+| enc_j1: E match.arg(justify) 'arg' must be NULL or a character vector
+| enc_j2: E match.arg(justify) 'arg' must be NULL or a character vector
+| enc_j3: E match.arg(justify) 'arg' should be one of “left”, “right”, “centre”, “none”
+| enc_j4: E match.arg(justify) 'arg' must be NULL or a character vector
+| enc_j5: c("a", "b")
+| enc_j6: E match.arg(justify) 'arg' must be NULL or a character vector
+| iconv_s1: c("a", "b")
+| iconv_s2: E iconv(v, "latin1", "UTF-8", su invalid 'sub' argument
+| iconv_s3: c("a", "b")
+| iconv_s4: c("a", "b")
+| iconv_s5: E iconv(v, "latin1", "UTF-8", su invalid 'sub' argument
+| iconv_s6: E as.character(sub) cannot coerce type 'builtin' to vector of type 'character'
+| iconv_m1: E iconv(v, "latin1", "UTF-8", ma invalid 'mark' argument
+| iconv_m2: c("a", "b")
+| iconv_m3: E iconv(v, "latin1", "UTF-8", ma invalid 'mark' argument
+| iconv_m4: c("a", "b")
+| iconv_m5: E iconv(v, "latin1", "UTF-8", ma invalid 'mark' argument
+| iconv_m6: E iconv(v, "latin1", "UTF-8", ma invalid 'mark' argument
+| iconv_r1: E iconv(v, "latin1", "UTF-8", to invalid 'toRaw' argument
+| iconv_r2: list(as.raw(0x61), as.raw(0x62))
+| iconv_r3: E iconv(v, "latin1", "UTF-8", to invalid 'toRaw' argument
+| iconv_r4: list(as.raw(0x61), as.raw(0x62))
+| iconv_r5: E iconv(v, "latin1", "UTF-8", to invalid 'toRaw' argument
+| iconv_r6: E iconv(v, "latin1", "UTF-8", to invalid 'toRaw' argument
+| iconv_f1: E iconv(v, f, "UTF-8") invalid 'from' argument
+| iconv_f2: E iconv(v, f, "UTF-8") invalid 'from' argument
+| iconv_f3: E iconv(v, f, "UTF-8") unsupported conversion from 'sum' to 'UTF-8'
+| iconv_f4: E iconv(v, f, "UTF-8") invalid 'from' argument
+| iconv_f5: E iconv(v, f, "UTF-8") invalid 'from' argument
+| iconv_f6: E iconv(v, f, "UTF-8") invalid 'from' argument
+| unl_r1: E unlist(list(1), recursive = f) 'recursive' is NA
+| unl_r2: E unlist(list(1), recursive = f) 'recursive' must be a length-1 vector
+| unl_r3: E islistfactor(x, recursive) NA in coercion to boolean
+| unl_r4: 1
+| unl_r5: E unlist(list(1), recursive = f) 'recursive' must be a length-1 vector
+| unl_r6: E unlist(list(1), recursive = f) 'recursive' must be a length-1 vector
+| unl_n1: E unlist(x, recursive, use.names NA in coercion to boolean
+| unl_n2: E unlist(x, recursive, use.names 'length = 2' in coercion to 'logical(1)'
+| unl_n3: E unlist(x, recursive, use.names NA in coercion to boolean
+| unl_n4: c(a = 1)
+| unl_n5: E unlist(x, recursive, use.names NA in coercion to boolean
+| unl_n6: E unlist(x, recursive, use.names NA in coercion to boolean
+| dup_l1: E duplicated.default(v, fromLast 'fromLast' must be TRUE or FALSE
+| dup_l2: c(FALSE, FALSE)
+| dup_l3: E duplicated.default(v, fromLast 'fromLast' must be TRUE or FALSE
+| dup_l4: c(FALSE, FALSE)
+| dup_l5: E duplicated.default(v, fromLast 'fromLast' must be length 1
+| dup_l6: E duplicated.default(v, fromLast 'fromLast' must be TRUE or FALSE
+| dup_i1: c(FALSE, FALSE)
+| dup_i2: c(FALSE, FALSE)
+| dup_i3: c(FALSE, FALSE)
+| dup_i4: c(FALSE, FALSE)
+| dup_i5: c(FALSE, FALSE)
+| dup_i6: E duplicated.default(v, incompar cannot coerce type 'builtin' to vector of type 'character'
+| anyd1: E anyDuplicated.default(v, fromL 'fromLast' must be TRUE or FALSE
+| anyd2: 0L
+| anyd3: E anyDuplicated.default(v, fromL 'fromLast' must be TRUE or FALSE
+| anyd4: 0L
+| anyd5: E anyDuplicated.default(v, fromL 'fromLast' must be length 1
+| anyd6: E anyDuplicated.default(v, fromL 'fromLast' must be TRUE or FALSE
+| uniq1: E unique.default(v, fromLast = f 'fromLast' must be TRUE or FALSE
+| uniq2: c("a", "b")
+| uniq3: E unique.default(v, fromLast = f 'fromLast' must be TRUE or FALSE
+| uniq4: c("a", "b")
+| uniq5: E unique.default(v, fromLast = f 'fromLast' must be length 1
+| uniq6: E unique.default(v, fromLast = f 'fromLast' must be TRUE or FALSE
+| order_na1: 1:3
+| order_na2: 1:3
+| W NAs introduced by coercion 
+| order_na3: 1:3
+| order_na4: 1:3
+| order_na5: 1:3
+| order_na6: 1:3
+| order_d1: E order(w, decreasing = f) 'decreasing' elements must be TRUE or FALSE
+| order_d2: 3:1
+| order_d3: E order(w, decreasing = f) 'decreasing' elements must be TRUE or FALSE
+| order_d4: 3:1
+| order_d5: E order(w, decreasing = f) 'decreasing' elements must be TRUE or FALSE
+| order_d6: E as.logical(decreasing) cannot coerce type 'builtin' to vector of type 'logical'
+| sort_d1: E order(x, na.last = na.last, de 'decreasing' elements must be TRUE or FALSE
+| sort_d2: E sort(w, decreasing = f) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'?
+| sort_d3: E sort(w, decreasing = f) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'?
+| sort_d4: E sort(w, decreasing = f) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'?
+| sort_d5: E sort(w, decreasing = f) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'?
+| sort_d6: E sort(w, decreasing = f) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'?
+| sortl_p1: E sort.int(w, partial = f) non-finite 'partial'
+| sortl_p2: E sort.int(w, partial = f) 'partial' index 0 outside bounds
+| sortl_p3: E sort.int(w, partial = f) non-finite 'partial'
+| sortl_p4: 1:3
+| sortl_p5: 1:3
+| sortl_p6: E is.finite(partial) default method not implemented for type 'builtin'
+| rank_t1: c(1, 2, 3)
+| rank_t2: E rank(w, na.last = f) length(na.last) == 1L is not TRUE
+| rank_t3: c(1, 2, 3)
+| rank_t4: c(1, 2, 3)
+| rank_t5: E rank(w, na.last = f) length(na.last) == 1L is not TRUE
+| W is.na() applied to non-(list or vector) of type 'builtin' 
+| rank_t6: c(1, 2, 3)
+| is_uns1: E is.unsorted(w, strictly = f) invalid 'strictly' argument
+| is_uns2: FALSE
+| is_uns3: E is.unsorted(w, strictly = f) invalid 'strictly' argument
+| is_uns4: FALSE
+| is_uns5: E is.unsorted(w, strictly = f) invalid 'strictly' argument
+| is_uns6: E is.unsorted(w, strictly = f) invalid 'strictly' argument
+| is_una1: FALSE
+| is_una2: E !na.rm && anyNA(x) 'length = 2' in coercion to 'logical(1)'
+| is_una3: E !na.rm invalid argument type
+| is_una4: FALSE
+| is_una5: E !na.rm invalid argument type
+| is_una6: E !na.rm invalid argument type
+| sum_na1: E sum(w, na.rm = f) NA in coercion to boolean
+| sum_na2: E sum(w, na.rm = f) 'length = 2' in coercion to 'logical(1)'
+| sum_na3: E sum(w, na.rm = f) NA in coercion to boolean
+| sum_na4: 6L
+| sum_na5: E sum(w, na.rm = f) NA in coercion to boolean
+| sum_na6: E sum(w, na.rm = f) NA in coercion to boolean
+| max_na1: E max(w, na.rm = f) NA in coercion to boolean
+| max_na2: E max(w, na.rm = f) 'length = 2' in coercion to 'logical(1)'
+| max_na3: E max(w, na.rm = f) NA in coercion to boolean
+| max_na4: 3L
+| max_na5: E max(w, na.rm = f) NA in coercion to boolean
+| max_na6: E max(w, na.rm = f) NA in coercion to boolean
+| mean_na1: 2
+| mean_na2: 2
+| mean_na3: 2
+| mean_na4: 2
+| mean_na5: 2
+| mean_na6: 2
+| range_na1: E if (na.rm) x <- x[!is.na(x)] missing value where TRUE/FALSE needed
+| range_na2: E if (na.rm) x <- x[!is.na(x)] the condition has length > 1
+| range_na3: E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical
+| range_na4: c(1L, 3L)
+| range_na5: E if (na.rm) x <- x[!is.na(x)] argument is of length zero
+| range_na6: E if (na.rm) x <- x[!is.na(x)] argument is not interpretable as logical
+| any_na1: TRUE
+| any_na2: E any(TRUE, na.rm = f) 'length = 2' in coercion to 'logical(1)'
+| any_na3: TRUE
+| any_na4: TRUE
+| any_na5: TRUE
+| any_na6: TRUE
+| prod_na1: E prod(w, na.rm = f) NA in coercion to boolean
+| prod_na2: E prod(w, na.rm = f) 'length = 2' in coercion to 'logical(1)'
+| prod_na3: E prod(w, na.rm = f) NA in coercion to boolean
+| prod_na4: 6
+| prod_na5: E prod(w, na.rm = f) NA in coercion to boolean
+| prod_na6: E prod(w, na.rm = f) NA in coercion to boolean
+| cs_na1: E colSums(matrix(1:4, 2), na.rm  invalid 'na.rm' argument
+| cs_na2: c(3, 7)
+| cs_na3: E colSums(matrix(1:4, 2), na.rm  invalid 'na.rm' argument
+| cs_na4: c(3, 7)
+| cs_na5: E colSums(matrix(1:4, 2), na.rm  invalid 'na.rm' argument
+| cs_na6: E colSums(matrix(1:4, 2), na.rm  invalid 'na.rm' argument
+| rm_na1: E rowMeans(matrix(1:4, 2), na.rm invalid 'na.rm' argument
+| rm_na2: c(2, 3)
+| rm_na3: E rowMeans(matrix(1:4, 2), na.rm invalid 'na.rm' argument
+| rm_na4: c(2, 3)
+| rm_na5: E rowMeans(matrix(1:4, 2), na.rm invalid 'na.rm' argument
+| rm_na6: E rowMeans(matrix(1:4, 2), na.rm invalid 'na.rm' argument
+| pmin_na1: E pmin(w, 2L, na.rm = f) invalid 'na.rm' value
+| pmin_na2: c(1L, 2L, 2L)
+| pmin_na3: E pmin(w, 2L, na.rm = f) invalid 'na.rm' value
+| pmin_na4: c(1L, 2L, 2L)
+| pmin_na5: E pmin(w, 2L, na.rm = f) invalid 'na.rm' value
+| pmin_na6: E pmin(w, 2L, na.rm = f) invalid 'na.rm' value
+| which_a1: 1L
+| which_a2: 1L
+| which_a3: 1L
+| which_a4: 1L
+| which_a5: 1L
+| which_a6: 1L
+| mat_b1: E matrix(1:4, 2, byrow = f) invalid 'byrow' argument
+| mat_b2: structure(c(1L, 3L, 2L, 4L), dim = c(2L, 2L))
+| mat_b3: E matrix(1:4, 2, byrow = f) invalid 'byrow' argument
+| mat_b4: structure(c(1L, 3L, 2L, 4L), dim = c(2L, 2L))
+| mat_b5: E matrix(1:4, 2, byrow = f) invalid 'byrow' argument
+| mat_b6: E matrix(1:4, 2, byrow = f) invalid 'byrow' argument
+| mat_n1: E matrix(1:4, nrow = f) invalid 'nrow' value (too large or NA)
+| mat_n2: structure(1:4, dim = c(1L, 4L))
+| mat_n3: E matrix(1:4, nrow = f) non-numeric matrix extent
+| mat_n4: structure(1:4, dim = c(2L, 2L))
+| mat_n5: E matrix(1:4, nrow = f) non-numeric matrix extent
+| mat_n6: E matrix(1:4, nrow = f) non-numeric matrix extent
+| mat_c1: E matrix(1:4, ncol = f) invalid 'ncol' value (too large or NA)
+| mat_c2: structure(1:4, dim = c(4L, 1L))
+| mat_c3: E matrix(1:4, ncol = f) non-numeric matrix extent
+| mat_c4: structure(1:4, dim = c(2L, 2L))
+| mat_c5: E matrix(1:4, ncol = f) non-numeric matrix extent
+| mat_c6: E matrix(1:4, ncol = f) non-numeric matrix extent
+| seql1: E seq_len(f) argument must be coercible to non-negative integer
+| W first element used of 'length.out' argument 
+| seql2: 1L
+| W NAs introduced by coercion 
+| seql3: E seq_len(f) argument must be coercible to non-negative integer
+| seql4: 1:2
+| W first element used of 'length.out' argument 
+| seql5: E seq_len(f) argument must be coercible to non-negative integer
+| seql6: E seq_len(f) argument must be coercible to non-negative integer
+| seqi1: E seq.int(1, 5, by = f) invalid '(to - from)/by'
+| seqi2: E seq.int(1, 5, by = f) 'by' must be of length 1
+| W NAs introduced by coercion 
+| seqi3: E seq.int(1, 5, by = f) invalid '(to - from)/by'
+| seqi4: c(1, 3, 5)
+| seqi5: E seq.int(1, 5, by = f) 'by' must be of length 1
+| seqi6: E seq.int(1, 5, by = f) invalid '(to - from)/by'
+| seqo1: E seq.int(1, 5, length.out = f) 'length.out' must be a finite number
+| W first element used of 'length.out' argument 
+| seqo2: 1L
+| W NAs introduced by coercion 
+| seqo3: E seq.int(1, 5, length.out = f) 'length.out' must be a finite number
+| seqo4: c(1L, 5L)
+| seqo5: 1:5
+| seqo6: E seq.int(1, 5, length.out = f) 'length.out' must be a finite number
+| repl1: 1:3
+| W first element used of 'length.out' argument 
+| repl2: 1L
+| W NAs introduced by coercion 
+| repl3: 1:3
+| repl4: 1:2
+| W first element used of 'length.out' argument 
+| repl5: 1:3
+| repl6: 1:3
+| rept1: E rep(w, times = f) invalid 'times' argument
+| rept2: E rep(w, times = f) invalid 'times' argument
+| W NAs introduced by coercion 
+| rept3: E rep(w, times = f) invalid 'times' argument
+| rept4: c(1L, 2L, 3L, 1L, 2L, 3L)
+| rept5: E rep(w, times = f) invalid 'times' argument
+| repe1: 1:3
+| W first element used of 'each' argument 
+| repe2: 1:3
+| W NAs introduced by coercion 
+| repe3: 1:3
+| repe4: c(1L, 1L, 2L, 2L, 3L, 3L)
+| W first element used of 'each' argument 
+| repe5: 1:3
+| repe6: 1:3
+| repi1: E rep_len(w, f) invalid 'length.out' value
+| repi2: E rep_len(w, f) invalid 'length.out' value
+| W NAs introduced by coercion 
+| repi3: E rep_len(w, f) invalid 'length.out' value
+| repi4: 1:2
+| repi5: E rep_len(w, f) invalid 'length.out' value
+| repi6: E rep_len(w, f) invalid 'length.out' value
+| get_i1: E get("w", inherits = f) invalid 'inherits' argument
+| get_i2: 1:3
+| get_i3: E get("w", inherits = f) invalid 'inherits' argument
+| get_i4: 1:3
+| get_i5: E get("w", inherits = f) invalid 'inherits' argument
+| get_i6: E get("w", inherits = f) invalid 'inherits' argument
+| exists_i1: E exists("w", inherits = f) invalid 'inherits' argument
+| exists_i2: TRUE
+| exists_i3: E exists("w", inherits = f) invalid 'inherits' argument
+| exists_i4: TRUE
+| exists_i5: E exists("w", inherits = f) invalid 'inherits' argument
+| exists_i6: E exists("w", inherits = f) invalid 'inherits' argument
+| get_m1: E get("w", mode = f) invalid 'mode' argument
+| get_m2: E get("w", mode = f) invalid 'mode' argument
+| get_m3: E get("w", mode = f) invalid 'mode' argument 'sum'
+| get_m4: E get("w", mode = f) invalid 'mode' argument
+| get_m5: E get("w", mode = f) invalid 'mode' argument
+| get_m6: E get("w", mode = f) invalid 'mode' argument
+| assign_i1: E assign("zz", 1, inherits = f) invalid 'inherits' argument
+| assign_i2: 1
+| assign_i3: E assign("zz", 1, inherits = f) invalid 'inherits' argument
+| assign_i4: 1
+| assign_i5: E assign("zz", 1, inherits = f) invalid 'inherits' argument
+| assign_i6: E assign("zz", 1, inherits = f) invalid 'inherits' argument
+| mget_i1: E mget("w", envir = globalenv(), invalid 'inherits' argument
+| mget_i2: list(w = 1:3)
+| mget_i3: E mget("w", envir = globalenv(), invalid 'inherits' argument
+| mget_i4: list(w = 1:3)
+| mget_i5: E mget("w", envir = globalenv(), invalid 'inherits' argument
+| mget_i6: E mget("w", envir = globalenv(), invalid 'inherits' argument
+| ls_a1: TRUE
+| ls_a2: TRUE
+| ls_a3: TRUE
+| ls_a4: TRUE
+| ls_a5: TRUE
+| ls_a6: TRUE
+| ls_s1: TRUE
+| ls_s2: TRUE
+| ls_s3: TRUE
+| ls_s4: TRUE
+| ls_s5: TRUE
+| ls_s6: TRUE
+| newenv1: "environment"
+| newenv2: "environment"
+| W NAs introduced by coercion 
+| newenv3: "environment"
+| newenv4: "environment"
+| newenv5: "environment"
+| newenv6: "environment"
+| newenv_p1: E new.env(TRUE, f) 'enclos' must be an environment
+| newenv_p2: E new.env(TRUE, f) 'enclos' must be an environment
+| newenv_p3: E new.env(TRUE, f) 'enclos' must be an environment
+| newenv_p4: E new.env(TRUE, f) 'enclos' must be an environment
+| newenv_p5: E new.env(TRUE, f) use of NULL environment is defunct
+| newenv_p6: E new.env(TRUE, f) 'enclos' must be an environment
+| newenv_s1: "environment"
+| newenv_s2: "environment"
+| W NAs introduced by coercion 
+| newenv_s3: "environment"
+| newenv_s4: "environment"
+| newenv_s5: "environment"
+| newenv_s6: "environment"
+| ident1: E identical(1, 1, num.eq = f) invalid 'num.eq' value
+| ident2: TRUE
+| ident3: E identical(1, 1, num.eq = f) invalid 'num.eq' value
+| ident4: TRUE
+| ident5: E identical(1, 1, num.eq = f) invalid 'num.eq' value
+| ident6: E identical(1, 1, num.eq = f) invalid 'num.eq' value
+| ident_a1: E identical(1, 1, attrib.as.set  invalid 'attrib.as.set' value
+| ident_a2: TRUE
+| ident_a3: E identical(1, 1, attrib.as.set  invalid 'attrib.as.set' value
+| ident_a4: TRUE
+| ident_a5: E identical(1, 1, attrib.as.set  invalid 'attrib.as.set' value
+| ident_a6: E identical(1, 1, attrib.as.set  invalid 'attrib.as.set' value
+| vapp1: E vapply(1:2, function(i) 1, 1,  invalid 'USE.NAMES' value
+| vapp2: c(1, 1)
+| vapp3: E vapply(1:2, function(i) 1, 1,  invalid 'USE.NAMES' value
+| vapp4: c(1, 1)
+| vapp5: E vapply(1:2, function(i) 1, 1,  invalid 'USE.NAMES' value
+| vapp6: E vapply(1:2, function(i) 1, 1,  invalid 'USE.NAMES' value
+| rap1: E match.arg(how) 'arg' must be NULL or a character vector
+| rap2: E match.arg(how) 'arg' must be NULL or a character vector
+| rap3: E match.arg(how) 'arg' should be one of “unlist”, “replace”, “list”
+| rap4: E match.arg(how) 'arg' must be NULL or a character vector
+| rap5: 1
+| rap6: E match.arg(how) 'arg' must be NULL or a character vector
+| fmt_t1: E prettyNum(.Internal(format(x,  invalid 'trim' argument
+| fmt_t2: c("1", "2", "3")
+| fmt_t3: E prettyNum(.Internal(format(x,  invalid 'trim' argument
+| fmt_t4: c("1", "2", "3")
+| fmt_t5: E prettyNum(.Internal(format(x,  invalid 'trim' argument
+| fmt_t6: E prettyNum(.Internal(format(x,  invalid 'trim' argument
+| fmt_d1: E prettyNum(.Internal(format(x,  invalid value -2147483648 for 'digits' argument
+| fmt_d2: "2"
+| W NAs introduced by coercion 
+| fmt_d3: E prettyNum(.Internal(format(x,  invalid value -2147483648 for 'digits' argument
+| fmt_d4: "1.5"
+| fmt_d5: "1.5"
+| fmt_d6: E prettyNum(.Internal(format(x,  invalid value -2147483648 for 'digits' argument
+| fmt_n1: E prettyNum(.Internal(format(x,  invalid 'nsmall' argument
+| fmt_n2: "1.5"
+| W NAs introduced by coercion 
+| fmt_n3: E prettyNum(.Internal(format(x,  invalid 'nsmall' argument
+| fmt_n4: "1.50"
+| fmt_n5: E prettyNum(.Internal(format(x,  invalid 'nsmall' argument
+| fmt_n6: E prettyNum(.Internal(format(x,  invalid 'nsmall' argument
+| fmt_w1: E prettyNum(.Internal(format(x,  invalid 'width' argument
+| fmt_w2: c("1", "2", "3")
+| W NAs introduced by coercion 
+| fmt_w3: E prettyNum(.Internal(format(x,  invalid 'width' argument
+| fmt_w4: c(" 1", " 2", " 3")
+| fmt_w5: c("1", "2", "3")
+| fmt_w6: E prettyNum(.Internal(format(x,  invalid 'width' argument
+| fmt_s1: "1.5"
+| fmt_s2: E prettyNum(.Internal(format(x,  invalid 'scientific' argument
+| fmt_s3: E prettyNum(.Internal(format(x,  invalid 'scientific' argument
+| fmt_s4: "1.5"
+| fmt_s5: E prettyNum(.Internal(format(x,  invalid 'scientific' argument
+| fmt_na1: E format.default(v, na.encode =  invalid 'na.encode' argument
+| fmt_na2: c("a", "b")
+| fmt_na3: E format.default(v, na.encode =  invalid 'na.encode' argument
+| fmt_na4: c("a", "b")
+| fmt_na5: E format.default(v, na.encode =  invalid 'na.encode' argument
+| fmt_na6: E format.default(v, na.encode =  invalid 'na.encode' argument
+| fmt_j1: E match.arg(justify) 'arg' must be NULL or a character vector
+| fmt_j2: E match.arg(justify) 'arg' must be NULL or a character vector
+| fmt_j3: E match.arg(justify) 'arg' should be one of “left”, “right”, “centre”, “none”
+| fmt_j4: E match.arg(justify) 'arg' must be NULL or a character vector
+| fmt_j5: c("a", "b")
+| fmt_j6: E match.arg(justify) 'arg' must be NULL or a character vector
+| fc_w1: E if (width == 0L) width <- digi missing value where TRUE/FALSE needed
+| fc_w2: E if (width == 0L) width <- digi the condition has length > 1
+| fc_w4: c(" 1", " 2", " 3")
+| fc_w5: c("1", "2", "3")
+| fc_w6: E width == 0L comparison (==) is possible only for atomic and list types
+| fc_d1: E if (digits < 0L) digits <- 6L  missing value where TRUE/FALSE needed
+| fc_d2: E if (digits < 0L) digits <- 6L  the condition has length > 1
+| W 'digits' reduced to 50 
+| fc_d3: "                                                1.5"
+| fc_d4: "1.5"
+| fc_d5: "1.5"
+| fc_d6: E digits < 0L comparison (<) is possible only for atomic and list types
+| round_d1: NA_real_
+| round_d2: c(1.2, 1)
+| round_d3: E round(1.234, f) non-numeric argument to mathematical function
+| round_d4: 1.23
+| round_d5: E round(1.234, f) invalid second argument of length 0
+| round_d6: E round(1.234, f) non-numeric argument to mathematical function
+| sig_d1: NA_real_
+| sig_d2: c(1, 1)
+| sig_d3: E signif(1.234, f) non-numeric argument to mathematical function
+| sig_d4: 1.2
+| sig_d5: E signif(1.234, f) invalid second argument of length 0
+| sig_d6: E signif(1.234, f) non-numeric argument to mathematical function
+| strtoi_b1: E strtoi("7", f) invalid 'base' argument
+| strtoi_b2: E strtoi("7", f) invalid 'base' argument
+| W NAs introduced by coercion 
+| strtoi_b3: E strtoi("7", f) invalid 'base' argument
+| strtoi_b4: NA_integer_
+| strtoi_b5: E strtoi("7", f) invalid 'base' argument
+| strtoi_b6: E as.integer(base) cannot coerce type 'builtin' to vector of type 'integer'
+| substr_s1: NA_character_
+| substr_s2: "ab"
+| W NAs introduced by coercion 
+| substr_s3: NA_character_
+| substr_s4: "b"
+| substr_s5: E substr("abc", f, 2) invalid substring arguments
+| substr_s6: E as.integer(start) cannot coerce type 'builtin' to vector of type 'integer'
+| substr_e1: NA_character_
+| substr_e2: "a"
+| W NAs introduced by coercion 
+| substr_e3: NA_character_
+| substr_e4: "ab"
+| substr_e5: "abc"
+| substr_e6: E as.integer(stop) cannot coerce type 'builtin' to vector of type 'integer'
+| strtrim_w1: E strtrim(v, f) invalid 'width' argument
+| strtrim_w2: c("a", "")
+| W NAs introduced by coercion 
+| strtrim_w3: E strtrim(v, f) invalid 'width' argument
+| strtrim_w4: c("a", "b")
+| strtrim_w5: E strtrim(v, f) invalid 'width' argument
+| strtrim_w6: E strtrim(v, f) cannot coerce type 'builtin' to vector of type 'integer'
+| rev_1: NA_character_
+| rev_2: c("TRUE", "FALSE")
+| rev_3: "SUM"
+| rev_4: "2"
+| rev_5: character(0)
+| rev_6: E as.character(x) cannot coerce type 'builtin' to vector of type 'character'
+| chart1: E chartr(f, "b", v) invalid 'old' argument
+| chart2: E chartr(f, "b", v) invalid 'old' argument
+| chart3: E chartr(f, "b", v) 'old' is longer than 'new'
+| chart4: E chartr(f, "b", v) invalid 'old' argument
+| chart5: E chartr(f, "b", v) invalid 'old' argument
+| chart6: E chartr(f, "b", v) invalid 'old' argument
+| mk1: E make.names(v, allow_ = f) invalid 'allow_' value
+| mk2: c("a", "b")
+| mk3: E make.names(v, allow_ = f) invalid 'allow_' value
+| mk4: c("a", "b")
+| mk5: E make.names(v, allow_ = f) invalid 'allow_' value
+| mk6: E make.names(v, allow_ = f) invalid 'allow_' value
+| mku1: E make.unique(v, sep = f) 'sep' must be a character string
+| mku2: E make.unique(v, sep = f) 'sep' must be a character string
+| mku3: c("a", "b")
+| mku4: E make.unique(v, sep = f) 'sep' must be a character string
+| mku5: E make.unique(v, sep = f) 'sep' must be a character string
+| mku6: E make.unique(v, sep = f) 'sep' must be a character string
+| basen1: E basename(f) a character vector argument expected
+| basen2: E basename(f) a character vector argument expected
+| basen3: "sum"
+| basen4: E basename(f) a character vector argument expected
+| basen5: E basename(f) a character vector argument expected
+| basen6: E basename(f) a character vector argument expected
+| fex1: "/"
+| fex2: "/"
+| fex3: "/"
+| fex4: "/"
+| fex5: "/"
+| fex6: "/"
+| nz1: c(TRUE, TRUE)
+| nz2: c(TRUE, TRUE)
+| nz3: c(TRUE, TRUE)
+| nz4: c(TRUE, TRUE)
+| nz5: c(TRUE, TRUE)
+| nz6: c(TRUE, TRUE)
+| tab1: E if (nbins > .Machine$integer.m missing value where TRUE/FALSE needed
+| tab2: E if (nbins > .Machine$integer.m the condition has length > 1
+| tab3: E tabulate(1:3, f) attempt to make a table with >= 2^31 elements
+| tab4: c(1L, 1L)
+| tab5: E if (nbins > .Machine$integer.m argument is of length zero
+| tab6: E nbins > .Machine$integer.max comparison (>) is possible only for atomic and list types
+| findI1: E findInterval(as.double(vec), a NA in coercion to boolean
+| findI2: E findInterval(as.double(vec), a 'length = 2' in coercion to 'logical(1)'
+| findI3: E findInterval(as.double(vec), a NA in coercion to boolean
+| findI4: c(1L, 1L)
+| findI5: E findInterval(as.double(vec), a NA in coercion to boolean
+| findI6: E findInterval(as.double(vec), a NA in coercion to boolean
+| cut_1: E if (right) "(" else "[" missing value where TRUE/FALSE needed
+| cut_2: E if (right) "(" else "[" the condition has length > 1
+| cut_3: E if (right) "(" else "[" argument is not interpretable as logical
+| cut_4: c(1L, 1L, 2L)
+| cut_5: E if (right) "(" else "[" argument is of length zero
+| cut_6: E if (right) "(" else "[" argument is not interpretable as logical
+| split_1: list("1" = 1L, "2" = 2L)
+| split_2: list("1" = 1L, "2" = 2L)
+| split_3: list("1" = 1L, "2" = 2L)
+| split_4: list("1" = 1L, "2" = 2L)
+| split_5: list("1" = 1L, "2" = 2L)
+| split_6: list("1" = 1L, "2" = 2L)
+| sam_r1: E sample.int(x, size, replace, p invalid 'replace' argument
+| sam_r2: E sample.int(x, size, replace, p invalid 'replace' argument
+| sam_r3: E sample.int(x, size, replace, p invalid 'replace' argument
+| sam_r4: 2L
+| sam_r5: E sample.int(x, size, replace, p invalid 'replace' argument
+| sam_r6: E sample.int(x, size, replace, p invalid 'replace' argument
+| sam_s1: E sample.int(x, size, replace, p invalid 'size' argument
+| sam_s2: E sample.int(x, size, replace, p invalid 'size' argument
+| W NAs introduced by coercion 
+| sam_s3: E sample.int(x, size, replace, p vector size cannot be NA/NaN
+| sam_s4: 2L
+| sam_s5: E sample.int(x, size, replace, p invalid 'size' argument
+| sam_s6: E sample.int(x, size, replace, p invalid 'size' argument
+| par1: expression(1)
+| par2: expression(1)
+| par3: expression(1)
+| par4: expression(1)
+| par5: expression(1)
+| par6: expression(1)
+| parn1: expression(1)
+| parn2: expression(1)
+| W NAs introduced by coercion 
+| parn3: expression(1)
+| parn4: expression(1)
+| parn5: expression(1)
+| parn6: expression(1)
+| qu1: "'a'"
+| qu2: "'a'"
+| qu3: "'a'"
+| qu4: "'a'"
+| qu5: "'a'"
+| qu6: "'a'"
+| inv1: E parent.frame(f) invalid 'n' value
+| inv2: "R_GlobalEnv"
+| W NAs introduced by coercion 
+| inv3: E parent.frame(f) invalid 'n' value
+| inv4: ""
+| inv5: E parent.frame(f) invalid 'n' value
+| inv6: E parent.frame(f) invalid 'n' value
+| sysc1: E sys.call(f) invalid 'which' argument
+| sysc2: local({    .oracle_observe_limit <- 96L    .oracle_observe_strict <- identical(Sys.getenv("ORACLE_OBSERVE"),         "strict")    .oracle_observe <- function(value) {        lines <- character()        emit <- function(depth, ...) lines[[length(lines) + 1L]] <<- paste0(strrep("  ",             depth), ...)        hex <- function(bytes) paste(as.character(bytes), collapse = "")        string_token <- function(text) {            if (is.na(text))                 return("NA")            mark <- switch(Encoding(text), `UTF-8` = "U", latin1 = "L",                 bytes = "B", "-")            bytes <- charToRaw(text)            plain <- all(bytes >= as.raw(32) & bytes < as.raw(127)) &&                 !any(bytes == as.raw(34) | bytes == as.raw(92))            if (plain)                 return(paste0(mark, "\"", rawToChar(bytes), "\""))            if (!.oracle_observe_strict && mark %in% c("U", "-") &&                 validUTF8(text))                 mark <- "u"            paste0(mark, "<", hex(bytes), ">")        }        double_tokens <- function(x) {            tokens <- character(length(x))            missing <- is.na(x)            nan <- is.nan(x)            tokens[missing & !nan] <- "NA"            tokens[nan] <- "NaN"            rest <- !missing            if (any(rest)) {                bits <- matrix(as.character(writeBin(as.double(x[rest]),                   raw(), endian = "big")), nrow = 8L)                bits <- vapply(seq_len(ncol(bits)), function(column) paste(bits[,                   column], collapse = ""), "")                tokens[rest] <- paste0(sprintf("%.17g", x[rest]),                   ":", bits)            }            tokens        }        tokens_of <- function(x) {            switch(typeof(x), logical = ifelse(is.na(x), "NA",                 ifelse(x, "T", "F")), integer = ifelse(is.na(x),                 "NA", format(x, trim = TRUE, scientific = FALSE)),                 double = double_tokens(x), complex = paste0("(",                   double_tokens(Re(x)), " ", double_tokens(Im(x)),                   ")"), character = vapply(x, string_token, "",                   USE.NAMES = FALSE), raw = as.character(x))        }        weigh <- function(values) {            values <- as.double(values)            index <- seq_along(values)            paste0(sprintf("%.0f", sum(values * (index%%251 +                 1))), "/", sprintf("%.0f", sum(values * (index%%65521 +                 1))))        }        double_summary <- function(x) {            nan <- is.nan(x)            missing <- is.na(x) & !nan            x[nan | missing] <- 0            paste0("na=", weigh(missing), " nan=", weigh(nan),                 " bits=", weigh(as.integer(writeBin(x, raw(),                   endian = "big"))))        }        atomic_line <- function(x) {            x <- as.vector(unclass(x))            count <- length(x)            if (count <= .oracle_observe_limit)                 return(paste(tokens_of(x), collapse = " "))            head_count <- .oracle_observe_limit%/%2L            middle <- x[(head_count + 1L):(count - head_count)]            summary <- switch(typeof(x), character = {                present <- !is.na(middle)                bytes <- lapply(middle[present], charToRaw)                marks <- Encoding(middle[present])                if (!.oracle_observe_strict) {                  wide <- vapply(bytes, function(text) any(text >=                     as.raw(128)), NA)                  marks[wide & marks %in% c("UTF-8", "unknown") &                     validUTF8(middle[present])] <- "u"                }                paste0("na=", weigh(!present), " lengths=", weigh(lengths(bytes)),                   " bytes=", weigh(as.integer(unlist(bytes))),                   " marks=", weigh(match(marks, c("unknown",                     "u", "UTF-8", "latin1", "bytes"))))            }, raw = paste0("bytes=", weigh(as.integer(middle))),                 complex = paste0("re ", double_summary(Re(middle)),                   " im ", double_summary(Im(middle))), double_summary(as.double(middle)))            paste(c(tokens_of(x[seq_len(head_count)]), paste0("...[",                 summary, "]"), tokens_of(x[(count - head_count +                 1L):count])), collapse = " ")        }        environment_line <- function(env) {            if (identical(env, globalenv()))                 return("<global>")            if (identical(env, baseenv()))                 return("<base>")            if (identical(env, emptyenv()))                 return("<empty>")            name <- environmentName(env)            if (nzchar(name))                 return(paste0("<", if (isNamespace(env)) "namespace:" else "",                   name, ">"))            names <- sort(ls(env, all.names = TRUE), method = "radix")            paste0("<env", if (environmentIsLocked(env))                 " locked", " [", paste(vapply(names, string_token,                 ""), collapse = " "), "]>")        }        walk <- function(x, depth, label) {            if (depth > 40L) {                emit(depth, label, "<too deep>")                return(invisible())            }            kind <- typeof(x)            flags <- paste0(if (is.object(x))                 " obj", if (isS4(x))                 " S4")            switch(kind, `NULL` = emit(depth, label, "NULL"),                 logical = , integer = , double = , complex = ,                 character = , raw = emit(depth, label, kind,                   "[", length(x), "]", flags, " ", atomic_line(x)),                 list = , expression = {                  emit(depth, label, kind, "[", length(x), "]",                     flags)                  items <- unclass(x)                  attributes(items) <- NULL                  for (index in seq_along(items)) {                    if (identical(items[[index]], quote(expr = ))) emit(depth +                       1L, index, ": symbol <empty>") else walk(items[[index]],                       depth + 1L, paste0(index, ": "))                  }                }, symbol = emit(depth, label, "symbol ", if (identical(x,                   quote(expr = ))) "<empty>" else string_token(as.character(x))),                 language = , pairlist = {                  emit(depth, label, kind, "[", length(x), "]",                     flags)                  tags <- names(x)                  items <- as.list(unclass(x))                  for (index in seq_along(items)) {                    tag <- if (!is.null(tags) && nzchar(tags[[index]])) paste0(string_token(tags[[index]]),                       " = ") else ""                    if (identical(items[[index]], quote(expr = ))) emit(depth +                       1L, index, ": ", tag, "symbol <empty>") else walk(items[[index]],                       depth + 1L, paste0(index, ": ", tag))                  }                }, closure = {                  emit(depth, label, "closure", flags, " in ",                     environment_line(environment(x)))                  walk(formals(x), depth + 1L, "formals: ")                  walk(body(x), depth + 1L, "body: ")                }, builtin = , special = emit(depth, label, kind,                   " ", paste(deparse(x), collapse = "")), environment = emit(depth,                   label, "environment", flags, " ", environment_line(x)),                 S4 = emit(depth, label, "S4", flags), emit(depth,                   label, kind, flags))            if (kind %in% c("symbol", "builtin", "special", "NULL"))                 return(invisible())            attrs <- attributes(x)            attrs <- attrs[!names(attrs) %in% c("srcref", "srcfile",                 "wholeSrcref", if (kind == "pairlist") "names")]            for (name in names(attrs)) {                value <- attrs[[name]]                if (identical(name, "row.names") && is.data.frame(x))                   value <- .row_names_info(x, 0L)                walk(value, depth + 1L, paste0("@", string_token(name),                   ": "))            }            invisible()        }        if (missing(value))             return("symbol <empty>")        walk(value, 0L, "")        paste(lines, collapse = "\n")    }    .oracle_observe_condition <- function(kind, condition) {        paste0(kind, " <", paste(class(condition), collapse = "/"),             ">")    }    observing <- nzchar(Sys.getenv("ORACLE_OBSERVE"))    observed <- character()    observe_value <- function(result) {        dump <- tryCatch(.oracle_observe(result$value), error = function(condition) {            paste("the observer failed:", conditionMessage(condition))        })        observe_note(paste0(if (result$visible)             "visible "        else "invisible ", dump))    }    position <- 0L    observe_note <- function(text) observed <<- c(observed, paste0("[",         position, "] ", text))    observe_condition <- function(kind, condition) {        observe_note(paste0(.oracle_observe_condition(kind, condition),             " ", describe(condition)))    }    argv <- commandArgs(trailingOnly = TRUE)    script <- argv[1L]    report <- argv[2L]    messages <- character()    warnings <- character()    errors <- character()    last <- NULL    top_level <- quote(eval(expression, globalenv()))    describe <- function(condition) {        call <- conditionCall(condition)        if (identical(call, top_level))             call <- NULL        text <- conditionMessage(condition)        if (is.null(call))             text        else paste0(text, " (in ", deparse(call, nlines = 1L),             ")")    }    json_string <- function(text) {        text <- gsub("\\", "\\\\", text, fixed = TRUE)        text <- gsub("\"", "\\\"", text, fixed = TRUE)        text <- gsub("\n", "\\n", text, fixed = TRUE)        text <- gsub("\r", "\\r", text, fixed = TRUE)        text <- gsub("\t", "\\t", text, fixed = TRUE)        for (code in setdiff(1:31, c(9L, 10L, 13L))) {            text <- gsub(rawToChar(as.raw(code)), sprintf("\\u%04x",                 code), text, fixed = TRUE, useBytes = TRUE)        }        paste0("\"", text, "\"")    }    json_array <- function(items) paste0("[", paste(vapply(items,         json_string, ""), collapse = ","), "]")    report_text <- function() {        value <- "null"        if (!is.null(last)) {            deparsed <- paste(deparse(last$value, control = c("keepNA",                 "keepInteger", "niceNames", "showAttributes")),                 collapse = "\n")            value <- sprintf("{\"kind\":%s,\"deparsed\":%s}",                 json_string(typeof(last$value)), json_string(deparsed))        }        sprintf("{\"messages\":%s,\"warnings\":%s,\"errors\":%s,\"value\":%s,\"libraries\":%s,\"observed\":%s}\n",             json_array(messages), json_array(warnings), json_array(errors),             value, json_string(Sys.getenv("R_LIBS")), json_array(observed))    }    expressions <- tryCatch(parse(script, keep.source = FALSE,         encoding = "UTF-8"), error = function(condition) {        errors <<- c(errors, paste0("parse error: ", conditionMessage(condition)))        NULL    })    for (expression in expressions) {        position <- position + 1L        failed <- FALSE        withCallingHandlers(tryCatch({            result <- withVisible(eval(expression, globalenv()))            last <- list(value = result$value)            if (observing)                 observe_value(result)            if (result$visible) {                frame <- new.env(parent = globalenv())                frame$x <- result$value                eval(as.call(list(print, quote(x))), frame)            }        }, error = function(condition) {            if (observing)                 observe_condition("error", condition)            errors <<- c(errors, describe(condition))            last <<- NULL            failed <<- TRUE        }), warning = function(condition) {            if (observing)                 observe_condition("warning", condition)            warnings <<- c(warnings, describe(condition))            if (isTRUE(getOption("warn") >= 2))                 return(invisible())            invokeRestart("muffleWarning")        }, message = function(condition) {            if (observing)                 observe_condition("message", condition)            messages <<- c(messages, sub("\n$", "", conditionMessage(condition)))            invokeRestart("muffleMessage")        })        if (failed)             break    }    body <- report_text()    passes <- suppressWarnings(as.integer(Sys.getenv("ORACLE_PASSES",         "1")))    if (!is.na(passes) && passes > 1L) {        for (pass in 2:passes) {            cat("\001oracle: pass ", pass, "\001\n", sep = "")            for (expression in expressions) {                failed <- FALSE                withCallingHandlers(tryCatch({                  result <- withVisible(eval(expression, globalenv()))                  if (result$visible) {                    frame <- new.env(parent = globalenv())                    frame$x <- result$value                    eval(as.call(list(print, quote(x))), frame)                  }                }, error = function(condition) failed <<- TRUE),                   warning = function(condition) {                    if (isTRUE(getOption("warn") >= 2))                       return(invisible())                    invokeRestart("muffleWarning")                  }, message = function(condition) invokeRestart("muffleMessage"))                if (failed)                   break            }        }    }    writeLines(body, report, useBytes = TRUE)}, envir = new.env(parent = baseenv()))
+| W NAs introduced by coercion 
+| sysc3: E sys.call(f) invalid 'which' argument
+| sysc4: eval.parent(substitute(eval(quote(expr), envir)))
+| sysc5: E sys.call(f) invalid 'which' argument
+| sysc6: E sys.call(f) invalid 'which' argument
+| sysf1: E sys.function(f) invalid 'which' value
+| sysf2: TRUE
+| W NAs introduced by coercion 
+| sysf3: E sys.function(f) invalid 'which' value
+| sysf4: TRUE
+| sysf5: E sys.function(f) invalid 'which' value
+| sysf6: E sys.function(f) invalid 'which' value
+| bitand1: E bitwAnd(1L, f) 'a' and 'b' must have the same type
+| bitand2: E bitwAnd(1L, f) 'a' and 'b' must have the same type
+| bitand3: E bitwAnd(1L, f) 'a' and 'b' must have the same type
+| bitand4: 0L
+| bitand5: E bitwAnd(1L, f) 'a' and 'b' must have the same type
+| bitand6: E bitwAnd(1L, f) 'a' and 'b' must have the same type
+| fact1: E if (ordered) "ordered" missing value where TRUE/FALSE needed
+| fact2: E if (ordered) "ordered" the condition has length > 1
+| fact3: E if (ordered) "ordered" argument is not interpretable as logical
+| fact4: structure(1:3, levels = c("1", "2", "3"), class = c("ordered", "factor"))
+| fact5: E if (ordered) "ordered" argument is of length zero
+| fact6: E if (ordered) "ordered" argument is not interpretable as logical
+| aperm_1: E aperm.default(matrix(1:4, 2),  'resize' must be TRUE or FALSE
+| aperm_2: structure(c(1L, 3L, 2L, 4L), dim = c(2L, 2L))
+| aperm_3: E aperm.default(matrix(1:4, 2),  'resize' must be TRUE or FALSE
+| aperm_4: structure(c(1L, 3L, 2L, 4L), dim = c(2L, 2L))
+| aperm_5: E aperm.default(matrix(1:4, 2),  'resize' must be TRUE or FALSE
+| aperm_6: E aperm.default(matrix(1:4, 2),  'resize' must be TRUE or FALSE
+| aperm_p1: E aperm.default(matrix(1:4, 2),  'perm' is of wrong length 1 (!= 2)
+| aperm_p2: E aperm.default(matrix(1:4, 2),  value out of range in 'perm'
+| aperm_p3: E aperm.default(matrix(1:4, 2),  'perm' is of wrong length 1 (!= 2)
+| aperm_p4: E aperm.default(matrix(1:4, 2),  'perm' is of wrong length 1 (!= 2)
+| aperm_p5: structure(c(1L, 3L, 2L, 4L), dim = c(2L, 2L))
+| crow1: E if (as.factor) {    labs <- ro missing value where TRUE/FALSE needed
+| crow2: E if (as.factor) {    labs <- ro the condition has length > 1
+| crow3: E if (as.factor) {    labs <- ro argument is not interpretable as logical
+| crow4: structure(c(1L, 2L, 1L, 2L), levels = c("1", "2"), class = "factor", dim = c(2L, 2L))
+| crow5: E if (as.factor) {    labs <- ro argument is of length zero
+| crow6: E if (as.factor) {    labs <- ro argument is not interpretable as logical
+| diag_1: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| diag_2: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| diag_3: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| diag_4: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| diag_5: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| diag_6: structure(c(1L, 0L, 0L, 2L), dim = c(2L, 2L))
+| scan_1: c(1, 2)
+| scan_2: c(1, 2)
+| scan_3: c(1, 2)
+| scan_4: c(1, 2)
+| scan_5: c(1, 2)
+| scan_6: c(1, 2)
+| dcf1: E if (ordered) "ordered" missing value where TRUE/FALSE needed
+| dcf2: E if (ordered) "ordered" the condition has length > 1
+| dcf3: E if (ordered) "ordered" argument is not interpretable as logical
+| dcf4: 2L
+| dcf5: E if (ordered) "ordered" argument is of length zero
+| dcf6: E if (ordered) "ordered" argument is not interpretable as logical
+| sys1: NA_character_
+| sys2: E Sys.getenv("HOMEX", f) wrong type for argument
+| sys3: "sum"
+| sys4: "2"
+| sys5: E Sys.getenv("HOMEX", f) wrong type for argument
+| sys6: E as.character(unset) cannot coerce type 'builtin' to vector of type 'character'
+| sysn1: ""
+| sysn2: ""
+| sysn3: ""
+| sysn4: ""
+| sysn5: ""
+| sysn6: ""
+| tc1: E utf8ToInt(f) argument must be a character vector of length 1
+| tc2: E utf8ToInt(f) argument must be a character vector of length 1
+| tc3: c(115L, 117L, 109L)
+| tc4: E utf8ToInt(f) argument must be a character vector of length 1
+| tc5: E utf8ToInt(f) argument must be a character vector of length 1
+| tc6: E utf8ToInt(f) argument must be a character vector of length 1
+| itu1: E intToUtf8(97:98, f) argument 'multiple' must be TRUE or FALSE
+| itu2: c("a", "b")
+| itu3: E intToUtf8(97:98, f) argument 'multiple' must be TRUE or FALSE
+| itu4: c("a", "b")
+| itu5: E intToUtf8(97:98, f) argument 'multiple' must be TRUE or FALSE
+| itu6: E intToUtf8(97:98, f) argument 'multiple' must be TRUE or FALSE
+| rawc1: E rawToChar(charToRaw("a"), f) argument 'multiple' must be TRUE or FALSE
+| rawc2: "a"
+| rawc3: E rawToChar(charToRaw("a"), f) argument 'multiple' must be TRUE or FALSE
+| rawc4: "a"
+| rawc5: E rawToChar(charToRaw("a"), f) argument 'multiple' must be TRUE or FALSE
+| rawc6: E rawToChar(charToRaw("a"), f) argument 'multiple' must be TRUE or FALSE
+| r2b1: E rawShift(as.raw(1), f) argument 'n' must be a small integer
+| r2b2: as.raw(0x02)
+| W NAs introduced by coercion 
+| r2b3: E rawShift(as.raw(1), f) argument 'n' must be a small integer
+| r2b4: as.raw(0x04)
+| r2b5: E rawShift(as.raw(1), f) argument 'n' must be a small integer
+| r2b6: E rawShift(as.raw(1), f) argument 'n' must be a small integer
+| nargs_1: E lengths(list(a = 1), f) invalid 'use.names' value
+| nargs_2: c(a = 1L)
+| nargs_3: E lengths(list(a = 1), f) invalid 'use.names' value
+| nargs_4: c(a = 1L)
+| nargs_5: E lengths(list(a = 1), f) invalid 'use.names' value
+| nargs_6: E lengths(list(a = 1), f) invalid 'use.names' value
+| mapf1: 1:2
+| mapf2: 1:2
+| mapf3: 1:2
+| mapf4: 1:2
+| mapf5: 1:2
+| mapf6: 1:2
+| outer_1: E get(as.character(FUN), mode =  object 'f' of mode 'function' was not found
+| outer_2: E get(as.character(FUN), mode =  object 'f' of mode 'function' was not found
+| outer_3: E dim(robj) <- c(dX, dY) dims [product 4] do not match the length of object [1]
+| outer_4: E get(as.character(FUN), mode =  object 'f' of mode 'function' was not found
+| outer_5: E get(as.character(FUN), mode =  object 'f' of mode 'function' was not found
+| outer_6: E dim(robj) <- c(dX, dY) dims [product 4] do not match the length of object [1]
+| file_i1: E file.info("/", extra_cols = f) invalid 'extra_cols' argument
+| file_i2: 1L
+| W NAs introduced by coercion 
+| file_i3: E file.info("/", extra_cols = f) invalid 'extra_cols' argument
+| file_i4: 1L
+| file_i5: E file.info("/", extra_cols = f) invalid 'extra_cols' argument
+| file_i6: E file.info("/", extra_cols = f) invalid 'extra_cols' argument
+| lf1: E list.files("/nonexist", full.n invalid 'full.names' argument
+| lf2: character(0)
+| lf3: E list.files("/nonexist", full.n invalid 'full.names' argument
+| lf4: character(0)
+| lf5: E list.files("/nonexist", full.n invalid 'full.names' argument
+| lf6: E list.files("/nonexist", full.n invalid 'full.names' argument
+| lfr1: E list.files(path, pattern, all. NA in coercion to boolean
+| lfr2: E list.files(path, pattern, all. 'length = 2' in coercion to 'logical(1)'
+| lfr3: E list.files(path, pattern, all. NA in coercion to boolean
+| lfr4: character(0)
+| lfr5: E list.files(path, pattern, all. NA in coercion to boolean
+| lfr6: E list.files(path, pattern, all. NA in coercion to boolean
+| ext1: E list.files("/nonexist", patter invalid 'pattern' argument
+| ext2: E list.files("/nonexist", patter invalid 'pattern' argument
+| ext3: character(0)
+| ext4: E list.files("/nonexist", patter invalid 'pattern' argument
+| ext5: character(0)
+| ext6: E list.files("/nonexist", patter invalid 'pattern' argument
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

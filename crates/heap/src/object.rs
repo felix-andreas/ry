@@ -722,17 +722,22 @@ impl Sexp {
         self.flags() & flag_bits::UNTRACKED == 0
     }
 
-    /// Tests kind and flags in one masked `u32` load of the header's first word.
+    /// Tests the kind, the flags and the S4 bit in one masked load of the header's first word.
     #[inline(always)]
     pub unsafe fn is_plain_scalar(self, kind: SexpType, nil: Sexp) -> bool {
-        const MASK: u32 = u32::from_ne_bytes([
+        let [s4_low, s4_high] = gp::S4_OBJECT.to_ne_bytes();
+        let mask = u64::from_ne_bytes([
             0xFF,
             0,
             flag_bits::OBJECT | flag_bits::ALTREP | flag_bits::ARRAY,
             0,
+            s4_low,
+            s4_high,
+            0,
+            0,
         ]);
-        let word = self.0.as_ptr().cast::<u32>().read();
-        word & MASK == u32::from_ne_bytes([kind as u8, 0, 0, 0])
+        let word = self.0.as_ptr().cast::<u64>().read();
+        word & mask == u64::from_ne_bytes([kind as u8, 0, 0, 0, 0, 0, 0, 0])
             && self.header().attrib.get() == nil
             && self.payload::<VectorObject>().length.get() == 1
     }

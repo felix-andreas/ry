@@ -2690,7 +2690,8 @@ pub unsafe fn value_kind(value: Sexp) -> u32 {
             _ => feedback::OTHER,
         };
     }
-    if values::has_attributes(value) {
+    // Compiled code keeps a scalar's element alone, which would lose `asS4()`'s mark.
+    if values::has_attributes(value) || value.has_gp(gp::S4_OBJECT) {
         return feedback::OTHER;
     }
     let scalar = value.length() == 1;
@@ -17773,7 +17774,7 @@ unsafe fn do_put_constant(call: &Call<'_>) -> R<Sexp> {
     if buffer.kind() != SexpType::List {
         return Err(call.error("constant buffer must be a generic vector"));
     }
-    let count = values::as_integer_scalar(call.arg(1));
+    let count = values::as_integer_scalar_warning(call.arg(1))?;
     if count < 0 || count as usize >= length(buffer) {
         return Err(call.error("bad constCount value"));
     }
@@ -17793,7 +17794,7 @@ unsafe fn do_put_constant(call: &Call<'_>) -> R<Sexp> {
 /// `getconst(buffer, n)`: the first `n` constants.
 fn do_get_constants<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
     let buffer = constants_of(context, arguments)?;
-    let count = handles::integer_scalar(context, arguments.value(1));
+    let count = handles::integer_scalar_warning(context, arguments.value(1))?;
     if count < 0 || count as usize > buffer.len() {
         return Err(arguments.error("bad n"));
     }
@@ -17812,7 +17813,7 @@ fn constants_of<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> 
 
 fn do_enable_jit<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
     let previous = interp().bytecode.jit_level;
-    let level = handles::integer_scalar(context, arguments.value(0));
+    let level = handles::integer_scalar_warning(context, arguments.value(0))?;
     if level >= 0 && level != NA_INTEGER {
         interp().bytecode.jit_level = level.min(3);
     }

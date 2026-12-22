@@ -250,7 +250,7 @@ impl Checks {
             arity: definition.arity >= 0
                 && matches!(
                     definition.kind,
-                    Kind::Internal | Kind::InternalSpecial | Kind::Builtin
+                    Kind::Internal | Kind::InternalSpecial | Kind::Builtin | Kind::Special
                 ),
             names: matches!(definition.kind, Kind::Builtin | Kind::Special),
             replacement: match name {

@@ -50,9 +50,9 @@ use {
         rmath::{qnorm, qnorm_standard_fill},
         unwind::{R, error},
         values::{
-            alloc_uninit, as_integer_scalar, as_logical_scalar, as_real_scalar, global_env,
-            integer_vector, ints, ints_mut, is_nil, length, missing_arg, nil, reals, reals_mut,
-            symbols, unbound,
+            alloc_uninit, as_integer_scalar_warning, as_logical_scalar, as_real_scalar,
+            as_real_scalar_warning, global_env, integer_vector, ints, ints_mut, is_nil, length,
+            missing_arg, nil, reals, reals_mut, symbols, unbound,
         },
     },
     heap::object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp},
@@ -842,7 +842,7 @@ unsafe fn do_set_seed(call: &Call<'_>) -> R<Sexp> {
     let seed = if is_nil(call.arg(0)) {
         time_seed()
     } else {
-        let seed = as_integer_scalar(call.arg(0));
+        let seed = as_integer_scalar_warning(call.arg(0))?;
         if seed == NA_INTEGER {
             return Err(error("supplied seed is not a valid integer"));
         }
@@ -903,8 +903,8 @@ unsafe fn do_sample(call: &Call<'_>) -> R<Sexp> {
 /// `.Internal(sample2(n, size))`: sampling without replacement by redrawing duplicates, which
 /// `sample.int` uses when `size` is small next to a large `n`.
 unsafe fn do_sample2(call: &Call<'_>) -> R<Sexp> {
-    let population = as_real_scalar(call.arg(0)).floor();
-    let size = as_integer_scalar(call.arg(1));
+    let population = as_real_scalar_warning(call.arg(0))?.floor();
+    let size = as_integer_scalar_warning(call.arg(1))?;
     if !(0.0..=4.5e15).contains(&population) || (size > 0 && population == 0.0) {
         return Err(error("invalid first argument"));
     }
@@ -1067,8 +1067,8 @@ fn shuffle_prefix<T: Copy + Into<u64>>(
 
 /// Sampling with the probabilities `prob`, which are normalized first.
 unsafe fn sample_weighted(population: Sexp, size: Sexp, replace: bool, prob: Sexp) -> R<Sexp> {
-    let count = as_integer_scalar(population);
-    let size = as_integer_scalar(size);
+    let count = as_integer_scalar_warning(population)?;
+    let size = as_integer_scalar_warning(size)?;
     if count == NA_INTEGER || count < 0 || (size > 0 && count == 0) {
         return Err(error("invalid first argument"));
     }
@@ -1381,10 +1381,10 @@ unsafe fn read_kinds(seeds: Sexp) -> R<Option<Kind>> {
 /// Applies the kind arguments of `set.seed` and `RNGkind`, each `NULL` to leave it alone.
 unsafe fn set_kinds(kind: Sexp, normal_kind: Sexp, sample_kind: Sexp) -> R<()> {
     if !is_nil(kind) {
-        set_generator(as_integer_scalar(kind))?;
+        set_generator(as_integer_scalar_warning(kind)?)?;
     }
     if !is_nil(normal_kind) {
-        let code = as_integer_scalar(normal_kind);
+        let code = as_integer_scalar_warning(normal_kind)?;
         let normal_kind = match code {
             -1 => NormalKind::Inversion,
             code => NormalKind::from_code(code)
@@ -1420,7 +1420,7 @@ unsafe fn set_kinds(kind: Sexp, normal_kind: Sexp, sample_kind: Sexp) -> R<()> {
         put_rng_state()?;
     }
     if !is_nil(sample_kind) {
-        let code = as_integer_scalar(sample_kind);
+        let code = as_integer_scalar_warning(sample_kind)?;
         let sample_kind = match code {
             -1 => SampleKind::Rejection,
             code => SampleKind::from_code(code)

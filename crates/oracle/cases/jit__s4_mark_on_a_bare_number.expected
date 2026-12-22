@@ -1,0 +1,9 @@
+[stdout]
+| [1] TRUE
+| [1] FALSE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| FALSE

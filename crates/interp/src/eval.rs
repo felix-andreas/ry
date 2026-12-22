@@ -2944,7 +2944,22 @@ unsafe fn call_builtin_checked(
     };
     let checks = definition.checks;
     if checks.arity && args.len() != definition.arity as usize {
-        let name = if matches!(definition.kind, Kind::Builtin) {
+        match definition.name {
+            "&&" | "||" => {
+                return Err(error(format!(
+                    "'{}' operator requires 2 arguments",
+                    definition.name
+                )));
+            }
+            "<-" | "<<-" | "=" => {
+                return Err(error(format!(
+                    "incorrect number of arguments to \"{}\"",
+                    definition.name
+                )));
+            }
+            _ => {}
+        }
+        let name = if matches!(definition.kind, Kind::Builtin | Kind::Special) {
             format!("'{}'", definition.name)
         } else {
             format!(".Internal({})", definition.name)
@@ -7656,9 +7671,9 @@ pub const BUILTINS: &[BuiltinDef] = &[
     special("{", -1, safe!(do_begin)).keep_visibility(),
     special("(", 1, safe!(do_paren)),
     special("if", -1, safe!(do_if)).keep_visibility(),
-    special("for", -1, safe!(do_for)).invisible(),
-    special("while", -1, safe!(do_while)).invisible(),
-    special("repeat", -1, safe!(do_repeat)).invisible(),
+    special("for", 3, safe!(do_for)).invisible(),
+    special("while", 2, safe!(do_while)).invisible(),
+    special("repeat", 1, safe!(do_repeat)).invisible(),
     special("break", 0, safe!(do_break)),
     special("next", 0, safe!(do_next)),
     special("return", -1, safe!(do_return)),
@@ -8286,6 +8301,9 @@ fn do_return<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<L
 }
 
 fn do_function<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
+    if arguments.len() < 2 {
+        return Err(error("incorrect number of arguments to \"function\""));
+    }
     let environment = arguments.environment(context)?;
     handles::closure(
         context,
@@ -9807,9 +9825,6 @@ fn substitute_list<'s>(
 // Assignment.
 
 fn do_assign<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
-    if arguments.len() != 2 {
-        return Err(arguments.error("invalid assignment"));
-    }
     let whole = arguments.expression();
     let superassign = whole
         .downcast::<Language>()

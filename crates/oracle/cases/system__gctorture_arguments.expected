@@ -1,0 +1,48 @@
+[stdout]
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) NA in coercion to boolean 
+| a :  E gctorture(on) NA in coercion to boolean 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) NA in coercion to boolean 
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) NA in coercion to boolean 
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) 'length = 2' in coercion to 'logical(1)' 
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) NA in coercion to boolean 
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  0L 
+| a :  FALSE 
+| b :  0L 
+| c :  0L 
+| d :  E gctorture2(step, wait, inhibit_release) NA in coercion to boolean 
+| st :  E Sys.setFileTime("nope", a) 'time' must be of length at least one 
+| st :  E Sys.setFileTime("nope", a) invalid 'time' argument 
+| st :  E as.POSIXlt.character(x, tz, ...) character string is not in a standard unambiguous format 
+| st :  FALSE 
+| st :  FALSE 
+[messages]
+[warnings]
+- NAs introduced by coercion (in gctorture(a))
+- NAs introduced by coercion (in gctorture2(a))
+- NAs introduced by coercion (in gctorture2(a))
+- NAs introduced by coercion (in gctorture2(0, a))
+- NAs introduced by coercion (in gctorture(a))
+- NAs introduced by coercion (in gctorture2(a))
+- NAs introduced by coercion (in gctorture2(a))
+- NAs introduced by coercion (in gctorture2(0, a))
+[errors]
+[value]
+NULL
+| NULL

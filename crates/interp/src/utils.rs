@@ -211,7 +211,7 @@ enum UtilsSocket {
 /// `.Call(C_sockconnect, port, host)`: a connected socket's number, or 0 after printing why
 /// the connection failed, which `make.socket()` turns into "socket not established".
 unsafe fn do_sockconnect(call: &NativeCall<'_>) -> R<Sexp> {
-    let port = values::as_integer_scalar(call.arg(0));
+    let port = values::as_integer_scalar_warning(call.arg(0))?;
     let host = values::require_str(call.arg(1), "host")?;
     let Ok(port) = u16::try_from(port) else {
         return scalar_integer(0);
@@ -241,7 +241,7 @@ unsafe fn do_sockconnect(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `.Call(C_sockopen, port)`: a socket listening on `port`.
 unsafe fn do_sockopen(call: &NativeCall<'_>) -> R<Sexp> {
-    let port = values::as_integer_scalar(call.arg(0));
+    let port = values::as_integer_scalar_warning(call.arg(0))?;
     let port = u16::try_from(port).map_err(|_| error("invalid 'port' argument"))?;
     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
         Ok(listener) => {
@@ -258,7 +258,7 @@ unsafe fn do_sockopen(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_socklisten, socket)`: waits for one connection on a listening socket and returns
 /// the connected socket, with the peer's host name as its `host` attribute.
 unsafe fn do_socklisten(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let accepted = {
         let sockets = lock_sockets();
         match sockets.get(&key) {
@@ -289,8 +289,8 @@ unsafe fn do_socklisten(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_sockread, socket, maxlen)`: at most `maxlen` bytes from one read, or `""` at the
 /// end of the stream.
 unsafe fn do_sockread(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
-    let maximum = values::as_integer_scalar(call.arg(1));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
+    let maximum = values::as_integer_scalar_warning(call.arg(1))?;
     let maximum = usize::try_from(maximum).map_err(|_| error("maxlen must be non-negative"))?;
     let stream = socket_stream(key);
     let mut buffer = vec![0; maximum];
@@ -309,7 +309,7 @@ unsafe fn do_sockread(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `.Call(C_sockwrite, socket, string)`: the number of bytes written.
 unsafe fn do_sockwrite(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let text = values::require_str(call.arg(1), "string")?;
     let written = socket_stream(key).and_then(|mut stream| stream.write(text.as_bytes()));
     match written {
@@ -324,7 +324,7 @@ unsafe fn do_sockwrite(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_sockclose, socket)`: FALSE when the socket closed and TRUE when it could not, as
 /// GNU R returns.
 unsafe fn do_sockclose(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let closed = lock_sockets().remove(&key).is_some();
     if !closed {
         report_socket_error(&std::io::Error::from_raw_os_error(libc::EBADF));
@@ -1357,7 +1357,7 @@ unsafe fn read_string(text: &[u8], mark: Option<Encoding>) -> R<Sexp> {
 /// ends joining its lines into one.
 unsafe fn do_read_table_head(call: &NativeCall<'_>) -> R<Sexp> {
     let file = call.arg(0);
-    let count = values::as_integer_scalar(call.arg(1));
+    let count = values::as_integer_scalar_warning(call.arg(1))?;
     let mut blank_lines_skip = values::as_logical_scalar(call.arg(3));
     if count == NA_INTEGER || count <= 0 {
         return Err(error("invalid 'nlines' argument"));
@@ -1519,7 +1519,7 @@ fn head_lines(
 unsafe fn do_count_fields(call: &NativeCall<'_>) -> R<Sexp> {
     let file = call.arg(0);
     let comment = comment_char(call.arg(5))?;
-    let skip = values::as_integer_scalar(call.arg(3));
+    let skip = values::as_integer_scalar_warning(call.arg(3))?;
     let skip = if skip == NA_INTEGER || skip < 0 {
         0
     } else {
@@ -1917,8 +1917,8 @@ unsafe fn character_factor(x: Sexp, is_na_string: &dyn Fn(&[u8]) -> bool) -> R<S
 unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
     let x = call.arg(0);
     let file = call.arg(1);
-    let rows = values::as_integer_scalar(call.arg(2));
-    let columns = values::as_integer_scalar(call.arg(3));
+    let rows = values::as_integer_scalar_warning(call.arg(2))?;
+    let columns = values::as_integer_scalar_warning(call.arg(3))?;
     let row_names = call.arg(4);
     let [separator, eol, na, decimal] = [5, 6, 7, 8].map(|index| call.arg(index));
     let escape = values::as_logical_scalar(call.arg(10));
@@ -2258,7 +2258,7 @@ unsafe fn object_size(object: Sexp) -> usize {
 /// `octsize(size)`: the low 11 octal digits of the size, as the raw bytes of a tar header
 /// field. A missing size leaves the field zeroed.
 unsafe fn do_octal_size(call: &NativeCall<'_>) -> R<Sexp> {
-    let size = values::as_real_scalar(call.arg(0));
+    let size = values::as_real_scalar_warning(call.arg(0))?;
     let result = alloc(SexpType::Raw, 11)?;
     if !size.is_nan() {
         let bits = size as i64;
@@ -2369,7 +2369,7 @@ unsafe fn do_rprof(call: &NativeCall<'_>) -> R<Sexp> {
         return Ok(nil());
     };
     let append = values::as_logical_scalar(call.arg(1)) == 1;
-    let interval = values::as_real_scalar(call.arg(2));
+    let interval = values::as_real_scalar_warning(call.arg(2))?;
     let interval = if interval.is_nan() { 0.02 } else { interval };
     let micros = if interval * 1e6 < MINIMUM_PROFILE_MICROS as f64 {
         warning(format!(
@@ -2502,7 +2502,7 @@ unsafe fn do_rprofmem(call: &NativeCall<'_>) -> R<Sexp> {
         return Ok(nil());
     };
     let append = values::as_logical_scalar(call.arg(1)) == 1;
-    let threshold = values::as_real_scalar(call.arg(2));
+    let threshold = values::as_real_scalar_warning(call.arg(2))?;
     let threshold = if threshold.is_finite() && threshold > 0.0 {
         threshold as usize
     } else {
@@ -2584,7 +2584,7 @@ unsafe fn do_hashtab(call: &NativeCall<'_>) -> R<Sexp> {
     if kind != "identical" && kind != "address" {
         return Err(error(format!("bad hash table type: {kind}")));
     }
-    let exponent = values::as_integer_scalar(call.arg(1)).clamp(0, 24);
+    let exponent = values::as_integer_scalar_warning(call.arg(1))?.clamp(0, 24);
     let capacity = 1usize << exponent;
     let state = new_state(&kind, capacity)?;
     let marker = values::install(HASHTAB_MARKER)?;

@@ -1,0 +1,164 @@
+[stdout]
+| <simpleError in m != n: non-conformable arrays>
+| <simpleError in m == n: non-conformable arrays>
+| <simpleError in l & k: non-conformable arrays>
+| <simpleError in m^n: non-conformable arrays>
+| <simpleError in m + n: non-conformable arrays>
+| <simpleError in l | k: non-conformable arrays>
+| <simpleError in m%/%n: non-conformable arrays>
+| <simpleError in m%%n: non-conformable arrays>
+| <simpleError in m + (0+1i) * n: non-conformable arrays>
+| <simpleError in m < (0+1i) * n: non-conformable arrays>
+| <simpleWarning in array(1:5) == 1:3: longer object length is not a multiple of shorter object length>
+| [1]  TRUE  TRUE  TRUE FALSE FALSE
+| <simpleWarning in array(1:5) + 1:3: longer object length is not a multiple of shorter object length>
+| [1] 2 4 6 5 7
+| <simpleWarning in array(1:3) == 1:5: longer object length is not a multiple of shorter object length>
+| <simpleError in print(e): dims [product 3] do not match the length of object [5]>
+| <simpleWarning in array(1:3) & 1:5: longer object length is not a multiple of shorter object length>
+| <simpleError in print(e): dims [product 3] do not match the length of object [5]>
+| <simpleWarning in as.raw(m) == n: longer object length is not a multiple of shorter object length>
+| <simpleError in print(e): dims [product 4] do not match the length of object [6]>
+| <simpleWarning in 1:5 == 1:3: longer object length is not a multiple of shorter object length>
+| [1]  TRUE  TRUE  TRUE FALSE FALSE
+| <simpleWarning in 1:5 & 1:3: longer object length is not a multiple of shorter object length>
+| [1] TRUE TRUE TRUE TRUE TRUE
+| <simpleError in m < m[, 1:2]: non-conformable arrays>
+| <simpleError in z == array(1:3, 3): non-conformable arrays>
+| <simpleError in matrix("a", 2, 3) == matrix("a", 2, 2): non-conformable arrays>
+| <simpleError in matrix(as.raw(1), 2, 3) & matrix(as.raw(1), 2, 2): non-conformable arrays>
+| <simpleWarning in `==.default`(xt, 1:3): longer object length is not a multiple of shorter object length>
+| Time Series:
+| Start = 1 
+| End = 5 
+| Frequency = 1 
+| [1]  TRUE  TRUE  TRUE FALSE FALSE
+| Time Series:
+| Start = 1 
+| End = 3 
+| Frequency = 1 
+| [1] TRUE TRUE TRUE
+| Time Series:
+| Start = 1 
+| End = 3 
+| Frequency = 1 
+| [1] TRUE TRUE TRUE
+| Time Series:
+| Start = 1 
+| End = 3 
+| Frequency = 1 
+| [1] 2 4 6
+| <simpleWarning in min(x, na.rm = na.rm): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x, na.rm = na.rm): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x, na.rm = na.rm): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x, na.rm = na.rm): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x, na.rm = na.rm): no non-missing arguments, returning NA>
+| <simpleWarning in max(x, na.rm = na.rm): no non-missing arguments, returning NA>
+| [1] NA NA
+| <simpleWarning in min(x, na.rm = na.rm): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x, na.rm = na.rm): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x, na.rm = na.rm): no non-missing arguments, returning NA>
+| <simpleWarning in max(x, na.rm = na.rm): no non-missing arguments, returning NA>
+| [1] NA NA
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in max(numeric()): no non-missing arguments to max; returning -Inf>
+| [1] -Inf
+| <simpleWarning in min.default(structure(numeric(0), class = "Date"), na.rm = FALSE): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max.default(structure(numeric(0), class = "Date"), na.rm = FALSE): no non-missing arguments to max; returning -Inf>
+| [1] "Inf"  "-Inf"
+| <simpleError in Summary.factor(structure(1L, levels = "1", class = "factor"),     na.rm = FALSE): ‘range’ not meaningful for factors>
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| <simpleWarning in min(x): no non-missing arguments to min; returning Inf>
+| <simpleWarning in max(x): no non-missing arguments to max; returning -Inf>
+| [1]  Inf -Inf
+| [1] "   1+   1i" "   2+   2i" "   3+   3i"
+| [1] "       1.5+         2i" "                    NA"
+| [1] " 0+ 1i"
+| [1] "   -1-    1i"
+| [1] "     1+     0i" "     2+     0i" "     3+     0i"
+| [1] "1.500+1.000i"
+| [1] "    1.500+    1.000i"
+| <simpleError in rowsum.data.frame(d, 1:3): this cannot happen>
+| <simpleError in rowsum.data.frame(d[c(1, 3)], c(1, 2, 2)): this cannot happen>
+| <simpleError in rowsum.data.frame(d[1], c(1, 2, 2)): this cannot happen>
+| <simpleError in rowsum.data.frame(data.frame(a = 1:3, b = c(0+1i, 2, 3)), c(1,     2, 2)): non-numeric data frame in rowsum>
+| <simpleError in rowsum.data.frame(data.frame(a = 1:3, b = factor(1:3)), c(1,     2, 2)): non-numeric data frame in rowsum>
+| <simpleError in rowsum.data.frame(data.frame(a = 1:3, b = as.raw(1:3)), c(1,     2, 2)): non-numeric data frame in rowsum>
+| <simpleError in rowsum.data.frame(data.frame(a = c("a", "b", "c")), 1:3): non-numeric data frame in rowsum>
+| <simpleError in rowsum.data.frame(data.frame(a = 1:3, b = I(list(1, 2, 3))),     1:3): non-numeric data frame in rowsum>
+| <simpleError in rowsum.default(c(TRUE, FALSE, TRUE), 1:3): 'x' must be numeric>
+| <simpleError in rowsum.default(0+1i, 1): 'x' must be numeric>
+| <simpleError in rowsum.default(matrix("a"), 1): 'x' must be numeric>
+| <simpleError in rowsum.default(matrix(TRUE), 1): 'x' must be numeric>
+| <simpleError in rowsum.default(matrix(as.raw(1)), 1): 'x' must be numeric>
+| <simpleError in rowsum.default(list(1), 1): 'x' must be numeric>
+| <simpleWarning in print(e): Incompatible methods ("Ops.factor", "Ops.data.frame") for "<=">
+| <simpleError in v <= w: comparison of these types is not implemented>
+| <simpleWarning in print(e): Incompatible methods ("Ops.data.frame", "Ops.factor") for "<=">
+| <simpleError in w <= v: comparison of these types is not implemented>
+| <simpleWarning in print(e): Incompatible methods ("Ops.factor", "Ops.data.frame") for "==">
+| <simpleError in v == w: comparison of these types is not implemented>
+|          a     b
+| [1,] FALSE FALSE
+| [2,]    NA    NA
+|          a     b
+| [1,] FALSE FALSE
+| [2,]    NA    NA
+| <simpleWarning in print(e): Incompatible methods ("Ops.data.frame", "Ops.factor") for "==">
+| <simpleError in data.frame(a = 1:2) == factor(c(1, 2)): comparison of these types is not implemented>
+| <simpleWarning in print(e): Incompatible methods ("Ops.factor", "Ops.data.frame") for "==">
+| <simpleError in factor(1:2) == data.frame(a = 1:2, b = 2:3): comparison of these types is not implemented>
+| <simpleWarning in Ops.factor(factor(c("a", "b")), 0+2i): ‘^’ not meaningful for factors>
+| [1] NA NA
+| <simpleWarning in Ops.factor(v, matrix(0+1i, 2, 2)): ‘^’ not meaningful for factors>
+| [1] NA NA NA NA
+| <simpleWarning in Ops.factor(factor(1:2), 1): ‘+’ not meaningful for factors>
+| [1] NA NA
+| [1]  TRUE FALSE
+| <simpleWarning in Ops.factor(addNA(factor(rep_len(c("lo", "hi", NA), 300))), matrix(0+1i,     3, 43)): ‘^’ not meaningful for factors>
+|   [1] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+|  [26] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+|  [51] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+|  [76] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [101] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [126] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [151] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [176] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [201] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [226] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [251] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| [276] NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA NA
+| <simpleWarning in Ops.factor(v, 1): ‘+’ not meaningful for factors>
+| [1] NA NA
+| <simpleWarning in Ops.factor(v): ‘-’ not meaningful for factors>
+| [1] NA NA
+| <simpleWarning in Ops.factor(v): ‘!’ not meaningful for factors>
+| [1] NA NA
+| <simpleWarning in Ops.factor(v, TRUE): ‘&’ not meaningful for factors>
+| [1] NA NA
+| <simpleWarning in print(e): Incompatible methods ("Ops.factor", "Ops.data.frame") for "^">
+| <simpleError in factor("a")^w: non-numeric argument to binary operator>
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| structure(list(message = "non-numeric argument to binary operator", 
+|     call = factor("a")^w), class = c("simpleError", "error", 
+| "condition"))

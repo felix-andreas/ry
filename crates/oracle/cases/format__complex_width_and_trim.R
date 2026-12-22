@@ -1,0 +1,5 @@
+t <- function(e) withCallingHandlers(tryCatch(print(e), error = function(e) print(e)), warning=function(w) {print(w); invokeRestart("muffleWarning")})
+z <- c(1.5+2i,NA,-10-22.25i)
+t(format(z,trim=TRUE,width=9)); t(format(z,trim=TRUE)); t(format(z)); t(format(z,width=4)); t(format(z,width=7)); t(format(z, nsmall=3,trim=TRUE)); t(format(NA_complex_,width=8)); t(format(NA_complex_)); t(format(c(a=1i),width=5)); t(format(z,width=20,trim=TRUE)); t(format(complex(real=NaN,imaginary=Inf),width=6))
+t(format(c(NA,1i))); t(format(c(NA,1i),width=1)); t(format(c(NA,1i),width=3)); t(format(c(NA,1i),width=4,trim=TRUE))
+for (z in list(NA_complex_, c(NA_complex_,NA), c(NA,1i), c(NA,12.5-3i), 1i, c(NaN+1i, 2), complex(real=NA,imaginary=1), complex(real=1e10,imaginary=1e-10))) { cat("==\n"); for (w in c(0,1,3,5,8,9,12,20)) for (tr in c(FALSE,TRUE)) cat(w, tr, nchar(format(z,width=w,trim=tr)), "|", paste0("<", format(z,width=w,trim=tr), ">"), "\n"); cat(format(z, nsmall=3), "|", format(z, nsmall=3, trim=TRUE), "|", format(z, digits=3), "\n") }

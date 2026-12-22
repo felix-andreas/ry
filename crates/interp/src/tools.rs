@@ -52,7 +52,7 @@ unsafe fn do_start_httpd(call: &NativeCall<'_>) -> R<Sexp> {
             .into_owned(),
         _ => return Err(error("invalid bind address specification")),
     };
-    let port = values::as_integer_scalar(call.arg(1));
+    let port = values::as_integer_scalar_warning(call.arg(1))?;
     if port == NA_INTEGER || !(0..=65535).contains(&port) {
         return Err(error(format!(
             "Invalid port number {port}: should be in 0:65535, typically above 1024"
@@ -601,7 +601,7 @@ unsafe fn do_dirchmod(call: &NativeCall<'_>) -> R<Sexp> {
 /// `ps_kill(pid, signal)`: sends the signal to each process; whether each send worked.
 unsafe fn do_ps_kill(call: &NativeCall<'_>) -> R<Sexp> {
     let pids = coerce_vector(call.arg(0), SexpType::Integer)?;
-    let signal = values::as_integer_scalar(call.arg(1));
+    let signal = values::as_integer_scalar_warning(call.arg(1))?;
     let outcomes: Vec<i32> = values::ints(pids)
         .iter()
         .map(|&pid| {
@@ -615,7 +615,7 @@ unsafe fn do_ps_kill(call: &NativeCall<'_>) -> R<Sexp> {
 /// `ps_sigs(code)`: the platform's number for a signal named by its BSD number, which is how
 /// the `SIGxxx` constants of tools are defined; `NA` for the signals tools does not name.
 unsafe fn do_ps_sigs(call: &NativeCall<'_>) -> R<Sexp> {
-    let signal = platform::signal_number(values::as_integer_scalar(call.arg(0)));
+    let signal = platform::signal_number(values::as_integer_scalar_warning(call.arg(0))?);
     scalar_integer(signal.unwrap_or(NA_INTEGER))
 }
 
@@ -623,7 +623,7 @@ unsafe fn do_ps_sigs(call: &NativeCall<'_>) -> R<Sexp> {
 /// that is `NA`; `NA` where the process cannot be queried.
 unsafe fn do_ps_priority(call: &NativeCall<'_>) -> R<Sexp> {
     let pids = coerce_vector(call.arg(0), SexpType::Integer)?;
-    let value = values::as_integer_scalar(call.arg(1));
+    let value = values::as_integer_scalar_warning(call.arg(1))?;
     let mut niceness = Vec::with_capacity(length(pids));
     for &pid in values::ints(pids) {
         if pid == NA_INTEGER || pid <= 0 {

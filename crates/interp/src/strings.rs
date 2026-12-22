@@ -148,6 +148,7 @@ fn paste<'s>(
     let Some(list) = handles::dense::<List>(context, arguments.value(0))? else {
         return Err(error("invalid first argument"));
     };
+    let recycle_zero = handles::strict_flag(context, arguments, recycle_zero)?;
     let collapse = arguments.value(collapse);
     let collapse = if collapse.r_type() == SexpType::Nil {
         None
@@ -168,7 +169,7 @@ fn paste<'s>(
         any_empty |= column.is_empty();
         columns.push(column);
     }
-    if any_empty && is_true(context, arguments.value(recycle_zero)) {
+    if any_empty && recycle_zero {
         count = 0;
     }
     let Some(collapse) = collapse else {
@@ -623,12 +624,13 @@ fn do_strsplit<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     let Some(text) = handles::dense::<Str>(context, x)? else {
         return Err(error("non-character argument"));
     };
-    let perl = is_true(context, arguments.value(3));
-    let fixed = is_true(context, arguments.value(2));
+    let perl = handles::strict_flag(context, arguments, 3)?;
+    let fixed = handles::strict_flag(context, arguments, 2)?;
+    let use_bytes = handles::strict_flag(context, arguments, 4)?;
     let options = pattern_options(context, false, perl, fixed)?;
     let split = handles::dense::<Str>(context, arguments.value(1))?;
     let forced_bytes = has_bytes(context, &[Some(text), split]);
-    let use_bytes = is_true(context, arguments.value(4)) || forced_bytes;
+    let use_bytes = use_bytes || forced_bytes;
     // The separators are read for every element, across the allocations that make the pieces,
     // so their text is copied out of the heap once.
     let splits: SmallVec<[Option<String>; 1]> = split.map_or_else(SmallVec::new, |split| {
@@ -1969,7 +1971,7 @@ fn do_strrep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
 }
 
 fn do_strtoi<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let base = handles::integer_scalar(context, arguments.value(1));
+    let base = handles::integer_scalar_warning(context, arguments.value(1))?;
     if base == NA_INTEGER || base == 1 || !(0..=36).contains(&base) {
         return Err(error("invalid 'base' argument"));
     }
@@ -2272,7 +2274,7 @@ fn do_abbreviate<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     let Some(text) = handles::dense::<Str>(context, arguments.value(0))? else {
         return Err(error("the first argument must be a character vector"));
     };
-    let minimum = handles::integer_scalar(context, arguments.value(1));
+    let minimum = handles::integer_scalar_warning(context, arguments.value(1))?;
     if minimum == NA_INTEGER {
         return Err(error("invalid 'minlength' argument"));
     }
@@ -2444,7 +2446,10 @@ fn do_int_to_utf8<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
         return Err(error("argument 'x' must be an integer vector"));
     }
     let points = handles::integer_vector(context, points)?;
-    let multiple = is_true(context, arguments.value(1));
+    let multiple = match handles::logical_scalar(context, arguments.value(1)) {
+        NA_LOGICAL => return Err(error("argument 'multiple' must be TRUE or FALSE")),
+        multiple => multiple == 1,
+    };
     let surrogate_pairs = is_true(context, arguments.value(2));
     if multiple {
         let mut result = context.alloc::<Str>(points.len())?;
@@ -2568,7 +2573,7 @@ fn do_raw_to_char<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
 fn do_pmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let targets = match_vector(context, arguments.value(0))?;
     let table = match_vector(context, arguments.value(1))?;
-    let no_match = handles::integer_scalar(context, arguments.value(2));
+    let no_match = handles::integer_scalar_warning(context, arguments.value(2))?;
     let duplicates = is_true(context, arguments.value(3));
     // A match is its 1-based table position, so 0 marks a target without one.
     let mut matched: SmallVec<[i32; 8]> = smallvec![0; targets.len()];
@@ -2618,7 +2623,7 @@ fn do_pmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
 fn do_charmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let targets = match_vector(context, arguments.value(0))?;
     let table = match_vector(context, arguments.value(1))?;
-    let no_match = handles::integer_scalar(context, arguments.value(2));
+    let no_match = handles::integer_scalar_warning(context, arguments.value(2))?;
     let indices: SmallVec<[i32; 8]> = {
         let table = match_texts(context, table);
         match_texts(context, targets)
@@ -2679,15 +2684,16 @@ fn do_grep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 }
 
 fn grep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, logical: bool) -> R<Local<'s>> {
-    let value = is_true(context, arguments.value(3));
-    let invert = is_true(context, arguments.value(7));
-    let ignore_case = is_true(context, arguments.value(2));
-    let perl = is_true(context, arguments.value(4));
-    let fixed = is_true(context, arguments.value(5));
+    let value = handles::strict_flag(context, arguments, 3)?;
+    let invert = handles::strict_flag(context, arguments, 7)?;
+    let ignore_case = handles::strict_flag(context, arguments, 2)?;
+    let perl = handles::strict_flag(context, arguments, 4)?;
+    let fixed = handles::strict_flag(context, arguments, 5)?;
+    let use_bytes = handles::strict_flag(context, arguments, 6)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
-    let use_bytes = is_true(context, arguments.value(6)) || has_bytes(context, &[pattern, text]);
+    let use_bytes = use_bytes || has_bytes(context, &[pattern, text]);
     let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let count = text.len();
@@ -2800,15 +2806,16 @@ fn do_gsub<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 }
 
 fn substitute<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, global: bool) -> R<Local<'s>> {
-    let ignore_case = is_true(context, arguments.value(3));
-    let perl = is_true(context, arguments.value(4));
-    let fixed = is_true(context, arguments.value(5));
+    let ignore_case = handles::strict_flag(context, arguments, 3)?;
+    let perl = handles::strict_flag(context, arguments, 4)?;
+    let fixed = handles::strict_flag(context, arguments, 5)?;
+    let use_bytes = handles::strict_flag(context, arguments, 6)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let replacement = handles::dense::<Str>(context, arguments.value(1))?;
     let text = handles::dense::<Str>(context, arguments.value(2))?;
     let forced_bytes = has_bytes(context, &[pattern, replacement, text]);
-    let use_bytes = is_true(context, arguments.value(6)) || forced_bytes;
+    let use_bytes = use_bytes || forced_bytes;
     let pattern = pattern_argument(context, pattern)?;
     let replacement = match replacement {
         Some(replacement) if !replacement.is_empty() => replacement,
@@ -3036,13 +3043,14 @@ fn do_gregexpr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 
 /// `regexpr` and `gregexpr`: match positions, with the attributes base R's `regmatches` reads.
 fn regexpr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, global: bool) -> R<Local<'s>> {
-    let ignore_case = is_true(context, arguments.value(2));
-    let perl = is_true(context, arguments.value(3));
-    let fixed = is_true(context, arguments.value(4));
+    let ignore_case = handles::strict_flag(context, arguments, 2)?;
+    let perl = handles::strict_flag(context, arguments, 3)?;
+    let fixed = handles::strict_flag(context, arguments, 4)?;
+    let use_bytes = handles::strict_flag(context, arguments, 5)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
-    let use_bytes = is_true(context, arguments.value(5)) || has_bytes(context, &[pattern, text]);
+    let use_bytes = use_bytes || has_bytes(context, &[pattern, text]);
     let pattern = pattern_argument(context, pattern)?;
     if handles::is_na(pattern.get(context, 0)) {
         return Err(error("invalid 'pattern' argument"));
@@ -3185,7 +3193,7 @@ fn do_grep_raw<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     ) else {
         return Err(arguments.error("invalid 'pattern' or 'x' argument"));
     };
-    let offset = handles::integer_scalar(context, arguments.value(2));
+    let offset = handles::integer_scalar_warning(context, arguments.value(2))?;
     if offset == NA_INTEGER || offset < 1 {
         return Err(arguments.error("invalid 'offset' argument"));
     }

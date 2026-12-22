@@ -1,0 +1,2 @@
+t <- function(e) tryCatch(withCallingHandlers(print(e), warning=function(w) {cat("W", conditionMessage(w), "\n"); invokeRestart("muffleWarning")}), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e), "\n"))
+for (f in list(NA, c(TRUE,FALSE), "sum", 2, NULL, sum, logical(), quote(a+b), list(TRUE))) { cat("==",deparse(f)[1],"\n"); for (x in list(TRUE,FALSE,NA,c(FALSE,NA),1:3, c(1,NA,Inf), c("b","a",NA))) {t(any(x,na.rm=f)); t(all(x,na.rm=f)); t(range(x,na.rm=f)); t(range(x, finite = f)); t(range(x,na.rm=f,finite=TRUE)) } }

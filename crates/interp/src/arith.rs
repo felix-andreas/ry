@@ -102,77 +102,77 @@ pub const BUILTINS: &[BuiltinDef] = &[
             _ => Ok(None),
         }
     }),
-    builtin("*", 2, |call| unsafe {
+    builtin("*", -1, |call| unsafe {
         strict(call, OperatorClass::Arithmetic, |call| {
             arithmetic(call, Op::Multiply)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("/", 2, |call| unsafe {
+    builtin("/", -1, |call| unsafe {
         strict(call, OperatorClass::Arithmetic, |call| {
             arithmetic(call, Op::Divide)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("^", 2, |call| unsafe {
+    builtin("^", -1, |call| unsafe {
         strict(call, OperatorClass::Arithmetic, |call| {
             arithmetic(call, Op::Power)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("%%", 2, |call| unsafe {
+    builtin("%%", -1, |call| unsafe {
         strict(call, OperatorClass::Arithmetic, |call| {
             arithmetic(call, Op::Modulo)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("%/%", 2, |call| unsafe {
+    builtin("%/%", -1, |call| unsafe {
         strict(call, OperatorClass::Arithmetic, |call| {
             arithmetic(call, Op::IntegerDivide)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("==", 2, |call| unsafe {
+    builtin("==", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::Equal)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("!=", 2, |call| unsafe {
+    builtin("!=", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::NotEqual)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("<", 2, |call| unsafe {
+    builtin("<", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::Less)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin(">", 2, |call| unsafe {
+    builtin(">", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::Greater)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin("<=", 2, |call| unsafe {
+    builtin("<=", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::LessEqual)
         })
     })
     .generic(Generic::Ops)
     .reusing_first_argument(),
-    builtin(">=", 2, |call| unsafe {
+    builtin(">=", -1, |call| unsafe {
         strict(call, OperatorClass::Comparison, |call| {
             comparison(call, Comparison::GreaterEqual)
         })
@@ -565,11 +565,11 @@ unsafe fn do_compare_numeric_version(call: &Call<'_>) -> R<Sexp> {
 /// `colSums(x, n, p, na.rm)` and friends over an `n` by `p` matrix.
 unsafe fn margin_sums(call: &Call<'_>, rows: bool, mean: bool) -> R<Sexp> {
     let matrix = values::materialize(call.arg(0))?;
-    let row_count = values::as_integer_scalar(call.arg(1));
+    let row_count = values::as_integer_scalar_warning(call.arg(1))?;
     if row_count == NA_INTEGER || row_count < 0 {
         return Err(error("invalid 'n' argument"));
     }
-    let col_count = values::as_integer_scalar(call.arg(2));
+    let col_count = values::as_integer_scalar_warning(call.arg(2))?;
     if col_count == NA_INTEGER || col_count < 0 {
         return Err(error("invalid 'p' argument"));
     }
@@ -719,9 +719,9 @@ unsafe fn margin_sums(call: &Call<'_>, rows: bool, mean: bool) -> R<Sexp> {
 unsafe fn do_find_interval(call: &Call<'_>) -> R<Sexp> {
     let breaks = values::reals(call.arg(0)).to_vec();
     let points = call.arg(1);
-    let rightmost_closed = values::as_logical_scalar(call.arg(2)) == 1;
-    let all_inside = values::as_logical_scalar(call.arg(3)) == 1;
-    let left_open = values::as_logical_scalar(call.arg(4)) == 1;
+    let rightmost_closed = values::strict_flag(call.arg(2), call.call)?;
+    let all_inside = values::strict_flag(call.arg(3), call.call)?;
+    let left_open = values::strict_flag(call.arg(4), call.call)?;
     let result = alloc(SexpType::Integer, length(points))?;
     for index in 0..length(points) {
         let value = values::reals(points)[index];
@@ -787,13 +787,13 @@ unsafe fn do_pretty(call: &Call<'_>) -> R<Sexp> {
     };
     let bounds = values::as_logical_scalar(call.arg(7)) != 0;
     let result = pretty(
-        values::as_real_scalar(call.arg(0)),
-        values::as_real_scalar(call.arg(1)),
-        values::as_integer_scalar(call.arg(2)).max(0),
-        values::as_integer_scalar(call.arg(3)).max(0),
-        values::as_real_scalar(call.arg(4)),
+        values::as_real_scalar_warning(call.arg(0))?,
+        values::as_real_scalar_warning(call.arg(1))?,
+        values::as_integer_scalar_warning(call.arg(2))?.max(0),
+        values::as_integer_scalar_warning(call.arg(3))?.max(0),
+        values::as_real_scalar_warning(call.arg(4))?,
         [high_bias, five_bias, smallest_factor],
-        values::as_integer_scalar(call.arg(6)),
+        values::as_integer_scalar_warning(call.arg(6))?,
         bounds,
     );
     for message in result.warnings {
@@ -1426,8 +1426,8 @@ unsafe fn unary_arithmetic(call: &Call<'_>, op: Op, operand: Sexp) -> R<Sexp> {
 /// operand as long as the result, and other attributes are copied from both, the first taking
 /// precedence. A zero-length result keeps only its names and array structure, because GNU R
 /// returns a fresh empty vector before copying the rest.
-pub unsafe fn binary_attributes(left: Sexp, right: Sexp, result: Sexp, call: Sexp) -> R<()> {
-    check_conformable(left, right, call, true)?;
+unsafe fn binary_attributes(left: Sexp, right: Sexp, result: Sexp) -> R<()> {
+    check_array_length(left, right)?;
     let result_length = length(result);
     let left_attributes = left.attrib() != nil();
     let right_attributes = right.attrib() != nil();
@@ -1450,8 +1450,8 @@ pub unsafe fn binary_attributes(left: Sexp, right: Sexp, result: Sexp, call: Sex
 
 /// The attributes a comparison or a binary `&` and `|` keep, which GNU R limits to the
 /// operands' names, dimensions and dimension names, plus a time series' `tsp` and class.
-pub unsafe fn relational_attributes(left: Sexp, right: Sexp, result: Sexp, call: Sexp) -> R<()> {
-    check_conformable(left, right, call, false)?;
+unsafe fn relational_attributes(left: Sexp, right: Sexp, result: Sexp) -> R<()> {
+    check_array_length(left, right)?;
     if left.attrib() == nil() && right.attrib() == nil() {
         return Ok(());
     }
@@ -1467,39 +1467,54 @@ pub unsafe fn relational_attributes(left: Sexp, right: Sexp, result: Sexp, call:
     Ok(())
 }
 
-unsafe fn check_conformable(left: Sexp, right: Sexp, call: Sexp, arithmetic: bool) -> R<()> {
+/// Whether two arrays have the same dimensions, checked before the lengths are compared, so a
+/// mismatch is reported without a recycling warning.
+unsafe fn check_conformable(left: Sexp, right: Sexp, call: Sexp) -> R<()> {
     let left_dims = get_attr(left, symbols().dim);
     let right_dims = get_attr(right, symbols().dim);
     if left_dims != nil() && right_dims != nil() {
         let equal = length(left_dims) == length(right_dims)
-            && (0..length(left_dims)).all(|index| {
-                crate::arith::real_at(left_dims, index) == crate::arith::real_at(right_dims, index)
-            });
+            && (0..length(left_dims))
+                .all(|index| real_at(left_dims, index) == real_at(right_dims, index));
         if !equal {
             return Err(crate::unwind::error_in(call, "non-conformable arrays"));
         }
-        return Ok(());
     }
-    for (array, dims, other) in [(left, left_dims, right), (right, right_dims, left)] {
+    Ok(())
+}
+
+/// GNU R recycles a one-element array in arithmetic, with a deprecation warning.
+unsafe fn warn_recycled_array(left: Sexp, right: Sexp, call: Sexp) -> R<()> {
+    let left_dims = get_attr(left, symbols().dim);
+    let right_dims = get_attr(right, symbols().dim);
+    let recycled = |dims: Sexp, array: Sexp, other_dims: Sexp, other: Sexp| {
+        dims != nil() && other_dims == nil() && length(array) == 1 && length(other) > 1
+    };
+    if recycled(left_dims, left, right_dims, right) || recycled(right_dims, right, left_dims, left)
+    {
+        crate::conditions::warning_call(
+            call,
+            "Recycling array of length 1 in array-vector arithmetic is deprecated.\n  Use c() or as.vector() instead.\n",
+        )?;
+    }
+    Ok(())
+}
+
+/// A vector longer than the array beside it is an error, which GNU R reports from the attribute
+/// setter, after the recycling warning and against the closure rather than the operator.
+unsafe fn check_array_length(left: Sexp, right: Sexp) -> R<()> {
+    for (array, other) in [(left, right), (right, left)] {
         // A zero-length operand makes the result zero-length, so a zero-length array is never
         // too short.
-        // GNU R still recycles a one-element array in arithmetic, with a deprecation warning.
-        if dims != nil() && arithmetic && length(array) == 1 && length(other) > 1 {
-            crate::conditions::warning_call(
-                call,
-                "Recycling array of length 1 in array-vector arithmetic is deprecated.\n  Use c() or as.vector() instead.\n",
-            )?;
-            continue;
-        }
-        if dims != nil() && length(array) > 0 && length(other) > length(array) {
-            return Err(crate::unwind::error_in(
-                call,
-                format!(
-                    "dims [product {}] do not match the length of object [{}]",
-                    length(array),
-                    length(other)
-                ),
-            ));
+        if length(array) > 0
+            && length(other) > length(array)
+            && get_attr(array, symbols().dim) != nil()
+        {
+            return Err(error(format!(
+                "dims [product {}] do not match the length of object [{}]",
+                length(array),
+                length(other)
+            )));
         }
     }
     Ok(())
@@ -1578,6 +1593,8 @@ pub unsafe fn binary_arithmetic(call: Sexp, op: Op, left: Sexp, right: Sexp) -> 
             "non-numeric argument to binary operator",
         ));
     }
+    check_conformable(left, right, call)?;
+    warn_recycled_array(left, right, call)?;
     let left_length = length(left);
     let right_length = length(right);
     let count = recycled_length(call, left_length, right_length)?;
@@ -1602,7 +1619,7 @@ pub unsafe fn binary_arithmetic(call: Sexp, op: Op, left: Sexp, right: Sexp) -> 
     } else {
         integer_arithmetic(call, op, left, right, count)?
     };
-    binary_attributes(left, right, result, call)?;
+    binary_attributes(left, right, result)?;
     Ok(result)
 }
 
@@ -2103,7 +2120,18 @@ unsafe fn comparison(call: &Call<'_>, comparison: Comparison) -> R<Sexp> {
         return crate::numbers::comparison(call, |ordering| comparison.holds(ordering));
     }
     if call.len() != 2 {
-        return Err(call.error("comparison is possible only for atomic and list types"));
+        return Err(error("operator needs two arguments"));
+    }
+    if !matches!(comparison, Comparison::Equal | Comparison::NotEqual)
+        && call
+            .args
+            .iter()
+            .any(|arg| matches!(arg.value.kind(), SexpType::Symbol | SexpType::Language))
+    {
+        return Err(call.error(format!(
+            "comparison ({}) is not possible for language types",
+            call.name()
+        )));
     }
     let left = values::materialize(comparable(call.arg(0))?)?;
     let right = values::materialize(comparable(call.arg(1))?)?;
@@ -2118,35 +2146,56 @@ unsafe fn comparison(call: &Call<'_>, comparison: Comparison) -> R<Sexp> {
     if let Some(value) = kernels::binary(call.call, operator, left, right, call.reusable)? {
         return Ok(value);
     }
-    let allowed =
-        |value: Sexp| value.kind().is_atomic() || value.kind() == SexpType::List || value == nil();
+    let allowed = |value: Sexp| {
+        value.kind().is_atomic()
+            || matches!(value.kind(), SexpType::List | SexpType::Expression)
+            || value == nil()
+    };
     if !allowed(left) || !allowed(right) {
         return Err(call.error(format!(
             "comparison ({}) is possible only for atomic and list types",
             call.name()
         )));
     }
+    check_conformable(left, right, call.call)?;
     let left_length = length(left);
     let right_length = length(right);
     let count = recycled_length(call.call, left_length, right_length)?;
     let result = values::alloc_uninit(SexpType::Logical, count)?;
     // A list operand takes the other operand's type, element by element, as GNU R's `relop`
     // coerces it; two lists have no common type.
-    let operand_kind = |value: Sexp| {
-        if value == nil() {
-            SexpType::Logical
-        } else {
-            value.kind()
-        }
+    let operand_kind = |value: Sexp| match value.kind() {
+        SexpType::Nil => SexpType::Logical,
+        SexpType::Expression => SexpType::List,
+        kind => kind,
     };
     let kind = match (operand_kind(left), operand_kind(right)) {
+        _ if count == 0 => SexpType::Logical,
         (SexpType::List, SexpType::List) => {
+            return Err(call.error("comparison of these types is not implemented"));
+        }
+        // GNU R's `isInteger` is false for a factor, which leaves it no type to share either.
+        (SexpType::List, SexpType::Integer) if values::inherits(right, "factor") => {
+            return Err(call.error("comparison of these types is not implemented"));
+        }
+        (SexpType::Integer, SexpType::List) if values::inherits(left, "factor") => {
             return Err(call.error("comparison of these types is not implemented"));
         }
         (SexpType::List, other) | (other, SexpType::List) => other,
         (left, right) => coerce::higher_type(left, right),
     };
-    let (left, right) = if left.kind() == SexpType::List || right.kind() == SexpType::List {
+    let (left, right) = if count > 0
+        && (operand_kind(left) == SexpType::List || operand_kind(right) == SexpType::List)
+    {
+        // Only a list's elements convert to numbers; an expression vector's convert to strings.
+        if kind != SexpType::String
+            && (left.kind() == SexpType::Expression || right.kind() == SexpType::Expression)
+        {
+            return Err(error(format!(
+                "'list' object cannot be coerced to type '{}'",
+                kind.name()
+            )));
+        }
         (coerce_vector(left, kind)?, coerce_vector(right, kind)?)
     } else {
         (left, right)
@@ -2234,7 +2283,7 @@ unsafe fn comparison(call: &Call<'_>, comparison: Comparison) -> R<Sexp> {
             );
         }
     }
-    relational_attributes(call.arg(0), call.arg(1), result, call.call)?;
+    relational_attributes(call.arg(0), call.arg(1), result)?;
     // GNU R answers a comparison of two plain scalars with its shared `TRUE`, `FALSE` or `NA`,
     // and packages compare against those addresses (data.table's `setattr` does).
     if count == 1 && result.attrib() == nil() {
@@ -2293,6 +2342,7 @@ unsafe fn logic(call: &Call<'_>, is_and: bool) -> R<Sexp> {
     let left = values::materialize(call.arg(0))?;
     let right = values::materialize(call.arg(1))?;
     if left.kind() == SexpType::Raw && right.kind() == SexpType::Raw {
+        check_conformable(left, right, call.call)?;
         let left_length = length(left);
         let right_length = length(right);
         let count = recycled_length(call.call, left_length, right_length)?;
@@ -2302,6 +2352,7 @@ unsafe fn logic(call: &Call<'_>, is_and: bool) -> R<Sexp> {
             let b = values::raws(right)[index % right_length];
             values::raws_mut(result)[index] = if is_and { a & b } else { a | b };
         }
+        relational_attributes(left, right, result)?;
         return Ok(result);
     }
     let valid = |value: Sexp| {
@@ -2316,6 +2367,7 @@ unsafe fn logic(call: &Call<'_>, is_and: bool) -> R<Sexp> {
             "operations are possible only for numeric, logical or complex types".to_string(),
         ));
     }
+    check_conformable(left, right, call.call)?;
     let left_length = length(left);
     let right_length = length(right);
     let count = recycled_length(call.call, left_length, right_length)?;
@@ -2343,7 +2395,7 @@ unsafe fn logic(call: &Call<'_>, is_and: bool) -> R<Sexp> {
             values::ints_mut(result),
         );
     }
-    relational_attributes(left, right, result, call.call)?;
+    relational_attributes(left, right, result)?;
     Ok(result)
 }
 
@@ -3013,6 +3065,9 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     let operand = present(matched[0])
         .ok_or_else(|| missing_argument(call.call, "x", ArgumentReader::Math))?;
     let digits = present(matched[1]);
+    if digits.is_some_and(|digits| length(digits) == 0) {
+        return Err(call.error("invalid second argument of length 0"));
+    }
     if let Some(digits) = digits
         && !matches!(
             digits.kind(),
@@ -3042,12 +3097,7 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
         {
             return round_recycled(operand, digits, significant);
         }
-        Some(digits) => {
-            if length(digits) == 0 {
-                return Err(call.error("invalid second argument of length 0"));
-            }
-            values::as_real_scalar(digits)
-        }
+        Some(digits) => values::as_real_scalar(digits),
         None => {
             if significant {
                 6.0
@@ -3442,10 +3492,7 @@ unsafe fn altrep_summary(call: &Call<'_>, function: Summary) -> R<Option<Sexp>> 
     if !x.is_altrep() || !matches!(x.kind(), SexpType::Integer | SexpType::Real) {
         return Ok(None);
     }
-    let remove_na = call
-        .args
-        .iter()
-        .any(|arg| arg.tag == na_rm && values::as_logical_scalar(arg.value) == 1);
+    let remove_na = summary_na_rm(call)?;
     handles::with_result(|context| {
         let x = context.root(Gc::<Alt>::adopt(x));
         let answer = (interp().hooks.altrep_summary)(context, x, which, remove_na)?;
@@ -3467,7 +3514,7 @@ enum SequenceRead {
 }
 
 /// The values a summary function reduces, and whether `na.rm` was set.
-unsafe fn summary_args(call: &Call<'_>, read: SequenceRead) -> R<(SmallVec<[Sexp; 4]>, bool)> {
+unsafe fn summary_args(call: &Call<'_>, read: SequenceRead) -> R<SmallVec<[Sexp; 4]>> {
     let mut items = SmallVec::new();
     for value in summary_values(call) {
         let item = match values::compact_sequence(value) {
@@ -3493,14 +3540,14 @@ unsafe fn summary_args(call: &Call<'_>, read: SequenceRead) -> R<(SmallVec<[Sexp
         };
         items.push(item);
     }
-    Ok((items, summary_na_rm(call)))
+    Ok(items)
 }
 
-unsafe fn summary_na_rm(call: &Call<'_>) -> bool {
+unsafe fn summary_na_rm(call: &Call<'_>) -> R<bool> {
     call.args
         .iter()
         .rfind(|arg| arg.tag == symbols().na_rm)
-        .is_some_and(|arg| values::as_logical_scalar(arg.value) == 1)
+        .map_or(Ok(false), |arg| values::strict_flag(arg.value, call.call))
 }
 
 /// The arguments a summary function reduces. NULL holds no values, and reading its elements
@@ -3516,13 +3563,14 @@ unsafe fn summary(call: &Call<'_>, function: Summary) -> R<Sexp> {
     if let Some(answer) = altrep_summary(call, function)? {
         return Ok(answer);
     }
-    let (items, na_rm) = summary_args(
+    let items = summary_args(
         call,
         match function {
             Summary::Min | Summary::Max => SequenceRead::Ends,
             Summary::Sum | Summary::Product => SequenceRead::Contents,
         },
     )?;
+    let na_rm = summary_na_rm(call)?;
     for item in &items {
         // GNU R's types: `sum` and `prod` take complex but not character, `min` and `max` the
         // reverse, and none takes raw.
@@ -3886,6 +3934,26 @@ unsafe fn extreme(call: Sexp, extremes: &NumericExtremes, na_rm: bool, is_max: b
 }
 
 unsafe fn do_range(call: &Call<'_>) -> R<Sexp> {
+    // `range.default` tests its flags with `if`, so it words the errors of any but a plain one.
+    let plain = |flag: Sexp| {
+        matches!(
+            flag.kind(),
+            SexpType::Logical | SexpType::Integer | SexpType::Real
+        ) && length(flag) == 1
+            && values::as_logical_scalar(flag) != NA_LOGICAL
+    };
+    let is_flag = |tag: Sexp| {
+        tag == symbols().na_rm || (tag != nil() && values::symbol_name(tag) == "finite")
+    };
+    if call
+        .args
+        .iter()
+        .any(|arg| is_flag(arg.tag) && !plain(arg.value))
+    {
+        let default = values::install("range.default")?;
+        let function = crate::eval::find_fun(default, values::base_env())?;
+        return crate::eval::apply_closure(call.call, function, call.args, call.rho, None);
+    }
     let mut items: Vec<Arg> = Vec::new();
     let mut na_rm = None;
     let mut finite = false;
@@ -3950,7 +4018,8 @@ unsafe fn do_range(call: &Call<'_>) -> R<Sexp> {
         frame: call.frame,
         reusable: None,
     };
-    let (items, na_rm) = summary_args(&inner, SequenceRead::Expand)?;
+    let items = summary_args(&inner, SequenceRead::Expand)?;
+    let na_rm = summary_na_rm(&inner)?;
     let numeric = items.iter().all(|item| {
         *item == nil()
             || matches!(
@@ -3963,21 +4032,70 @@ unsafe fn do_range(call: &Call<'_>) -> R<Sexp> {
             coerce::higher_type(kind, item.kind())
         });
         let extremes = numeric_extremes(&items, kind)?;
+        let empty = match &extremes {
+            NumericExtremes::Integer(found) => found.bounds.is_none(),
+            NumericExtremes::Real(found) => found.bounds.is_none(),
+        };
+        let [minimum_call, maximum_call] = if empty {
+            let logical = items
+                .iter()
+                .all(|item| matches!(item.kind(), SexpType::Logical | SexpType::Nil));
+            range_calls(logical)?
+        } else {
+            [call.call; 2]
+        };
         (
-            extreme(call.call, &extremes, na_rm, false)?,
-            extreme(call.call, &extremes, na_rm, true)?,
+            extreme(minimum_call, &extremes, na_rm, false)?,
+            extreme(maximum_call, &extremes, na_rm, true)?,
         )
     } else {
+        let [minimum_call, maximum_call] = range_calls(true)?;
         (
-            summary(&inner, Summary::Min)?,
-            summary(&inner, Summary::Max)?,
+            summary(
+                &Call {
+                    call: minimum_call,
+                    ..inner
+                },
+                Summary::Min,
+            )?,
+            summary(
+                &Call {
+                    call: maximum_call,
+                    ..inner
+                },
+                Summary::Max,
+            )?,
         )
     };
     crate::combine::combine(&[minimum, maximum])
 }
 
+/// The calls of `min` and `max` in GNU R's `range.default`, which its warnings and errors name:
+/// `min(x)` for numbers and `min(x, na.rm = na.rm)` for anything else.
+unsafe fn range_calls(passes_na_rm: bool) -> R<[Sexp; 2]> {
+    let mut arguments = nil();
+    if passes_na_rm {
+        arguments = values::cons(symbols().na_rm, arguments)?;
+        crate::heap().set_tag(arguments, symbols().na_rm);
+    }
+    let arguments = values::cons(values::install("x")?, arguments)?;
+    let minimum = values::lcons(values::install("min")?, arguments)?;
+    let maximum = values::lcons(values::install("max")?, arguments)?;
+    crate::heap().root(minimum);
+    crate::heap().root(maximum);
+    Ok([minimum, maximum])
+}
+
 unsafe fn all_any(call: &Call<'_>, is_all: bool) -> R<Sexp> {
-    let (items, na_rm) = summary_args(call, SequenceRead::Contents)?;
+    let items = summary_args(call, SequenceRead::Contents)?;
+    // A missing `na.rm` drops missing values, but one of several elements is an error.
+    let na_rm = match call.args.iter().rfind(|arg| arg.tag == symbols().na_rm) {
+        Some(flag) if flag.value.kind().is_atomic() && length(flag.value) > 1 => {
+            values::strict_flag(flag.value, call.call)?
+        }
+        Some(flag) => values::as_logical_scalar(flag.value) != 0,
+        None => false,
+    };
     let mut saw_na = false;
     for item in items {
         // GNU R skips every empty argument, so `any(character())` and `all(list())` neither
@@ -4490,143 +4608,179 @@ unsafe fn do_seq_int(call: &Call<'_>) -> R<Sexp> {
     let from = present(matched[0]);
     let to = present(matched[1]);
     let by = present(matched[2]);
-    let length_out = present(matched[3]);
     let along = present(matched[4]);
-    let one = |value: Option<Sexp>, name: &str| -> R<Option<f64>> {
-        match value {
-            None => Ok(None),
-            Some(value) => {
-                if length(value) != 1 {
-                    return Err(call.error(format!("'{name}' must be of length 1")));
-                }
-                let number = values::as_real_scalar(value);
-                if !number.is_finite() {
-                    return Err(call.error(format!("'{name}' must be a finite number")));
-                }
-                Ok(Some(number))
-            }
+    let length_out = present(matched[3]);
+    let has_length = along.is_some() || length_out.is_some();
+    let length_out = length_out.filter(|value| *value != nil());
+    if let (Some(value), None, None, false) = (from, to, by, has_length) {
+        let numeric = matches!(value.kind(), SexpType::Integer | SexpType::Real);
+        if numeric && length(value) == 1 {
+            return colon(1.0, finite_endpoint(call, value, "from")?);
         }
-    };
-    let length_out = match along {
-        Some(along) => Some(length(along) as f64),
-        None => match length_out {
-            Some(value) => {
-                let number = values::as_real_scalar(value);
-                if number.is_nan() || number < 0.0 {
-                    return Err(call.error("'length.out' must be a non-negative number"));
-                }
-                Some(number.ceil())
-            }
-            None => None,
-        },
-    };
-    let integer_like = |value: Option<Sexp>| {
-        value.is_none_or(|value| matches!(value.kind(), SexpType::Integer | SexpType::Logical))
-    };
-    let all_integer = integer_like(from) && integer_like(to) && integer_like(by);
-    if from.is_some() && to.is_none() && by.is_none() && length_out.is_none() {
-        let value = from.unwrap_or(nil());
-        if length(value) == 1 {
-            let n = values::as_real_scalar(value);
-            return colon(1.0, n);
-        }
-        return do_seq_along(&Call {
-            call: call.call,
-            op: call.op,
-            args: &[Arg { tag: nil(), value }],
-            rho: call.rho,
-            frame: call.frame,
-            reusable: None,
-        });
+        return sequence(SexpType::Integer, length(value), 1.0, 1.0);
     }
-    let from_value = one(from, "from")?;
-    let to_value = one(to, "to")?;
-    let by_value = one(by, "by")?;
-    match (from_value, to_value, by_value, length_out) {
-        (from, to, None, None) => colon(from.unwrap_or(1.0), to.unwrap_or(1.0)),
-        (from, Some(to), Some(by), None) => {
+    let count = match (along, length_out) {
+        (Some(along), _) => length(along),
+        (None, Some(value)) => {
+            let number = finite_endpoint(call, value, "length.out")?.ceil();
+            if number < 0.0 {
+                return Err(call.error("'length.out' must be a non-negative number"));
+            }
+            if length(value) != 1 {
+                crate::conditions::warning_call(
+                    call.call,
+                    "first element used of 'length.out' argument",
+                )?;
+            }
+            number as usize
+        }
+        (None, None) => return sequence_by(call, from, to, by),
+    };
+    if count == 0 {
+        return sequence(SexpType::Integer, 0, 1.0, 1.0);
+    }
+    if from.is_some() && to.is_some() && by.is_some() {
+        return Err(call.error("too many arguments"));
+    }
+    // GNU R computes a missing `from` out of the others before it checks either end, so a bad
+    // `to` is blamed on `from`.
+    let end_name = if from.is_none() && by.is_none() {
+        "from"
+    } else {
+        "to"
+    };
+    if from.is_none() && to.is_none() && by.is_none() && along.is_some() && length_out.is_some() {
+        return Err(call.error("'from' must be a finite number"));
+    }
+    let intervals = count as f64 - 1.0;
+    let from = from
+        .map(|value| finite_endpoint(call, value, "from"))
+        .transpose()?;
+    let to = to
+        .map(|value| finite_endpoint(call, value, end_name))
+        .transpose()?;
+    let by = by
+        .map(|value| finite_endpoint(call, value, "by"))
+        .transpose()?;
+    match (from, to, by) {
+        (Some(_), Some(_), Some(_)) => Err(call.error("too many arguments")),
+        (Some(from), Some(to), None) => {
+            if count == 1 {
+                return whole_sequence(1, |_| from);
+            }
+            let by = (to - from) / intervals;
+            // When `to - from` overflows, the half-size step still exists.
+            let half_by = to / (2.0 * intervals) - from / (2.0 * intervals);
+            whole_sequence(count, |index| {
+                if index == count - 1 {
+                    to
+                } else if by.is_finite() {
+                    from + index as f64 * by
+                } else {
+                    2.0 * (from / 2.0 + index as f64 * half_by)
+                }
+            })
+        }
+        (None, Some(to), by) => {
+            let by = by.unwrap_or(1.0);
+            let from = to - intervals * by;
+            whole_sequence(count, |index| from + index as f64 * by)
+        }
+        (from, None, by) => {
             let from = from.unwrap_or(1.0);
-            let span = to - from;
-            if span == 0.0 {
-                // GNU R returns `from` itself for equal endpoints, with its type, names and
-                // class, whatever `by` is.
-                return match present(matched[0]) {
-                    Some(argument) => Ok(argument),
-                    None => values::real_vector(&[from]),
-                };
-            }
-            if by == 0.0 {
-                return Err(call.error("invalid '(to - from)/by' in seq(.)"));
-            }
-            if span / by < 0.0 {
-                return Err(call.error("wrong sign in 'by' argument"));
-            }
-            // `to - from` overflows for endpoints near the double range, while the quotient
-            // taken term by term stays finite.
-            let quotient = if span.is_finite() {
-                span / by
-            } else {
-                to / by - from / by
-            };
-            if !quotient.is_finite() || quotient > 4_503_599_627_370_496.0 {
-                return Err(call.error("'by' argument is much too small"));
-            }
-            // A unit step is `from:to` in GNU R, so whole endpoints in integer range give an
-            // integer vector whatever the types of the arguments.
-            if by.abs() == 1.0 {
-                return colon(from, to);
-            }
-            let steps = (quotient + 1e-10).floor() as usize;
-            if all_integer {
-                let result = values::alloc_uninit(SexpType::Integer, steps + 1)?;
-                for (index, slot) in values::ints_mut(result).iter_mut().enumerate() {
-                    *slot = (from + index as f64 * by) as i32;
-                }
-                Ok(result)
-            } else {
-                let result = values::alloc_uninit(SexpType::Real, steps + 1)?;
-                for (index, slot) in values::reals_mut(result).iter_mut().enumerate() {
-                    *slot = finite_term(from, index as f64, by);
-                }
-                Ok(result)
-            }
+            let by = by.unwrap_or(1.0);
+            whole_sequence(count, |index| from + index as f64 * by)
         }
-        (from, to, by, Some(count)) => {
-            let count = count as usize;
-            match (from, to, by) {
-                (Some(from), Some(to), None) => {
-                    if count == 1 {
-                        return whole_sequence(1, |_| from);
-                    }
-                    let intervals = count as f64 - 1.0;
-                    let by = (to - from) / intervals;
-                    // When `to - from` overflows, the half-size step still exists.
-                    let half_by = to / (2.0 * intervals) - from / (2.0 * intervals);
-                    whole_sequence(count, |index| {
-                        if index == count - 1 {
-                            to
-                        } else if by.is_finite() {
-                            from + index as f64 * by
-                        } else {
-                            2.0 * (from / 2.0 + index as f64 * half_by)
-                        }
-                    })
-                }
-                (from, None, by) => {
-                    let from = from.unwrap_or(1.0);
-                    let by = by.unwrap_or(1.0);
-                    whole_sequence(count, |index| from + index as f64 * by)
-                }
-                (None, Some(to), by) => {
-                    let by = by.unwrap_or(1.0);
-                    let from = to - (count as f64 - 1.0) * by;
-                    whole_sequence(count, |index| from + index as f64 * by)
-                }
-                _ => Err(call.error("too many arguments")),
-            }
-        }
-        _ => Err(call.error("invalid arguments")),
     }
+}
+
+/// The number an argument of `seq.int` holds, which is the first element of a longer one.
+unsafe fn finite_endpoint(call: &Call<'_>, value: Sexp, name: &str) -> R<f64> {
+    let number = values::as_real_scalar_warning(value)?;
+    if !number.is_finite() {
+        return Err(call.error(format!("'{name}' must be a finite number")));
+    }
+    Ok(number)
+}
+
+/// `seq.int(from, to, by)` without a length.
+unsafe fn sequence_by(
+    call: &Call<'_>,
+    from: Option<Sexp>,
+    to: Option<Sexp>,
+    by: Option<Sexp>,
+) -> R<Sexp> {
+    let single = |value: Sexp, name: &str| -> R<Sexp> {
+        if length(value) != 1 {
+            return Err(call.error(format!("'{name}' must be of length 1")));
+        }
+        Ok(value)
+    };
+    let start = match from {
+        Some(value) => finite_endpoint(call, single(value, "from")?, "from")?,
+        None => 1.0,
+    };
+    let end = match to {
+        Some(value) => finite_endpoint(call, single(value, "to")?, "to")?,
+        None => 1.0,
+    };
+    let Some(by) = by else {
+        return colon(start, end);
+    };
+    let step = values::as_real_scalar_warning(single(by, "by")?)?;
+    let span = end - start;
+    if span == 0.0 && end == 0.0 {
+        if let Some(to) = to {
+            return Ok(to);
+        }
+    }
+    // `to - from` overflows for endpoints near the double range, while the quotient taken term
+    // by term stays finite.
+    let quotient = if span.is_finite() {
+        span / step
+    } else {
+        end / step - start / step
+    };
+    // Endpoints that agree to within rounding are one element: `from` itself, with its type,
+    // names and class.
+    let only_from = || match from {
+        Some(from) => Ok(from),
+        None => values::real_vector(&[start]),
+    };
+    if !quotient.is_finite() {
+        if span == 0.0 && step == 0.0 {
+            return only_from();
+        }
+        return Err(call.error("invalid '(to - from)/by'"));
+    }
+    if span.abs() / start.abs().max(end.abs()) < 100.0 * f64::EPSILON {
+        return only_from();
+    }
+    if quotient > 4_503_599_627_370_496.0 {
+        return Err(call.error("'by' argument is much too small"));
+    }
+    if quotient < 0.0 {
+        return Err(call.error("wrong sign in 'by' argument"));
+    }
+    // A unit step is `from:to`, so whole endpoints in integer range give an integer vector
+    // whatever the types of the arguments.
+    if step.abs() == 1.0 {
+        return colon(start, end);
+    }
+    let steps = (quotient + 1e-10).floor() as usize;
+    let integer = |value: Option<Sexp>| value.is_none_or(|value| value.kind() == SexpType::Integer);
+    if integer(from) && integer(to) && integer(Some(by)) {
+        let result = values::alloc_uninit(SexpType::Integer, steps + 1)?;
+        for (index, slot) in values::ints_mut(result).iter_mut().enumerate() {
+            *slot = (start + index as f64 * step) as i32;
+        }
+        return Ok(result);
+    }
+    let result = values::alloc_uninit(SexpType::Real, steps + 1)?;
+    for (index, slot) in values::reals_mut(result).iter_mut().enumerate() {
+        *slot = finite_term(start, index as f64, step);
+    }
+    Ok(result)
 }
 
 /// The `length.out` sequence of `count` terms `term(index)`, which is integer whenever every
@@ -5106,6 +5260,7 @@ unsafe fn do_atan2(call: &Call<'_>) -> R<Sexp> {
     }
     let left_length = length(left);
     let right_length = length(right);
+    check_conformable(left, right, call.call)?;
     let count = recycled_length(call.call, left_length, right_length)?;
     let result = alloc(SexpType::Complex, count)?;
     let mut undefined = false;
@@ -5139,7 +5294,7 @@ unsafe fn do_atan2(call: &Call<'_>) -> R<Sexp> {
             angle
         };
     }
-    binary_attributes(left, right, result, call.call)?;
+    binary_attributes(left, right, result)?;
     if undefined {
         conditions::warning_call(call.call, "NaNs produced in function \"atan2\"")?;
     }
@@ -5524,7 +5679,7 @@ fn fold_items<T: Copy>(out: &mut [T], values: &[T], first: bool, combine: impl F
 
 unsafe fn do_tabulate(call: &Call<'_>) -> R<Sexp> {
     let bins = values::materialize(call.arg(0))?;
-    let count = values::as_integer_scalar(call.arg(1)).max(0) as usize;
+    let count = values::as_integer_scalar_warning(call.arg(1))?.max(0) as usize;
     let result = alloc(SexpType::Integer, count)?;
     for &value in values::ints(bins) {
         if value != NA_INTEGER && value >= 1 && (value as usize) <= count {
@@ -5628,7 +5783,7 @@ unsafe fn which_extreme(call: &Call<'_>, is_max: bool) -> R<Sexp> {
 
 unsafe fn do_is_unsorted(call: &Call<'_>) -> R<Sexp> {
     let operand = values::materialize(call.arg(0))?;
-    let strictly = values::as_logical_scalar(call.arg(2)) == 1;
+    let strictly = values::require_flag(call.arg(2), "strictly")?;
     let count = length(operand);
     // GNU R's `isUnsorted` flags a pair only when `x[i] > x[i + 1]` (`>=` when `strictly`), so
     // a NaN is never out of order, and an integer `NA`, the smallest `int`, sorts first.

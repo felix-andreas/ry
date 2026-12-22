@@ -56,8 +56,8 @@ unsafe fn do_prmatrix(call: &Call<'_>) -> R<Sexp> {
     let column_labels = labels(call.arg(2), "column", cols)?;
     crate::heap().root(column_labels);
     let mut options = PrintOptions::defaults(call.env()?);
-    options.quote = values::as_integer_scalar(call.arg(3)) != 0;
-    options.right = values::as_integer_scalar(call.arg(4)) != 0;
+    options.quote = values::as_integer_scalar_warning(call.arg(3))? != 0;
+    options.right = values::as_integer_scalar_warning(call.arg(4))? != 0;
     let na_print = call.arg(5);
     if na_print != nil() {
         if na_print.kind() != SexpType::String || length(na_print) == 0 {

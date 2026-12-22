@@ -73,6 +73,9 @@ const ALTREP_FLAG: i64 = 1 << 1;
 /// plain vector, whose operator and indexing rules differ.
 const ARRAY_FLAG: i64 = 1 << 4;
 pub(crate) const OBJECT_FLAG: i64 = 1 << 0;
+/// The mark `asS4()` leaves, in the 32 bits that start at the header's flags. A scalar held in
+/// variables has no place for it.
+const S4_FLAG: i64 = (heap::object::gp::S4_OBJECT as i64) << 16;
 
 /// Whether the code after a tier-0 step forgets the variables it holds.
 #[derive(Clone, Copy)]
@@ -6086,7 +6089,9 @@ impl<'p> Translator<'p> {
                 _ => SexpType::Real,
             };
             let word = self.builder.ins().load(I64, flags(), current, KIND);
-            let mask = 0xff | (ALTREP_FLAG | ARRAY_FLAG) << (8 * FLAGS) | 0xffff << (8 * REFCOUNT);
+            let mask = 0xff
+                | (ALTREP_FLAG | ARRAY_FLAG | S4_FLAG) << (8 * FLAGS)
+                | 0xffff << (8 * REFCOUNT);
             let masked = self.builder.ins().band_imm_u(word, mask);
             let plain = self.builder.ins().icmp_imm_u(
                 IntCC::Equal,
@@ -6880,12 +6885,12 @@ impl<'p> Translator<'p> {
             .ins()
             .icmp_imm_s(IntCC::Equal, attributes, self.nil);
         fits = self.builder.ins().band(fits, plain);
-        let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
-        let altrep = self
+        let bits = self.builder.ins().load(I32, flags(), value, FLAGS);
+        let special = self
             .builder
             .ins()
-            .band_imm_u(bits, ALTREP_FLAG | ARRAY_FLAG);
-        let ordinary = self.builder.ins().icmp_imm_s(IntCC::Equal, altrep, 0);
+            .band_imm_u(bits, ALTREP_FLAG | ARRAY_FLAG | S4_FLAG);
+        let ordinary = self.builder.ins().icmp_imm_s(IntCC::Equal, special, 0);
         fits = self.builder.ins().band(fits, ordinary);
         if scalar {
             let length = self.builder.ins().load(I64, flags(), value, LENGTH);

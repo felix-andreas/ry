@@ -8,9 +8,7 @@
 use {
     crate::{
         builtins::{BuiltinDef, Call, internal},
-        coerce::{
-            CoercionWarnings, coerce_vector, factor_as_character, integer_from_string, real_to_int,
-        },
+        coerce::{coerce_vector, factor_as_character},
         conditions::warning,
         eval, records, standard_library,
         subset::select_elements,
@@ -834,26 +832,8 @@ unsafe fn do_qsort(call: &Call<'_>) -> R<Sexp> {
 /// vectors too, but only for strict order: with distinct values every sorting method gives the
 /// identity permutation, where a tie could come out of `method = "quick"` permuted.
 unsafe fn do_sorted_fpass(call: &Call<'_>) -> R<Sexp> {
-    for flag in [call.arg(1), call.arg(2)] {
-        let mut warnings = CoercionWarnings::default();
-        if length(flag) > 0 {
-            match flag.kind() {
-                SexpType::String => {
-                    integer_from_string(heap::handle::Gc::adopt(flag.element(0)), &mut warnings)?;
-                }
-                SexpType::Real => warnings.integer_range = real_to_int(values::reals(flag)[0]).1,
-                SexpType::Complex => {
-                    let value = values::complexes(flag)[0];
-                    warnings.integer_range = real_to_int(value.r).1;
-                    warnings.imaginary = !is_na_real(value.r) && value.i != 0.0;
-                }
-                _ => {}
-            }
-        }
-        warnings.report()?;
-    }
-    let decreasing = values::as_integer_scalar(call.arg(1));
-    let na_last = values::as_integer_scalar(call.arg(2));
+    let decreasing = values::as_integer_scalar_warning(call.arg(1))?;
+    let na_last = values::as_integer_scalar_warning(call.arg(2))?;
     let wanted = match (decreasing, na_last) {
         (NA_INTEGER, _) => return values::scalar_bool(false),
         (0, 0) => SORTED_INCR_NA_FIRST,
@@ -1242,7 +1222,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
     ) {
         return Err(unimplemented_type(x, "greater"));
     }
-    let requested = values::as_real_scalar(call.arg(1));
+    let requested = values::as_real_scalar_warning(call.arg(1))?;
     if requested.is_nan() || requested < 0.0 {
         return Err(error("invalid 'length(xx)' value"));
     }
@@ -1380,10 +1360,10 @@ enum Ties {
 
 pub(crate) unsafe fn do_unique(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return Ok(nil());
     }
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
     let duplicated = duplicated_elements(x, call.arg(1), from_last, false, "unique")?;
     let kept = duplicated.len - duplicated.count();
     crate::subset::select_positions(x, duplicated.clear_positions(), kept)
@@ -1391,7 +1371,7 @@ pub(crate) unsafe fn do_unique(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn do_duplicated(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return alloc(SexpType::Logical, 0);
     }
@@ -1408,7 +1388,7 @@ unsafe fn do_duplicated(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn do_any_duplicated(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return values::scalar_integer(0);
     }
@@ -1527,15 +1507,13 @@ unsafe fn do_rowsum_data_frame(call: &Call<'_>) -> R<Sexp> {
             SexpType::Logical | SexpType::Integer | SexpType::Real
         ) || values::inherits(column, "factor")
         {
-            return Err(call.error("non-numeric data frame in rowsum"));
+            return Err(error("non-numeric data frame in rowsum"));
         }
-        let kind = if column.kind() == SexpType::Real {
-            SexpType::Real
-        } else {
-            SexpType::Integer
-        };
-        let column = coerce_vector(column, kind)?;
-        let sums = alloc(kind, groups.count)?;
+        // GNU R's `isNumeric` accepts a logical column, which its sums have no case for.
+        if column.kind() == SexpType::Logical {
+            return Err(error("this cannot happen"));
+        }
+        let sums = alloc(column.kind(), groups.count)?;
         values::set_elt(result, index, sums);
         group_sums(
             call,
@@ -1819,6 +1797,14 @@ unsafe fn do_identical(call: &Call<'_>) -> R<Sexp> {
 }
 
 /// A single `TRUE` or `FALSE`, as GNU R's `asLogical` reads it; anything else is `message`.
+/// The `fromLast` argument of `unique`, `duplicated` and `anyDuplicated`.
+unsafe fn from_last_flag(value: Sexp) -> R<bool> {
+    if length(value) == 0 {
+        return Err(error("'fromLast' must be length 1"));
+    }
+    flag(value, "'fromLast' must be TRUE or FALSE")
+}
+
 unsafe fn flag(value: Sexp, message: &str) -> R<bool> {
     match as_logical_scalar(value) {
         NA_LOGICAL => Err(error(message)),

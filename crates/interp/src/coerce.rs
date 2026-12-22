@@ -335,6 +335,19 @@ pub unsafe fn coerce_vector_quiet(
     }
     let object = values::materialize(object)?;
     let source = object.kind();
+    if kind == SexpType::Symbol && source.is_atomic() {
+        values::refuse_bytes(object)?;
+        // A missing first element names the symbol `NA`, as GNU R's `installTrChar` of
+        // `NA_STRING` does; only an empty vector has no name to give.
+        return match values::as_string_scalar(object)? {
+            Some(text) => values::install(&text),
+            None if values::length(object) > 0 => values::install("NA"),
+            None => Err(error(format!(
+                "invalid data of mode '{}' (too short)",
+                source.name()
+            ))),
+        };
+    }
     let result = match source {
         SexpType::Nil => {
             if kind == SexpType::Pairlist {
@@ -465,7 +478,7 @@ unsafe fn coerce_list(
             }
             Ok(result)
         }
-        _ if kind.is_atomic() => {
+        _ if kind.is_atomic() || kind == SexpType::Symbol => {
             // GNU R's `isVectorizable`: every element is a vector, a list included, of length
             // at most one. An empty vector or a list element becomes NA.
             // An expression vector never is.
@@ -867,7 +880,7 @@ pub fn mode_type(mode: &str) -> Option<SexpType> {
 }
 
 /// `as.vector(x, mode)`: converts and drops attributes, except a list's names.
-pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
+unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
     let object = values::plain(object)?;
     if object.kind() == SexpType::Object {
         return Err(error("no method for coercing this S4 class to a vector"));
@@ -886,7 +899,7 @@ pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
                 | SexpType::Builtin
                 | SexpType::Special
         ) {
-            return Err(error(format!(
+            return Err(call.error(format!(
                 "cannot coerce type '{}' to vector of type 'any'",
                 object.kind().name()
             )));
@@ -896,6 +909,10 @@ pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
     let Some(kind) = mode_type(mode) else {
         return Err(error("invalid 'mode' argument"));
     };
+    if object == nil() && kind == SexpType::Expression {
+        // GNU R's `as.expression(NULL)` holds the `NULL`.
+        return alloc(SexpType::Expression, 1);
+    }
     if object.kind() == SexpType::Symbol {
         match kind {
             SexpType::Symbol => return Ok(object),
@@ -911,33 +928,20 @@ pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
         )));
     }
     if kind != SexpType::Closure && !converts_as(object, kind) {
-        return Err(error(format!(
+        return Err(call.error(format!(
             "cannot coerce type '{}' to vector of type '{}'",
             object.kind().name(),
             kind.name()
         )));
     }
     if kind == SexpType::Symbol {
-        values::refuse_bytes(object)?;
-        // A missing first element names the symbol `NA`, as GNU R's `installTrChar` of
-        // `NA_STRING` does; only an empty vector has no name to give.
-        return match values::as_string_scalar(object)? {
-            Some(text) => values::install(&text),
-            None if object.kind().is_atomic() && values::length(object) > 0 => {
-                values::install("NA")
-            }
-            None if object.kind().is_atomic() => Err(error(format!(
-                "invalid data of mode '{}' (too short)",
-                object.kind().name()
-            ))),
-            None => Err(error("invalid type/length (symbol/0) in vector allocation")),
-        };
+        return coerce_vector(object, kind);
     }
     if kind == SexpType::Closure {
         if values::is_function(object) {
             return Ok(object);
         }
-        return Err(error("cannot coerce to function"));
+        return as_function(object);
     }
     let result = if object.kind() == kind {
         object
@@ -959,6 +963,30 @@ pub unsafe fn as_vector(object: Sexp, mode: &str) -> R<Sexp> {
         return Ok(copy);
     }
     Ok(result)
+}
+
+/// GNU R's `as.vector(x, "function")` of a value that is no function: a function that returns it.
+/// A pairlist's last element is the body and the others are the formal arguments, where one
+/// without a tag names a required argument.
+unsafe fn as_function(object: Sexp) -> R<Sexp> {
+    let mut formals = Vec::new();
+    let mut body = object;
+    if object.kind() == SexpType::Pairlist {
+        let mut items = values::pairlist_items(object);
+        body = items.pop().map_or(nil(), |(_, value)| value);
+        for (tag, value) in items {
+            formals.push(if tag == nil() {
+                (
+                    coerce_vector(value, SexpType::Symbol)?,
+                    values::missing_arg(),
+                )
+            } else {
+                (tag, value)
+            });
+        }
+    }
+    let formals = values::pairlist(&formals, SexpType::Pairlist)?;
+    crate::eval::make_closure(formals, body, nil(), values::global_env())
 }
 
 /// Whether `as.vector` and its kin convert a value of `object`'s type to `kind`. The coercion
@@ -1272,7 +1300,7 @@ unsafe fn do_as_vector(call: &Call<'_>) -> R<Sexp> {
     {
         return Ok(deferred);
     }
-    as_vector(object, &mode)
+    as_vector(call, object, &mode)
 }
 
 unsafe fn do_as_call(call: &Call<'_>) -> R<Sexp> {

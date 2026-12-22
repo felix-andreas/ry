@@ -230,6 +230,18 @@ pub fn first_string<'a>(_context: &'a mut Cx<'_>, value: Local<'_>) -> Option<Co
     unsafe { values::first_string(value.raw()) }
 }
 
+/// [`values::require_flag`]: an argument that must be `TRUE` or `FALSE`, named in the error.
+pub fn required_flag(_context: &mut Cx<'_>, value: Local<'_>, name: &str) -> R<bool> {
+    // SAFETY: as for `logical_scalar`.
+    unsafe { values::require_flag(value.raw(), name) }
+}
+
+/// [`values::strict_flag`] of a builtin's argument.
+pub fn strict_flag(_context: &mut Cx<'_>, arguments: &Args<'_, '_>, index: usize) -> R<bool> {
+    // SAFETY: as for `logical_scalar`, and the call is rooted for as long as its arguments.
+    unsafe { values::strict_flag(arguments.value(index).raw(), arguments.expression().raw()) }
+}
+
 /// The first element as a logical: `NA` for an empty vector or a type with no logical reading.
 #[inline]
 pub fn logical_scalar(_context: &mut Cx<'_>, value: Local<'_>) -> i32 {

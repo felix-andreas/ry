@@ -25,6 +25,14 @@ pub struct GlobMatches {
     pub read_error: bool,
 }
 
+/// Who owns a file, as `file.info` reports it.
+pub struct FileOwner {
+    pub user: u32,
+    pub group: u32,
+    pub user_name: Option<String>,
+    pub group_name: Option<String>,
+}
+
 /// The `uname` fields `Sys.info()` reports.
 pub struct SystemName {
     pub sysname: String,
@@ -157,12 +165,12 @@ mod imp {
     #[cfg(target_os = "macos")]
     use libc::__error as errno_location;
     use {
-        super::{CpuTimes, GlobMatches, IconvStop, SocketHandle, SystemName},
+        super::{CpuTimes, FileOwner, GlobMatches, IconvStop, SocketHandle, SystemName},
         std::{
             ffi::{CStr, CString, c_char, c_void},
             fs::Metadata,
             io,
-            os::unix::fs::PermissionsExt,
+            os::unix::fs::{MetadataExt, PermissionsExt},
             path::Path,
         },
     };
@@ -228,6 +236,38 @@ mod imp {
             system,
             children: Some(times(libc::RUSAGE_CHILDREN)),
         }
+    }
+
+    /// The owner of a file: its user and group numbers, and their names where the system has one.
+    pub fn file_owner(metadata: &Metadata) -> Option<FileOwner> {
+        let (user, group) = (metadata.uid(), metadata.gid());
+        // SAFETY: both calls return null or a record that stays valid until the next such call,
+        // and its name is copied before that.
+        unsafe {
+            let user_entry = libc::getpwuid(user);
+            let user_name = (!user_entry.is_null()).then(|| {
+                CStr::from_ptr((*user_entry).pw_name)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let group_entry = libc::getgrgid(group);
+            let group_name = (!group_entry.is_null()).then(|| {
+                CStr::from_ptr((*group_entry).gr_name)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            Some(FileOwner {
+                user,
+                group,
+                user_name,
+                group_name,
+            })
+        }
+    }
+
+    /// When the file's status last changed, in seconds since the epoch.
+    pub fn status_change_time(metadata: &Metadata) -> f64 {
+        metadata.ctime() as f64 + 1e-9 * metadata.ctime_nsec() as f64
     }
 
     pub fn file_mode(_path: &Path, metadata: &Metadata) -> u32 {
@@ -399,6 +439,25 @@ mod imp {
             }
             Some(CStr::from_ptr((*entry).pw_dir).to_bytes().to_vec())
         }
+    }
+
+    /// Sets the name the program sees itself under.
+    pub fn program_name(command: &mut std::process::Command, name: &str) {
+        std::os::unix::process::CommandExt::arg0(command, name);
+    }
+
+    /// Starts `command` as the leader of a process group of its own, which `kill` takes as the
+    /// negated process id.
+    pub fn own_process_group(command: &mut std::process::Command) {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+    }
+
+    /// The exit code, or the number of the signal that ended the process.
+    pub fn exit_status(status: std::process::ExitStatus) -> i32 {
+        status
+            .code()
+            .or_else(|| std::os::unix::process::ExitStatusExt::signal(&status))
+            .unwrap_or(127)
     }
 
     /// Sends `signal` to the process; whether that worked.
@@ -739,8 +798,8 @@ mod imp {
     pub use super::PortableIconv as Iconv;
     use {
         super::{
-            CpuTimes, GlobMatches, SocketHandle, SystemName, WindowsAttributes, r_user_directory,
-            windows_access, windows_executable,
+            CpuTimes, FileOwner, GlobMatches, SocketHandle, SystemName, WindowsAttributes,
+            r_user_directory, windows_access, windows_executable,
         },
         std::{
             ffi::{CStr, c_void},
@@ -857,6 +916,19 @@ mod imp {
 
     /// The mode GNU R reports on Windows: read and write for everyone unless the file is
     /// read-only, plus execute for directories and executables.
+    pub fn file_owner(_metadata: &Metadata) -> Option<FileOwner> {
+        None
+    }
+
+    /// The file's creation time, which the C runtime's `stat` reports in this place.
+    pub fn status_change_time(metadata: &Metadata) -> f64 {
+        metadata
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(f64::NAN, |duration| duration.as_secs_f64())
+    }
+
     pub fn file_mode(path: &Path, metadata: &Metadata) -> u32 {
         let mut mode = if metadata.permissions().readonly() {
             0o444
@@ -1035,6 +1107,16 @@ mod imp {
                 .ok()
                 .map(|home| home.replace('\\', "/").into_bytes()),
         }
+    }
+
+    /// A Windows program's name is part of its command line.
+    pub fn program_name(_command: &mut std::process::Command, _name: &str) {}
+
+    /// Only the Unix form of `system()` starts a process group.
+    pub fn own_process_group(_command: &mut std::process::Command) {}
+
+    pub fn exit_status(status: std::process::ExitStatus) -> i32 {
+        status.code().unwrap_or(127)
     }
 
     /// Windows has no signals between processes: signal 0 asks whether the process is alive,

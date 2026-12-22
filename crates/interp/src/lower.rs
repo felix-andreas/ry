@@ -2744,7 +2744,7 @@ pub fn unescape_bytes(text: &str) -> Result<(Vec<u8>, bool), EscapeFailure> {
 /// `parse(file, n, text, prompt, srcfile, encoding)`.
 unsafe fn do_parse(call: &Call<'_>) -> R<Sexp> {
     let file = call.arg(0);
-    let count = values::as_integer_scalar(call.arg(1));
+    let count = values::as_integer_scalar_warning(call.arg(1))?;
     let text = call.arg(2);
     let encoding = call.arg(5);
     if encoding.kind() != SexpType::String || values::length(encoding) != 1 {
@@ -2933,10 +2933,13 @@ pub unsafe fn truncate_parse(expressions: Sexp, count: i32) -> R<Sexp> {
 
 unsafe fn do_str2lang(call: &Call<'_>) -> R<Sexp> {
     let text = call.arg(0);
-    if text.kind() != SexpType::String || values::length(text) != 1 {
+    if text.kind() != SexpType::String {
+        return Err(call.error("argument must be character"));
+    }
+    if values::length(text) != 1 {
         return Err(call.error("argument must be a character string"));
     }
-    let source = values::string_at(text, 0).unwrap_or_default().into_owned();
+    let source = values::string_at(text, 0).map_or_else(|| "NA".into(), |text| text.into_owned());
     let expressions = parse_text(&source, "<text>")?;
     match values::length(expressions) {
         1 => Ok(expressions.element(0)),
@@ -2947,7 +2950,7 @@ unsafe fn do_str2lang(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_str2expression(call: &Call<'_>) -> R<Sexp> {
     let text = call.arg(0);
     if text.kind() != SexpType::String {
-        return Err(call.error("argument must be a character vector"));
+        return Err(call.error("argument must be character"));
     }
     let lines: Vec<String> = values::strings(text)
         .into_iter()

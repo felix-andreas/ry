@@ -2967,7 +2967,11 @@ unsafe fn this_generic(name: Sexp) -> R<Sexp> {
 
 unsafe fn do_set_s4_object(call: &Call<'_>) -> R<Sexp> {
     let object = call.arg(0);
-    let flag = values::as_logical_scalar(call.arg(1)) == 1;
+    let flag = values::strict_flag(call.arg(1), call.call)?;
+    // `complete` is read as an integer, 2 asking for the S3 value or nothing.
+    if values::as_integer_scalar_warning(call.arg(2))? == crate::NA_INTEGER {
+        return Err(error("invalid 'complete' argument"));
+    }
     let result = if values::maybe_shared(object) {
         values::shallow_duplicate(object)?
     } else {

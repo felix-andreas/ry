@@ -3134,12 +3134,6 @@ pub(crate) fn argument_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Loc
 /// `x$name`: `$` is special, so the name is never evaluated; an object dispatches with the
 /// name as a string.
 unsafe fn do_dollar(call: &Call<'_>) -> R<Sexp> {
-    if call.len() != 2 {
-        return Err(call.error(format!(
-            "{} arguments passed to '$' which requires 2",
-            call.len()
-        )));
-    }
     handles::with(|context| {
         let environment = handles::call_environment(context, call)?;
         let subject = handles::held(context, call.arg(0));
@@ -3813,13 +3807,10 @@ pub(crate) fn store_slot<'s>(
 // Subassignment.
 
 unsafe fn do_subassign(call: &Call<'_>) -> R<Sexp> {
-    let Some((value_arg, rest)) = call.args.split_last() else {
-        return Err(call.error("SubAssignArgs: invalid number of arguments"));
-    };
     // Every argument between the object and the value is a subscript, whatever its name: GNU R
     // gives `drop` and `exact` no meaning in an assignment.
-    let Some((object, indices)) = rest.split_first() else {
-        return subassign(nil(), &[], value_arg.value, call.call);
+    let [object, indices @ .., value_arg] = call.args else {
+        return Err(error("SubAssignArgs: invalid number of arguments"));
     };
     let indices: SmallVec<[Sexp; 4]> = indices.iter().map(|arg| arg.value).collect();
     subassign(object.value, &indices, value_arg.value, call.call)
@@ -5025,11 +5016,8 @@ fn assign_element<'s>(
 }
 
 unsafe fn do_subassign2(call: &Call<'_>) -> R<Sexp> {
-    let Some((value_arg, rest)) = call.args.split_last() else {
-        return Err(call.error("SubAssignArgs: invalid number of arguments"));
-    };
-    let Some((object, indices)) = rest.split_first() else {
-        return subassign2(nil(), &[], value_arg.value, call.call);
+    let [object, indices @ .., value_arg] = call.args else {
+        return Err(error("SubAssignArgs: invalid number of arguments"));
     };
     let indices: SmallVec<[Sexp; 4]> = indices.iter().map(|arg| arg.value).collect();
     subassign2(object.value, &indices, value_arg.value, call.call)
@@ -5115,24 +5103,32 @@ pub(crate) fn assign_subset2<'s>(
         crate::eval::define_variable(context, symbol, value, environment)?;
         return Ok(object);
     }
-    if indices.is_empty()
-        || indices
-            .iter()
-            .any(|&index| handles::is_missing_argument(index))
+    let kind = object.r_type();
+    if kind == SexpType::Nil && value.r_type() == SexpType::Nil {
+        return Ok(object);
+    }
+    let is_vector = kind == SexpType::Nil
+        || kind.is_atomic()
+        || matches!(
+            kind,
+            SexpType::List | SexpType::Expression | SexpType::Pairlist | SexpType::Language
+        );
+    if !is_vector {
+        return Err(not_subsettable_error(context, Some(call), object));
+    }
+    if kind.is_atomic() {
+        atomic_replacement_check(context, value)?;
+    }
+    // GNU R looks for a missing subscript in the first position, and in the others only once
+    // the dimensions match.
+    if indices
+        .first()
+        .is_none_or(|&index| handles::is_missing_argument(index))
     {
-        let object_field = [("object", object)];
-        let fields: &[(&str, Local<'_>)] = if object.r_type() == SexpType::Nil {
-            &[]
-        } else {
-            &object_field
-        };
-        return Err(conditions::classed_error(
-            context,
-            call,
-            "missing subscript",
-            &["MissingSubscriptError", "error", "condition"],
-            fields,
-        ));
+        if kind == SexpType::Language {
+            return Err(error("invalid subscript in list assign"));
+        }
+        return Err(missing_subscript(context, object, handles::unbound()));
     }
     if matches!(object.r_type(), SexpType::Pairlist | SexpType::Language) {
         let list = pairlist_to_list(context, object)?;
@@ -5144,35 +5140,24 @@ pub(crate) fn assign_subset2<'s>(
         handles::copy_most_attributes(context, object, &mut result, true)?;
         return Ok(result.finish());
     }
-    if object.r_type() == SexpType::Nil && value.r_type() == SexpType::Nil {
-        return Ok(object);
-    }
     if let &[index] = indices {
         return assign_one(context, object, index, value, call, 1, false);
     }
     let Some(dims) = handles::dims(context, object).filter(|dims| dims.len() == indices.len())
     else {
-        // GNU R counts the subscripts after it has checked what the object can hold.
-        let kind = object.r_type();
-        let is_vector = kind == SexpType::Nil
-            || kind.is_atomic()
-            || matches!(kind, SexpType::List | SexpType::Expression);
-        if !is_vector {
-            return Err(not_subsettable_error(context, Some(call), object));
-        }
-        if kind.is_atomic() {
-            atomic_replacement_check(context, value)?;
-        }
         return Err(handles::error_in(
             call,
             "[[ ]] improper number of subscripts",
         ));
     };
-    // `m[[i, j]] <- value` names one cell, which must exist. GNU R checks the value's length
-    // before it reads a subscript.
+    // `m[[i, j]] <- value` names one cell, which must exist.
     let is_list = matches!(object.r_type(), SexpType::List | SexpType::Expression);
-    if !is_list {
-        atomic_replacement_check(context, value)?;
+    if indices
+        .iter()
+        .any(|&index| handles::is_missing_argument(index))
+    {
+        let call = handles::generated_call(context, call)?;
+        return Err(missing_subscript(context, object, call));
     }
     let dimnames = context.root(get_attribute(
         context,
@@ -5225,6 +5210,22 @@ pub(crate) fn assign_subset2<'s>(
     // The cell is assigned by its position in the vector, which keeps the dimensions.
     let position = scalar::<Real>(context, offset as f64 + 1.0)?;
     assign_one(context, object, position, value, call, 1, false)
+}
+
+fn missing_subscript<'s>(context: &mut Cx<'s>, object: Local<'s>, call: Local<'s>) -> Unwind {
+    let object_field = [("object", object)];
+    let fields: &[(&str, Local<'_>)] = if object.r_type() == SexpType::Nil {
+        &[]
+    } else {
+        &object_field
+    };
+    conditions::classed_error(
+        context,
+        call,
+        "missing subscript",
+        &["MissingSubscriptError", "error", "condition"],
+        fields,
+    )
 }
 
 /// `x[[i]] <- value` with one subscript, which for a list may be a path of several (recursive
@@ -5959,7 +5960,10 @@ fn pad<T: Copy>(elements: &mut [T], from: usize, value: T) {
 
 fn do_lengths<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
-    let use_names = handles::logical_scalar(context, arguments.value(1)) != 0;
+    let use_names = match handles::logical_scalar(context, arguments.value(1)) {
+        NA_LOGICAL => return Err(error("invalid 'use.names' value")),
+        use_names => use_names == 1,
+    };
     let listlike =
         matches!(object.r_type(), SexpType::List | SexpType::Expression) || is_s4(object);
     if !listlike
@@ -7162,12 +7166,15 @@ struct OuterDimension {
 fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
     let permutation = arguments.value(1);
-    let resize = handles::logical_scalar(context, arguments.value(2)) != 0;
+    let resize = match handles::logical_scalar(context, arguments.value(2)) {
+        NA_LOGICAL => return Err(error("'resize' must be TRUE or FALSE")),
+        resize => resize == 1,
+    };
     let dim_symbol = symbol(|symbols| symbols.dim);
     let dimnames_symbol = symbol(|symbols| symbols.dimnames);
     // C code can set an empty `dim`, which leaves nothing to permute.
     let Some(dims) = handles::dims(context, object).filter(|dims| !dims.is_empty()) else {
-        return Err(arguments.error("invalid first argument, must be an array"));
+        return Err(error("invalid first argument, must be an array"));
     };
     let rank = dims.len();
     let order: SmallVec<[usize; 6]> = if permutation.r_type() == SexpType::Nil {
@@ -7175,14 +7182,16 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
     } else {
         let length = handles::length(context, permutation);
         if length != rank {
-            return Err(arguments.error(format!("'perm' is of wrong length {length} (!= {rank})")));
+            return Err(error(format!(
+                "'perm' is of wrong length {length} (!= {rank})"
+            )));
         }
         let mut order = SmallVec::with_capacity(rank);
         if permutation.r_type() == SexpType::String {
             let dimnames = context.root(get_attribute(context, object, dimnames_symbol));
             let dimension_names = names_of(context, dimnames)?;
             let Some(dimension_names) = dense::<Str>(context, dimension_names)? else {
-                return Err(arguments.error("'a' does not have named dimnames"));
+                return Err(error("'a' does not have named dimnames"));
             };
             let wanted = dense::<Str>(context, permutation)?
                 .ok_or_else(|| error("internal error: a vector has no standard form"))?;
@@ -7191,7 +7200,7 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
                 let Some(found) = (0..rank.min(dimension_names.len()))
                     .find(|&candidate| same_text(dimension_names.get(context, candidate), name))
                 else {
-                    return Err(arguments.error(format!(
+                    return Err(error(format!(
                         "'perm[{}]' does not match a dimension name",
                         index + 1
                     )));
@@ -7210,7 +7219,7 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
             for index in 0..rank {
                 let value = numbers.map_or(NA_REAL, |numbers| numbers.as_slice(context)[index]);
                 if !(value >= 1.0 && value < rank as f64 + 1.0) {
-                    return Err(arguments.error("value out of range in 'perm'"));
+                    return Err(error("value out of range in 'perm'"));
                 }
                 order.push(value as usize - 1);
             }
@@ -7218,13 +7227,13 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
         let mut seen: SmallVec<[bool; 6]> = smallvec![false; rank];
         for &dimension in &order {
             if std::mem::replace(&mut seen[dimension], true) {
-                return Err(arguments.error("invalid 'perm' argument"));
+                return Err(error("invalid 'perm' argument"));
             }
         }
         order
     };
     let mut result = permuted_copy(context, object, &dims, &order)?.ok_or_else(|| {
-        arguments.error(format!(
+        error(format!(
             "unimplemented type '{}' in 'aperm'\n",
             object.r_type().name()
         ))
@@ -8039,7 +8048,7 @@ fn do_max_col<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
         [rows, columns] => (rows.max(0) as usize, columns.max(0) as usize),
         _ => (handles::length(context, matrix), 1),
     };
-    let method = handles::integer_scalar(context, arguments.value(1));
+    let method = handles::integer_scalar_warning(context, arguments.value(1))?;
     let matrix = coerce(context, matrix, SexpType::Real)?;
     let matrix = dense::<Real>(context, matrix)?
         .ok_or_else(|| error("internal error: a coercion to double gave another type"))?;
@@ -8225,8 +8234,8 @@ fn draw_ties(
 
 fn do_diag<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let data = handles::materialize(context, arguments.value(0))?;
-    let rows = handles::integer_scalar(context, arguments.value(1)).max(0) as usize;
-    let cols = handles::integer_scalar(context, arguments.value(2)).max(0) as usize;
+    let rows = handles::integer_scalar_warning(context, arguments.value(1))?.max(0) as usize;
+    let cols = handles::integer_scalar_warning(context, arguments.value(2))?.max(0) as usize;
     if rows.min(cols) > 0 && handles::length(context, data) == 0 {
         return Err(error("'x' must have positive length"));
     }
@@ -8272,7 +8281,7 @@ fn diagonal<'s, T: Atomic>(
 
 fn do_short_row_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
-    let kind = handles::integer_scalar(context, arguments.value(1));
+    let kind = handles::integer_scalar_warning(context, arguments.value(1))?;
     let row_names = get_attribute(context, object, symbol(|symbols| symbols.row_names));
     if kind == 0 {
         return Ok(context.root(row_names));

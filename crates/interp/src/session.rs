@@ -1256,6 +1256,37 @@ fn line_after(text: &str, offset: usize) -> usize {
         .map_or(text.len(), |newline| offset + newline + 1)
 }
 
+/// Calls the `.Last` that the global environment sees, as GNU R does when a session ends without
+/// an error and when `quit(runLast = TRUE)` ends it.
+pub unsafe fn run_last() -> crate::R<()> {
+    let name = values::install(".Last")?;
+    if eval::find_var(name, global_env())?.kind() == SexpType::Closure {
+        eval::eval(values::call(name, &[])?, global_env())?;
+    }
+    Ok(())
+}
+
+/// The outcome of a script whose code gave `outcome`, after running `.Last` unless it failed.
+pub unsafe fn end_script(outcome: Outcome) -> Outcome {
+    if matches!(outcome, Outcome::Failed) {
+        return outcome;
+    }
+    let ended = match run_last() {
+        Ok(()) => Outcome::Completed,
+        Err(unwind) => {
+            report_toplevel(unwind);
+            Outcome::Failed
+        }
+    };
+    if let Err(unwind) = conditions::print_warnings("") {
+        report_toplevel(unwind);
+    }
+    if matches!(ended, Outcome::Failed) {
+        write_console(b"Execution halted\n", true);
+    }
+    ended
+}
+
 /// Ends a session as GNU R does before it exits: closes every graphics device, which writes
 /// the files they were drawing, stops the profilers, runs the exit finalizers and removes the
 /// temporary directory. The directory goes last because a finalizer may still write there.

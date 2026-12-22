@@ -2072,18 +2072,21 @@ unsafe fn needs_parens(
 
 pub(crate) unsafe fn do_deparse(call: &Call<'_>) -> R<Sexp> {
     let object = call.arg(0);
-    let cutoff = values::as_integer_scalar(call.arg(1));
-    let cutoff = if cutoff == NA_INTEGER || !(20..=500).contains(&cutoff) {
-        if cutoff != NA_INTEGER {
-            crate::conditions::warning("invalid 'cutoff' value for 'deparse', using default")?;
-        }
+    let cutoff = if call.arg(1) == nil() {
+        60
+    } else {
+        values::as_integer_scalar_warning(call.arg(1))?
+    };
+    let cutoff = if !(20..=500).contains(&cutoff) {
+        crate::conditions::warning("invalid 'cutoff' value for 'deparse', using default")?;
         60
     } else {
         cutoff as usize
     };
-    let opts = values::as_integer_scalar(call.arg(3)).max(0) as u32 & !options::TYPED_SIGNATURES;
-    let nlines = values::as_integer_scalar(call.arg(4));
-    let backtick = values::as_logical_scalar(call.arg(2)) == 1;
+    let opts =
+        values::as_integer_scalar_warning(call.arg(3))?.max(0) as u32 & !options::TYPED_SIGNATURES;
+    let nlines = values::as_integer_scalar_warning(call.arg(4))?;
+    let backtick = call.arg(2) == nil() || values::strict_flag(call.arg(2), call.call)?;
     let max_lines = if nlines > 0 {
         nlines as usize
     } else {
@@ -2099,7 +2102,8 @@ unsafe fn do_dump(call: &Call<'_>) -> R<Sexp> {
     let names = call.arg(0);
     let file = call.arg(1);
     let env = call.arg(2);
-    let opts = values::as_integer_scalar(call.arg(3)).max(0) as u32 & !options::TYPED_SIGNATURES;
+    let opts =
+        values::as_integer_scalar_warning(call.arg(3))?.max(0) as u32 & !options::TYPED_SIGNATURES;
     let evaluate = values::as_logical_scalar(call.arg(4)) != 0;
     if names.kind() != SexpType::String {
         return Err(call.error("character arguments expected"));
@@ -2142,7 +2146,8 @@ unsafe fn do_dump(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_dput(call: &Call<'_>) -> R<Sexp> {
     let object = call.arg(0);
     let file = call.arg(1);
-    let opts = values::as_integer_scalar(call.arg(2)).max(0) as u32 & !options::TYPED_SIGNATURES;
+    let opts =
+        values::as_integer_scalar_warning(call.arg(2))?.max(0) as u32 & !options::TYPED_SIGNATURES;
     let lines = deparse_warning(object, 60, opts, true, usize::MAX)?;
     let mut text = lines.join("\n");
     text.push('\n');

@@ -3128,6 +3128,15 @@ fn do_format_default<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'
         let Some(value) = argument(context, frame, symbol)? else {
             return decline();
         };
+        // Reading text or a large double as an integer warns, from `prettyNum()`'s call.
+        let quiet = match value.r_type() {
+            SexpType::Nil | SexpType::Logical | SexpType::Integer => true,
+            SexpType::Real => handles::integer_scalar(context, value) != NA_INTEGER,
+            _ => false,
+        };
+        if !quiet {
+            return decline();
+        }
         kernel_args.push(value);
     }
     kernel_args.push(handles::integer(context, 3)?);
