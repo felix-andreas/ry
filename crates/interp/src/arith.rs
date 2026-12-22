@@ -3012,15 +3012,24 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     let (matched, _) = call.match_args(&["x", "digits"])?;
     let operand = present(matched[0])
         .ok_or_else(|| missing_argument(call.call, "x", ArgumentReader::Math))?;
-    if let Some(digits) = present(matched[1])
+    let digits = present(matched[1]);
+    if let Some(digits) = digits
         && !matches!(
             digits.kind(),
-            SexpType::Integer | SexpType::Logical | SexpType::Real
+            SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::Complex
         )
     {
         return Err(call.error("non-numeric argument to mathematical function"));
     }
-    let digits = match present(matched[1]) {
+    if matches!(
+        operand.kind(),
+        SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::Complex
+    ) && (operand.kind() == SexpType::Complex
+        || digits.is_some_and(|digits| digits.kind() == SexpType::Complex))
+    {
+        return round_complex(call, operand, digits, significant);
+    }
+    let digits = match digits {
         // `NaN` digits give `NaN` where the value is not `NA`, which only the elementwise path
         // tells apart from `NA` digits.
         Some(digits)
@@ -3037,7 +3046,6 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
             if length(digits) == 0 {
                 return Err(call.error("invalid second argument of length 0"));
             }
-            // Only a complex `x` reaches here with `NA` digits, which make every element `NA`.
             values::as_real_scalar(digits)
         }
         None => {
@@ -3070,30 +3078,59 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
             values::copy_most_attributes(operand, result, true)?;
             Ok(result)
         }
-        SexpType::Complex => {
-            let count = length(operand);
-            let result = alloc(SexpType::Complex, count)?;
-            for index in 0..count {
-                let z = values::complexes(operand)[index];
-                values::complexes_mut(result)[index] = if digits.is_nan() {
-                    Rcomplex {
-                        r: NA_REAL,
-                        i: NA_REAL,
-                    }
-                } else if significant {
-                    signif_complex(z, digits)
-                } else {
-                    Rcomplex {
-                        r: rmath::fround(z.r, digits),
-                        i: rmath::fround(z.i, digits),
-                    }
-                };
-            }
-            values::copy_most_attributes(operand, result, true)?;
-            Ok(result)
-        }
         _ => Err(call.error("non-numeric argument to mathematical function")),
     }
+}
+
+/// `round` or `signif` of a complex `x`, or by complex `digits`, whose real parts count. As in GNU
+/// R's `complex_math2`, an empty `x` gives a plain empty vector.
+unsafe fn round_complex(
+    call: &Call<'_>,
+    operand: Sexp,
+    digits: Option<Sexp>,
+    significant: bool,
+) -> R<Sexp> {
+    let operand = coerce_vector(operand, SexpType::Complex)?;
+    crate::heap().root(operand);
+    let digits = match digits {
+        Some(digits) if length(digits) == 0 => {
+            return Err(call.error("invalid second argument of length 0"));
+        }
+        Some(digits) => digits,
+        None => values::scalar_real(if significant { 6.0 } else { 0.0 })?,
+    };
+    let digits = coerce_vector(digits, SexpType::Complex)?;
+    crate::heap().root(digits);
+    let (operand_count, digits_count) = (length(operand), length(digits));
+    if operand_count == 0 {
+        return alloc(SexpType::Complex, 0);
+    }
+    let count = operand_count.max(digits_count);
+    let result = alloc(SexpType::Complex, count)?;
+    for index in 0..count {
+        let z = values::complexes(operand)[index % operand_count];
+        let digits = values::complexes(digits)[index % digits_count].r;
+        values::complexes_mut(result)[index] = if digits.is_nan() {
+            Rcomplex {
+                r: NA_REAL,
+                i: NA_REAL,
+            }
+        } else if significant {
+            signif_complex(z, digits)
+        } else {
+            Rcomplex {
+                r: rmath::fround(z.r, digits),
+                i: rmath::fround(z.i, digits),
+            }
+        };
+    }
+    let source = if operand_count >= digits_count {
+        operand
+    } else {
+        digits
+    };
+    values::copy_most_attributes(source, result, true)?;
+    Ok(result)
 }
 
 /// `round(x)` or `round(x, digits)` with positional arguments, `x` a double, integer or logical
@@ -5064,6 +5101,9 @@ unsafe fn do_atan2(call: &Call<'_>) -> R<Sexp> {
     crate::heap().root(left);
     let right = coerce_vector(right, SexpType::Complex)?;
     crate::heap().root(right);
+    if length(left) == 0 || length(right) == 0 {
+        return alloc(SexpType::Complex, 0);
+    }
     let left_length = length(left);
     let right_length = length(right);
     let count = recycled_length(call.call, left_length, right_length)?;

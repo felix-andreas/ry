@@ -1,0 +1,2 @@
+t <- function(e) print(tryCatch(e, error = function(e) conditionMessage(e)))
+z <- matrix(1i,2,0); t(round(z)); t(round(z,1)); t(signif(z)); t(signif(z,2)); t(atan2(z,1)); t(atan2(1,z)); t(round(1i, numeric())); t(signif(1i,numeric())); t(round(1i,complex())); t(round(structure(complex(0),class="q"))); t(atan2(matrix(1,2,0),1i)); t(round(matrix(1,2,0),1)); t(round(c(a=1i,b=2.567i),c(1,2,3))); t(round(matrix(1.234i,2,2),1)); t(z+1); t(sqrt(z)); t(round(1.55+2i, 1i)); t(round(z,NA)); t(round(1i,NA))

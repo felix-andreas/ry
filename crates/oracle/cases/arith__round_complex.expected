@@ -1,0 +1,34 @@
+[stdout]
+| complex(0)
+| complex(0)
+| complex(0)
+| complex(0)
+| complex(0)
+| complex(0)
+| [1] "invalid second argument of length 0"
+| [1] "invalid second argument of length 0"
+| [1] "invalid second argument of length 0"
+| complex(0)
+| complex(0)
+|     
+| [1,]
+| [2,]
+| [1] 0+1.00i 0+2.57i 0+1.00i
+|        [,1]   [,2]
+| [1,] 0+1.2i 0+1.2i
+| [2,] 0+1.2i 0+1.2i
+|     
+| [1,]
+| [2,]
+|     
+| [1,]
+| [2,]
+| [1] 2+2i
+| complex(0)
+| [1] NA
+[messages]
+[warnings]
+[errors]
+[value]
+complex
+| NA_complex_
