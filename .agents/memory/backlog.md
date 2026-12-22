@@ -2691,7 +2691,7 @@ The end-to-end guard rests on the corpus suites.
 
 ## Open: differences from GNU R that `oracle fuzz` finds
 
-Thirteen causes, found with 60 fresh seeds (15 of each kind) against GNU R 4.6.2, where 19 of the 60 programs hit at least one. Each snippet gives ry's result, then GNU R's. Silent wrong values come first. Fix these, then run several hundred fresh seeds of each kind and fix what they find.
+Thirteen causes, found with 60 fresh seeds over four kinds against GNU R 4.6.2, where 19 of the 60 programs hit at least one. Each snippet gives ry's result, then GNU R's. Silent wrong values come first. Fix these, then run several hundred fresh seeds of each kind and fix what they find.
 
 - `file.path(as.Date("2024-01-31"), "x")`: `"19753/x"`, `"2024-01-31/x"`. `file.path(factor("q"), "x")`: `"1/x"`, `"q/x"`.
 - `x <- c(1, 2); x[c("", "")] <- 9; length(x)`: 3, 4 (an empty name never matches, itself included).
