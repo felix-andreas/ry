@@ -1,3 +1,10 @@
 # write.table() ends a piece of a line at the first character the encoding lacks.
 t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
-setwd(tempdir())
+f <- tempfile()
+v <- data.frame(n = c("caf\u00e9", "a\u65e5b", "end"), m = 1:3, row.names = c("r\u00e91", "r\u65e52", "r3"))
+t({write.table(v, f, fileEncoding = "latin1"); readBin(f, "raw", 1000)})
+t({write.table(v, f, fileEncoding = "latin1", quote = FALSE, sep = "; ", eol = "|\n"); readBin(f, "raw", 1000)})
+t({write.table(v, f, fileEncoding = "latin1", row.names = FALSE); readBin(f, "raw", 1000)})
+t({write.table(v, f, fileEncoding = "latin1", col.names = NA, sep = ","); readBin(f, "raw", 1000)})
+t({write.table(as.matrix(v), f, fileEncoding = "latin1"); readBin(f, "raw", 1000)})
+t({write.table(v$n, f, fileEncoding = "latin1", col.names = "\u65e5"); readBin(f, "raw", 1000)})

@@ -1409,7 +1409,16 @@ pub fn compare_engines(
                     &outcome,
                 ) {
                     let differences = differing_expressions(reference_outcome, &outcome);
-                    if !differences.is_empty() && differences.iter().all(is_reference_bug) {
+                    let source_of = |difference: &ExpressionDifference| {
+                        let index = difference.position.checked_sub(1)?;
+                        top_level.get(index).map(String::as_str)
+                    };
+                    if !differences.is_empty()
+                        && differences.iter().all(|difference| {
+                            source_of(difference)
+                                .is_some_and(|source| is_reference_bug(difference, source))
+                        })
+                    {
                         continue;
                     }
                     let expressions = differences
@@ -1417,7 +1426,7 @@ pub fn compare_engines(
                         .take(64)
                         .filter_map(|difference| {
                             Some(DifferingExpression {
-                                source: top_level.get(difference.position.checked_sub(1)?)?.clone(),
+                                source: source_of(difference)?.to_owned(),
                                 difference: classify(difference),
                             })
                         })
@@ -1452,21 +1461,52 @@ pub fn compare_engines(
     (divergences, unavailable)
 }
 
-/// Messages GNU R raises only where its own C code goes wrong, so an engine that answers instead
-/// is right: `NextMethod()` hands the next method a `.Method` that is no string when the method
-/// was called directly, its lexer reads a token of at most 8191 characters, and the others are
-/// vector accessors applied to a value they do not fit.
-const REFERENCE_BUGS: [&str; 4] = [
-    "wrong value for .Method",
-    "attempt access index ",
-    "() can only be applied to a '",
-    "input buffer overflow",
-];
+/// Whether the expression `source` differs only because GNU R runs into a bug of its own. Each
+/// bug needs the construct that reaches it and an answer the bug explains, so a wrong answer of
+/// the other engine is still a finding.
+fn is_reference_bug(difference: &ExpressionDifference, source: &str) -> bool {
+    let reference_says =
+        |message: &str| (difference.reference.iter()).any(|entry| entry.contains(message));
+    let other_says = |message: &str| difference.other.iter().any(|entry| entry.contains(message));
+    if ["internal error", "in ry yet", "supported by ry"]
+        .iter()
+        .any(|failure| other_says(failure))
+    {
+        return false;
+    }
+    // `NextMethod()` hands the next method a `.Method` that is no string when the method was
+    // called by its own name.
+    if reference_says("error: wrong value for .Method") {
+        return calls_a_method_by_name(source);
+    }
+    // The lexer refuses a token of more than 8191 characters.
+    if reference_says("error: input buffer overflow") {
+        return ["source(", "parse(", "dget("]
+            .iter()
+            .any(|parser| source.contains(parser));
+    }
+    // A C function that reads a value without checking its type: the value is refused either way.
+    if reference_says("attempt access index ") || reference_says("() can only be applied to a '") {
+        return other_says("error: ");
+    }
+    (difference.reference.iter())
+        .any(|entry| compares_factor_codes(entry) && difference.other.contains(entry))
+}
 
-/// Whether an expression differs only because it runs into a bug of GNU R's.
-fn is_reference_bug(difference: &ExpressionDifference) -> bool {
-    difference.reference.iter().any(|entry| {
-        REFERENCE_BUGS.iter().any(|bug| entry.contains(bug)) || compares_factor_codes(entry)
+/// Whether `source` calls a function whose name joins a generic and a class with a dot.
+fn calls_a_method_by_name(source: &str) -> bool {
+    source.match_indices('(').any(|(open, _)| {
+        let before = &source[..open];
+        let name = match before.strip_suffix('`') {
+            Some(quoted) => quoted.rsplit('`').next().unwrap_or(quoted),
+            None => before
+                .rsplit(|character: char| {
+                    !(character.is_alphanumeric() || matches!(character, '.' | '_'))
+                })
+                .next()
+                .unwrap_or(before),
+        };
+        name.trim_matches('.').contains('.')
     })
 }
 

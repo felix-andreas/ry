@@ -573,6 +573,7 @@ marks_ <- function(x) {
   else if (is.list(x)) lapply(unname(x), marks_)
   else x
 }
+unshown_ <- function(expr) { suppressWarnings(try_(expr)); invisible() }
 sum_ <- function(x) {
   if (!is.character(x)) return(list(class(x), length(x)))
   list(length(x), Encoding(x), nchar(x, "bytes"), vapply(x, function(s) sum(as.integer(charToRaw(s))), 0, USE.NAMES = FALSE))
@@ -1114,28 +1115,28 @@ fn io_episode(zoo: &mut Zoo, number: usize) -> String {
     for _ in 0..2 + zoo.rng.below(3) {
         // One read in eight is of another format's reader: a reader handed a file it does not
         // understand must refuse it the way GNU R does. A saved file is not text, and where GNU
-        // R's text readers stop in one follows from its parser's and its buffers' internals.
+        // R's text readers stop in one follows from its parser's and its buffers' internals, so
+        // such a read shows nothing and only has to end without a crash.
         let mismatched = zoo.rng.chance(1, 8);
         let saved = matches!(
             format,
             FileFormat::Serialized | FileFormat::Compressed | FileFormat::Image
         );
-        let readers: Vec<&str> = IO_READERS
+        let readers: Vec<&(FileFormat, &str)> = IO_READERS
             .iter()
-            .filter(|(read, _)| {
-                *read == format
-                    || mismatched
-                        && !(saved
-                            && matches!(
-                                read,
-                                FileFormat::Lines | FileFormat::Table | FileFormat::Source
-                            ))
-            })
-            .map(|(_, reader)| *reader)
-            .filter(|reader| !(gzip && STORED_BYTES.iter().any(|read| reader.contains(read))))
+            .filter(|(read, _)| mismatched || *read == format)
+            .filter(|(_, reader)| !(gzip && STORED_BYTES.iter().any(|read| reader.contains(read))))
             .collect();
-        let reader = readers[zoo.rng.below(readers.len())];
-        text.push_str(&io_observed(zoo, reader, long));
+        let (read, reader) = readers[zoo.rng.below(readers.len())];
+        let reads_text = matches!(
+            read,
+            FileFormat::Lines | FileFormat::Table | FileFormat::Source
+        );
+        if saved && reads_text {
+            text.push_str(&format!("unshown_({reader})\n"));
+        } else {
+            text.push_str(&io_observed(zoo, reader, long));
+        }
     }
     text
 }

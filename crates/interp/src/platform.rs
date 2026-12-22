@@ -25,14 +25,6 @@ pub struct GlobMatches {
     pub read_error: bool,
 }
 
-/// Who owns a file, as `file.info` reports it.
-pub struct FileOwner {
-    pub user: u32,
-    pub group: u32,
-    pub user_name: Option<String>,
-    pub group_name: Option<String>,
-}
-
 /// The `uname` fields `Sys.info()` reports.
 pub struct SystemName {
     pub sysname: String,
@@ -165,7 +157,7 @@ mod imp {
     #[cfg(target_os = "macos")]
     use libc::__error as errno_location;
     use {
-        super::{CpuTimes, FileOwner, GlobMatches, IconvStop, SocketHandle, SystemName},
+        super::{CpuTimes, GlobMatches, IconvStop, SocketHandle, SystemName},
         std::{
             ffi::{CStr, CString, c_char, c_void},
             fs::Metadata,
@@ -238,9 +230,13 @@ mod imp {
         }
     }
 
-    /// The owner of a file: its user and group numbers, and their names where the system has one.
-    pub fn file_owner(metadata: &Metadata) -> Option<FileOwner> {
-        let (user, group) = (metadata.uid(), metadata.gid());
+    /// The user and group numbers a file belongs to.
+    pub fn file_owner(metadata: &Metadata) -> Option<(u32, u32)> {
+        Some((metadata.uid(), metadata.gid()))
+    }
+
+    /// The names of a user and of a group, where the system has them.
+    pub fn owner_names(user: u32, group: u32) -> (Option<String>, Option<String>) {
         // SAFETY: both calls return null or a record that stays valid until the next such call,
         // and its name is copied before that.
         unsafe {
@@ -256,12 +252,7 @@ mod imp {
                     .to_string_lossy()
                     .into_owned()
             });
-            Some(FileOwner {
-                user,
-                group,
-                user_name,
-                group_name,
-            })
+            (user_name, group_name)
         }
     }
 
@@ -805,8 +796,8 @@ mod imp {
     pub use super::PortableIconv as Iconv;
     use {
         super::{
-            CpuTimes, FileOwner, GlobMatches, SocketHandle, SystemName, WindowsAttributes,
-            r_user_directory, windows_access, windows_executable,
+            CpuTimes, GlobMatches, SocketHandle, SystemName, WindowsAttributes, r_user_directory,
+            windows_access, windows_executable,
         },
         std::{
             ffi::{CStr, c_void},
@@ -921,10 +912,13 @@ mod imp {
         }
     }
 
-    /// The mode GNU R reports on Windows: read and write for everyone unless the file is
-    /// read-only, plus execute for directories and executables.
-    pub fn file_owner(_metadata: &Metadata) -> Option<FileOwner> {
+    /// Windows has no numeric owners.
+    pub fn file_owner(_metadata: &Metadata) -> Option<(u32, u32)> {
         None
+    }
+
+    pub fn owner_names(_user: u32, _group: u32) -> (Option<String>, Option<String>) {
+        (None, None)
     }
 
     /// The file's creation time, which the C runtime's `stat` reports in this place.
@@ -936,6 +930,8 @@ mod imp {
             .map_or(f64::NAN, |duration| duration.as_secs_f64())
     }
 
+    /// The mode GNU R reports on Windows: read and write for everyone unless the file is
+    /// read-only, plus execute for directories and executables.
     pub fn file_mode(path: &Path, metadata: &Metadata) -> u32 {
         let mut mode = if metadata.permissions().readonly() {
             0o444

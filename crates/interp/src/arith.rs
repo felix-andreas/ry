@@ -1400,7 +1400,7 @@ unsafe fn unary_arithmetic(call: &Call<'_>, op: Op, operand: Sexp) -> R<Sexp> {
 /// precedence. A zero-length result keeps only its names and array structure, because GNU R
 /// returns a fresh empty vector before copying the rest.
 unsafe fn binary_attributes(left: Sexp, right: Sexp, result: Sexp) -> R<()> {
-    check_array_length(left, right)?;
+    check_array_length(left, right, 2)?;
     let result_length = length(result);
     let left_attributes = left.attrib() != nil();
     let right_attributes = right.attrib() != nil();
@@ -1424,7 +1424,8 @@ unsafe fn binary_attributes(left: Sexp, right: Sexp, result: Sexp) -> R<()> {
 /// The attributes a comparison or a binary `&` and `|` keep, which GNU R limits to the
 /// operands' names, dimensions and dimension names, plus a time series' `tsp` and class.
 unsafe fn relational_attributes(left: Sexp, right: Sexp, result: Sexp) -> R<()> {
-    check_array_length(left, right)?;
+    // A zero-length operand makes the result zero-length, so a zero-length array is never too short.
+    check_array_length(left, right, 1)?;
     if left.attrib() == nil() && right.attrib() == nil() {
         return Ok(());
     }
@@ -1458,28 +1459,26 @@ unsafe fn check_conformable(left: Sexp, right: Sexp, call: Sexp) -> R<()> {
 
 /// GNU R recycles a one-element array in arithmetic, with a deprecation warning.
 unsafe fn warn_recycled_array(left: Sexp, right: Sexp, call: Sexp) -> R<()> {
-    let left_dims = get_attr(left, symbols().dim);
-    let right_dims = get_attr(right, symbols().dim);
-    let recycled = |dims: Sexp, array: Sexp, other_dims: Sexp, other: Sexp| {
-        dims != nil() && other_dims == nil() && length(array) == 1 && length(other) > 1
+    let is_array = |operand: Sexp| get_attr(operand, symbols().dim) != nil();
+    let order = match (length(left), length(right)) {
+        (1, 2..) if is_array(left) && !is_array(right) => "array-vector",
+        (2.., 1) if is_array(right) && !is_array(left) => "vector-array",
+        _ => return Ok(()),
     };
-    if recycled(left_dims, left, right_dims, right) || recycled(right_dims, right, left_dims, left)
-    {
-        crate::conditions::warning_call(
-            call,
-            "Recycling array of length 1 in array-vector arithmetic is deprecated.\n  Use c() or as.vector() instead.\n",
-        )?;
-    }
-    Ok(())
+    crate::conditions::warning_call(
+        call,
+        format!(
+            "Recycling array of length 1 in {order} arithmetic is deprecated.\n  Use c() or as.vector() instead."
+        ),
+    )
 }
 
 /// A vector longer than the array beside it is an error, which GNU R reports from the attribute
-/// setter, after the recycling warning and against the closure rather than the operator.
-unsafe fn check_array_length(left: Sexp, right: Sexp) -> R<()> {
+/// setter, after the recycling warning and against the closure rather than the operator. Arrays
+/// below `shortest` elements are exempt, because arithmetic recycles a one-element array.
+unsafe fn check_array_length(left: Sexp, right: Sexp, shortest: usize) -> R<()> {
     for (array, other) in [(left, right), (right, left)] {
-        // A zero-length operand makes the result zero-length, so a zero-length array is never
-        // too short.
-        if length(array) > 0
+        if length(array) >= shortest
             && length(other) > length(array)
             && get_attr(array, symbols().dim) != nil()
         {
@@ -1511,9 +1510,9 @@ unsafe fn copy_array_structure(
             values::set_attr(result, symbol, from_right)?;
         }
     }
-    // An array result takes no names, as in GNU R, which copies names only when neither
-    // operand is an array.
-    if get_attr(result, symbols().dim) != nil() {
+    // GNU R copies names only when neither operand is an array, a recycled one-element array
+    // included.
+    if get_attr(left, symbols().dim) != nil() || get_attr(right, symbols().dim) != nil() {
         return Ok(());
     }
     let left_names = get_attr(left, symbols().names);
@@ -3057,13 +3056,11 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     {
         return Err(call.error("non-numeric argument to mathematical function"));
     }
-    if matches!(
-        operand.kind(),
-        SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::Complex
-    ) && (operand.kind() == SexpType::Complex
-        || digits.is_some_and(|digits| digits.kind() == SexpType::Complex))
-    {
+    if operand.kind() == SexpType::Complex {
         return round_complex(call, operand, digits, significant);
+    }
+    if digits.is_some_and(|digits| digits.kind() == SexpType::Complex) {
+        return Err(call.error("non-numeric argument to mathematical function"));
     }
     let digits = match digits {
         // `NaN` digits give `NaN` where the value is not `NA`, which only the elementwise path
@@ -3113,8 +3110,8 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     }
 }
 
-/// `round` or `signif` of a complex `x`, or by complex `digits`, whose real parts count. As in GNU
-/// R's `complex_math2`, an empty `x` gives a plain empty vector.
+/// `round` or `signif` of a complex `x`; the real parts of complex `digits` count. As in GNU R's
+/// `complex_math2`, an empty `x` gives a plain empty vector.
 unsafe fn round_complex(
     call: &Call<'_>,
     operand: Sexp,

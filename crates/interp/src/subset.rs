@@ -8353,8 +8353,16 @@ fn draw_ties(
 
 fn do_diag<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let data = handles::materialize(context, arguments.value(0))?;
-    let rows = handles::integer_scalar_warning(context, arguments.value(1))?.max(0) as usize;
-    let cols = handles::integer_scalar_warning(context, arguments.value(2))?.max(0) as usize;
+    let mut extents = [0; 2];
+    for (index, name) in ["nrow", "ncol"].into_iter().enumerate() {
+        let extent = handles::integer_scalar_warning(context, arguments.value(index + 1))?;
+        if extent == NA_INTEGER {
+            return Err(error(format!("invalid '{name}' value (too large or NA)")));
+        }
+        extents[index] =
+            usize::try_from(extent).map_err(|_| error(format!("invalid '{name}' value (< 0)")))?;
+    }
+    let [rows, cols] = extents;
     if rows.min(cols) > 0 && handles::length(context, data) == 0 {
         return Err(error("'x' must have positive length"));
     }

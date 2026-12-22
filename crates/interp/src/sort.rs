@@ -1814,7 +1814,6 @@ unsafe fn do_identical(call: &Call<'_>) -> R<Sexp> {
     values::scalar_bool(identical(call.arg(0), call.arg(1), &flags))
 }
 
-/// A single `TRUE` or `FALSE`, as GNU R's `asLogical` reads it; anything else is `message`.
 /// The `fromLast` argument of `unique`, `duplicated` and `anyDuplicated`.
 unsafe fn from_last_flag(value: Sexp) -> R<bool> {
     if length(value) == 0 {
@@ -1823,6 +1822,7 @@ unsafe fn from_last_flag(value: Sexp) -> R<bool> {
     flag(value, "'fromLast' must be TRUE or FALSE")
 }
 
+/// A single `TRUE` or `FALSE`, as GNU R's `asLogical` reads it; anything else is `message`.
 unsafe fn flag(value: Sexp, message: &str) -> R<bool> {
     match as_logical_scalar(value) {
         NA_LOGICAL => Err(error(message)),

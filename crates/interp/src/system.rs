@@ -3411,10 +3411,7 @@ unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
         alloc(SexpType::Real, count)?,
         alloc(SexpType::Real, count)?,
     ];
-    let user = alloc(SexpType::Integer, count)?;
-    let group = alloc(SexpType::Integer, count)?;
-    let user_name = alloc(SexpType::String, count)?;
-    let group_name = alloc(SexpType::String, count)?;
+    let mut owners = Vec::with_capacity(if extra_columns { count } else { 0 });
     let seconds = |time: std::io::Result<std::time::SystemTime>| {
         time.ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
@@ -3441,25 +3438,8 @@ unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
         for (column, stamp) in times.iter().zip(stamps) {
             values::reals_mut(*column)[index] = stamp;
         }
-        let owner = metadata.and_then(crate::platform::file_owner);
-        let owner = owner.as_ref();
-        values::ints_mut(user)[index] = owner.map_or(NA_INTEGER, |owner| owner.user as i32);
-        values::ints_mut(group)[index] = owner.map_or(NA_INTEGER, |owner| owner.group as i32);
-        for (column, name) in [
-            (
-                user_name,
-                owner.and_then(|owner| owner.user_name.as_deref()),
-            ),
-            (
-                group_name,
-                owner.and_then(|owner| owner.group_name.as_deref()),
-            ),
-        ] {
-            let name = match name {
-                Some(name) => values::mkchar(name)?,
-                None => values::na_string(),
-            };
-            values::set_elt(column, index, name);
+        if extra_columns {
+            owners.push(metadata.and_then(crate::platform::file_owner));
         }
     }
     let octmode = scalar_string("octmode")?;
@@ -3475,6 +3455,34 @@ unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
     ];
     // Windows has no numeric owners, and GNU R gives none there either.
     if extra_columns && cfg!(unix) {
+        let user = alloc(SexpType::Integer, owners.len())?;
+        let group = alloc(SexpType::Integer, owners.len())?;
+        let user_name = alloc(SexpType::String, owners.len())?;
+        let group_name = alloc(SexpType::String, owners.len())?;
+        // Asking the system for an owner's names reads its user and group databases, so files of
+        // one owner share the first one's.
+        let mut named: SmallVec<[(Option<(u32, u32)>, usize); 4]> = SmallVec::new();
+        for (index, &owner) in owners.iter().enumerate() {
+            values::ints_mut(user)[index] = owner.map_or(NA_INTEGER, |(user, _)| user as i32);
+            values::ints_mut(group)[index] = owner.map_or(NA_INTEGER, |(_, group)| group as i32);
+            if let Some(&(_, first)) = named.iter().find(|(known, _)| *known == owner) {
+                for column in [user_name, group_name] {
+                    values::set_elt(column, index, values::string_elt(column, first));
+                }
+                continue;
+            }
+            named.push((owner, index));
+            let names = owner.map_or((None, None), |(user, group)| {
+                crate::platform::owner_names(user, group)
+            });
+            for (column, name) in [(user_name, names.0), (group_name, names.1)] {
+                let name = match name {
+                    Some(name) => values::mkchar(&name)?,
+                    None => values::na_string(),
+                };
+                values::set_elt(column, index, name);
+            }
+        }
         columns.extend([
             ("uid", user),
             ("gid", group),
