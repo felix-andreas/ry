@@ -8134,9 +8134,9 @@ impl Default for Stepper {
 /// is established unless the call's activation has no frame, where nothing is signalled. The
 /// handler's body runs here directly rather than through the step
 /// table, so only the parts of the activation the call reads are loaded, and the call costs
-/// what tier 0's handler costs. A builtin's direct entry records the result's type when
-/// `record` is set, and otherwise only while tier 0 profiles; any other call records it, as
-/// every stepped instruction does.
+/// what tier 0's handler costs. A positional call records the result's type when `record` is
+/// set, and otherwise only while tier 0 profiles; any other call records it, as every stepped
+/// instruction does.
 #[inline(always)]
 pub unsafe fn call_builtin_step(
     stepper: &mut Stepper,
@@ -8145,35 +8145,25 @@ pub unsafe fn call_builtin_step(
     record: bool,
 ) -> R<()> {
     let code = machine.code.car().data().cast::<i32>().cast_const();
-    // A positional call of a builtin with a direct entry reads only its registers, so it runs
-    // without the activation, which costs as much to build as the call itself. Under an
-    // observer a declined entry would be observed twice, so the full path takes it; a profile
-    // summary counts a direct entry only when it answers (`eval::call_direct`).
-    if positional_word(*code.add(pc) as u32) && activity::observers() == 0 {
+    // A positional call reads only its registers, so it runs without the activation, which
+    // costs as much to build as a short call itself.
+    if positional_word(*code.add(pc) as u32) {
         let constants = machine.code.cdr();
         let registers = register_address(machine.base);
         let operand = |index: usize| *code.add(pc + 1 + index) as usize;
-        let definition = eval::builtin_def(*registers.add(operand(1)))?;
-        let values = std::slice::from_raw_parts(registers.add(operand(3)), operand(4));
-        let value = if let [value] = values
-            && let Some(unary) = definition.unary
-            && let Some(value) = unary(*value)?
-        {
-            interp().visible = true;
-            Some(value)
-        } else if definition.direct.is_some() && definition.checks.replacement == Replacement::None
-        {
-            eval::call_direct(definition, pool_entry(constants, operand(2)), values)?
-        } else {
-            None
-        };
-        if let Some(value) = value {
-            if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
-                *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
-            }
-            *registers.add(operand(0)) = value;
-            return Ok(());
+        let function = *registers.add(operand(1));
+        let value = positional_call_value(
+            eval::builtin_def(function)?,
+            function,
+            pool_entry(constants, operand(2)),
+            std::slice::from_raw_parts(registers.add(operand(3)), operand(4)),
+            *register_address(machine.header),
+        )?;
+        if record || *pool_ints(constants, PROFILE).add(profile::RECORDING) != 0 {
+            *pool_ints(constants, FEEDBACK).add(pc) |= value_kind(value) as i32;
         }
+        *registers.add(operand(0)) = value;
+        return Ok(());
     }
     let state = stepper.state(machine);
     let instruction = Instruction {
@@ -11568,7 +11558,7 @@ unsafe fn positional_call_builtin(state: &mut Activation<'_, '_>, at: usize) {
 /// Whether `word` is one of the forms of [`Op::CallBuiltin`] the compiler emits for a call
 /// whose arguments are positional.
 #[inline(always)]
-fn positional_word(word: u32) -> bool {
+pub fn positional_word(word: u32) -> bool {
     word == POSITIONAL_CALL_BUILTIN_WORD || word == STANDARD_GENERIC_CALL_WORD
 }
 
@@ -12060,9 +12050,28 @@ unsafe fn op_call_builtin(state: &mut Activation<'_, '_>, instruction: Instructi
         instruction.output(0, value);
         return Ok(Flow::Next);
     }
+    // The direct entry takes no empty argument, and a named one only if it takes names. An entry
+    // that passes its arguments on by position ([`DirectNames::Ignored`]) leaves the name
+    // `PACKAGE`, which `.Call` reads, to the full call.
+    let suits_direct = || {
+        let mut cell = call.cdr();
+        while cell != nil() {
+            let tag = cell.tag();
+            if cell.car() == missing_arg()
+                || (tag != nil()
+                    && (definition.direct_names == DirectNames::Refused
+                        || (definition.direct_names == DirectNames::Ignored
+                            && tag == symbols().package_arg)))
+            {
+                return false;
+            }
+            cell = cell.cdr();
+        }
+        true
+    };
     if definition.direct.is_some()
         && definition.checks.replacement == Replacement::None
-        && direct_arguments(call.cdr(), definition.direct_names)
+        && suits_direct()
     {
         let values = std::slice::from_raw_parts(instruction.registers.add(first), count);
         if let Some(value) = eval::call_direct(definition, call, values)? {
@@ -12106,28 +12115,41 @@ unsafe fn op_call_builtin_positional(
         instruction.operand(4),
     );
     let definition = eval::builtin_def(function)?;
+    let value = positional_call_value(definition, function, call, values, *state.header)?;
+    state.record(instruction.at, value);
+    instruction.output(0, value);
+    Ok(Flow::Next)
+}
+
+/// The value of the call `call` of the builtin `function`, defined by `definition`, with the
+/// positional arguments `values`: from the builtin's unary or direct entry, or from the full
+/// call where neither answers. `values` are registers of the calling activation, and `env` is
+/// what its header holds. The caller releases the handles the call roots.
+#[inline(always)]
+pub unsafe fn positional_call_value(
+    definition: &'static BuiltinDef,
+    function: Sexp,
+    call: Sexp,
+    values: &[Sexp],
+    env: Sexp,
+) -> R<Sexp> {
     if let [value] = values
         && let Some(unary) = definition.unary
         && let Some(value) = unary(*value)?
     {
-        (*state.interp).visible = true;
-        state.record(instruction.at, value);
-        instruction.output(0, value);
-        return Ok(Flow::Next);
+        interp().visible = true;
+        return Ok(value);
     }
     if definition.direct.is_some()
         && definition.checks.replacement == Replacement::None
         && let Some(value) = eval::call_direct(definition, call, values)?
     {
-        state.record(instruction.at, value);
-        instruction.output(0, value);
-        return Ok(Flow::Next);
+        return Ok(value);
     }
-    // The arguments copy the registers `first..first + count`, which keep the same values,
-    // rooted, until this instruction writes its result: a nested call's registers start above
-    // this frame's, and growing the register file carries them over. So they need no root of
-    // their own.
-    let env = *state.header;
+    // The arguments copy the registers, which keep the same values, rooted, until the
+    // instruction writes its result: a nested call's registers start above this frame's, and
+    // growing the register file carries them over. So they need no root of their own.
+    //
     // Every dispatch needs an object (or an S4 value, for `c`) among the arguments, except the
     // matrix products' argument count error.
     let dispatches = definition.generic != Generic::None
@@ -12135,7 +12157,7 @@ unsafe fn op_call_builtin_positional(
             || values
                 .iter()
                 .any(|value| value.is_object() || value.has_gp(gp::S4_OBJECT)));
-    let value = eval::with_positional_args(
+    eval::with_positional_args(
         values.len(),
         |index| {
             values
@@ -12150,29 +12172,7 @@ unsafe fn op_call_builtin_positional(
                 eval::call_builtin_positional(definition, call, function, args, env)
             }
         },
-    )?;
-    state.record(instruction.at, value);
-    instruction.output(0, value);
-    Ok(Flow::Next)
-}
-
-/// Whether a call's arguments suit the builtin's direct entry: none is empty, and none is named
-/// unless the entry takes names. An entry that passes its arguments on by position
-/// ([`DirectNames::Ignored`]) leaves the name `PACKAGE`, which `.Call` reads, to the full call.
-#[inline]
-unsafe fn direct_arguments(mut cell: Sexp, names: DirectNames) -> bool {
-    while cell != nil() {
-        let tag = cell.tag();
-        if cell.car() == missing_arg()
-            || (tag != nil()
-                && (names == DirectNames::Refused
-                    || (names == DirectNames::Ignored && tag == symbols().package_arg)))
-        {
-            return false;
-        }
-        cell = cell.cdr();
-    }
-    true
+    )
 }
 
 #[inline(always)]

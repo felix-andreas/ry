@@ -18,7 +18,7 @@ use {
     },
     interp::{
         Signalling, arith,
-        builtins::Arg,
+        builtins::{Arg, BuiltinDef},
         bytecode::{
             self, FEEDBACK, LoopState, Machine, PROFILE, StepEnd, Stepper, TIER1, feedback, profile,
         },
@@ -1058,6 +1058,81 @@ pub unsafe extern "C" fn jit_call_builtin(
                 None => outcome::FAILED,
             }
         })
+    }
+}
+
+/// Runs the positional builtin call `call`, at `pc`, of `function`, defined by `definition`:
+/// all known when the code was compiled ([`bytecode::positional_call_value`]). Compiled code
+/// checked that no argument is an object, an ALTREP vector or an environment, so the call runs
+/// no R code. The arguments are the `count` registers from `first`, and the result's type is
+/// recorded in `feedback` unless it is null. The result is the call's value, or null after an
+/// error and where a condition must be signalled in tier 0.
+pub unsafe extern "C" fn jit_call_positional(
+    activation: *mut Activation,
+    pc: i64,
+    function: Sexp,
+    definition: *const BuiltinDef,
+    call: Sexp,
+    first: i64,
+    count: i64,
+    feedback: *mut i32,
+) -> *mut Header {
+    unsafe {
+        checked(activation, std::ptr::null_mut(), |activation| {
+            let arguments = std::slice::from_raw_parts(
+                activation.registers.add(first as usize),
+                count as usize,
+            );
+            #[cfg(debug_assertions)]
+            check_positional_call(activation, pc as usize, function, call, arguments);
+            let env = *activation.header;
+            let called = step_unsignalled(true, || {
+                scoped(|| {
+                    bytecode::positional_call_value(&*definition, function, call, arguments, env)
+                })
+            });
+            match called {
+                Some(Ok(value)) => {
+                    if !feedback.is_null() {
+                        *feedback |= bytecode::value_kind(value) as i32;
+                    }
+                    value.as_ptr()
+                }
+                Some(Err(unwind)) => {
+                    park(activation, unwind);
+                    std::ptr::null_mut()
+                }
+                None => std::ptr::null_mut(),
+            }
+        })
+    }
+}
+
+/// Checks what compiled code passed [`jit_call_positional`] as constants against the
+/// instruction at `pc`, and its test of the arguments against [`observed`].
+#[cfg(debug_assertions)]
+unsafe fn check_positional_call(
+    activation: &Activation,
+    pc: usize,
+    function: Sexp,
+    call: Sexp,
+    arguments: &[Sexp],
+) {
+    unsafe {
+        let machine = machine(activation);
+        let code = machine.code.car().data().cast::<i32>().cast_const();
+        let operand = |index: usize| *code.add(pc + 1 + index) as usize;
+        assert_eq!(*activation.registers.add(operand(1)), function);
+        assert_eq!(machine.code.cdr().element(operand(2)), call);
+        assert_eq!(
+            activation.registers.add(operand(3)),
+            arguments.as_ptr().cast_mut()
+        );
+        assert_eq!(operand(4), arguments.len());
+        assert!(
+            !arguments.iter().any(|&argument| observed(argument)),
+            "compiled code passed a builtin an argument that can run R code"
+        );
     }
 }
 

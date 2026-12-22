@@ -38,7 +38,9 @@ use {
         },
     },
     interp::{
+        builtins::BuiltinDef,
         bytecode::{self, Arith, Op, SimpleStep, interp_layout},
+        eval::builtin_def,
         values,
     },
     rustc_hash::{FxHashMap, FxHashSet},
@@ -1733,7 +1735,7 @@ impl<'p> Translator<'p> {
                 // `refine` records the result's type when its check fails, but it checks no
                 // unrefined type, so then the step records it.
                 let record = dst.is_some_and(|(_, ty)| !refined(ty));
-                self.call_builtin_quietly(pc, record, refining, failed)?;
+                self.call_builtin_quietly(position, before, record, refining, failed)?;
                 if inlined {
                     // A call without a frame runs no R code, so tier 0 takes the call in the
                     // frame the exit builds.
@@ -7124,17 +7126,118 @@ impl<'p> Translator<'p> {
         Ok([handled, stepped, declined])
     }
 
-    /// Runs the builtin call at `pc` through [`runtime::jit_call_builtin`], recording the
-    /// result's type when `record` is set, and goes on at `called`. An error leaves through
-    /// `failed`. The block this leaves the builder in is reached when the helper declined the
-    /// call, so nothing ran.
-    fn call_builtin_quietly(
+    /// Runs the builtin call at `position`, recording the result's type when `record` is set,
+    /// and goes on at `called`. An error leaves through `failed`. The block this leaves the
+    /// builder in is reached when the call was declined, so nothing ran.
+    ///
+    /// A positional call whose arguments are no objects, ALTREP vectors or environments runs
+    /// through [`runtime::jit_call_positional`], with the builtin and the call known here; any
+    /// other call runs through [`runtime::jit_call_builtin`], which looks both up and checks
+    /// each argument exactly.
+    unsafe fn call_builtin_quietly(
         &mut self,
-        pc: usize,
+        position: usize,
+        before: &StateRef<'p>,
         record: bool,
         called: Label,
         failed: Label,
     ) -> Result<(), Refusal> {
+        let inst = &self.frame.plan.insts[position];
+        let pc = inst.pc;
+        let (dst, first, count) = (inst.operand(0), inst.operand(3), inst.operand(4));
+        let call = runtime_constant(self.frame.code, inst.operand(2));
+        if let Ty::Fun(function) = before.registers[inst.operand(1)]
+            && let Ok(definition) = builtin_def(function)
+            && values::ints(self.frame.code.car())
+                .get(pc)
+                .is_some_and(|&word| bytecode::positional_word(word as u32))
+        {
+            let general = self.builder.create_block();
+            self.builder.set_cold_block(general);
+            let plain = self.builder.create_block();
+            // A scalar compiled code holds in variables passed its type's guard, which takes no
+            // attributes and no ALTREP vector, and a box compiled code made is plain too.
+            let mut any = None;
+            for register in first..first + count {
+                if before
+                    .registers
+                    .get(register)
+                    .is_some_and(|ty| ty.in_variables())
+                {
+                    continue;
+                }
+                let value = self.load_register(register);
+                let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+                let mut observed = self
+                    .builder
+                    .ins()
+                    .band_imm_u(bits, OBJECT_FLAG | ALTREP_FLAG);
+                let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
+                let environment =
+                    self.builder
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, kind, SexpType::Environment as i64);
+                let environment = self.builder.ins().uextend(I32, environment);
+                observed = self.builder.ins().bor(observed, environment);
+                any = Some(match any {
+                    Some(any) => self.builder.ins().bor(any, observed),
+                    None => observed,
+                });
+            }
+            match any {
+                Some(any) => {
+                    self.builder.ins().brif(any, general, &[], plain, &[]);
+                }
+                None => {
+                    self.builder.ins().jump(plain, &[]);
+                }
+            }
+            self.builder.switch_to_block(plain);
+            // The call records the result's type always when `record` is set, and otherwise
+            // while tier 0 profiles the body.
+            let constants = self.frame.code.cdr();
+            let cell = constants
+                .element(bytecode::FEEDBACK)
+                .data()
+                .cast::<i32>()
+                .add(pc);
+            let cell = iconst(&mut self.builder, cell as usize);
+            let feedback = if record {
+                cell
+            } else {
+                let profile = constants.element(bytecode::PROFILE).data().cast::<i32>();
+                let recording = iconst(
+                    &mut self.builder,
+                    profile.add(bytecode::profile::RECORDING) as usize,
+                );
+                let recording = self.builder.ins().load(I32, flags(), recording, 0);
+                let zero = iconst(&mut self.builder, 0);
+                self.builder.ins().select(recording, cell, zero)
+            };
+            let arguments = [
+                self.frame.activation,
+                iconst(&mut self.builder, pc),
+                iconst(&mut self.builder, function.as_ptr() as usize),
+                iconst(&mut self.builder, definition as *const BuiltinDef as usize),
+                iconst(&mut self.builder, call.as_ptr() as usize),
+                iconst(&mut self.builder, first),
+                iconst(&mut self.builder, count),
+                feedback,
+            ];
+            let value = self
+                .call(
+                    runtime::jit_call_positional as *const () as usize,
+                    &[I64; 8],
+                    Some(I64),
+                    &arguments,
+                )
+                .ok_or(Refusal("a helper without a result"))?;
+            let answered = self.builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+            self.guard(answered, failed);
+            self.store_register(dst, value);
+            self.builder.ins().jump(called, &[]);
+            self.builder.switch_to_block(general);
+        }
         let pc = iconst(&mut self.builder, pc);
         let record = self.builder.ins().iconst(I32, i64::from(record));
         let result = self

@@ -1723,6 +1723,157 @@ fn a_builtin_that_warns_under_a_handler_on_every_call_becomes_a_step() {
     });
 }
 
+/// Compiled code calls a builtin's direct entry with the builtin fixed when the body compiled,
+/// after its own test that no argument is an object, an ALTREP vector or an environment.
+/// Random bodies of positional builtin calls run in tier 0 and compiled, first on the plain
+/// values they compiled for, then on classed values with methods, compact sequences,
+/// environments, strings and `NULL`, which take the full call or raise an error.
+#[test]
+fn fuzz_builtin_entries_agree_with_tier_zero() {
+    const ARGUMENTS: &[&str] = &[
+        "2.5",
+        "-7L",
+        "TRUE",
+        "NA",
+        "NULL",
+        "1:6",
+        "c(3, 1, 2)",
+        "'text'",
+        "'12'",
+        "c(a = 1L, b = 2L)",
+        "money",
+        "scope",
+        "grid",
+        "list(1, 'b')",
+        "1e10",
+        "-1",
+    ];
+    with_interpreter(|| {
+        // SAFETY: the interpreter is installed.
+        unsafe {
+            run("money <- 12.75; class(money) <- 'money'
+                 max.money <- function(..., na.rm = FALSE) 'max.money'
+                 c.money <- function(...) 'c.money'
+                 trunc.money <- function(x, ...) 'trunc.money'
+                 length.money <- function(x) 99L
+                 dim.money <- function(x) c(9L, 9L)
+                 scope <- (function() environment())()
+                 grid <- 1:4; dim(grid) <- c(2L, 2L)");
+        }
+        let mut compiled = 0;
+        let mut runs = 0;
+        for_each_seed(200, |seed| {
+            let mut rng = SplitMix64(seed);
+            let statements = (0..1 + rng.below(4))
+                .map(|index| format!("v{index} <- {}", builtin_call(&mut rng, 2)))
+                .collect::<Vec<_>>();
+            let values = (0..statements.len())
+                .map(|index| format!("v{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // Bodies with a loop keep the results of one pass in the boxes of the next.
+            let body = statements.join("; ");
+            let body = if rng.below(2) == 0 {
+                format!("for (i in 1:3) {{ {body} }}")
+            } else {
+                format!("i <- 2L; {body}")
+            };
+            let setup = format!("body <- function(x, y) {{ {body}; list({values}) }}");
+            let mut calls = vec!["body(1.5, 2L)".to_owned(); 4];
+            for _ in 0..12 {
+                let x = ARGUMENTS[rng.below(ARGUMENTS.len())];
+                let y = ARGUMENTS[rng.below(ARGUMENTS.len())];
+                calls.push(format!("body({x}, {y})"));
+            }
+            calls.push("body(1.5, 2L)".to_owned());
+            let mut outcomes = Vec::new();
+            // SAFETY: the interpreter is installed.
+            unsafe {
+                for (mode, stress) in [
+                    (Mode::Off, GcStress::Off),
+                    (Mode::Stress, GcStress::Off),
+                    (Mode::Stress, GcStress::EveryAllocation),
+                ] {
+                    if stress != GcStress::Off && seed % 4 != 0 {
+                        continue;
+                    }
+                    jit::install_mode(mode);
+                    run(&setup);
+                    let mut results = Vec::new();
+                    for (index, call) in calls.iter().enumerate() {
+                        results.push(run(call));
+                        if index == 3 {
+                            compiled += usize::from(
+                                mode == Mode::Stress
+                                    && stress == GcStress::Off
+                                    && has_compiled_code("body"),
+                            );
+                            interp::heap().update_policy(|policy| policy.stress = stress);
+                        }
+                    }
+                    interp::heap().update_policy(|policy| policy.stress = GcStress::Off);
+                    outcomes.push(results);
+                }
+                jit::install_mode(Mode::Off);
+            }
+            runs += 1;
+            for results in &outcomes[1..] {
+                for (index, call) in calls.iter().enumerate() {
+                    assert_eq!(
+                        outcomes[0][index], results[index],
+                        "seed {seed}, call {index} ({call}) of\n{setup}"
+                    );
+                }
+            }
+        });
+        eprintln!("{compiled} of {runs} bodies compiled");
+        assert!(
+            runs < 50 || compiled * 2 > runs,
+            "only {compiled} of {runs} bodies compiled"
+        );
+    });
+}
+
+/// A random positional call of a builtin with an entry of its own, for
+/// [`fuzz_builtin_entries_agree_with_tier_zero`].
+fn builtin_call(rng: &mut SplitMix64, depth: usize) -> String {
+    const UNARY: &[&str] = &[
+        "trunc",
+        "as.integer",
+        "as.double",
+        "as.character",
+        "sum",
+        "prod",
+        "dim",
+        "length",
+        "names",
+        "abs",
+        "floor",
+        "is.na",
+        "seq_len",
+        "max",
+        "min",
+        "c",
+        "range",
+        "unclass",
+    ];
+    const BINARY: &[&str] = &["c", "max", "min", "sum", "prod", "range"];
+    let argument = |rng: &mut SplitMix64| match rng.below(if depth == 0 { 4 } else { 6 }) {
+        0 => "x".to_owned(),
+        1 => "y".to_owned(),
+        2 => "i".to_owned(),
+        3 => "1.25".to_owned(),
+        _ => builtin_call(rng, depth - 1),
+    };
+    if rng.below(2) == 0 {
+        let name = UNARY[rng.below(UNARY.len())];
+        format!("{name}({})", argument(rng))
+    } else {
+        let name = BINARY[rng.below(BINARY.len())];
+        format!("{name}({}, {})", argument(rng), argument(rng))
+    }
+}
+
 /// An instruction whose native form keeps handing it to tier 0 is recompiled as tier 0's step,
 /// and the rest of the body stays compiled. `pick` reads `x[i]` natively until every call
 /// reads past the end, which only tier 0 answers; `total` does the same on every iteration of
