@@ -1,0 +1,23 @@
+[stdout]
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "length of 'dimnames' [1] not equal to array extent"
+| [1] "m+n(inf) > INT_MAX"
+| [1] "m+n(1e+10) > INT_MAX"
+| [1] "m+n(2.14748e+09) > INT_MAX"
+| [1] "m+n(inf) > INT_MAX"
+| [1] 0.1680415
+| [1]  8 11  3
+| [1] 0 0
+| [1] 19 28 49
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| c(19L, 28L, 49L)

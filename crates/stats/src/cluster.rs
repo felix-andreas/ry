@@ -20,6 +20,10 @@ use {
 pub unsafe fn kmeans_lloyd(call: &NativeCall<'_>) -> R<Sexp> {
     let arguments = c_arguments(call)?;
     let mut problem = KMeans::read(&arguments);
+    // Without a centre there is nothing to assign, and `kmeans()` rejects the result.
+    if problem.k == 0 {
+        return c_return(call, &arguments);
+    }
     let mut iteration = 0;
     while iteration < problem.max_iterations {
         let mut updated = false;
@@ -46,6 +50,10 @@ pub unsafe fn kmeans_lloyd(call: &NativeCall<'_>) -> R<Sexp> {
 pub unsafe fn kmeans_macqueen(call: &NativeCall<'_>) -> R<Sexp> {
     let arguments = c_arguments(call)?;
     let mut problem = KMeans::read(&arguments);
+    // Without a centre there is nothing to assign, and `kmeans()` rejects the result.
+    if problem.k == 0 {
+        return c_return(call, &arguments);
+    }
     for i in 0..problem.n {
         problem.cluster[i] = problem.nearest(i) as i32 + 1;
     }
