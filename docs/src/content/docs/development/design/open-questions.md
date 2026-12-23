@@ -40,8 +40,7 @@ element, comparable, overloadable with `+`, S3) that subsumes the ad-hoc constra
 overload sets?
 
 **The answer is no.** The type system admits only what is fast to check, which means Hindley-Milner,
-with declaration files carrying the one sanctioned exception; `decisions/syntax-semantics.md` records this under "The
-type system is Hindley-Milner, and stays fast to check". Traits are the textbook-correct way to add
+with declaration files carrying the one sanctioned exception (`decisions/typing.md`). Traits are the textbook-correct way to add
 ad-hoc polymorphism to Hindley-Milner. That is exactly what type classes were invented for, and why
 overloading is not Hindley-Milner. But correctness in the textbook sense is not the bar here. The bar
 is checking at editor speed, with no new vocabulary for users to learn. Do not reopen this because a
@@ -62,7 +61,7 @@ served by one more constraint on machinery that already existed.
 
 **The question.** What type does `...` have inside the body of a `function(x, ...)`? That covers
 `list(...)`, `..1`, and forwarding to another variadic function. Inference first needs to lower a
-trailing `...` as a rest parameter, and `backlog.md` records that decided direction.
+trailing `...` as a rest parameter, which is decided.
 
 **The stopgap.** A use of `...` inside a body stays `Unknown`; only the rest parameter in the
 signature is bridged. The full semantics of `...`, including compatibility when forwarding and
@@ -75,7 +74,7 @@ in a `NAMESPACE` file imports, the order of the search path, and masking warning
 
 **Notes.** ry validates `pkg::name` against each namespace's export set, and `NAMESPACE` and
 `DESCRIPTION` metadata only widen what resolves (an imported name is quiet, a declared dependency is
-a known namespace). Bare names are deliberately not gated on imports; `decisions/syntax-semantics.md` records why.
+a known namespace). Bare names are deliberately not gated on imports.
 Per-file visibility, attach order, and masking warnings still need the full model, which decides
 when an unresolved name is really unresolved, and so how useful strict mode is on a real project.
 

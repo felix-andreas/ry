@@ -194,9 +194,7 @@ application workloads, and half of the public suite's `rcp` and `shootout` progr
 JIT on and off, plus the typed versions of those public programs with the JIT on only. The three
 benchmark code bases never train a build, because they are its score. Any profile-mismatch
 warning, or more than 1% of functions without a profile record, fails the build, because a stale
-profile optimizes hot code as cold (`decisions/heap-gc.md`, "The runtime's object model, collector
-and native boundary", item "The Linux release build is profile-guided"; what trains it is in
-`decisions/tooling-bench-ci.md`, "What trains the release build"). The training needs testthat,
+profile optimizes hot code as cold (`decisions/tooling.md`, "Release builds"). The training needs testthat,
 purrr, R6, stringr, lubridate, data.table, xts and zoo in GNU R's library, the instrumented
 fat-LTO link of `ry` takes about 14 GB of memory, which outgrows a GitHub-hosted runner's 16 GB of
 memory and 4 GB of swap (the runner is killed mid-link), so under GitHub Actions the script first

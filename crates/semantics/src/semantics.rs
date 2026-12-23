@@ -3821,9 +3821,7 @@ pub(crate) fn scc_exports<'db>(
 }
 
 /// From this round on, a member whose built exports grow is widened: such a type, a record
-/// holding the results of the group's own calls, grows without bound
-/// (`.agents/memory/decisions/type-checker.md`, "A recursive group widens an export that keeps
-/// growing").
+/// holding the results of the group's own calls, grows without bound.
 const WIDENING_ROUND: u32 = 2;
 
 /// How far a member's exports are widened. Once widened, a member stays widened for the rest

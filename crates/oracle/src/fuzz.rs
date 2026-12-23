@@ -2871,8 +2871,8 @@ impl FrameGenerator {
             if columns.iter().any(|column| column.name == key.name) {
                 continue;
             }
-            // A named string is not renamed (backlog, "Differences the frame kind reports"), so
-            // a renamed key is always an expression.
+            // A named string is not renamed (backlog, "DataFrame"), so a
+            // renamed key is always an expression.
             if self.rng.chance(1, 3) {
                 let taken: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
                 let alias = self.fresh_name(&taken);

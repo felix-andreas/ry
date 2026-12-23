@@ -6,7 +6,7 @@ description: "An independent review of where ry's largest wins are: five ranked 
 This draft is a critical review of ry's plan, written from outside the tracks that carry it out. It
 ranks the few changes that could move ry by an order of magnitude, names the work that cannot, and
 says what to measure before committing to any of them. It is an opinion backed by measurements and
-citations, not a settled design, and it disagrees with `decisions/` and `r-runtime.md` in places.
+citations, not a settled design, and it disagrees with the settled decisions and `r-runtime.md` in places.
 
 ## The short version
 
@@ -54,8 +54,8 @@ generator does not change the second figure.
 The evidence comes from three places, in decreasing order of trust:
 
 - **Published results of other systems**, cited inline with links.
-- **ry's own records**: the results files behind `benchmarks.mdx`, `decisions/`, `backlog.md` and
-  `MEMORY.md`.
+- **ry's own records**: the results files behind `benchmarks.mdx` and the
+  project's memory at the time of the review.
 - **Measurements made for this review** on the release binary `nightly.20261110.1955.a15ce0`
   (ry 0.4.3-beta, profile-guided and BOLT-laid-out) against GNU R 4.6.2 on a shared 4-core Xeon
   cloud VM. They are single sessions with best-of-three timing, so read differences under 10% as
@@ -111,8 +111,8 @@ package suites give, so the probes are a fair miniature. Twenty-seven of the 55 
 
 The JIT decides three probes and nothing else. With those three removed, the geometric mean is
 1.67x with the JIT on and 1.74x with it off, and the interpreter alone is faster on 23 probes
-against 13. The backlog records the same thing on the application suite ("JIT on runs about 1% more
-instructions than JIT off"). ry's 2x over GNU R comes from tier 0, the native entries and the
+against 13. On the application suite, too, a run with the JIT on takes about 1% more instructions than one
+with it off. ry's 2x over GNU R comes from tier 0, the native entries and the
 kernels, not from compiled code.
 
 The factor tracks what was removed, not what was compiled. Where a whole call disappears, ry is 37
@@ -150,9 +150,9 @@ did not investigate. `ry load --profile-summary` splits ry's whole run as follow
 | S3 method lookup | 1.9% |
 | Compiled code | not listed, so under 0.1% |
 
-`MEMORY.md` records the full-size code bases differently: the time inside the tests is 1.21x to
+The project's records describe the full-size code bases differently: the time inside the tests is 1.21x to
 1.35x GNU R's, so ry is slower there, while the whole process takes 0.75x to 0.97x of GNU R's wall
-time, because GNU R spends minutes in testthat's `gc()` call per file. `backlog.md` records a
+time, because GNU R spends minutes in testthat's `gc()` call per file. They also record a
 private 300,000-line code base as about 3% slower. The block times above are the counterpart of the
 first figure and point the other way, and nothing in the repository says which describes the
 current tree ("Blind spots" below).
@@ -206,8 +206,7 @@ Cold bodies hold little of the time: bodies entered fewer than 100 times, the on
 optimizer would compile ahead of use, hold 3% to 7%, and every body below the threshold together
 16% to 24%. The hot bodies (620 to 860 per code base) hold 76% to 84%, but their time stays in
 tier 0, builtins and call setup, and tier 1 runs 0.1% to 0.9% of the total, because the
-profitability gates leave nearly all of those bodies in tier 0 (`decisions/jit-ssa.md`, "Bodies that would
-mostly hand back to tier 0 compile only for loops"). More compilation of hot bodies is therefore
+profitability gates leave nearly all of those bodies in tier 0. More compilation of hot bodies is therefore
 where the time is, and it needs call setup and builtin dispatch to get cheaper, since bodies full of
 calls into `base` are what is hot. Counting entries per body is `--profile-summary`'s "Time by how
 often the innermost closure body was entered". The JIT changes the suite time by less than 3%
@@ -324,28 +323,26 @@ ry on the same programs. Two caveats belong beside those figures. Almost every t
 the suites' 0.1 s floor, so it is flagged too short and counted anyway, and `sales` is refused.
 
 The benchmark code bases do not show that factor. Their templates carry inline annotations, and
-`backlog.md` records the typed and untyped finbench slices within 1% of each other (71.5G against
-72.1G instructions). The backlog gives no cause. This review's inference is that the code bases'
+the project's records put the typed and untyped finbench slices within 1% of each other (71.5G against
+72.1G instructions). They give no cause. This review's inference is that the code bases'
 functions mostly take data frames, vectors and lists, while the typed core compiles closures over
 ry's own types and scalars. If that is right, the feature the mandate is built around buys nothing
 on the mandate's benchmark, and closing the gap means building and tightening what is already
 decided:
 
-- **Build the ahead-of-time compiler.** `decisions/typed-native.md` records the shape as chosen ("Typed code
-  compiles ahead of time, and `ry build --aot --exe` writes an executable"), and `backlog.md` files the
-  work as "mid priority" while the typed core compiles a closure at its first call. This is the
+- **Build the ahead-of-time compiler.** The shape is chosen (typed code compiles ahead
+  of time, and `ry build --aot --exe` writes an executable), while the typed core compiles a closure at its first call. This is the
   top runtime item, not a middle one.
 - **Turn the slow-path report into a guarantee.** `typed-runtime.md` designs `ry check --explain`,
   which lists the places typed code compiles to a slow path, and only `ry install --explain` is
   built. Go one step further: in strict mode, a typed function that cannot run natively is a
   diagnostic at the construct that blocks it, shown in the editor. Today a refusal is a line in
   `RY_TYPED_LOG` at run time, one refusal spreads to the callees, and a call from untyped code
-  with an unforced argument takes the interpreter without a message ("Open: the typed core").
+  with an unforced argument takes the interpreter without a message.
   mypyc works this way: a module compiles or the build fails. No JIT can offer that, and ry has the
   checker to do it.
 - **Give typed sums one fixed order in plain doubles.** `List.sum` over `F64` adds its items in
-  order in double precision, in the interpreter and in compiled code (`decisions/typed-stdlib.md`, "`List.sum`
-  adds doubles in order in double precision"). A fixed vectorized summation order that every path
+  order in double precision, in the interpreter and in compiled code. A fixed vectorized summation order that every path
   implements would be faster again and is open.
 - **Score against Rust on every step.** The hill climb's fitness function is typed ry over Rust,
   and its log holds no value for it. A run on the current tree gives about 3.7x once three
@@ -383,7 +380,7 @@ and the risk shrinks.
 ### 2. The edit-to-result loop as the headline
 
 **What it is.** `ry test --watch` reloads the package after an edit and runs the affected test
-files first, then the rest. `MEMORY.md` records it on one code base: about 2 s to the first test
+files first, then the rest. Measured on one code base: about 2 s to the first test
 file against 62 s for `devtools::test()`, and about 1 s per edit against 68 s. Lazy `ry load` takes
 0.33 to 0.41 s on a synthetic S4-heavy package where GNU R's `load_all` takes 6.3 to 7.1 s. These
 are the largest factors ry has. They need the loader, the dependency index and the runtime in one
@@ -400,7 +397,7 @@ published suite and not a track. Making them the headline means:
 - **Offer the selection to CI**: `ry test --changed-since REF` runs what a diff can affect. No such
   option exists.
 - **Count `ry check` in the same loop.** On the 300,000-line code bases a cold check takes 1.4 to
-  1.7 s and the server settles an edit in about 40 ms (`backlog.md`, "Benchmark code bases"). A
+  1.7 s and the server settles an edit in about 40 ms. A
   type error reported that fast replaces a test run.
 
 **Who shows it works.** Bun, as argued above. Meta's
@@ -438,8 +435,8 @@ running as machine code (5 to 11% today), 30% fewer instructions on the testthat
 application workloads at twice GNU R's speed." The third is all but met at the published 1.95x.
 The second is the right kind of target. The first is not, because native is not the same as fast:
 
-- ry's install-time baseline code ran 8.06G instructions against 7.96G without it, and the backlog
-  concludes that it "is no lever until baseline code inlines fast paths".
+- ry's install-time baseline code ran 8.06G instructions against 7.96G without it, so it is
+  no lever until baseline code inlines fast paths.
 - A baseline compiler that does inline them is worth 1.26x over GNU R's bytecode interpreter (rcp)
   and 41% to 45% over V8's interpreter (Sparkplug alone, by the
   [Maglev post](https://v8.dev/blog/maglev); [5% to 15%](https://v8.dev/blog/sparkplug) of V8's
@@ -449,17 +446,15 @@ The second is the right kind of target. The first is not, because native is not 
   interpreter's speed, as the third group of the probe table shows.
 
 So judge the track by what a call no longer does. On the testthat workload a closure call costs
-about 8,100 instructions and frees 7 to 8 objects, 1.2 to 1.4 of them promises (`r-runtime.md`,
-`backlog.md`). The end shape in the `decisions/interp.md` entry "Closure call setup: the 10x end shape"
+about 8,100 instructions and frees 7 to 8 objects, 1.2 to 1.4 of them promises (`r-runtime.md`).
+The planned end shape
 takes call setup from about 2,100 instructions to about 200 and from 7 objects to none on a
 two-function microbenchmark.
 Report those per-call counts on the workload after each merge, with the share of dynamic calls that
 run inlined.
 
 The inlining tier is the JIT track's recorded end shape and roadmap row (c), "planned". The
-backlog's optimizing layer, which carries inlining with allocation sinking, is "not queued; starts
-only on the orchestrator's go, after the call-setup enter/leave contract lands". It is the only
-part of the JIT plan with a precedent for more than 1.5x on call-heavy code, so everything before
+optimizing layer, which carries inlining with allocation sinking, is the only part of the JIT plan with a precedent for more than 1.5x on call-heavy code, so everything before
 it should be chosen by whether it brings that layer closer.
 
 **Who shows it works, and how far.** Ř, at 1.8x on real code with all of this built. HHVM, at 7.8x
@@ -476,7 +471,7 @@ estimate. The 30x in the roadmap's R-code row does not.
 **Cost.** Very large; it is the bulk of the runtime effort for months.
 
 **Depends on.** Slot frames in compiled code (`slot-frames.md`) and the enter and leave contract
-of the `decisions/interp.md` entry "Closure call setup: the 10x end shape".
+of the planned call set-up.
 
 **Biggest risk.** Deoptimization that must rebuild what R's reflection can observe (`sys.call`,
 `parent.frame`, `substitute`, `on.exit`), and months of the largest effort spent on a result
@@ -769,13 +764,13 @@ compile an estimated 2x to 3x faster. Its code would be 1.6x slower by TPDE's fi
 6.6x that Cranelift's single-pass allocator costs `loop_sum` is the upper bound. Typed code would
 then need tiers and a way to switch between them, where today it runs at full speed from its
 first call. ry has paid for a backend of its own once, on the untyped side: the baseline tier has
-an assembler for two instruction sets and compiles a body in a median of 28 µs, and `decisions/jit-ssa.md`
+an assembler for two instruction sets and compiles a body in a median of 28 µs, and the JIT's decisions
 records that it does not beat tier 0. That tier calls tier 0's steps and does not compile typed
 values, so it says what an assembler costs to keep and nothing about a typed emitter's code. The
 stronger reason to wait is that a direct emitter's cost grows with the IR's volume as Cranelift's
 does, so shrinking the IR comes first whichever backend follows.
 
-**Copy-and-patch.** `decisions/jit-ssa.md` rejects it for the baseline tier because the stencils need a
+**Copy-and-patch.** The project rejects it for the baseline tier because the stencils need a
 Clang build step and the gain over a good interpreter is modest. The numbers support that for
 typed code too. The [original paper](https://arxiv.org/abs/2011.13127) reports code 14% faster
 than LLVM `-O0` and compilation two orders of magnitude faster, but it keeps locals in memory
@@ -824,7 +819,7 @@ pipeline that ends in a count or a sum belongs in such a kernel.
    the table below.
 
 This agrees with "One SSA IR and one install-time pipeline for typed and untyped compiled code"
-and with the rejection of copy-and-patch in `decisions/jit-ssa.md`. It adds one thing to them: the
+and with the rejection of copy-and-patch. It adds one thing to them: the
 instruction count that reaches Cranelift is a number to track, because both tiers pay 1.8 µs for
 each one.
 
@@ -852,28 +847,25 @@ paths, share the exit cleanup, and compare Cranelift instructions and compile ti
 - **10x as the forecast and the public bar for untyped R** (the 10x row of the roadmap table in
   `r-runtime.md`). The target is the user's, so this is a recommendation to the user. Keep the
   design rule that rejects plans capped at a local optimum.
-- **Percent-level tier-0 items that `backlog.md` keeps open or held**, under "Open: performance and
-  memory": "Tier-0 call entry and dispatch" (9.6% of self instructions in total, a few instructions
-  per item), "Builtin call shape (held: percent-level tier-0 tuning)" (ceiling 4.5%, expected gain
-  2% to 2.5%) and "Queued with measured ceilings". The user has said to stop chasing these. Close
-  them instead of holding them. In "Open: data-oriented layouts and explicit allocators", rows 7,
-  9, 10 and 11 remove frame, reference and promise work per call and belong to lever 3. The other
+- **Percent-level tier-0 items**: call entry and dispatch (9.6% of self instructions in total, a
+  few instructions per item) and the shape of builtin calls (ceiling 4.5%, expected gain 2% to
+  2.5%). The user has said to stop chasing these. The data-oriented layout rows
+  that remove frame, reference and promise work per call belong to lever 3. The other
   open rows top out at 3.5% each and can close too.
 - **Single-function instruction wins as separate efforts**: S3 dispatch resolution, `match.arg`,
   and the xts and zoo paths. Each lands about a percent on one
   workload. Fold what remains into lever 4, chosen from a ranked list. The top-level loop is the
-  exception ("Open: collector throughput on the benchmark suites"): 2.55 s against 0.30 s is a
+  exception: 2.55 s against 0.30 s is a
   visible defect in a first script, and compiling top-level code fixes it once.
-- **The baseline tier in its present state** ("Open: the baseline tier and JIT on against JIT
-  off"). It is opt-in and runs 1% to 2% more instructions than the interpreter, and it costs tier
+- **The baseline tier in its present state**. It is opt-in and runs 1% to 2% more instructions than the interpreter, and it costs tier
   tests and tier-fuzzer time. Its recorded purpose is compile latency (28 µs per body against about
   10 µs per bytecode word for Cranelift), and the record names the fix: inlining the common
   instructions' fast paths. Decide it. Either the fix lands and the baseline compiler becomes the
   install-time compiler for cold code, where rcp and Sparkplug show 1.26x to 1.45x over an
   interpreter, or the tier goes and install-time images cover the latency. An opt-in tier that is
   slower than the interpreter is the one state not worth keeping.
-- **Fitting the 1e8-row db-benchmark joins into 15 GB** ("Open: DataFrame", top priority). The
-  mandate is to outperform data.table, and `MEMORY.md` records that: 5.2 s against 27.3 s at 1e7
+- **Fitting the 1e8-row db-benchmark joins into 15 GB**. The
+  mandate is to outperform data.table, and it does: 5.2 s against 27.3 s at 1e7
   rows and 22.4 s against 69.2 s on the 1e8 group-by. data.table does not fit the 1e8 joins either.
   If the size matters, evaluate Polars' streaming engine before building a custom allocator for
   the reader's transients. Polars reports it as
@@ -995,11 +987,11 @@ Benchmarks Game (unverified), so there is nothing further to import from them.
 - **Bit-identical numerics is a standing cost that nobody totals.** It decides the sum kernels, the
   fused loops and the software long-double path on targets without x87. Its total over the kernel
   suite is unmeasured, and so is the number of users who need the last digit.
-- **Platforms.** `backlog.md` says the base build has run on Linux only. Every number on this page
+- **Platforms.** The base build has run on Linux only. Every number on this page
   and in `benchmarks.mdx` is Linux x86-64.
 - **Twenty-four differing values.** In the code-base run, 24 of 480 passing blocks returned
   different values on the two engines. The cause may be the incomplete library or the older binary,
-  and it deserves one look, because `MEMORY.md` records a 100% match at full size.
+  and it deserves one look, because the project's records say every value matches at full size.
 - **This review's own limits.** Lever 2 rests on one measurement of one synthetic code base, and
   lever 4 on per-call probes of 10-row data frames. Both need the measurements in the table above
   before any work starts.

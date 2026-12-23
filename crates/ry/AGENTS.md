@@ -1,15 +1,8 @@
 # ry
 
-Read this before you change the language server and the CLI. Cross-cutting traps live in `.agents/memory/MEMORY.md`.
-
-## Document sync failures panic
-
-A document-sync or analysis-sync failure in the LSP path is unrecoverable: panic instead of keeping the server alive in a bad state. If syncing an open document into analysis state fails during `did_open`, `did_change`, or `did_save`, do not fall back to stale state or settle for best-effort logging. Call `panic!`.
-
-## Traps
-
-- **Server inputs are `Durability::MEDIUM`, except open documents and `ProjectFiles` (`LOW`), and every setter names its durability.** One `LOW` input that most memos read turns each keystroke into a project-wide verification (`.agents/memory/decisions/ide-server.md`, "Editor responsiveness at 300,000 lines").
-- **The worker's cancellation token flips only inside `Worker::armed`** (which `Worker::cancellable` and request reads use). A tracked read outside every armed scope cannot be abandoned, so wrap one that may be long-running, or a queued job waits for it (`.agents/memory/decisions/ide-server.md`, "A cancellation flips the worker's token only inside an armed scope").
+- **A document-sync or analysis-sync failure in the language server panics.** Never continue on stale state or only log it.
+- **Server inputs are `Durability::MEDIUM`, except open documents and `ProjectFiles` (`LOW`), and every setter names its durability.** One `LOW` input that most memos read turns each keystroke into a project-wide verification.
+- **The worker's cancellation token flips only inside `Worker::armed`** (which `Worker::cancellable` and request reads use). A tracked read outside every armed scope cannot be abandoned, so wrap one that may be long-running, or a queued job waits for it.
 - **Salsa clears a handle's cancellation flag whenever a top-level query returns**, so background work that must yield polls `CancelHandle::has_queued_jobs` between units (`Worker::in_parallel`).
 - **miette's header column counts bytes, so `read_span` re-counts characters** (`crates/ry/src/cli.rs`); a multi-line range clamps to the first line, and sources are borrowed (`NamedText`).
 - **The CLI and the language server must compute `check_cache::key` identically, and whatever a name-keyed cross-file map reads must stay inside `check_cache::surface`** (`crates/ry/src/check_cache.rs`). Otherwise `.ry_cache/check.json` hands back stale findings. The seeded simulation in `cli.rs` catches a read that escapes the surface.

@@ -544,7 +544,7 @@ Types are hash-consed, so type equality is an id comparison and nothing is ever 
 resolution cuts any cycle to `Unknown`. It returns at once for a type whose id says it holds no
 variable and applies no alias. A walk that has taken 64 steps starts a table of the subtrees it
 finishes, which lives for that one call, so a subtree shared through variables or aliases
-resolves once. The decision log records that design.
+resolves once.
 
 ### The package-load index
 
@@ -869,8 +869,7 @@ image applies, and `crates/interp/src/session.rs` either loads the image or star
   the heap half-built, so the start fails.
 - **The base tree only.** Installed packages have no image. Lazy loading already fetches a small
   fraction of a namespace's objects, so their cost is setup work (S4 metadata, S3 registration,
-  `.onLoad`), which runs natively behind hash-guarded prologues instead (`decisions/libr-rcmd.md`,
-  "Installed packages load through native fast paths, not an image").
+  `.onLoad`), which runs natively behind hash-guarded prologues instead.
 
 Interpreter state outside the heap is saved beside it: methods' dispatch globals, templates and
 primitive method tables, the S4 extends and implicit-class tables, the loaded builtin libraries

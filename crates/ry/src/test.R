@@ -112,7 +112,6 @@ local({
   # internals differ from the ones driven here, and for a process that may have started a thread
   # pool (a table builtin's Polars query, or the polars package), which a forked child inherits
   # without its threads and would wait on forever.
-  # (`decisions/tooling-bench-ci.md`, "ry test forks its workers")
   fork_workers <- function() {
     namespace <- asNamespace("testthat")
     setup <- get0("queue_setup", envir = namespace, mode = "function", inherits = FALSE)

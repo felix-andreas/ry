@@ -31,8 +31,7 @@ workload of the mix failed, since the mix is the core of the profile.
 With `--image-touch DIR`, two programs run instead of the mix, an empty one and one that loads the
 mix's packages, and each records the objects of the start image it touches in `DIR/<name>.touch`
 (`RY_IMAGE_TOUCH`). `tools/layout/image_order.py` merges the files into the order the next image is
-laid out in. The whole mix gives a worse order (`decisions/tooling-bench-ci.md`, "What trains the
-release build").
+laid out in. The whole mix gives a worse order (`decisions/tooling.md`, "Release builds").
 
 usage: tools/layout/train.py RY [--jobs N] [--held-out] [--library DIR] [--image-touch DIR]
 """

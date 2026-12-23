@@ -688,7 +688,7 @@ Recall : Any
 
 # Call machinery. `do.call`/`match.arg` have closed formal sets; `switch`'s branches are arbitrary
 # named arguments (and its result is branch-dependent) — but `switch` is deliberately NOT declared yet:
-# a fixture uses it as an unresolved-name sentinel (see the memory backlog).
+# a fixture uses it as an unresolved-name sentinel.
 do.call : fn(what: Any, args: Any, [quote]: logical, [envir]: Any) -> Any
 match.arg : fn(arg: Any, [choices]: Any, [several.ok]: logical) -> character
 match.fun : fn(FUN: Any, [descend]: logical) -> Any

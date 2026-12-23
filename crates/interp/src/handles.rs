@@ -6697,7 +6697,7 @@ pub fn context_calls<'a>(context: &'a Cx<'_>) -> Vec<(Gc<'a>, Gc<'a>)> {
     unsafe {
         // GNU R gives a foreign call a context only when its AST evaluator makes the call: at top
         // level, under `eval`, or in a closure its JIT has not compiled, which the bits
-        // `bytecode::schedule` marks as GNU R's JIT does tell (`decisions/r-compat.md`).
+        // `bytecode::schedule` marks as GNU R's JIT does tell.
         let mut foreign = interp
             .foreign_calls
             .iter()

@@ -3,7 +3,7 @@
 Produced on 2026-11-02 by a full `just bench-stdlib` run at n = 1e6 on a profiling build. The run
 predates two changes: the R inputs are now materialized doubles, so the 0.000 s R times for `List.sum`,
 `List.range` and `Dict.from_list` (GNU R's deferred sequences) are stale, and `List.min` and `List.max`
-now read a double Array's storage directly. `backlog.md` lists the rerun.
+now read a double Array's storage directly.
 Each time is the best of up to three runs in seconds; the ratio is ry / R, so above 1 means ry is slower.
 `check` compares a checksum of both results (`differ` means they disagree, `n/a` that one side has no
 result). Rerun with `just bench-stdlib [filter] [n]`.

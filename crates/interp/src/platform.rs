@@ -92,8 +92,7 @@ struct WindowsAttributes {
 /// `None` for a path that does not exist. A directory passes every check, because its read-only
 /// flag means nothing to Windows; a file fails a write check when it is read-only and an execute
 /// check unless [`windows_executable`] holds. GNU R then also asks the path's security
-/// descriptor, which this rule leaves out (`.agents/memory/decisions/builtins.md`,
-/// "`file.access` on Windows").
+/// descriptor, which this rule leaves out, so a file its access list denies passes.
 #[cfg_attr(unix, allow(dead_code))]
 fn windows_access(path: &str, attributes: Option<WindowsAttributes>, mode: i32) -> bool {
     let Some(attributes) = attributes else {

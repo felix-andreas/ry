@@ -171,8 +171,7 @@ pub struct RelatedLocation {
 
 /// A top-level binding whose value is a bare number literal, which settles it as `I64` or `F64`
 /// inside its own statement, so a later statement that needs the other number type cannot change
-/// it (`.agents/memory/decisions/type-checker.md`, "A top-level literal binding settles in its own
-/// statement").
+/// it.
 struct LiteralSettledBinding {
     /// The whole assignment, in file coordinates.
     statement: TextRange,
