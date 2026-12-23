@@ -1462,7 +1462,8 @@ fn strings_are_interned_per_encoding_and_ascii_is_unmarked() {
         assert_eq!(
             heap.mk_char(b"a\0b", Encoding::Native),
             Err(HeapError::EmbeddedNul {
-                text: "a\\0b".into()
+                bytes: b"a\0b".to_vec(),
+                encoding: Encoding::Native,
             })
         );
         for bytes in [&b"0123\x00567abcdefgh"[..], b"abcdefgh01234\0"] {

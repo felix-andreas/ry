@@ -2829,8 +2829,14 @@ pub fn psigamma(x: f64, deriv: f64) -> f64 {
         return x;
     }
     let deriv = forceint(deriv);
-    let n = deriv as c_int;
-    if deriv > N_MAX {
+    // C converts an order outside the integer range to the smallest integer, which `dpsifn`
+    // refuses without a warning.
+    let n = if deriv.abs() <= f64::from(c_int::MAX) {
+        deriv as c_int
+    } else {
+        c_int::MIN
+    };
+    if f64::from(n) > N_MAX {
         warning(format!("deriv = {n} > {N_MAX} (= n_max)"));
         return f64::NAN;
     }

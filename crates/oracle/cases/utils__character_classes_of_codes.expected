@@ -1,0 +1,11 @@
+[stdout]
+| [1]    NA    NA FALSE FALSE  TRUE
+| data are constant in bandwidth calculation 
+| need at least 2 data points 
+| need at least 2 data points 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

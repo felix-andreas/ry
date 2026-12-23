@@ -1,0 +1,42 @@
+[stdout]
+| E: bad namespace name | NULL 
+| E: 'nosuch' is not an exported object from 'namespace:stats' | NULL 
+| E: object 'nosuch' not found | getExportedValue(.BaseNamespaceEnv, "nosuch") 
+| E: object 'nosuch' not found | getExportedValue("base", "nosuch") 
+| E: 'nosuch' is not an exported object from 'namespace:stats' | NULL 
+| E: object 'nosuch' not found | print(e) 
+| E: object 'nosuch' not found | print(e) 
+| E: bad namespace name | NULL 
+| E: bad namespace name | NULL 
+| E: bad variable name | stats:::1 
+| E: bad variable name | NULL 
+| E: object 'nosuch' not found | get(x, envir = ns, inherits = FALSE) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | rnorm(as.raw(2), 0, 0) 
+| E: invalid arguments | rnorm(list(2)) 
+| [1] -0.6264538  0.1836433
+| [1] 0 0
+| E: unimplemented type 'raw' in 'asReal'
+|  | sample.int(as.raw(1)) 
+| E: non-numeric argument to binary operator | n/2 
+| E: invalid first argument | sample.int(list(3)) 
+| E: invalid arguments | rnorm(quote(x)) 
+|      [,1]
+| [1,]    1
+| E: unimplemented type 'raw' in 'asReal'
+|  | rexp(as.raw(1)) 
+| E: length(n) == 1L is not TRUE | sample.int(NULL) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | rwilcox(as.raw(1), 1, 1) 
+| E: invalid arguments | rnorm(-1) 
+| E: invalid arguments | rnorm(NA) 
+| W: NAs introduced by coercion | rnorm("a") 
+| E: invalid arguments | rnorm("a") 
+| W: imaginary parts discarded in coercion | rnorm(0+1i, 0, 0) 
+| numeric(0)
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| numeric(0)

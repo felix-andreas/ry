@@ -294,7 +294,7 @@ pub unsafe fn element_as_charsxp(vector: Sexp, index: usize) -> R<Sexp> {
         SexpType::List | SexpType::Expression => list_element_as_charsxp(vector.element(index)),
         _ => Err(error(format!(
             "cannot coerce type '{}' to vector of type 'character'",
-            vector.kind().name()
+            type_name(vector)
         ))),
     }
 }
@@ -335,6 +335,13 @@ pub unsafe fn coerce_vector_quiet(
     }
     let object = values::materialize(object)?;
     let source = object.kind();
+    if source == SexpType::Object && object.has_gp(gp::S4_OBJECT) {
+        let data = values::get_attr(object, symbols().dot_xdata);
+        if data == nil() {
+            return Err(error("no method for coercing this S4 class to a vector"));
+        }
+        return coerce_vector(data, kind);
+    }
     if kind == SexpType::Symbol && source.is_atomic() {
         values::refuse_bytes(object)?;
         // A missing first element names the symbol `NA`, as GNU R's `installTrChar` of
@@ -344,7 +351,7 @@ pub unsafe fn coerce_vector_quiet(
             None if values::length(object) > 0 => values::install("NA"),
             None => Err(error(format!(
                 "invalid data of mode '{}' (too short)",
-                source.name()
+                type_name(object)
             ))),
         };
     }
@@ -386,7 +393,7 @@ pub unsafe fn coerce_vector_quiet(
         _ => {
             return Err(error(format!(
                 "cannot coerce type '{}' to vector of type '{}'",
-                source.name(),
+                type_name(object),
                 kind.name()
             )));
         }
@@ -811,7 +818,7 @@ pub unsafe fn coerce_atomic(
         _ => {
             return Err(error(format!(
                 "cannot coerce type '{}' to vector of type '{}'",
-                source.name(),
+                type_name(object),
                 kind.name()
             )));
         }
@@ -880,7 +887,7 @@ pub fn mode_type(mode: &str) -> Option<SexpType> {
 /// `as.vector(x, mode)`: converts and drops attributes, except a list's names.
 unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
     let object = values::plain(object)?;
-    if object.kind() == SexpType::Object {
+    if object.kind() == SexpType::Object && object.has_gp(gp::S4_OBJECT) {
         return Err(error("no method for coercing this S4 class to a vector"));
     }
     if mode == "any" {
@@ -896,10 +903,11 @@ unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
                 | SexpType::Closure
                 | SexpType::Builtin
                 | SexpType::Special
+                | SexpType::Object
         ) {
             return Err(call.error(format!(
                 "cannot coerce type '{}' to vector of type 'any'",
-                object.kind().name()
+                type_name(object)
             )));
         }
         return Ok(object);
@@ -928,7 +936,7 @@ unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
     if kind != SexpType::Closure && !converts_as(object, kind) {
         return Err(call.error(format!(
             "cannot coerce type '{}' to vector of type '{}'",
-            object.kind().name(),
+            type_name(object),
             kind.name()
         )));
     }
@@ -966,7 +974,18 @@ unsafe fn as_vector(call: &Call<'_>, object: Sexp, mode: &str) -> R<Sexp> {
         // GNU R makes one cell per element, tagged by the element's name.
         let list = coerce_vector(object, SexpType::List)?;
         crate::heap().root(list);
-        coerce_vector(list, kind)?
+        let cells = coerce_vector(list, kind)?;
+        values::clear_attributes(cells);
+        cells
+    } else if kind == SexpType::Pairlist
+        && matches!(object.kind(), SexpType::List | SexpType::Expression)
+    {
+        let cells = coerce_vector(object, kind)?;
+        if cells != nil() {
+            crate::heap().root(cells);
+            values::copy_most_attributes(object, cells, false)?;
+        }
+        cells
     } else {
         coerce_vector(object, kind)?
     };
@@ -1220,7 +1239,7 @@ unsafe fn as_type(call: &Call<'_>, kind: SexpType) -> R<Sexp> {
     if !converts_as(object, kind) {
         return Err(call.error(format!(
             "cannot coerce type '{}' to vector of type '{}'",
-            object.kind().name(),
+            type_name(object),
             kind.name()
         )));
     }
@@ -1272,7 +1291,7 @@ unsafe fn as_type(call: &Call<'_>, kind: SexpType) -> R<Sexp> {
         _ => {
             return Err(call.error(format!(
                 "cannot coerce type '{}' to vector of type '{}'",
-                object.kind().name(),
+                type_name(object),
                 kind.name()
             )));
         }
@@ -1326,14 +1345,14 @@ unsafe fn do_as_function(call: &Call<'_>) -> R<Sexp> {
     if values::is_function(list) {
         return Ok(list);
     }
-    if list.kind() != SexpType::List {
-        return Err(error("list argument expected"));
-    }
     if env == nil() {
         return Err(error("use of NULL environment is defunct"));
     }
     if env.kind() != SexpType::Environment {
         return Err(error("invalid environment"));
+    }
+    if list.kind() != SexpType::List {
+        return Err(error("list argument expected"));
     }
     if length(list) == 0 {
         return Err(error("argument must have length at least 1"));
@@ -1544,6 +1563,7 @@ unsafe fn factor_labels(factor: Sexp) -> R<Sexp> {
 pub unsafe fn type_name(object: Sexp) -> &'static str {
     match object.kind() {
         SexpType::Record => crate::records::native_kind(object).type_name(),
+        SexpType::Object if !object.has_gp(gp::S4_OBJECT) => "object",
         kind => kind.name(),
     }
 }
@@ -1551,7 +1571,7 @@ pub unsafe fn type_name(object: Sexp) -> &'static str {
 /// `typeof(object)` as a character vector, built from the interned type name.
 pub unsafe fn type_of(object: Sexp) -> R<Sexp> {
     match object.kind() {
-        SexpType::Record => scalar_string(type_name(object)),
+        SexpType::Record | SexpType::Object => scalar_string(type_name(object)),
         kind => values::scalar_string_charsxp(symbols().type_names[kind as usize]),
     }
 }

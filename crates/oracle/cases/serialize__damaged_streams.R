@@ -1,0 +1,7 @@
+# Truncated and damaged serialized streams, from a raw vector, binary and text connections and
+# RDS files, report the error GNU R gives.
+f <- function(e) tryCatch(cat(deparse(e),"\n"), error=function(e) cat("E:",conditionMessage(e),"|",deparse(conditionCall(e))[1],"\n"), warning=function(e) cat("W:",conditionMessage(e),"\n"))
+s <- serialize(list(1L,"ab",2.5),NULL); a <- serialize(list(1L,"ab",2.5),NULL,ascii=TRUE); u <- function(b) { t <- tempfile(); writeBin(b,t); c <- file(t,"rb"); on.exit(close(c)); unserialize(c)}
+ut <- function(b) { t <- tempfile(); writeBin(b,t); c <- file(t,"r"); on.exit(close(c)); unserialize(c)}
+r <- function(b) { t <- tempfile(); writeBin(b,t); readRDS(t)}; i <- function(b) { t <- tempfile(); writeBin(b,t); infoRDS(t)$version}
+for (b in list(raw(0),s[1],s[1:2],s[1:5],s[1:20],s[1:14],s[1:40],s[-length(s)],a[1],a[1:2],a[1:3],a[1:5],a[1:20],a[-length(a)],a[seq_len(length(a)-2)],as.raw(c(65,0,0,0)),as.raw(c(65,66,51,10)),as.raw(c(10,65)),as.raw(c(10,65,10)),as.raw(c(10,65,10,51,10)), as.raw(c(10,66)), charToRaw("Xjunkjunkjunkjunk"),charToRaw("B\n"),charToRaw("NA\nNA\n"),charToRaw("A\nx\n"),charToRaw("A\n1.5\n"),charToRaw(paste0("A\n",strrep("1",120),"\n")), c(as.raw(10),a), c(as.raw(65:66),a[-(1:2)]), c(as.raw(88:89),s[-(1:2)]),charToRaw("A\n3\n263682\n197888\n5\nUTF-8\n13\n1\n7"),charToRaw("A\n9\n1\n1\n"))) { cat(length(b),"\n"); f(unserialize(b)); f(u(b)); f(ut(b)); f(r(b)); f(i(b)) }

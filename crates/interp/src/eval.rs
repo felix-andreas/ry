@@ -3131,7 +3131,10 @@ unsafe fn check_argument_names(definition: &BuiltinDef, call: Sexp, args: &[Arg]
     ];
     // `round`, `signif` and `anyNA` count and match their own arguments, as GNU R's do.
     if OPERATORS.contains(&definition.name)
-        || matches!(definition.name, "round" | "signif" | "anyNA")
+        || matches!(
+            definition.name,
+            "round" | "signif" | "anyNA" | "standardGeneric"
+        )
         || (definition.arity >= 0 && args.len() != definition.arity as usize)
     {
         return Ok(());
@@ -8676,6 +8679,9 @@ fn do_internal<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R
 }
 
 fn do_invisible<'s>(_context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
+    if arguments.len() > 1 {
+        arguments.check_arity(1)?;
+    }
     Ok(arguments.value(0))
 }
 
@@ -8865,7 +8871,7 @@ fn do_exec<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Loc
             envir.downcast::<Environment>().ok_or_else(|| {
                 error(format!(
                     "invalid 'envir' argument of type '{}'",
-                    envir.r_type().name()
+                    handles::type_name(envir)
                 ))
             })?
         }
@@ -9436,7 +9442,7 @@ fn extended_environment<'s>(context: &Cx<'s>, object: Local<'s>) -> Option<Local
 fn invalid_envir(envir: Local<'_>) -> Unwind {
     error(format!(
         "invalid 'envir' argument of type '{}'",
-        envir.r_type().name()
+        handles::type_name(envir)
     ))
 }
 

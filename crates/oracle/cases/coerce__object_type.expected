@@ -1,0 +1,430 @@
+[stdout]
+| [1] "object" "object" "object" "object" "FALSE"  "FALSE"  "1"     
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| NULL
+| -- o[1] 
+| [1] "object of type 'object' is not subsettable"
+| -- o[[1]] 
+| [1] "this object class is not subsettable"
+| -- o$a 
+| [1] "object of type 'object' is not subsettable"
+| -- o@name 
+| [1] "no applicable method for `@` applied to an object of class \"object\""
+| -- o[1] <- 1 
+| [1] "object of type 'object' is not subsettable"
+| -- o[[1]] <- 1 
+| [1] "object of type 'object' is not subsettable"
+| -- o$a <- 1 
+| [1] "no method for assigning subsets of this S4 class"
+| -- o + 1 
+| [1] "non-numeric argument to binary operator"
+| -- -o 
+| [1] "invalid argument to unary operator"
+| -- sum(o) 
+| [1] "invalid 'type' (object) of argument"
+| -- as.character(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- as.numeric(o) 
+| [1] "cannot coerce type 'object' to vector of type 'double'"
+| -- as.list(o) 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- names(o) 
+| NULL
+| -- rep(o, 2) 
+| [1] "attempt to replicate an object of type 'object'"
+| -- is.na(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'object'"
+| -- nchar(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- format(o) 
+| [1] "Found no format() method for class \"object\""
+| -- cat(o) 
+| [1] "argument 1 (type 'object') cannot be handled by 'cat'"
+| -- if (o) 1 
+| [1] "argument is not interpretable as logical"
+| -- unlist(list(o)) 
+| [[1]]
+| <object>
+| 
+| -- c(o, o) 
+| [[1]]
+| <object>
+| 
+| [[2]]
+| <object>
+| 
+| -- as.vector(o) 
+| [1] "cannot coerce type 'object' to vector of type 'any'"
+| -- paste(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- dput(o) 
+| <object>
+| <object>
+| -- deparse(o) 
+| [1] "<object>"
+| -- str(o) 
+| <object> 
+| NULL
+| -- print(o) 
+| <object>
+| <object>
+| -- attributes(o) 
+| NULL
+| -- for (i in o) 1 
+| [1] "invalid for() loop sequence"
+| -- match(o, 1) 
+| [1] "'match' requires vector arguments"
+| -- order(o) 
+| [1] "argument 1 is not a vector"
+| -- lapply(o, c) 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- o() 
+| [1] "could not find function \"o\""
+| -- switch(o, 1) 
+| [1] "EXPR must be a length 1 vector"
+| -- as.environment(o) 
+| [1] "S4 object does not extend class \"environment\""
+| -- mode(unserialize(serialize(o, NULL))) 
+| [1] "object"
+| -- exists("o", mode = "object") 
+| [1] TRUE
+| -- exists("o", mode = "S4") 
+| [1] FALSE
+| -- vector("object", 1) 
+| [1] "vector: cannot make a vector of mode 'object'."
+| -- vector("S4", 1) 
+| [1] "vector: cannot make a vector of mode 'S4'."
+| -- as.vector(1, "object") 
+| [1] "invalid 'mode' argument"
+| -- as.vector(o, "list") 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- is.vector(o) 
+| [1] FALSE
+| -- is.list(o) 
+| [1] FALSE
+| -- is.recursive(o) 
+| [1] FALSE
+| -- is.atomic(o) 
+| [1] FALSE
+| -- list(o) 
+| [[1]]
+| <object>
+| 
+| -- data.frame(o) 
+| [1] "cannot coerce class ‘\"object\"’ to a data.frame"
+| -- as.logical(o) 
+| [1] "cannot coerce type 'object' to vector of type 'logical'"
+| -- xtfrm(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'object'"
+| -- levels(o) 
+| NULL
+| -- dim(o) 
+| NULL
+| -- unclass(o) 
+| <object>
+| -- structure(o, class = "kk") 
+| <object>
+| attr(,"class")
+| [1] "kk"
+| -- format(structure(o, class = "kk")) 
+| [1] "Found no format() method for class \"kk\""
+| -- summary(o) 
+| Length  Class   Mode 
+|      1 object object 
+| [1] "S4"    "S4"    "S4"    "S4"    "FALSE" "TRUE"  "1"    
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| NULL
+| -- o[1] 
+| [1] "object of type 'S4' is not subsettable"
+| -- o[[1]] 
+| [1] "this S4 class is not subsettable"
+| -- o$a 
+| [1] "$ operator not defined for this S4 class"
+| -- o@name 
+| [1] "cannot get a slot (\"name\") from an object of type \"S4\""
+| -- o[1] <- 1 
+| [1] "object of type 'S4' is not subsettable"
+| -- o[[1]] <- 1 
+| [1] "[[<- defined for objects of type \"S4\" only for subclasses of environment"
+| -- o$a <- 1 
+| [1] "no method for assigning subsets of this S4 class"
+| -- o + 1 
+| [1] "non-numeric argument to binary operator"
+| -- -o 
+| [1] "invalid argument to unary operator"
+| -- sum(o) 
+| [1] "invalid 'type' (S4) of argument"
+| -- as.character(o) 
+| [1] "cannot coerce type 'S4' to vector of type 'character'"
+| -- as.numeric(o) 
+| [1] "cannot coerce type 'S4' to vector of type 'double'"
+| -- as.list(o) 
+| [1] "no method for coercing this S4 class to a vector"
+| -- names(o) 
+| NULL
+| -- rep(o, 2) 
+| [1] "attempt to replicate an object of type 'S4'"
+| -- is.na(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'S4'"
+| -- nchar(o) 
+| [1] "no method for coercing this S4 class to a vector"
+| -- format(o) 
+| [1] "<S4 class ‘S4’ with 0 slots>"
+| -- cat(o) 
+| [1] "argument 1 (type 'S4') cannot be handled by 'cat'"
+| -- if (o) 1 
+| [1] "argument is not interpretable as logical"
+| -- unlist(list(o)) 
+| [[1]]
+| <S4 Type Object>
+| 
+| -- c(o, o) 
+| [[1]]
+| <S4 Type Object>
+| 
+| [[2]]
+| <S4 Type Object>
+| 
+| -- as.vector(o) 
+| [1] "no method for coercing this S4 class to a vector"
+| -- paste(o) 
+| [1] "no method for coercing this S4 class to a vector"
+| -- dput(o) 
+| getClass("S4")@prototype
+| <S4 Type Object>
+| -- deparse(o) 
+| [1] "getClass(\"S4\")@prototype"
+| -- str(o) 
+| Formal class 'S4' [package ""] with 0 slots
+|  list()
+| NULL
+| -- print(o) 
+| <S4 Type Object>
+| <S4 Type Object>
+| -- attributes(o) 
+| NULL
+| -- for (i in o) 1 
+| [1] "invalid for() loop sequence"
+| -- match(o, 1) 
+| [1] "'match' requires vector arguments"
+| -- order(o) 
+| [1] "argument 1 is not a vector"
+| -- lapply(o, c) 
+| [1] "no method for coercing this S4 class to a vector"
+| -- o() 
+| [1] "could not find function \"o\""
+| -- switch(o, 1) 
+| [1] "EXPR must be a length 1 vector"
+| -- as.environment(o) 
+| [1] "S4 object does not extend class \"environment\""
+| -- mode(unserialize(serialize(o, NULL))) 
+| [1] "S4"
+| -- exists("o", mode = "object") 
+| [1] FALSE
+| -- exists("o", mode = "S4") 
+| [1] TRUE
+| -- vector("object", 1) 
+| [1] "vector: cannot make a vector of mode 'object'."
+| -- vector("S4", 1) 
+| [1] "vector: cannot make a vector of mode 'S4'."
+| -- as.vector(1, "object") 
+| [1] "invalid 'mode' argument"
+| -- as.vector(o, "list") 
+| [1] "no method for coercing this S4 class to a vector"
+| -- is.vector(o) 
+| [1] FALSE
+| -- is.list(o) 
+| [1] FALSE
+| -- is.recursive(o) 
+| [1] FALSE
+| -- is.atomic(o) 
+| [1] FALSE
+| -- list(o) 
+| [[1]]
+| <S4 Type Object>
+| 
+| -- data.frame(o) 
+| [1] "cannot coerce class ‘\"S4\"’ to a data.frame"
+| -- as.logical(o) 
+| [1] "cannot coerce type 'S4' to vector of type 'logical'"
+| -- xtfrm(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'S4'"
+| -- levels(o) 
+| NULL
+| -- dim(o) 
+| NULL
+| -- unclass(o) 
+| <S4 Type Object>
+| -- structure(o, class = "kk") 
+| An object of class "kk"
+| <S4 Type Object>
+| -- format(structure(o, class = "kk")) 
+| [1] "<S4 class ‘kk’>"
+| -- summary(o) 
+| Length  Class   Mode 
+|      1     S4     S4 
+| [1] "object" "object" "object" "object" "FALSE"  "FALSE"  "1"     
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| NULL
+| -- o[1] 
+| [1] "object of type 'object' is not subsettable"
+| -- o[[1]] 
+| [1] "this object class is not subsettable"
+| -- o$a 
+| [1] "object of type 'object' is not subsettable"
+| -- o@name 
+| [1] "no applicable method for `@` applied to an object of class \"object\""
+| -- o[1] <- 1 
+| [1] "object of type 'object' is not subsettable"
+| -- o[[1]] <- 1 
+| [1] "object of type 'object' is not subsettable"
+| -- o$a <- 1 
+| [1] "no method for assigning subsets of this S4 class"
+| -- o + 1 
+| [1] "non-numeric argument to binary operator"
+| -- -o 
+| [1] "invalid argument to unary operator"
+| -- sum(o) 
+| [1] "invalid 'type' (object) of argument"
+| -- as.character(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- as.numeric(o) 
+| [1] "cannot coerce type 'object' to vector of type 'double'"
+| -- as.list(o) 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- names(o) 
+| NULL
+| -- rep(o, 2) 
+| [1] "attempt to replicate an object of type 'object'"
+| -- is.na(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'object'"
+| -- nchar(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- format(o) 
+| [1] "Found no format() method for class \"object\""
+| -- cat(o) 
+| [1] "argument 1 (type 'object') cannot be handled by 'cat'"
+| -- if (o) 1 
+| [1] "argument is not interpretable as logical"
+| -- unlist(list(o)) 
+| [[1]]
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| 
+| -- c(o, o) 
+| [[1]]
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| 
+| [[2]]
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| 
+| -- as.vector(o) 
+| [1] "cannot coerce type 'object' to vector of type 'any'"
+| -- paste(o) 
+| [1] "cannot coerce type 'object' to vector of type 'character'"
+| -- dput(o) 
+| <object>
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| -- deparse(o) 
+| [1] "<object>"
+| -- str(o) 
+| <object> 
+|  - attr(*, "name")= chr "Obi"
+| NULL
+| -- print(o) 
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| -- attributes(o) 
+| $name
+| [1] "Obi"
+| 
+| -- for (i in o) 1 
+| [1] "invalid for() loop sequence"
+| -- match(o, 1) 
+| [1] "'match' requires vector arguments"
+| -- order(o) 
+| [1] "argument 1 is not a vector"
+| -- lapply(o, c) 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- o() 
+| [1] "could not find function \"o\""
+| -- switch(o, 1) 
+| [1] "EXPR must be a length 1 vector"
+| -- as.environment(o) 
+| [1] "S4 object does not extend class \"environment\""
+| -- mode(unserialize(serialize(o, NULL))) 
+| [1] "object"
+| -- exists("o", mode = "object") 
+| [1] TRUE
+| -- exists("o", mode = "S4") 
+| [1] FALSE
+| -- vector("object", 1) 
+| [1] "vector: cannot make a vector of mode 'object'."
+| -- vector("S4", 1) 
+| [1] "vector: cannot make a vector of mode 'S4'."
+| -- as.vector(1, "object") 
+| [1] "invalid 'mode' argument"
+| -- as.vector(o, "list") 
+| [1] "cannot coerce type 'object' to vector of type 'list'"
+| -- is.vector(o) 
+| [1] FALSE
+| -- is.list(o) 
+| [1] FALSE
+| -- is.recursive(o) 
+| [1] FALSE
+| -- is.atomic(o) 
+| [1] FALSE
+| -- list(o) 
+| [[1]]
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| 
+| -- data.frame(o) 
+| [1] "cannot coerce class ‘\"object\"’ to a data.frame"
+| -- as.logical(o) 
+| [1] "cannot coerce type 'object' to vector of type 'logical'"
+| -- xtfrm(o) 
+| [1] "is.na() applied to non-(list or vector) of type 'object'"
+| -- levels(o) 
+| NULL
+| -- dim(o) 
+| NULL
+| -- unclass(o) 
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| -- structure(o, class = "kk") 
+| <object>
+| attr(,"name")
+| [1] "Obi"
+| attr(,"class")
+| [1] "kk"
+| -- format(structure(o, class = "kk")) 
+| [1] "Found no format() method for class \"kk\""
+| -- summary(o) 
+| Length  Class   Mode 
+|      1 object object 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

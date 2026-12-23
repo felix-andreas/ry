@@ -1,0 +1,882 @@
+[stdout]
+| raw 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 NA integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 NA list : E: replacement has length zero | y[i] <- v 
+| raw 2 NA raw : E: replacement has length zero | y[i] <- v 
+| raw 2 NULL NULL : [1] 01 02
+| raw 2 NULL integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 NULL list : [[1]]
+| [1] 01
+| 
+| [[2]]
+| [1] 02
+| 
+| raw 2 NULL raw : [1] 01 02
+| raw 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 1 list : E: replacement has length zero | y[i] <- v 
+| raw 2 1 raw : E: replacement has length zero | y[i] <- v 
+| raw 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 TRUE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| raw 2 TRUE raw : E: replacement has length zero | y[i] <- v 
+| raw 2 FALSE NULL : [1] 01 02
+| raw 2 FALSE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 FALSE list : [[1]]
+| [1] 01
+| 
+| [[2]]
+| [1] 02
+| 
+| raw 2 FALSE raw : [1] 01 02
+| raw 2 0 NULL : [1] 01 02
+| raw 2 0 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 0 list : [[1]]
+| [1] 01
+| 
+| [[2]]
+| [1] 02
+| 
+| raw 2 0 raw : [1] 01 02
+| raw 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 NA_integer_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| raw 2 NA_integer_ raw : E: replacement has length zero | y[i] <- v 
+| raw 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 NA_character_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| raw 2 NA_character_ raw : E: replacement has length zero | y[i] <- v 
+| raw 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 "a" integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 "a" list : E: replacement has length zero | y[i] <- v 
+| raw 2 "a" raw : E: replacement has length zero | y[i] <- v 
+| raw 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 5 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 5 list : E: replacement has length zero | y[i] <- v 
+| raw 2 5 raw : E: replacement has length zero | y[i] <- v 
+| raw 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 -1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 -1 list : E: replacement has length zero | y[i] <- v 
+| raw 2 -1 raw : E: replacement has length zero | y[i] <- v 
+| raw 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| raw 2 c(NA, 1) integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| raw 2 c(NA, 1) raw : E: replacement has length zero | y[i] <- v 
+| integer 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 NA integer : E: replacement has length zero | y[i] <- v 
+| integer 2 NA list : E: replacement has length zero | y[i] <- v 
+| integer 2 NA raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 NULL NULL : [1] 1 2
+| integer 2 NULL integer : [1] 1 2
+| integer 2 NULL list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| integer 2 NULL raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 1 integer : E: replacement has length zero | y[i] <- v 
+| integer 2 1 list : E: replacement has length zero | y[i] <- v 
+| integer 2 1 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| integer 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| integer 2 TRUE raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 FALSE NULL : [1] 1 2
+| integer 2 FALSE integer : [1] 1 2
+| integer 2 FALSE list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| integer 2 FALSE raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 0 NULL : [1] 1 2
+| integer 2 0 integer : [1] 1 2
+| integer 2 0 list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| integer 2 0 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_integer_ raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| integer 2 NA_character_ raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| integer 2 "a" list : E: replacement has length zero | y[i] <- v 
+| integer 2 "a" raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 5 integer : E: replacement has length zero | y[i] <- v 
+| integer 2 5 list : E: replacement has length zero | y[i] <- v 
+| integer 2 5 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| integer 2 -1 list : E: replacement has length zero | y[i] <- v 
+| integer 2 -1 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| integer 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| integer 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| integer 2 c(NA, 1) raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| double 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| double 2 NA integer : E: replacement has length zero | y[i] <- v 
+| double 2 NA list : E: replacement has length zero | y[i] <- v 
+| double 2 NA raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 NULL NULL : [1] 1 2
+| double 2 NULL integer : [1] 1 2
+| double 2 NULL list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| double 2 NULL raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| double 2 1 integer : E: replacement has length zero | y[i] <- v 
+| double 2 1 list : E: replacement has length zero | y[i] <- v 
+| double 2 1 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| double 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| double 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| double 2 TRUE raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 FALSE NULL : [1] 1 2
+| double 2 FALSE integer : [1] 1 2
+| double 2 FALSE list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| double 2 FALSE raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 0 NULL : [1] 1 2
+| double 2 0 integer : [1] 1 2
+| double 2 0 list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| double 2 0 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| double 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| double 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| double 2 NA_integer_ raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| double 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| double 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| double 2 NA_character_ raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| double 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| double 2 "a" list : E: replacement has length zero | y[i] <- v 
+| double 2 "a" raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| double 2 5 integer : E: replacement has length zero | y[i] <- v 
+| double 2 5 list : E: replacement has length zero | y[i] <- v 
+| double 2 5 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| double 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| double 2 -1 list : E: replacement has length zero | y[i] <- v 
+| double 2 -1 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| double 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| double 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| double 2 c(NA, 1) raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| character 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| character 2 NA integer : E: replacement has length zero | y[i] <- v 
+| character 2 NA list : E: replacement has length zero | y[i] <- v 
+| character 2 NA raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 NULL NULL : [1] "a" "b"
+| character 2 NULL integer : [1] "a" "b"
+| character 2 NULL list : [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| character 2 NULL raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| character 2 1 integer : E: replacement has length zero | y[i] <- v 
+| character 2 1 list : E: replacement has length zero | y[i] <- v 
+| character 2 1 raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| character 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| character 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| character 2 TRUE raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 FALSE NULL : [1] "a" "b"
+| character 2 FALSE integer : [1] "a" "b"
+| character 2 FALSE list : [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| character 2 FALSE raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 0 NULL : [1] "a" "b"
+| character 2 0 integer : [1] "a" "b"
+| character 2 0 list : [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| character 2 0 raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| character 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| character 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| character 2 NA_integer_ raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| character 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| character 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| character 2 NA_character_ raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| character 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| character 2 "a" list : E: replacement has length zero | y[i] <- v 
+| character 2 "a" raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| character 2 5 integer : E: replacement has length zero | y[i] <- v 
+| character 2 5 list : E: replacement has length zero | y[i] <- v 
+| character 2 5 raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| character 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| character 2 -1 list : E: replacement has length zero | y[i] <- v 
+| character 2 -1 raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| character 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| character 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| character 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| character 2 c(NA, 1) raw : E: incompatible types (from character to raw) in subassignment type fix | y[i] <- v 
+| logical 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 NA integer : E: replacement has length zero | y[i] <- v 
+| logical 2 NA list : E: replacement has length zero | y[i] <- v 
+| logical 2 NA raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 NULL NULL : [1] TRUE   NA
+| logical 2 NULL integer : [1]  1 NA
+| logical 2 NULL list : [[1]]
+| [1] TRUE
+| 
+| [[2]]
+| [1] NA
+| 
+| logical 2 NULL raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 1 integer : E: replacement has length zero | y[i] <- v 
+| logical 2 1 list : E: replacement has length zero | y[i] <- v 
+| logical 2 1 raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| logical 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| logical 2 TRUE raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 FALSE NULL : [1] TRUE   NA
+| logical 2 FALSE integer : [1]  1 NA
+| logical 2 FALSE list : [[1]]
+| [1] TRUE
+| 
+| [[2]]
+| [1] NA
+| 
+| logical 2 FALSE raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 0 NULL : [1] TRUE   NA
+| logical 2 0 integer : [1]  1 NA
+| logical 2 0 list : [[1]]
+| [1] TRUE
+| 
+| [[2]]
+| [1] NA
+| 
+| logical 2 0 raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_integer_ raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| logical 2 NA_character_ raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| logical 2 "a" list : E: replacement has length zero | y[i] <- v 
+| logical 2 "a" raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 5 integer : E: replacement has length zero | y[i] <- v 
+| logical 2 5 list : E: replacement has length zero | y[i] <- v 
+| logical 2 5 raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| logical 2 -1 list : E: replacement has length zero | y[i] <- v 
+| logical 2 -1 raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| logical 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| logical 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| logical 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| logical 2 c(NA, 1) raw : E: incompatible types (from logical to raw) in subassignment type fix | y[i] <- v 
+| complex 2 NA NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 NA integer : E: replacement has length zero | y[i] <- v 
+| complex 2 NA list : E: replacement has length zero | y[i] <- v 
+| complex 2 NA raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 NULL NULL : [1] 0+1i 0+2i
+| complex 2 NULL integer : [1] 0+1i 0+2i
+| complex 2 NULL list : [[1]]
+| [1] 0+1i
+| 
+| [[2]]
+| [1] 0+2i
+| 
+| complex 2 NULL raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 1 NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 1 integer : E: replacement has length zero | y[i] <- v 
+| complex 2 1 list : E: replacement has length zero | y[i] <- v 
+| complex 2 1 raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| complex 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| complex 2 TRUE raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 FALSE NULL : [1] 0+1i 0+2i
+| complex 2 FALSE integer : [1] 0+1i 0+2i
+| complex 2 FALSE list : [[1]]
+| [1] 0+1i
+| 
+| [[2]]
+| [1] 0+2i
+| 
+| complex 2 FALSE raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 0 NULL : [1] 0+1i 0+2i
+| complex 2 0 integer : [1] 0+1i 0+2i
+| complex 2 0 list : [[1]]
+| [1] 0+1i
+| 
+| [[2]]
+| [1] 0+2i
+| 
+| complex 2 0 raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_integer_ raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| complex 2 NA_character_ raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 "a" NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| complex 2 "a" list : E: replacement has length zero | y[i] <- v 
+| complex 2 "a" raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 5 NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 5 integer : E: replacement has length zero | y[i] <- v 
+| complex 2 5 list : E: replacement has length zero | y[i] <- v 
+| complex 2 5 raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 -1 NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| complex 2 -1 list : E: replacement has length zero | y[i] <- v 
+| complex 2 -1 raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| complex 2 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| complex 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| complex 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| complex 2 c(NA, 1) raw : E: incompatible types (from complex to raw) in subassignment type fix | y[i] <- v 
+| list 2 NA NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NA integer : E: replacement has length zero | y[i] <- v 
+| list 2 NA list : E: replacement has length zero | y[i] <- v 
+| list 2 NA raw : E: replacement has length zero | y[i] <- v 
+| list 2 NULL NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NULL integer : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NULL list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NULL raw : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 1 NULL : [[1]]
+| [1] 2
+| 
+| list 2 1 integer : E: replacement has length zero | y[i] <- v 
+| list 2 1 list : E: replacement has length zero | y[i] <- v 
+| list 2 1 raw : E: replacement has length zero | y[i] <- v 
+| list 2 TRUE NULL : list()
+| list 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| list 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| list 2 TRUE raw : E: replacement has length zero | y[i] <- v 
+| list 2 FALSE NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 FALSE integer : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 FALSE list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 FALSE raw : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 0 NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 0 integer : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 0 list : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 0 raw : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NA_integer_ NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| list 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| list 2 NA_integer_ raw : E: replacement has length zero | y[i] <- v 
+| list 2 NA_character_ NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| list 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| list 2 NA_character_ raw : E: replacement has length zero | y[i] <- v 
+| list 2 "a" NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| list 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| list 2 "a" list : E: replacement has length zero | y[i] <- v 
+| list 2 "a" raw : E: replacement has length zero | y[i] <- v 
+| list 2 5 NULL : [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| [[3]]
+| NULL
+| 
+| [[4]]
+| NULL
+| 
+| list 2 5 integer : E: replacement has length zero | y[i] <- v 
+| list 2 5 list : E: replacement has length zero | y[i] <- v 
+| list 2 5 raw : E: replacement has length zero | y[i] <- v 
+| list 2 -1 NULL : [[1]]
+| [1] 1
+| 
+| list 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| list 2 -1 list : E: replacement has length zero | y[i] <- v 
+| list 2 -1 raw : E: replacement has length zero | y[i] <- v 
+| list 2 c(NA, 1) NULL : [[1]]
+| [1] 2
+| 
+| list 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| list 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| list 2 c(NA, 1) raw : E: replacement has length zero | y[i] <- v 
+| language 2 NA NULL : f(x)
+| language 2 NA integer : E: replacement has length zero | y[i] <- v 
+| language 2 NA list : E: replacement has length zero | y[i] <- v 
+| language 2 NA raw : E: replacement has length zero | y[i] <- v 
+| language 2 NULL NULL : f(x)
+| language 2 NULL integer : f(x)
+| language 2 NULL list : f(x)
+| language 2 NULL raw : f(x)
+| language 2 1 NULL : x()
+| language 2 1 integer : E: replacement has length zero | y[i] <- v 
+| language 2 1 list : E: replacement has length zero | y[i] <- v 
+| language 2 1 raw : E: replacement has length zero | y[i] <- v 
+| language 2 TRUE NULL : E: result is zero-length and so cannot be a language object | y[i] <- v 
+| language 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| language 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| language 2 TRUE raw : E: replacement has length zero | y[i] <- v 
+| language 2 FALSE NULL : f(x)
+| language 2 FALSE integer : f(x)
+| language 2 FALSE list : f(x)
+| language 2 FALSE raw : f(x)
+| language 2 0 NULL : f(x)
+| language 2 0 integer : f(x)
+| language 2 0 list : f(x)
+| language 2 0 raw : f(x)
+| language 2 NA_integer_ NULL : f(x)
+| language 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| language 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| language 2 NA_integer_ raw : E: replacement has length zero | y[i] <- v 
+| language 2 NA_character_ NULL : f(x)
+| language 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| language 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| language 2 NA_character_ raw : E: replacement has length zero | y[i] <- v 
+| language 2 "a" NULL : f(x)
+| language 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| language 2 "a" list : E: replacement has length zero | y[i] <- v 
+| language 2 "a" raw : E: replacement has length zero | y[i] <- v 
+| language 2 5 NULL : f(x, NULL, NULL)
+| language 2 5 integer : E: replacement has length zero | y[i] <- v 
+| language 2 5 list : E: replacement has length zero | y[i] <- v 
+| language 2 5 raw : E: replacement has length zero | y[i] <- v 
+| language 2 -1 NULL : f()
+| language 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| language 2 -1 list : E: replacement has length zero | y[i] <- v 
+| language 2 -1 raw : E: replacement has length zero | y[i] <- v 
+| language 2 c(NA, 1) NULL : x()
+| language 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| language 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| language 2 c(NA, 1) raw : E: replacement has length zero | y[i] <- v 
+| expression 2 NA NULL : expression(a, b)
+| expression 2 NA integer : E: replacement has length zero | y[i] <- v 
+| expression 2 NA list : E: replacement has length zero | y[i] <- v 
+| expression 2 NA raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 NULL NULL : expression(a, b)
+| expression 2 NULL integer : expression(a, b)
+| expression 2 NULL list : expression(a, b)
+| expression 2 NULL raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 1 NULL : expression(b)
+| expression 2 1 integer : E: replacement has length zero | y[i] <- v 
+| expression 2 1 list : E: replacement has length zero | y[i] <- v 
+| expression 2 1 raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 TRUE NULL : expression()
+| expression 2 TRUE integer : E: replacement has length zero | y[i] <- v 
+| expression 2 TRUE list : E: replacement has length zero | y[i] <- v 
+| expression 2 TRUE raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 FALSE NULL : expression(a, b)
+| expression 2 FALSE integer : expression(a, b)
+| expression 2 FALSE list : expression(a, b)
+| expression 2 FALSE raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 0 NULL : expression(a, b)
+| expression 2 0 integer : expression(a, b)
+| expression 2 0 list : expression(a, b)
+| expression 2 0 raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 NA_integer_ NULL : expression(a, b)
+| expression 2 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| expression 2 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| expression 2 NA_integer_ raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 NA_character_ NULL : expression(a, b)
+| expression 2 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| expression 2 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| expression 2 NA_character_ raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 "a" NULL : expression(a, b)
+| expression 2 "a" integer : E: replacement has length zero | y[i] <- v 
+| expression 2 "a" list : E: replacement has length zero | y[i] <- v 
+| expression 2 "a" raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 5 NULL : expression(a, b, NULL, NULL)
+| expression 2 5 integer : E: replacement has length zero | y[i] <- v 
+| expression 2 5 list : E: replacement has length zero | y[i] <- v 
+| expression 2 5 raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 -1 NULL : expression(a)
+| expression 2 -1 integer : E: replacement has length zero | y[i] <- v 
+| expression 2 -1 list : E: replacement has length zero | y[i] <- v 
+| expression 2 -1 raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| expression 2 c(NA, 1) NULL : expression(b)
+| expression 2 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| expression 2 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| expression 2 c(NA, 1) raw : E: incompatible types (from expression to raw) in subassignment type fix | y[i] <- v 
+| NULL 0 NA NULL : NULL
+| NULL 0 NA integer : NULL
+| NULL 0 NA list : NULL
+| NULL 0 NA raw : NULL
+| NULL 0 NULL NULL : NULL
+| NULL 0 NULL integer : NULL
+| NULL 0 NULL list : NULL
+| NULL 0 NULL raw : NULL
+| NULL 0 1 NULL : NULL
+| NULL 0 1 integer : NULL
+| NULL 0 1 list : NULL
+| NULL 0 1 raw : NULL
+| NULL 0 TRUE NULL : NULL
+| NULL 0 TRUE integer : NULL
+| NULL 0 TRUE list : NULL
+| NULL 0 TRUE raw : NULL
+| NULL 0 FALSE NULL : NULL
+| NULL 0 FALSE integer : NULL
+| NULL 0 FALSE list : NULL
+| NULL 0 FALSE raw : NULL
+| NULL 0 0 NULL : NULL
+| NULL 0 0 integer : NULL
+| NULL 0 0 list : NULL
+| NULL 0 0 raw : NULL
+| NULL 0 NA_integer_ NULL : NULL
+| NULL 0 NA_integer_ integer : NULL
+| NULL 0 NA_integer_ list : NULL
+| NULL 0 NA_integer_ raw : NULL
+| NULL 0 NA_character_ NULL : NULL
+| NULL 0 NA_character_ integer : NULL
+| NULL 0 NA_character_ list : NULL
+| NULL 0 NA_character_ raw : NULL
+| NULL 0 "a" NULL : NULL
+| NULL 0 "a" integer : NULL
+| NULL 0 "a" list : NULL
+| NULL 0 "a" raw : NULL
+| NULL 0 5 NULL : NULL
+| NULL 0 5 integer : NULL
+| NULL 0 5 list : NULL
+| NULL 0 5 raw : NULL
+| NULL 0 -1 NULL : NULL
+| NULL 0 -1 integer : NULL
+| NULL 0 -1 list : NULL
+| NULL 0 -1 raw : NULL
+| NULL 0 c(NA, 1) NULL : NULL
+| NULL 0 c(NA, 1) integer : NULL
+| NULL 0 c(NA, 1) list : NULL
+| NULL 0 c(NA, 1) raw : NULL
+| raw 1 NA NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 NA integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 NA list : E: replacement has length zero | y[i] <- v 
+| raw 1 NA raw : E: replacement has length zero | y[i] <- v 
+| raw 1 NULL NULL : [1] 01
+| raw 1 NULL integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 NULL list : [[1]]
+| [1] 01
+| 
+| raw 1 NULL raw : [1] 01
+| raw 1 1 NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 1 list : E: replacement has length zero | y[i] <- v 
+| raw 1 1 raw : E: replacement has length zero | y[i] <- v 
+| raw 1 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 TRUE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 TRUE list : E: replacement has length zero | y[i] <- v 
+| raw 1 TRUE raw : E: replacement has length zero | y[i] <- v 
+| raw 1 FALSE NULL : [1] 01
+| raw 1 FALSE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 FALSE list : [[1]]
+| [1] 01
+| 
+| raw 1 FALSE raw : [1] 01
+| raw 1 0 NULL : [1] 01
+| raw 1 0 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 0 list : [[1]]
+| [1] 01
+| 
+| raw 1 0 raw : [1] 01
+| raw 1 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 NA_integer_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| raw 1 NA_integer_ raw : E: replacement has length zero | y[i] <- v 
+| raw 1 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 NA_character_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| raw 1 NA_character_ raw : E: replacement has length zero | y[i] <- v 
+| raw 1 "a" NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 "a" integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 "a" list : E: replacement has length zero | y[i] <- v 
+| raw 1 "a" raw : E: replacement has length zero | y[i] <- v 
+| raw 1 5 NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 5 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 5 list : E: replacement has length zero | y[i] <- v 
+| raw 1 5 raw : E: replacement has length zero | y[i] <- v 
+| raw 1 -1 NULL : [1] 01
+| raw 1 -1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 -1 list : [[1]]
+| [1] 01
+| 
+| raw 1 -1 raw : [1] 01
+| raw 1 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| raw 1 c(NA, 1) integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 1 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| raw 1 c(NA, 1) raw : E: replacement has length zero | y[i] <- v 
+| raw 0 NA NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 NA integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 NA list : raw(0)
+| raw 0 NA raw : raw(0)
+| raw 0 NULL NULL : raw(0)
+| raw 0 NULL integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 NULL list : raw(0)
+| raw 0 NULL raw : raw(0)
+| raw 0 1 NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 1 list : raw(0)
+| raw 0 1 raw : raw(0)
+| raw 0 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 TRUE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 TRUE list : raw(0)
+| raw 0 TRUE raw : raw(0)
+| raw 0 FALSE NULL : [1] 00
+| raw 0 FALSE integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 FALSE list : raw(0)
+| raw 0 FALSE raw : raw(0)
+| raw 0 0 NULL : raw(0)
+| raw 0 0 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 0 list : raw(0)
+| raw 0 0 raw : raw(0)
+| raw 0 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 NA_integer_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 NA_integer_ list : raw(0)
+| raw 0 NA_integer_ raw : raw(0)
+| raw 0 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 NA_character_ integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 NA_character_ list : raw(0)
+| raw 0 NA_character_ raw : raw(0)
+| raw 0 "a" NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 "a" integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 "a" list : raw(0)
+| raw 0 "a" raw : raw(0)
+| raw 0 5 NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 5 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 5 list : raw(0)
+| raw 0 5 raw : raw(0)
+| raw 0 -1 NULL : raw(0)
+| raw 0 -1 integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 -1 list : raw(0)
+| raw 0 -1 raw : raw(0)
+| raw 0 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| raw 0 c(NA, 1) integer : E: incompatible types (from raw to integer) in subassignment type fix | y[i] <- v 
+| raw 0 c(NA, 1) list : raw(0)
+| raw 0 c(NA, 1) raw : raw(0)
+| double 1 NA NULL : E: replacement has length zero | y[i] <- v 
+| double 1 NA integer : E: replacement has length zero | y[i] <- v 
+| double 1 NA list : E: replacement has length zero | y[i] <- v 
+| double 1 NA raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 NULL NULL : [1] 1
+| double 1 NULL integer : [1] 1
+| double 1 NULL list : [[1]]
+| [1] 1
+| 
+| double 1 NULL raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 1 NULL : E: replacement has length zero | y[i] <- v 
+| double 1 1 integer : E: replacement has length zero | y[i] <- v 
+| double 1 1 list : E: replacement has length zero | y[i] <- v 
+| double 1 1 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| double 1 TRUE integer : E: replacement has length zero | y[i] <- v 
+| double 1 TRUE list : E: replacement has length zero | y[i] <- v 
+| double 1 TRUE raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 FALSE NULL : [1] 1
+| double 1 FALSE integer : [1] 1
+| double 1 FALSE list : [[1]]
+| [1] 1
+| 
+| double 1 FALSE raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 0 NULL : [1] 1
+| double 1 0 integer : [1] 1
+| double 1 0 list : [[1]]
+| [1] 1
+| 
+| double 1 0 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| double 1 NA_integer_ integer : E: replacement has length zero | y[i] <- v 
+| double 1 NA_integer_ list : E: replacement has length zero | y[i] <- v 
+| double 1 NA_integer_ raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| double 1 NA_character_ integer : E: replacement has length zero | y[i] <- v 
+| double 1 NA_character_ list : E: replacement has length zero | y[i] <- v 
+| double 1 NA_character_ raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 "a" NULL : E: replacement has length zero | y[i] <- v 
+| double 1 "a" integer : E: replacement has length zero | y[i] <- v 
+| double 1 "a" list : E: replacement has length zero | y[i] <- v 
+| double 1 "a" raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 5 NULL : E: replacement has length zero | y[i] <- v 
+| double 1 5 integer : E: replacement has length zero | y[i] <- v 
+| double 1 5 list : E: replacement has length zero | y[i] <- v 
+| double 1 5 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 -1 NULL : [1] 1
+| double 1 -1 integer : [1] 1
+| double 1 -1 list : [[1]]
+| [1] 1
+| 
+| double 1 -1 raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| double 1 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| double 1 c(NA, 1) integer : E: replacement has length zero | y[i] <- v 
+| double 1 c(NA, 1) list : E: replacement has length zero | y[i] <- v 
+| double 1 c(NA, 1) raw : E: incompatible types (from double to raw) in subassignment type fix | y[i] <- v 
+| integer 0 NA NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 NA integer : integer(0)
+| integer 0 NA list : integer(0)
+| integer 0 NA raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 NULL NULL : integer(0)
+| integer 0 NULL integer : integer(0)
+| integer 0 NULL list : integer(0)
+| integer 0 NULL raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 1 NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 1 integer : integer(0)
+| integer 0 1 list : integer(0)
+| integer 0 1 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 TRUE NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 TRUE integer : integer(0)
+| integer 0 TRUE list : integer(0)
+| integer 0 TRUE raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 FALSE NULL : [1] NA
+| integer 0 FALSE integer : integer(0)
+| integer 0 FALSE list : integer(0)
+| integer 0 FALSE raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 0 NULL : integer(0)
+| integer 0 0 integer : integer(0)
+| integer 0 0 list : integer(0)
+| integer 0 0 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 NA_integer_ NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 NA_integer_ integer : integer(0)
+| integer 0 NA_integer_ list : integer(0)
+| integer 0 NA_integer_ raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 NA_character_ NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 NA_character_ integer : integer(0)
+| integer 0 NA_character_ list : integer(0)
+| integer 0 NA_character_ raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 "a" NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 "a" integer : integer(0)
+| integer 0 "a" list : integer(0)
+| integer 0 "a" raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 5 NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 5 integer : integer(0)
+| integer 0 5 list : integer(0)
+| integer 0 5 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 -1 NULL : integer(0)
+| integer 0 -1 integer : integer(0)
+| integer 0 -1 list : integer(0)
+| integer 0 -1 raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+| integer 0 c(NA, 1) NULL : E: replacement has length zero | y[i] <- v 
+| integer 0 c(NA, 1) integer : integer(0)
+| integer 0 c(NA, 1) list : integer(0)
+| integer 0 c(NA, 1) raw : E: incompatible types (from integer to raw) in subassignment type fix | y[i] <- v 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -1,0 +1,41 @@
+[stdout]
+| [1] "list"
+| $dim
+| [1] 3 3
+| 
+| [[1]]
+| [1] NA
+| 
+| [[2]]
+| [1] "2026-01-04 UTC"
+| 
+| [[3]]
+| [1] "2026-01-11 UTC"
+| 
+|      [,1]       [,2]       [,3]      
+| [1,] NA         NA         NA        
+| [2,] 2026-01-04 2026-01-05 2026-01-06
+| [3,] 2026-01-11 2026-01-12 2026-01-13
+|      [,1]       [,2]
+| [1,] 2026-01-04 NA  
+|      [,1] [,2]       [,3] [,4] [,5]   
+| [1,] NA   NA         a    NA   NA secs
+| [2,] NA   2020-01-01 NA   NA   1.2    
+| [[1]]
+| [1] NA
+| 
+| [[2]]
+| [1] <NA>
+| Levels: 
+| 
+|   x          l
+| 1 1         NA
+| 2 2 2020-01-01
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| structure(list(x = 1:2, l = list(structure(NA_real_, class = "Date"), 
+|     structure(18262, class = "Date"))), row.names = c(NA, -2L
+| ), class = "data.frame")

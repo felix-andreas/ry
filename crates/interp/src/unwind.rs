@@ -8,10 +8,15 @@
 //! after the default error handler ran.
 
 use {
-    crate::{interp, system::r_at_least},
+    crate::{
+        format::{encode_bytes, encode_string},
+        interp,
+        system::r_at_least,
+    },
     heap::{
-        Marker,
+        HeapError, Marker,
         object::{Sexp, SexpType},
+        strings::Encoding,
     },
     smallvec::SmallVec,
     std::sync::atomic::{AtomicBool, AtomicI32, Ordering},
@@ -396,12 +401,20 @@ pub fn jump(jump: Jump) -> Unwind {
     Unwind::Jump(jump)
 }
 
-impl From<heap::HeapError> for Unwind {
-    fn from(error: heap::HeapError) -> Unwind {
+impl From<HeapError> for Unwind {
+    fn from(error: HeapError) -> Unwind {
         match error {
             // GNU R names no call for it, since the allocation is not the call's own mistake.
-            heap::HeapError::CannotAllocate { .. } => {
-                error_in(crate::values::nil(), error.to_string())
+            HeapError::CannotAllocate { .. } => error_in(crate::values::nil(), error.to_string()),
+            HeapError::EmbeddedNul { bytes, encoding } => {
+                let shown = match encoding {
+                    Encoding::Latin1 => {
+                        let text: String = bytes.iter().map(|&byte| char::from(byte)).collect();
+                        encode_string(&text, None)
+                    }
+                    _ => encode_bytes(&bytes, None),
+                };
+                self::error(format!("embedded nul in string: '{shown}'"))
             }
             error => self::error(error.to_string()),
         }

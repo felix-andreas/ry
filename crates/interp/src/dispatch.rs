@@ -7,6 +7,7 @@ use {
     crate::{
         Frame,
         annotations::Entry,
+        attribute_access::names_factor,
         builtins::{
             Arg, BuiltinDef, Call, Generic, Kind, Visibility, builtin, internal,
             match_builtin_args, present, special,
@@ -90,8 +91,11 @@ pub fn implicit_class<'a, 's>(context: &'a mut Cx<'s>, object: Local<'s>) -> R<G
             let kind = object.r_type();
             // A call's class depends on its head (`if`, `for`, `=`, ...), a record's on its
             // kind and an `I64` vector's on whether it is a list, so only their type does not
-            // determine it.
-            let cacheable = !matches!(kind, SexpType::Language | SexpType::Record | SexpType::I64);
+            // determine it. Nor does an `OBJSXP`'s, which may be an S4 object or not.
+            let cacheable = !matches!(
+                kind,
+                SexpType::Language | SexpType::Record | SexpType::I64 | SexpType::Object
+            );
             if cacheable
                 && let Some(&classes) = interp().globals.implicit_classes.get(&(shape, kind))
             {
@@ -298,6 +302,7 @@ pub(crate) fn basic_class(object: Gc<'_>, for_dispatch: bool) -> &'static str {
         // A `List<I64>` keeps the class an R list of boxed numbers had.
         SexpType::I64 if handles::is_array(object) => "list",
         SexpType::I64 => "ry_number",
+        SexpType::Object => crate::handles::type_name(object),
         kind => kind.name(),
     }
 }
@@ -1012,7 +1017,16 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
     if call.is_empty() {
         return Err(call.error("there must be a 'generic' argument"));
     }
-    let generic = eval::eval(call.arg(0), env)?;
+    let (generic, object) = if call.args.iter().any(|arg| arg.tag != nil()) || call.len() > 2 {
+        let (matched, _) = call.match_args(&["generic", "object"])?;
+        let Some(generic) = matched[0] else {
+            return Err(call.error("there must be a 'generic' argument"));
+        };
+        (generic, matched[1])
+    } else {
+        (call.arg(0), call.args.get(1).map(|arg| arg.value))
+    };
+    let generic = eval::eval(generic, env)?;
     if generic.kind() != SexpType::String || length(generic) != 1 {
         return Err(call.error("'generic' argument must be a character string"));
     }
@@ -1033,10 +1047,9 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
         eval::frame_sys_parent(position, eval::Reify::Site(eval::Site::MethodDispatch))?;
     eval::materialize_references(position)?;
     let promargs: eval::Args = crate::frame_args(interp(), position).into();
-    let object = if call.len() >= 2 {
-        eval::eval(call.arg(1), env)?
-    } else {
-        dispatch_argument(function, &promargs)?
+    let object = match object {
+        Some(object) => eval::eval(object, env)?,
+        None => dispatch_argument(function, &promargs)?,
     };
     let found = generic_method(
         call.call,
@@ -1306,7 +1319,10 @@ unsafe fn lookup_generic_definition(
 /// never read, so a generic that assigns its first formal still dispatches on its argument.
 unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
     if function.kind() != SexpType::Closure {
-        return Err(error("generic 'function' is not a function"));
+        return Err(error(format!(
+            "'function' is not a function, but of type {}",
+            function.kind().code()
+        )));
     }
     let formals = function.car();
     let first = if formals.kind() == SexpType::Pairlist {
@@ -2895,8 +2911,18 @@ pub unsafe fn do_standard_generic(call: &Call<'_>) -> R<Sexp> {
         return Err(call
             .error("standardGeneric called without 'methods' dispatch enabled (will be ignored)"));
     }
+    let tag = call.args.first().map_or(nil(), |argument| argument.tag);
+    if tag != nil() && !matches!(&*values::symbol_name(tag), "" | "f") {
+        return Err(call.error(format!(
+            "supplied argument name '{}' does not match 'f'",
+            values::symbol_name(tag)
+        )));
+    }
     let name = call.arg(0);
-    if name.kind() != SexpType::String || length(name) != 1 {
+    if name.kind() != SexpType::String
+        || length(name) == 0
+        || values::string_elt(name, 0).bytes().is_empty()
+    {
         return Err(
             call.error("argument to 'standardGeneric' must be a non-empty character string")
         );
@@ -2919,9 +2945,13 @@ pub unsafe fn do_standard_generic(call: &Call<'_>) -> R<Sexp> {
         return eval::leave(entered.depth as usize, result);
     }
     let env = call.env()?;
-    let generic = this_generic(name)?;
+    // A second argument is the generic itself.
+    let generic = match call.args.get(1) {
+        Some(generic) => generic.value,
+        None => this_generic(name)?,
+    };
     if generic == nil() {
-        return Err(call.error(format!(
+        return Err(error(format!(
             "call to standardGeneric(\"{}\") apparently not from the body of that generic function",
             values::string_at(name, 0).unwrap_or_default()
         )));
@@ -2991,8 +3021,30 @@ fn do_set_old_class<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>)
     {
         return Err(arguments.error("attempt to set invalid 'class' attribute"));
     }
+    refuse_factor_class(context, object.get(), value, arguments)?;
     set_class(context, &mut object, value)?;
     Ok(object.finish())
+}
+
+/// Fails when `classes` would make a factor of an object that is not an integer vector, whose
+/// elements could not be read as codes.
+fn refuse_factor_class<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    classes: Local<'s>,
+    arguments: &handles::Args<'_, 's>,
+) -> R<()> {
+    if object.r_type() != SexpType::Integer && names_factor(context, classes)? {
+        return Err(arguments.error("adding class \"factor\" to an invalid object"));
+    }
+    Ok(())
+}
+
+/// The error of giving class `"matrix"` to an object of `dimensions` dimensions.
+fn matrix_class_refused(dimensions: usize) -> String {
+    format!(
+        "invalid to set the class to matrix unless the dimension attribute is of length 2 (was {dimensions})"
+    )
 }
 
 /// Sets the class attribute, keeping the object bit in step.
@@ -3030,14 +3082,18 @@ fn do_set_class<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> 
         Some(classes) if !classes.is_empty() => classes,
         _ => return Err(arguments.error("attempt to set invalid 'class' attribute")),
     };
+    refuse_factor_class(context, object.get(), classes.value(), arguments)?;
     let count = classes.len();
     // The implicit class names are ASCII, so their bytes compare whatever the encoding mark.
     // A matrix's implicit class, as `class(m)` reports it, is no attribute either.
     if count == 2
         && classes.get(context, 0).bytes() == b"matrix"
         && classes.get(context, 1).bytes() == b"array"
-        && handles::dims(context, object.get()).is_some_and(|dims| dims.len() == 2)
     {
+        let dimensions = handles::dims(context, object.get()).map_or(0, |dims| dims.len());
+        if dimensions != 2 {
+            return Err(arguments.error(matrix_class_refused(dimensions)));
+        }
         set_class(context, &mut object, null())?;
         return Ok(object.finish());
     }
@@ -3047,7 +3103,11 @@ fn do_set_class<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> 
             b"numeric" => Implicit::Numeric,
             b"matrix" => Implicit::Matrix,
             b"array" => Implicit::Array,
-            name if name == kind.name().as_bytes() && kind != SexpType::Real => Implicit::Own,
+            name if name == handles::type_name(object.get()).as_bytes()
+                && kind != SexpType::Real =>
+            {
+                Implicit::Own
+            }
             b"integer" => Implicit::Coerce(SexpType::Integer),
             b"double" => Implicit::Coerce(SexpType::Real),
             b"character" => Implicit::Coerce(SexpType::String),
@@ -3069,10 +3129,7 @@ fn do_set_class<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> 
             Implicit::Matrix | Implicit::Array => {
                 let dimensions = handles::dims(context, object.get()).map(|dims| dims.len());
                 if matches!(implicit, Implicit::Matrix) && dimensions != Some(2) {
-                    return Err(arguments.error(format!(
-                        "invalid to set the class to matrix unless the dimension attribute is of length 2 (was {})",
-                        dimensions.unwrap_or(0)
-                    )));
+                    return Err(arguments.error(matrix_class_refused(dimensions.unwrap_or(0))));
                 }
                 if dimensions.is_none() {
                     return Err(arguments.error(

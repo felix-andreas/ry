@@ -1,0 +1,42 @@
+[stdout]
+| (T::\na) : (T::a) 
+| T::\na : E: <text>:2:0: unexpected end of line 
+| {T::\na} : E: <text>:2:0: unexpected end of line 
+| (if(NULL) T$\na) : (if (NULL) T$a) 
+| (if(NULL) T@\na) : (if (NULL) T@a) 
+| (if(a) b else T::\na) : (if (a) b else T::a) 
+| (if (a) T::a\n) : (if (a) T::a) 
+| (if (a) f(T::\na)) : (if (a) f(T::a)) 
+| (if (a) T::a\n else b) : (if (a) T::a else b) 
+| (if (T::\na) b) : (if (T::a) b) 
+| (while(a) T::\na) : (while (a) T::a) 
+| (function(x) T::\na) : (function(x) T::a) 
+| (if (a) {T::\na}) : E: <text>:2:0: unexpected end of line 
+| (if (a) (T::\na)) : (if (a) (T::a)) 
+| (if (a) x[T::\na]) : (if (a) x[T::a]) 
+| (if (a) x[[T::\na]]) : (if (a) x[[T::a]]) 
+| (T\n::a) : (T::a) 
+| (T\n$a) : (T$a) 
+| (if (a) function\n(x) a) : (if (a) function(x) a) 
+| (if (a) if\n(x) a) : (if (a) if (x) a) 
+| (if (a) function(x)\n a) : (if (a) function(x) a) 
+| (if (a) \\(x)\n a) : (if (a) function(x) a) 
+| (if (a) x |>\n f()) : (if (a) f(x)) 
+| (if (a) -\n b) : (if (a) -b) 
+| (if (a) !\n b) : (if (a) !b) 
+| (if (a) b else\n c) : (if (a) b else c) 
+| (if (a) while(b)\n c) : (if (a) while (b) c) 
+| (if (a) for(b in c)\n d) : (if (a) for (b in c) d) 
+| (if (a) repeat\n d) : (if (a) repeat d) 
+| (if (a) if (b)\n d) : (if (a) if (b) d) 
+| (if (a) if (b)\n d\n else e) : (if (a) if (b) d else e) 
+| (if (a) if (b) d\n else e\n else f) : (if (a) if (b) d else e else f) 
+| (if (a) x[1]\n) : (if (a) x[1]) 
+| (if (a) \n\n b) : (if (a) b) 
+| (if (a) b;\n c) : E: <text>:1:10: unexpected ';' 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -1,0 +1,86 @@
+[stdout]
+| [1] "dots[[1L]][[1L]]" "dots[[1L]][[2L]]" "dots[[1L]][[3L]]"
+|                  a 
+| "dots[[1L]][[1L]]" 
+|      [,1]                                                           
+| [1,] "(function (...) "                                             
+| [2,] "deparse(sys.call()))(dots[[1L]][[1L]], y = dots[[2L]][[1L]], "
+| [3,] "    q = b)"                                                   
+|      [,2]                                                           
+| [1,] "(function (...) "                                             
+| [2,] "deparse(sys.call()))(dots[[1L]][[2L]], y = dots[[2L]][[2L]], "
+| [3,] "    q = b)"                                                   
+|      [,1]                                                                                               
+| [1,] "(function (...) "                                                                                 
+| [2,] "deparse(match.call(expand.dots = FALSE)))(... = pairlist(dots[[1L]][[1L]], y = dots[[2L]][[1L]]))"
+|      [,2]                                                                                               
+| [1,] "(function (...) "                                                                                 
+| [2,] "deparse(match.call(expand.dots = FALSE)))(... = pairlist(dots[[1L]][[2L]], y = dots[[2L]][[2L]]))"
+| [[1]]
+| [1] "dots[[1L]][[1L]]"
+| 
+| [[2]]
+| [1] "dots[[1L]][[2L]]"
+| 
+| expression(c(4L, 2L, 23L), d = 6L)
+|  a b1 b2  d 
+|  2 10  7  6 
+|            a           b1           b2            d 
+|         "pi" "expression"    "C1 * C2"     "a test" 
+| [[1]]
+| [1]  4  2 23
+| 
+| $d
+| [1] 6
+| 
+| [[1]]
+| expression(a = 2L, b = c(10L, 7L))
+| 
+| $d
+| [1] 6
+| 
+| [[1]]
+| [[1]]$a
+| [1] 2
+| 
+| [[1]]$b
+| [1] 10  7
+| 
+| 
+| $d
+| [1] 6
+| 
+| [1] "names"     "class"     "row.names" "terms"    
+| [[1]]
+| (function (...) 
+| sys.call())(dots[[1L]][[2L]], y = dots[[2L]][[2L]], q = b)
+| 
+| [[2]]
+| (function (...) 
+| sys.call())(dots[[1L]][[2L]], y = dots[[2L]][[2L]], q = b)
+| 
+| [[1]]
+| (function (...) 
+| match.call(expand.dots = FALSE))(... = pairlist(dots[[1L]][[2L]], y = dots[[2L]][[2L]]))
+| 
+| [[2]]
+| (function (...) 
+| match.call(expand.dots = FALSE))(... = pairlist(dots[[1L]][[2L]], y = dots[[2L]][[2L]]))
+| 
+| [[1]]
+| x
+| 
+| [[2]]
+| x
+| 
+| [1] "dots..1L....1L.." "dots..2L....1L.."
+| [1] 4 2 1
+| a b 
+| 1 2 
+| [1] TRUE TRUE TRUE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| c(TRUE, TRUE, TRUE)

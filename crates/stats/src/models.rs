@@ -298,13 +298,13 @@ pub unsafe fn modelframe(call: &NativeCall<'_>) -> R<Sexp> {
     }
     let data = values::list_vector(&columns)?;
     values::set_attr(data, symbols().names, values::string_vector(&names)?)?;
+    values::set_attr(data, symbols().class, values::scalar_string("data.frame")?)?;
     let row_names = if length(row_names) == rows {
         row_names
     } else {
         values::integer_vector(&[NA_INTEGER, rows as i32])?
     };
     values::set_attr(data, symbols().row_names, row_names)?;
-    values::set_attr(data, symbols().class, values::scalar_string("data.frame")?)?;
     let data = if subset != nil() {
         let function = eval::find_fun(values::install("[.data.frame")?, values::base_namespace())?;
         let items = [
