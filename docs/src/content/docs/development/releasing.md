@@ -188,17 +188,17 @@ zstd-compressed, along with `libR.dll.a` on Windows.
 On x86_64 Linux, `just package` builds through `tools/layout/optimize.sh`, which compiles every
 crate with profile-guided optimization and lays out `libR.so` with BOLT when `llvm-bolt` 20 or
 newer is installed (`RY_LAYOUT=off` skips the whole pipeline, `RY_LAYOUT_BOLT=off` only BOLT). The script
-builds an instrumented `ry`, runs `tools/layout/train.py` on it (the oracle cases, the
-plain R programs of the numeric kernels and application workloads, and half the public suite, with
-the JIT on and off), and rebuilds
-with the profile. Any profile-mismatch warning, or more than 1% of functions without a profile
+builds an instrumented `ry`, runs `tools/layout/train.py` on it, and rebuilds with the profile. The
+training runs the oracle cases, the plain R programs of the numeric kernels and application
+workloads, and half of the public suite's `rcp` and `shootout` programs, each with the JIT on and
+off, plus the typed versions of those public programs with the JIT on only. The three benchmark code
+bases never train a build, because they are its score. Any profile-mismatch warning, or more than 1% of functions without a profile
 record, fails the build, because a stale profile optimizes hot code as cold
-(`decisions/heap-gc.md`, "The runtime's object model, collector and native boundary", item "The Linux release build is profile-guided"). The training needs testthat, purrr,
+(`decisions/heap-gc.md`, "The runtime's object model, collector and native boundary", item "The Linux release build is profile-guided"; what trains it is in `decisions/tooling-bench-ci.md`, "What trains the release build"). The training needs testthat, purrr,
 stringr, lubridate, data.table, xts and zoo in GNU R's library, the instrumented fat-LTO link of
 `ry` takes about 14 GB of memory, which outgrows a GitHub-hosted runner's 16 GB of memory and 4 GB
 of swap (the runner is killed mid-link), so under GitHub Actions the script first adds 16 GB of
-swap at `/mnt/ry-swap`. The pipeline takes about 30 minutes on 4 cores plus the
-base R build. BOLT's `-use-gnu-stack` replaces
+swap at `/mnt/ry-swap`. @@TIMES@@ BOLT's `-use-gnu-stack` replaces
 libR's `PT_GNU_STACK` header, which glibc 2.41 and later require, so the script restores it
 (`tools/layout/gnu_stack.py`), and `just package` fails if `libR.so` or `ry` lacks a
 non-executable one. The

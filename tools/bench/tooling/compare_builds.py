@@ -89,8 +89,6 @@ def time_suite(suite, engines, args, times, notes):
                 group = suite
                 if suite == "public" and program["source"] not in trained:
                     group = "public, held out"
-                if suite == "packages" and program["id"] not in train.PACKAGE_SUITES:
-                    group = "packages, held out"
                 for name, build in order:
                     result = runner.run(program, build)
                     if result.get("seconds") is None:

@@ -827,7 +827,8 @@ image applies, and `crates/interp/src/session.rs` either loads the image or star
     which sets `RY_IMAGE_TOUCH=FILE`. The runtime then protects the mapped image (x86-64 Linux
     only) and writes `image HEX`, the loaded image's header checksum, followed by one line per
     first touch of a 16-byte granule: the address in hex and a phase, 0 for start-up, 1 inside a
-    namespace load, 2 otherwise. The mix adds an empty program to the training programs.
+    namespace load, 2 otherwise. Every training program runs once, with the JIT at its default, and
+    the mix adds an empty program.
   - `order` comes from `tools/layout/image_order.py`, which refuses a touch file whose image
     line differs from the checksum in `ids`. It writes `numbering HEX`, copied from `ids`, then
     one decimal id per line, sorted by the earliest phase any run touched the object in, then by
