@@ -11,10 +11,11 @@ once with `RY_JIT=off`, so both tiers' paths are in the profile. `--set` picks o
 - every plain R program of the numeric kernels and application workloads (tools/bench/kernels and
   tools/bench/applications) with its harness and
   `RY_BENCH_REPEAT=1`;
-- the training half of the vendored public suites (tools/bench/public): the `rcp` and
-  `shootout` programs at even positions in sorted order. The odd half and the whole `awfy` suite
+- the training half of the vendored public suites (tools/bench/public): every second program of the
+  `rcp` and `shootout` suites, with its typed version. The other half and the whole `awfy` suite
   are held out, so a measurement on them shows whether the profile generalizes (`--held-out`
-  prints those programs).
+  prints those programs). A typed version runs with the JIT at its default only: with `RY_JIT=off`
+  its loops run in the interpreter for many minutes and drown every other count.
 
 `packages`: the test suites of the PACKAGE_SUITES packages from the benchmark corpus
 (tools/bench/packages), run as `R CMD check` runs them, without the network. The mix spends most of
@@ -65,7 +66,10 @@ CORPUS_LIBRARY = pathlib.Path(os.environ.get("RY_CORPUS_DIR", root / ".corpus"))
 def public_programs():
     """The public suite programs split into the training half and the held-out half."""
     programs = sorted((bench / "public").glob("*/*.R"))
-    trained = [program for program in programs[0::2] if program.parent.name not in HELD_OUT_SUITES]
+    untyped = [program for program in programs
+               if not program.name.endswith(".typed.R") and program.parent.name not in HELD_OUT_SUITES]
+    chosen = {program.with_suffix("") for program in untyped[0::2]}
+    trained = [program for program in programs if program.parent / program.name.split(".")[0] in chosen]
     return trained, [program for program in programs if program not in trained]
 
 
@@ -87,6 +91,8 @@ def jobs(ry, tier, scratch, image_touch):
         yield f"workload/{workload.stem}", [ry, "run", "--runtime", "ry", str(script)], bench
     training, _ = public_programs()
     for program in training:
+        if tier == "nojit" and program.name.endswith(".typed.R"):
+            continue
         yield f"public/{program.parent.name}/{program.stem}", [ry, "run", "--runtime", "ry", program.name], program.parent
 
 
