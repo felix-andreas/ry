@@ -3282,7 +3282,7 @@ fn field_of_value<'s>(
     }
 }
 
-/// [`slot_name`] for raw callers.
+/// [`assigned_slot_name`] for raw callers.
 ///
 /// # Safety
 ///
@@ -3290,30 +3290,44 @@ fn field_of_value<'s>(
 unsafe fn slot_symbol(value: Sexp) -> R<Sexp> {
     handles::with_result(|context| {
         let value = handles::adopt(context, value);
-        slot_name(context, value).map(|name| name.raw())
+        assigned_slot_name(context, value).map(|name| name.raw())
     })
 }
 
-/// The slot name argument of `@` and `@<-`: a symbol or a single string, read from the
-/// expression of a promise.
-fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>> {
-    let value = match value.downcast::<Promise>() {
-        Some(promise) => context.root(promise.read(context).code()),
-        None => value,
-    };
-    if let Some(symbol) = value.downcast::<Symbol>() {
-        return Ok(symbol);
+/// The slot name argument of `@<-`. GNU R names the fault more exactly than for `@`.
+fn assigned_slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>> {
+    let value = promised_code(context, value);
+    if let Some(name) = slot_name(context, value)? {
+        return Ok(name);
     }
-    let Some(text) = dense::<Str>(context, value)? else {
-        return Err(error(format!(
+    Err(if value.r_type() == SexpType::String {
+        error("invalid slot name length")
+    } else {
+        error(format!(
             "invalid type '{}' for slot name",
             handles::type_name(value)
-        )));
-    };
-    if text.len() != 1 {
-        return Err(error("invalid type or length for slot name"));
+        ))
+    })
+}
+
+/// The slot that `value`, the expression of a slot name argument, names: a symbol or a single
+/// string.
+fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Symbol>>> {
+    if let Some(symbol) = value.downcast::<Symbol>() {
+        return Ok(Some(symbol));
     }
-    handles::install_element(context, text, 0)
+    match dense::<Str>(context, value)? {
+        Some(text) if text.len() == 1 => handles::install_element(context, text, 0).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The expression of a promise, and any other value itself.
+fn promised_code<'s>(context: &mut Cx<'s>, value: Local<'s>) -> Local<'s> {
+    match value.downcast::<Promise>() {
+        Some(promise) => context.root(promise.read(context).code()),
+        None => value,
+    }
 }
 
 /// `object@name`, the special: the subject is evaluated and the slot name is read from the
@@ -3321,7 +3335,9 @@ fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>>
 fn do_at<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let environment = arguments.environment(context)?;
     let object = handles::evaluate(context, arguments.value(0), environment)?;
-    let slot = slot_name(context, arguments.value(1))?;
+    let name = promised_code(context, arguments.value(1));
+    let slot =
+        slot_name(context, name)?.ok_or_else(|| error("invalid type or length for slot name"))?;
     at(
         context,
         object,
@@ -3536,7 +3552,7 @@ fn at_assign_values<'a, 's>(context: &'a mut Cx<'s>, values: &[Local<'s>]) -> R<
     if handles::is_object(object) && !is_s4(object) {
         return Ok(None);
     }
-    let slot = handles::permanent(slot_name(context, name)?);
+    let slot = handles::permanent(assigned_slot_name(context, name)?);
     Ok(Some(
         checked_slot_assign(context, object, slot, value)?.read(context),
     ))

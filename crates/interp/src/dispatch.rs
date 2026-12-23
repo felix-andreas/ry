@@ -1319,10 +1319,7 @@ unsafe fn lookup_generic_definition(
 /// never read, so a generic that assigns its first formal still dispatches on its argument.
 unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
     if function.kind() != SexpType::Closure {
-        return Err(error(format!(
-            "'function' is not a function, but of type {}",
-            function.kind().code()
-        )));
+        return Err(error("generic 'function' is not a function"));
     }
     let formals = function.car();
     let first = if formals.kind() == SexpType::Pairlist {
@@ -1482,6 +1479,12 @@ unsafe fn do_nextmethod(call: &Call<'_>) -> R<Sexp> {
     // called directly on an unclassed object has nothing to resume from.
     let mut classes = read(symbols.dot_class)?;
     if classes == unbound() {
+        if function.kind() != SexpType::Closure {
+            return Err(error(format!(
+                "'function' is not a function, but of type {}",
+                function.kind().code()
+            )));
+        }
         let args: eval::Args = crate::frame_args(interp(), position).into();
         let object = dispatch_argument(function, &args)?;
         classes = get_attr(object, symbols.class);

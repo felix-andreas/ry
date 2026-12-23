@@ -5130,7 +5130,13 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
         return Err(error("invalid 'times' value"));
     }
     let plan = if length(call.arg(1)) == 1 {
-        let repeat = values::as_real_scalar_warning(call.arg(1))?;
+        // One count per element is read as a vector even when there is one element, which
+        // accepts a list and a raw vector where a single count for them all does not.
+        let repeat = if count == 1 {
+            real_at(coerce_vector(call.arg(1), SexpType::Real)?, 0)
+        } else {
+            values::as_real_scalar_warning(call.arg(1))?
+        };
         if repeat.is_nan() || repeat < 0.0 {
             return Err(error("invalid 'times' value"));
         }
@@ -5147,7 +5153,7 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
         let mut counts = Vec::with_capacity(count);
         let mut total = 0usize;
         for index in 0..count {
-            let repeat = crate::arith::real_at(times, index);
+            let repeat = real_at(times, index);
             if repeat.is_nan() || repeat < 0.0 {
                 return Err(error("invalid 'times' value"));
             }
