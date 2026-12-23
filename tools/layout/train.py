@@ -35,14 +35,14 @@ a valid profile of the path up to it. The exit status is non-zero when nothing r
 workload of the mix failed, since the mix is the core of the profile.
 
 With `--image-touch DIR`, each run also records which objects of the start image it touches, in
-`DIR/<n>.touch` (`RY_IMAGE_TOUCH`), and an empty program joins the mix, so the profile holds a
-start that runs nothing too. `tools/layout/image_order.py` merges the files into the order the
-next image is laid out in.
+`DIR/<n>.touch` (`RY_IMAGE_TOUCH`), every program runs once with the JIT at its default, and an
+empty program joins the mix, so the profile holds a start that runs nothing too.
+`tools/layout/image_order.py` merges the files into the order the next image is laid out in.
 
 usage: tools/layout/train.py RY [--set mix|packages] [--jobs N] [--held-out] [--library DIR]
                              [--image-touch DIR]
 """
-import argparse, concurrent.futures, os, pathlib, subprocess, sys, tempfile
+import argparse, concurrent.futures, os, pathlib, subprocess, sys, tempfile, time
 
 here = pathlib.Path(__file__).resolve().parent
 root = here.parent.parent
@@ -120,17 +120,19 @@ def package_environment(env, proxy):
 
 
 def run(name, command, cwd, env):
+    """The program's name, its wall time, and what went wrong, if anything."""
+    started = time.monotonic()
     try:
         # A program may print bytes that are not UTF-8 (an oracle case writing raw bytes), so the
         # output only feeds a failure message and decodes leniently.
         child = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
                                errors="replace", timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        return name, f"timed out after {TIMEOUT} s"
+        return name, time.monotonic() - started, f"timed out after {TIMEOUT} s"
     if child.returncode != 0:
         lines = (child.stderr.strip() or child.stdout.strip() or "failed").splitlines()
-        return name, f"exit {child.returncode}: {lines[-1] if lines else ''}"
-    return name, None
+        return name, time.monotonic() - started, f"exit {child.returncode}: {lines[-1] if lines else ''}"
+    return name, time.monotonic() - started, None
 
 
 def main():
@@ -167,7 +169,10 @@ def main():
                  + (f"\n{child.stderr.strip()}" if child.returncode != 0 else ""))
     if args.set == "packages":
         base = package_environment(base, corpus.RefusingProxy())
-    tiers = [("jit", base), ("nojit", dict(base, RY_JIT="off"))]
+    tiers = [("jit", base)]
+    # The tier changes which code runs, not which objects of the start image a program reads.
+    if not args.image_touch:
+        tiers.append(("nojit", dict(base, RY_JIT="off")))
     with tempfile.TemporaryDirectory(prefix="ry-train-") as scratch:
         scratch = pathlib.Path(scratch)
         work = [(f"{tier}:{name}", command, cwd, env)
@@ -180,14 +185,18 @@ def main():
                     for index, (name, command, cwd, env) in enumerate(work)]
         failed = 0
         broken_workloads = []
+        times = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for name, error in pool.map(lambda job: run(*job), work):
+            for name, seconds, error in pool.map(lambda job: run(*job), work):
+                times.append((seconds, name))
                 if error:
                     failed += 1
                     if "workload/" in name or "package/" in name:
                         broken_workloads.append(name)
                     print(f"train: {name}: {error}", file=sys.stderr)
     print(f"train: ran {len(work)} programs, {failed} failed", file=sys.stderr)
+    slowest = ", ".join(f"{name} {seconds:.0f} s" for seconds, name in sorted(times, reverse=True)[:5])
+    print(f"train: {sum(seconds for seconds, _ in times):.0f} s in programs; the slowest: {slowest}", file=sys.stderr)
     # A workload or package suite that cannot run, usually for a missing package, leaves its paths out of the
     # profile, and that profile then optimizes them as cold.
     if failed == len(work) or broken_workloads:
