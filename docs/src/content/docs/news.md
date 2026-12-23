@@ -9,6 +9,9 @@ description: Release announcements and project news
   `"2024-01-31" %in% d` was `FALSE`, `match(d, c("2024-01-31", "2024-02-01"))` was `NA NA` and
   `factor(d, levels = d)` held two `NA`s. All releases up to 0.5.1 have this bug, and code that looks
   up, merges or filters dates by strings can have silently lost rows. ry gives GNU R's results.
+- **A bad argument to a stats function no longer ends the session.** `loglin()` with a margin the
+  table does not have, `kmeans()` with no centres and `rwilcox()` with too many ranks aborted the
+  process. They are errors that `tryCatch()` can handle, as in GNU R.
 - **Style and object-system lints are opt-in.** `assignment-operator`, `trailing-comma` and
   `object-system` (S4, R6 and Reference Class definitions) are off by default alongside the other
   style lints (`line-length`, `redundant-return`, `naming-style`, `single-quotes`, `data-table` and
