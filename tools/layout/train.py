@@ -28,10 +28,11 @@ is reported but does not stop the training, because a failure on the instrumente
 a valid profile of the path up to it. The exit status is non-zero when nothing ran or when a
 workload of the mix failed, since the mix is the core of the profile.
 
-With `--image-touch DIR`, each run also records which objects of the start image it touches, in
-`DIR/<n>.touch` (`RY_IMAGE_TOUCH`), every program runs once with the JIT at its default, and an
-empty program joins the mix, so the profile holds a start that runs nothing too.
-`tools/layout/image_order.py` merges the files into the order the next image is laid out in.
+With `--image-touch DIR`, two programs run instead of the mix, an empty one and one that loads the
+mix's packages, and each records the objects of the start image it touches in `DIR/<name>.touch`
+(`RY_IMAGE_TOUCH`). `tools/layout/image_order.py` merges the files into the order the next image is
+laid out in. The whole mix gives a worse order (`decisions/tooling-bench-ci.md`, "What trains the
+release build").
 
 usage: tools/layout/train.py RY [--jobs N] [--held-out] [--library DIR] [--image-touch DIR]
 """
@@ -61,12 +62,17 @@ def public_programs():
     return trained, [program for program in programs if program not in trained]
 
 
-def jobs(ry, tier, scratch, image_touch):
+def image_jobs(ry, scratch):
+    """The programs whose touches order the start image."""
+    loads = "".join(f'library("{name}")\n' for name in PACKAGES)
+    for name, source in ("empty", ""), ("packages", loads):
+        script = scratch / f"{name}.R"
+        script.write_text(source)
+        yield f"image/{name}", [ry, "run", "--runtime", "ry", str(script)], scratch
+
+
+def jobs(ry, tier, scratch):
     driver = root / "crates/oracle/src/driver.R"
-    if image_touch:
-        empty = scratch / "empty.R"
-        empty.write_text("")
-        yield "empty", [ry, "run", "--runtime", "ry", str(empty)], scratch
     for case in sorted((root / "crates/oracle/cases").glob("*.R")):
         report = scratch / f"{tier}-{case.stem}.json"
         yield f"oracle/{case.stem}", [ry, "run", "--runtime", "ry", str(driver), str(case), str(report)], case.parent
@@ -108,7 +114,7 @@ def main():
     parser.add_argument("--library", type=pathlib.Path,
                         default=CORPUS_LIBRARY if CORPUS_LIBRARY.is_dir() else None,
                         help="load the workloads' packages from this library first")
-    parser.add_argument("--image-touch", type=pathlib.Path, help="record each run's start image touches in this directory")
+    parser.add_argument("--image-touch", type=pathlib.Path, help="record the start image touches of an empty and a package-loading program here")
     args = parser.parse_args()
     if args.held_out:
         for program in public_programs()[1]:
@@ -131,38 +137,36 @@ def main():
         sys.exit(f"train: the workload mix needs {', '.join(missing) or 'packages that do not load'}; "
                  "install them into the corpus library (`just bench-packages install`) or pass --library DIR"
                  + (f"\n{child.stderr.strip()}" if child.returncode != 0 else ""))
-    tiers = [("jit", base)]
-    # The tier changes which code runs, not which objects of the start image a program reads.
-    if not args.image_touch:
-        tiers.append(("nojit", dict(base, RY_JIT="off")))
     with tempfile.TemporaryDirectory(prefix="ry-train-") as scratch:
         scratch = pathlib.Path(scratch)
-        work = [(f"{tier}:{name}", command, cwd, env)
-                for tier, env in tiers
-                for name, command, cwd in jobs(args.ry, tier, scratch, args.image_touch)]
         if args.image_touch:
             args.image_touch.mkdir(parents=True, exist_ok=True)
-            work = [(name, command, cwd, dict(env, RY_IMAGE_TOUCH=str(args.image_touch / f"{index}.touch")))
-                    for index, (name, command, cwd, env) in enumerate(work)]
+            work = [(name, command, cwd,
+                     dict(base, RY_IMAGE_TOUCH=str(args.image_touch.resolve() / f"{pathlib.Path(name).name}.touch")))
+                    for name, command, cwd in image_jobs(args.ry, scratch)]
+        else:
+            work = [(f"{tier}:{name}", command, cwd, env)
+                    for tier, env in (("jit", base), ("nojit", dict(base, RY_JIT="off")))
+                    for name, command, cwd in jobs(args.ry, tier, scratch)]
         failed = 0
-        broken_workloads = []
+        broken = []
         times = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, seconds, error in pool.map(lambda job: run(*job), work):
                 times.append((seconds, name))
                 if error:
                     failed += 1
-                    if "workload/" in name:
-                        broken_workloads.append(name)
+                    if "workload/" in name or args.image_touch:
+                        broken.append(name)
                     print(f"train: {name}: {error}", file=sys.stderr)
     print(f"train: ran {len(work)} programs, {failed} failed", file=sys.stderr)
     slowest = ", ".join(f"{name} {seconds:.0f} s" for seconds, name in sorted(times, reverse=True)[:5])
     print(f"train: {sum(seconds for seconds, _ in times):.0f} s in programs; the slowest: {slowest}", file=sys.stderr)
-    # A workload that cannot run, usually for a missing package, leaves its paths out of the
-    # profile, and that profile then optimizes them as cold.
-    if failed == len(work) or broken_workloads:
-        sys.exit(f"train: the workload mix must run in full; failed: {', '.join(broken_workloads)}"
-                 if broken_workloads else 1)
+    # A workload or package load that cannot run, usually for a missing package, leaves its paths
+    # out of the profile, and that profile then treats them as cold.
+    if failed == len(work) or broken:
+        sys.exit(f"train: these programs must run: {', '.join(broken)}"
+                 if broken else 1)
 
 
 if __name__ == "__main__":

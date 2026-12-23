@@ -187,28 +187,32 @@ zstd-compressed, along with `libR.dll.a` on Windows.
 
 On x86_64 Linux, `just package` builds through `tools/layout/optimize.sh`, which compiles every
 crate with profile-guided optimization and lays out `libR.so` with BOLT when `llvm-bolt` 20 or
-newer is installed (`RY_LAYOUT=off` skips the whole pipeline, `RY_LAYOUT_BOLT=off` only BOLT). The script
-builds an instrumented `ry`, runs `tools/layout/train.py` on it, and rebuilds with the profile. The
-training runs the oracle cases, the plain R programs of the numeric kernels and application
-workloads, and half of the public suite's `rcp` and `shootout` programs, each with the JIT on and
-off, plus the typed versions of those public programs with the JIT on only. The three benchmark code
-bases never train a build, because they are its score. Any profile-mismatch warning, or more than 1% of functions without a profile
-record, fails the build, because a stale profile optimizes hot code as cold
-(`decisions/heap-gc.md`, "The runtime's object model, collector and native boundary", item "The Linux release build is profile-guided"; what trains it is in `decisions/tooling-bench-ci.md`, "What trains the release build"). The training needs testthat, purrr,
-stringr, lubridate, data.table, xts and zoo in GNU R's library, the instrumented fat-LTO link of
-`ry` takes about 14 GB of memory, which outgrows a GitHub-hosted runner's 16 GB of memory and 4 GB
-of swap (the runner is killed mid-link), so under GitHub Actions the script first adds 16 GB of
-swap at `/mnt/ry-swap`. @@TIMES@@ BOLT's `-use-gnu-stack` replaces
-libR's `PT_GNU_STACK` header, which glibc 2.41 and later require, so the script restores it
+newer is installed (`RY_LAYOUT=off` skips the whole pipeline, `RY_LAYOUT_BOLT=off` only BOLT). The
+script builds an instrumented `ry`, runs `tools/layout/train.py` on it, and rebuilds with the
+profile. The training runs the oracle cases, the plain R programs of the numeric kernels and
+application workloads, and half of the public suite's `rcp` and `shootout` programs, each with the
+JIT on and off, plus the typed versions of those public programs with the JIT on only. The three
+benchmark code bases never train a build, because they are its score. Any profile-mismatch
+warning, or more than 1% of functions without a profile record, fails the build, because a stale
+profile optimizes hot code as cold (`decisions/heap-gc.md`, "The runtime's object model, collector
+and native boundary", item "The Linux release build is profile-guided"; what trains it is in
+`decisions/tooling-bench-ci.md`, "What trains the release build"). The training needs testthat,
+purrr, R6, stringr, lubridate, data.table, xts and zoo in GNU R's library, the instrumented
+fat-LTO link of `ry` takes about 14 GB of memory, which outgrows a GitHub-hosted runner's 16 GB of
+memory and 4 GB of swap (the runner is killed mid-link), so under GitHub Actions the script first
+adds 16 GB of swap at `/mnt/ry-swap`. On a GitHub-hosted runner the instrumented build takes about
+22 minutes, the optimized build 17 minutes and embedding the runtime 4 minutes. On a 4-core
+machine the training takes about 4 minutes for the profile and 17 minutes for BOLT, and the two
+runs that order the start image 36 seconds. BOLT's `-use-gnu-stack` replaces libR's `PT_GNU_STACK`
+header, which glibc 2.41 and later require, so the script restores it
 (`tools/layout/gnu_stack.py`), and `just package` fails if `libR.so` or `ry` lacks a
-non-executable one. The
-binaries land in `target/x86_64-unknown-linux-gnu/release`, apart from the plain
-`cargo build --release` output in `target/release` that `just bench` and the other bench
-recipes time, so benchmarks of interpreter changes keep measuring the plain layout. On first use `ry` extracts the runtime into
-`ry/runtime/<hash>/` and base R into `ry/base/<hash>/` of the user's cache. `ry` is also the R front end
-that `ry-rcmd` is in a development build: ry's R home runs it through a link named `ry-rcmd`
-(on Windows, hard links named `R.exe`, `Rscript.exe` and so on), and `ry` acts as the front end
-when started under such a name.
+non-executable one. The binaries land in `target/x86_64-unknown-linux-gnu/release`, apart from the
+plain `cargo build --release` output in `target/release` that `just bench` and the other bench
+recipes time, so benchmarks of interpreter changes keep measuring the plain layout. On first use
+`ry` extracts the runtime into `ry/runtime/<hash>/` and base R into `ry/base/<hash>/` of the
+user's cache. `ry` is also the R front end that `ry-rcmd` is in a development build: ry's R home
+runs it through a link named `ry-rcmd` (on Windows, hard links named `R.exe`, `Rscript.exe` and so
+on), and `ry` acts as the front end when started under such a name.
 
 ry looks for its runtime in `RY_LIBR`, then beside the executable, then in `deps/` and
 `../lib/ry/` next to it, and only then falls back to the built-in one, so an installer may still
