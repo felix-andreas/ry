@@ -23,12 +23,10 @@ use {
         arena::{Arena, Watermark},
         object::{Sexp, SexpType},
     },
-    interp::{
-        conditions::SetAside,
-        unwind::{INTERRUPTS_SUSPENDED, panic_message},
-    },
+    interp::{conditions::SetAside, unwind::INTERRUPTS_SUSPENDED},
     rustc_hash::FxHashMap,
     std::{
+        any::Any,
         ffi::{CStr, c_char, c_int, c_void},
         io::Write,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -215,10 +213,7 @@ pub unsafe fn enter<T: Handout>(body: impl FnOnce() -> ApiResult<T>) -> T {
             }
         }
         Err(payload) => {
-            let unwind = error(format!(
-                "internal error in ry: {}",
-                panic_message(&*payload)
-            ));
+            let unwind = error(format!("internal error in ry: {}", panic_message(&payload)));
             drop(payload);
             raise(unwind)
         }
@@ -267,6 +262,16 @@ unsafe fn enter_cold<T: Handout>(body: impl FnOnce() -> ApiResult<T>) -> T {
 pub unsafe fn raise(unwind: Unwind) -> ! {
     set_pending(unwind);
     ry_jump()
+}
+
+fn panic_message(payload: &Box<dyn Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "a panic without a message".to_owned()
+    }
 }
 
 fn set_pending(unwind: Unwind) {

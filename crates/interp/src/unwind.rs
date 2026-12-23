@@ -523,14 +523,3 @@ pub unsafe fn resolve_call(call: Sexp) -> Sexp {
 pub unsafe fn current_call() -> Sexp {
     resolve_call(crate::heap().known().unbound)
 }
-
-/// The text of a caught panic.
-pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        text
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text
-    } else {
-        "a panic without a message"
-    }
-}

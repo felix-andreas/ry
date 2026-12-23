@@ -754,8 +754,9 @@ unsafe fn random_vector<S: Sampler>(
                 return Ok(None);
             }
         }
-        random::put_rng_state()?;
+        // As in GNU R, an error leaves `.Random.seed` as it was before the first draw.
         outcome?;
+        random::put_rng_state()?;
         raise_warnings()?;
         if reals(result).iter().any(|value| value.is_nan()) {
             warning("NAs produced")?;
@@ -917,8 +918,8 @@ unsafe fn rmultinom_routine(n: Sexp, size: Sexp, prob: Sexp) -> R<Sexp> {
             break;
         }
     }
-    random::put_rng_state()?;
     outcome?;
+    random::put_rng_state()?;
     let dims = integer_vector(&[boxes as i32, draws])?;
     set_attr(result, symbols().dim, dims)?;
     let names = get_attr(prob, symbols().names);

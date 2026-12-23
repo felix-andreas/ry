@@ -24,7 +24,6 @@
 // The bytecode interpreter's op handlers chain with guaranteed tail calls (`become`), which is
 // what keeps its state in registers between instructions. The toolchain is a pinned nightly.
 #![feature(explicit_tail_calls)]
-#![feature(alloc_error_hook)]
 #![cfg_attr(unix, feature(unix_mkfifo))]
 #![allow(incomplete_features)]
 // Numeric ports (loess, splines, fft, linpack) keep the reference algorithms' index-based loops and
@@ -970,7 +969,6 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
     state.heap = heap_pointer;
     heap::set_pending_resolver(crate::eval::resolve_pending_access);
     system::provide_emulated_r();
-    builtin_libraries::install_allocation_hook();
     let heap = &mut *heap_pointer;
     heap.inhibit_collection();
     let symbols = values::Symbols::install(heap);

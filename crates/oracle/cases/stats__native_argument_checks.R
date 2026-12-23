@@ -10,6 +10,10 @@ for (algorithm in c("Lloyd", "MacQueen")) {
 print(message_of(rwilcox(2, 3, Inf)))
 print(message_of(rwilcox(2, 1e10, 4)))
 print(message_of(rwilcox(2, 3, .Machine$integer.max)))
+# A failed draw leaves the generator where the call found it.
+set.seed(3)
+print(message_of(rwilcox(3, c(3, Inf), 4)))
+print(runif(1))
 set.seed(1)
 print(rwilcox(3, 4, 5))
 print(rsignrank(2, c(Inf, 1e10)))
