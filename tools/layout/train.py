@@ -150,6 +150,7 @@ def main():
         for program in public_programs()[1]:
             print(program.relative_to(root))
         return
+    args.ry = os.path.abspath(args.ry)
     base = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", TZ="UTC", RY_BENCH_REPEAT="1")
     base.pop("RY_JIT", None)
     if args.library:
