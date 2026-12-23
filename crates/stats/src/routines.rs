@@ -3702,7 +3702,9 @@ unsafe fn burg(call: &NativeCall<'_>) -> R<Sexp> {
 /// `LogLin(dim, config, table, start, nmar, eps, iter)`: iterative proportional fitting of a
 /// log-linear model (Haberman's Applied Statistics algorithm AS 51): each cycle scales the
 /// fit to every margin in `config` in turn, until the largest difference between a fitted
-/// and an observed margin entry falls below `eps`.
+/// and an observed margin entry falls below `eps`. `nmar` is the room for the marginal totals.
+/// `loglin()` sums it from the dimensions, so it is `NA` when a margin names a variable the table
+/// lacks.
 unsafe fn loglin(call: &NativeCall<'_>) -> R<Sexp> {
     let dims: Vec<usize> = integer_values(call.arg(0))?
         .iter()
@@ -3712,22 +3714,66 @@ unsafe fn loglin(call: &NativeCall<'_>) -> R<Sexp> {
     let table = real_values(call.arg(2))?;
     let mut fit = real_values(call.arg(3))?;
     let tolerance = values::as_real_scalar(call.arg(5));
-    let max_iterations = values::as_integer_scalar(call.arg(6)).max(0) as usize;
+    let (Ok(room), Ok(max_iterations)) = (
+        usize::try_from(values::as_integer_scalar(call.arg(4))),
+        usize::try_from(values::as_integer_scalar(call.arg(6))),
+    ) else {
+        return Err(call.error("negative length vectors are not allowed"));
+    };
     let variables = dims.len();
-    if variables == 0 || configuration.len() % variables != 0 {
+    if variables == 0
+        || max_iterations == 0
+        || dims.contains(&0)
+        || configuration.len() % variables != 0
+    {
         return Err(call.error("incorrect specification of 'table' or 'start'"));
     }
-    let margins: Vec<Vec<usize>> = configuration
-        .chunks(variables)
-        .map(|column| {
-            column
-                .iter()
-                .take_while(|&&variable| variable > 0)
-                .map(|&variable| variable as usize - 1)
-                .collect()
-        })
-        .collect();
-    let cells = table.len();
+    let cells = dims
+        .iter()
+        .try_fold(1_usize, |cells, &size| cells.checked_mul(size))
+        .filter(|&cells| cells <= table.len() && cells <= fit.len());
+    let Some(cells) = cells else {
+        return Err(call.error("this should not happen"));
+    };
+    let observed_total: f64 = table[..cells].iter().sum();
+    let start_total: f64 = fit[..cells].iter().sum();
+    if start_total == 0.0
+        || table[..cells]
+            .iter()
+            .chain(&fit[..cells])
+            .any(|&count| count < 0.0)
+    {
+        return Err(call.error("incorrect specification of 'table' or 'start'"));
+    }
+    for value in &mut fit[..cells] {
+        *value *= observed_total / start_total;
+    }
+    let mut margins: Vec<Vec<usize>> = Vec::new();
+    let mut needed = 0_usize;
+    for column in configuration.chunks(variables) {
+        let mut margin = Vec::with_capacity(variables);
+        for &variable in column.iter().take_while(|&&variable| variable != 0) {
+            // The entries count the variables from 1.
+            match usize::try_from(i64::from(variable) - 1) {
+                Ok(variable) if variable < variables && !margin.contains(&variable) => {
+                    margin.push(variable);
+                }
+                _ => return Err(call.error("this should not happen")),
+            }
+        }
+        // The margins end at the first empty one.
+        if margin.is_empty() {
+            break;
+        }
+        needed += margin
+            .iter()
+            .map(|&variable| dims[variable])
+            .product::<usize>();
+        margins.push(margin);
+    }
+    if needed > room {
+        return Err(call.error("this should not happen"));
+    }
     // The marginal cell of each table cell for each margin.
     let marginal_index: Vec<(Vec<usize>, usize)> = margins
         .iter()
@@ -3765,8 +3811,12 @@ unsafe fn loglin(call: &NativeCall<'_>) -> R<Sexp> {
         .collect();
     let mut deviations = vec![0.0; max_iterations];
     let mut last = 0usize;
-    let mut converged = false;
+    // One iteration is a request for one cycle, not for convergence.
+    let mut converged = margins.is_empty() || max_iterations == 1;
     for (iteration, deviation) in deviations.iter_mut().enumerate() {
+        if margins.is_empty() {
+            break;
+        }
         let mut largest = 0.0_f64;
         for (margin, (indices, size)) in marginal_index.iter().enumerate() {
             let mut fitted = vec![0.0; *size];
@@ -3777,10 +3827,10 @@ unsafe fn loglin(call: &NativeCall<'_>) -> R<Sexp> {
                 largest = largest.max((value - observed[margin][index]).abs());
             }
             for (cell, &index) in indices.iter().enumerate() {
-                fit[cell] = if fitted[index] > 0.0 {
-                    fit[cell] * observed[margin][index] / fitted[index]
-                } else {
+                fit[cell] = if fitted[index] == 0.0 {
                     0.0
+                } else {
+                    fit[cell] * observed[margin][index] / fitted[index]
                 };
             }
         }
@@ -3791,7 +3841,7 @@ unsafe fn loglin(call: &NativeCall<'_>) -> R<Sexp> {
             break;
         }
     }
-    if !converged && max_iterations > 0 {
+    if !converged {
         call.warning("algorithm did not converge")?;
     }
     values::named_list(&[
