@@ -2556,16 +2556,6 @@ pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp)
             call_builtin_reusing(definition, call, function, &args, env, reusable)
         }
         SexpType::Closure => {
-            if function.has_gp(gp::NATIVE_ENTRY)
-                && let Some(value) = crate::base_fast_paths::native_entry_by_value(
-                    function,
-                    arguments,
-                    false,
-                    |symbol, _| crate::effects::eager_argument(symbol, env),
-                )?
-            {
-                return Ok(value);
-            }
             // The caller holds the call, the closure, the cells and the environment, and
             // releases the handle stack after it.
             handles::in_caller_scope(|context| {
@@ -2588,7 +2578,7 @@ pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp)
 }
 
 /// The closure `function` applied by `call` to the argument cells `arguments` from
-/// `environment`, as [`apply_call`] applies one that no native entry answered.
+/// `environment`.
 fn apply_closure_cells<'s>(
     context: &mut Cx<'s>,
     call: Local<'s>,
@@ -3707,7 +3697,7 @@ pub struct ClosureCall<'a, 's> {
     pub supplied: Option<handles::MethodVariables<'a, 's>>,
 }
 
-/// Applies a closure ([`apply_closure`]): a native entry or the native tier answers it, or its
+/// Applies a closure ([`apply_closure`]): the native tier answers it, or its
 /// frame is a slot frame from [`enter`] to [`leave`], or a fresh environment on the general
 /// path.
 pub fn apply_closure_in<'s>(
@@ -3723,7 +3713,7 @@ pub fn apply_closure_in<'s>(
 
 /// How a closure call goes on once [`prepare_closure_call`] has looked at it.
 enum Prepared<V> {
-    /// A native entry or the native tier answered it.
+    /// The native tier answered it.
     Done(V),
     /// Its arguments are bound in the slot frame, which [`enter`] pushes.
     Slots(SlotFrame),
@@ -3731,7 +3721,7 @@ enum Prepared<V> {
     Heap,
 }
 
-/// Answers a closure call natively when a native entry or the native tier takes it, and
+/// Answers a closure call natively when the native tier takes it, and
 /// otherwise binds its arguments in a slot frame when it gets one.
 #[inline(always)]
 fn prepare_closure_call<'s>(
@@ -3742,16 +3732,8 @@ fn prepare_closure_call<'s>(
         call,
         function,
         args,
-        supplied,
         ..
     } = closure_call;
-    let closure = function.read(context);
-    if closure.has_flag(gp::NATIVE_ENTRY)
-        && supplied.is_none()
-        && let Some(value) = crate::base_fast_paths::native_entry(context, function, args)?
-    {
-        return Ok(Prepared::Done(value));
-    }
     if crate::annotations::typed_closure(function.read(context)) {
         if let Some(value) = native_typed(context, closure_call)? {
             return Ok(Prepared::Done(value?));
@@ -5337,7 +5319,6 @@ sites! {
     OnExit = "on.exit",
     ObjectSystemCheck = "object-system check",
     NativeCode = "native code",
-    GenericCallNativeEntry = "generic call: native entry",
     GenericCallArguments = "generic call: arguments",
     GenericCall = "generic call",
     FunctionLookup = "function lookup",
@@ -5633,8 +5614,8 @@ pub unsafe fn run_frame(
 /// `None`, with nothing done, when the call needs the general path ([`apply_closure`]): an
 /// argument is named, there are more arguments than formals or a formal is `...`, the body
 /// keeps no entry record for these formals yet (the general path makes it), a formal left out
-/// has a default that is code not compiled to run on the slots, the closure has a native entry
-/// or a type signature, or a debugger, a move or the recorder watches calls.
+/// has a default that is code not compiled to run on the slots, the closure has a type
+/// signature, or a debugger, a move or the recorder watches calls.
 pub unsafe fn call_by_position(
     call: Sexp,
     function: Sexp,
@@ -5652,7 +5633,7 @@ pub unsafe fn call_by_position(
     if hooks & (activity::CAPTURE | activity::DEBUGGER | activity::MOVES) != 0
         || (hooks != 0 && !state.object_systems)
         || function == state.namespace_loader
-        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::NATIVE_ENTRY)
+        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP)
         // A closure without formals keys its type signature on its body.
         || formals == nil()
         || formals.has_gp(gp::TYPED_DEFINITION)

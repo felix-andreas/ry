@@ -1431,6 +1431,93 @@ impl Zone {
     }
 }
 
+/// Reads a zone for many instants. A zone's offset, daylight flag and abbreviation hold from one
+/// transition to the next, and the times of a vector mostly fall between the same two, so the
+/// clock keeps the span it last read and searches the rules only outside it.
+struct ZoneClock<'z> {
+    zone: &'z Zone,
+    /// The span is `from..until`, empty before the first reading and for an instant outside
+    /// jiff's range.
+    from: f64,
+    until: f64,
+    offset: i32,
+    dst: bool,
+    abbreviation: String,
+    /// The abbreviation as a `CHARSXP`, once asked for.
+    label: Option<Sexp>,
+    /// Finding a span's ends costs more than one reading, so the first instant is read alone.
+    read_before: bool,
+}
+
+impl<'z> ZoneClock<'z> {
+    fn new(zone: &'z Zone) -> ZoneClock<'z> {
+        ZoneClock {
+            zone,
+            from: 0.0,
+            until: 0.0,
+            offset: 0,
+            dst: false,
+            abbreviation: String::new(),
+            label: None,
+            read_before: false,
+        }
+    }
+
+    /// Moves the clock to `seconds` since the epoch.
+    fn set(&mut self, seconds: f64) {
+        if seconds >= self.from && seconds < self.until {
+            if syntax::testing::invariants_enabled() {
+                let (offset, dst, abbreviation) = self.zone.offset_at(seconds);
+                assert!(
+                    (offset, dst, abbreviation.as_str())
+                        == (self.offset, self.dst, self.abbreviation.as_str()),
+                    "a zone's span holds one offset"
+                );
+            }
+            return;
+        }
+        let (offset, dst, abbreviation) = self.zone.offset_at(seconds);
+        self.offset = offset;
+        self.dst = dst;
+        if self.abbreviation != abbreviation.as_str() {
+            self.abbreviation.clear();
+            self.abbreviation.push_str(abbreviation.as_str());
+            self.label = None;
+        }
+        (self.from, self.until) = (0.0, 0.0);
+        if self.zone.unknown.is_some() {
+            (self.from, self.until) = (f64::NEG_INFINITY, f64::INFINITY);
+        } else if self.read_before && cycles_into_range(seconds) == 0.0 {
+            let rules = &self.zone.rules;
+            let last = rules.preceding(timestamp(seconds.floor() + 1.0)).next();
+            let next = rules.following(timestamp(seconds)).next();
+            let (lower, upper) = readable_range();
+            self.from = last.map_or(lower, |last| last.timestamp().as_second() as f64);
+            self.until = next.map_or(upper, |next| next.timestamp().as_second() as f64);
+        }
+        self.read_before = true;
+    }
+
+    /// [`Zone::local_to_utc`].
+    fn local_to_utc(&mut self, local: f64, isdst: i32) -> f64 {
+        // No zone shifts its clock by more than a day, so a wall-clock time this far inside the
+        // span names one instant.
+        const MARGIN: f64 = 2.0 * 86_400.0;
+        let instant = local - self.offset as f64;
+        if isdst == -1 && instant >= self.from + MARGIN && instant < self.until - MARGIN {
+            if syntax::testing::invariants_enabled() {
+                assert_eq!(instant, self.zone.local_to_utc(local, isdst));
+            }
+            return instant;
+        }
+        let instant = self.zone.local_to_utc(local, isdst);
+        if instant.is_finite() {
+            self.set(instant);
+        }
+        instant
+    }
+}
+
 /// The zone `tz` names, where the empty name is the session's zone: `TZ`, or else the system's.
 fn resolve_zone(tz: &str) -> Zone {
     let name = if tz.is_empty() {
@@ -1482,12 +1569,19 @@ fn timestamp(seconds: f64) -> jiff::Timestamp {
 /// The seconds in 400 Gregorian years, after which the calendar and the weekdays repeat.
 const GREGORIAN_CYCLE: f64 = 146_097.0 * 86_400.0;
 
+/// The instants read with jiff's own rules. The range ends a cycle short of jiff's, so a shifted
+/// wall-clock time stays representable too.
+fn readable_range() -> (f64, f64) {
+    (
+        jiff::Timestamp::MIN.as_second() as f64 + GREGORIAN_CYCLE,
+        jiff::Timestamp::MAX.as_second() as f64 - GREGORIAN_CYCLE,
+    )
+}
+
 /// The number of 400-year cycles to add to `seconds` to land inside jiff's range (a year
 /// within -9999..=9999), so dates far outside it read with the rules of an equivalent year.
 fn cycles_into_range(seconds: f64) -> f64 {
-    // A cycle short of each bound, so a shifted wall-clock time stays representable too.
-    let upper = jiff::Timestamp::MAX.as_second() as f64 - GREGORIAN_CYCLE;
-    let lower = jiff::Timestamp::MIN.as_second() as f64 + GREGORIAN_CYCLE;
+    let (lower, upper) = readable_range();
     if seconds > upper {
         -((seconds - upper) / GREGORIAN_CYCLE).ceil()
     } else if seconds < lower {
@@ -1550,12 +1644,15 @@ struct BrokenDown {
 }
 
 fn broken_down(seconds: f64) -> BrokenDown {
-    let days = (seconds / 86400.0).floor() as i64;
-    let rest = seconds - days as f64 * 86400.0;
+    let whole = seconds.floor();
+    let fraction = seconds - whole;
+    let whole = whole as i64;
+    let days = whole.div_euclid(86400);
+    let rest = whole.rem_euclid(86400);
     let (year, month, day) = civil_from_days(days);
-    let hour = (rest / 3600.0).floor() as i64;
-    let minute = ((rest - hour as f64 * 3600.0) / 60.0).floor() as i64;
-    let second = rest - hour as f64 * 3600.0 - minute as f64 * 60.0;
+    let hour = rest / 3600;
+    let minute = rest / 60 % 60;
+    let second = (rest % 60) as f64 + fraction;
     let weekday = (days + 4).rem_euclid(7);
     let yearday = days - days_from_civil(year, 1, 1);
     BrokenDown {
@@ -1956,16 +2053,29 @@ unsafe fn posixlt_from_seconds(seconds: &[f64], tz: &str) -> R<Sexp> {
         tz.to_owned()
     };
     let utc = name == "UTC" || name == "GMT";
+    let mut clock = ZoneClock::new(&zone);
+    let second = values::reals_mut(fields[0]);
+    let [minute, hour, day, month, year, weekday, yearday, isdst] =
+        std::array::from_fn(|field| values::ints_mut(fields[field + 1]));
+    let offsets = values::ints_mut(fields[10]);
     for (index, &value) in seconds.iter().enumerate() {
         // A year beyond the integer range cannot be broken down either, so it is kept like a
         // non-finite time.
         if beyond_broken_down_range(value) {
             // GNU R keeps a non-finite time, including NA versus NaN, in `sec`.
-            values::reals_mut(fields[0])[index] = value;
-            for &field in &fields[1..8] {
-                values::ints_mut(field)[index] = NA_INTEGER;
+            second[index] = value;
+            for field in [
+                &mut *minute,
+                &mut *hour,
+                &mut *day,
+                &mut *month,
+                &mut *year,
+                &mut *weekday,
+                &mut *yearday,
+            ] {
+                field[index] = NA_INTEGER;
             }
-            values::ints_mut(fields[8])[index] = -1;
+            isdst[index] = -1;
             // UTC and GMT name themselves and have a known offset even for a missing time.
             let (zone_name, offset) = if utc {
                 (name.as_str(), 0)
@@ -1973,22 +2083,26 @@ unsafe fn posixlt_from_seconds(seconds: &[f64], tz: &str) -> R<Sexp> {
                 ("", NA_INTEGER)
             };
             values::set_elt(fields[9], index, values::mkchar(zone_name)?);
-            values::ints_mut(fields[10])[index] = offset;
+            offsets[index] = offset;
             continue;
         }
-        let (offset, dst, abbreviation) = zone.offset_at(value);
-        let time = broken_down(value + offset as f64);
-        values::reals_mut(fields[0])[index] = time.second;
-        values::ints_mut(fields[1])[index] = time.minute as i32;
-        values::ints_mut(fields[2])[index] = time.hour as i32;
-        values::ints_mut(fields[3])[index] = time.day as i32;
-        values::ints_mut(fields[4])[index] = time.month as i32 - 1;
-        values::ints_mut(fields[5])[index] = time.year as i32 - 1900;
-        values::ints_mut(fields[6])[index] = time.weekday as i32;
-        values::ints_mut(fields[7])[index] = time.yearday as i32;
-        values::ints_mut(fields[8])[index] = dst as i32;
-        values::set_elt(fields[9], index, values::mkchar(abbreviation.as_str())?);
-        values::ints_mut(fields[10])[index] = offset;
+        clock.set(value);
+        let time = broken_down(value + clock.offset as f64);
+        second[index] = time.second;
+        minute[index] = time.minute as i32;
+        hour[index] = time.hour as i32;
+        day[index] = time.day as i32;
+        month[index] = time.month as i32 - 1;
+        year[index] = time.year as i32 - 1900;
+        weekday[index] = time.weekday as i32;
+        yearday[index] = time.yearday as i32;
+        isdst[index] = clock.dst as i32;
+        let label = match clock.label {
+            Some(label) => label,
+            None => *clock.label.insert(values::mkchar(&clock.abbreviation)?),
+        };
+        values::set_elt(fields[9], index, label);
+        offsets[index] = clock.offset;
     }
     let list = values::list_vector(&fields)?;
     let field_names = string_vector(&POSIXLT_NAMES)?;
@@ -2161,6 +2275,7 @@ fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -
     };
     let honors_isdst = name != "UTC" && name != "GMT";
     let isdst = Column::of(context, list, 8)?;
+    let mut clock = ZoneClock::new(&zone);
     for (position, value) in seconds.iter_mut().enumerate() {
         let flag = if !honors_isdst {
             -1
@@ -2168,7 +2283,7 @@ fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -
             let flag = isdst.at(context, position);
             if flag.is_nan() { -1 } else { flag as i32 }
         };
-        *value = zone.local_to_utc(*value, flag);
+        *value = clock.local_to_utc(*value, flag);
     }
     Ok(seconds)
 }
@@ -3094,16 +3209,20 @@ fn match_name(input: &mut &str, names: &[&str]) -> Option<usize> {
 /// A field of at most `max_digits` digits, after leading spaces.
 fn number(input: &mut &str, max_digits: usize) -> Option<i64> {
     let trimmed = input.trim_start_matches(' ');
-    let digits = trimmed
-        .chars()
-        .take(max_digits)
-        .take_while(char::is_ascii_digit)
-        .count();
+    let mut value = 0;
+    let mut digits = 0;
+    for byte in trimmed.bytes().take(max_digits) {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        value = value * 10 + i64::from(byte - b'0');
+        digits += 1;
+    }
     if digits == 0 {
         return None;
     }
     *input = &trimmed[digits..];
-    trimmed[..digits].parse().ok()
+    Some(value)
 }
 
 /// A `%z` offset in seconds. The error is true when the offset is well formed but beyond
@@ -3134,10 +3253,13 @@ fn parse_offset(input: &mut &str) -> Result<i64, bool> {
 unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
     let check_time_text = |charsxp: Sexp, role: &str| -> R<()> {
         values::refuse_bytes_in(charsxp)?;
-        if !charsxp.has_gp(gp::LATIN1) && std::str::from_utf8(charsxp.bytes()).is_err() {
+        if !charsxp.is_valid_utf8()
+            && !charsxp.has_gp(gp::LATIN1)
+            && std::str::from_utf8(charsxp.bytes()).is_err()
+        {
             return Err(error(format!("invalid multibyte {role} string")));
         }
-        if values::char_str(charsxp).chars().count() > 1000 {
+        if charsxp.bytes().len() > 1000 && values::char_str(charsxp).chars().count() > 1000 {
             return Err(error(format!("{role} string is too long")));
         }
         Ok(())
@@ -3185,13 +3307,14 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
             &mut warnings,
         )?);
     }
+    let mut clock = ZoneClock::new(&zone);
     let seconds: Vec<f64> = parsed
         .iter()
         .map(|time| match time {
             None => NA_REAL,
             Some(time) => match time.offset {
                 Some(offset) => time.whole - offset as f64,
-                None => zone.local_to_utc(time.whole, -1),
+                None => clock.local_to_utc(time.whole, -1),
             },
         })
         .collect();
@@ -3239,16 +3362,15 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
             values::set_elt(fields[9], index, values::mkchar("")?);
             continue;
         }
-        let (offset, _, _) = zone.offset_at(seconds[index]);
-        if seconds[index] + offset as f64 != time.whole {
+        clock.set(seconds[index]);
+        if seconds[index] + clock.offset as f64 != time.whole {
             // A time in a spring-forward gap keeps its wall-clock fields. Through R 4.3 it
             // reports the zone in force after the gap, where the wall clock read with the
             // earlier offset lands; from R 4.4 on its DST flag is unknown and its zone empty.
             let (dst, abbreviation) = if r_at_least(4, 4) {
                 (-1, Abbreviation::Unknown(""))
             } else {
-                let (_, dst, abbreviation) = zone.offset_at(seconds[index]);
-                (dst as i32, abbreviation)
+                (clock.dst as i32, Abbreviation::Unknown(&clock.abbreviation))
             };
             let wall = broken_down(time.whole);
             values::ints_mut(fields[1])[index] = wall.minute as i32;

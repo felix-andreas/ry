@@ -66,7 +66,9 @@
 
 ## Measured and not taken
 
-- Merging the 40 copies of the call path: 1.5% fewer L1 instruction misses and 0.2% fewer instructions; one out-of-line push and pop costs 1.7% more instructions. The misses are spread over all code.
+- Specializing the call path by site class (40 copies): 0.1% fewer instructions, and 2.0% more L1 instruction misses and 5.7% more L2 instruction misses than one copy (finbench sample).
+- Rust bodies for base R closures (`identical`, `match`, `inherits`, `getOption` and ten more): no change on finbench (12,407M and 12,409M instructions), because the compiler already inlines the safe internals and planned calls are cheap.
+- Another nursery size: 1 MB to 32 MB is level with the default at best and 23% slower at worst on the finbench sample.
 - Constant-time `Sys.getenv` and `options`: 1.5 to 1.9% of a testthat run at best.
 - A leaner `format()`: 2.5% of one workload, already about 7x faster than GNU R.
 - A builtin path for `Rf_eval` and a cheaper protect stack: about 1.8%.

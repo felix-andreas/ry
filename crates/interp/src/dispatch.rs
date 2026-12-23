@@ -436,7 +436,9 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
             match key {
                 Written::Row(row) => {
                     if let Some(row) = cache.rows.get(row as usize) {
-                        mark_row(row, marker);
+                        for object in row_objects(row) {
+                            marker.mark(object);
+                        }
                     }
                 }
                 Written::Name(key) => {
@@ -446,7 +448,9 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
                 }
                 Written::Dispatch(slot) => {
                     if let Some(Some(row)) = cache.dispatches.get(slot as usize) {
-                        row.mark(marker);
+                        for object in row.objects() {
+                            marker.mark(object);
+                        }
                     }
                 }
                 Written::S4Site(generic) => {
@@ -471,18 +475,22 @@ unsafe fn trace_every_entry(cache: &MethodCache, marker: &mut heap::Marker<'_>) 
     for &(_, class) in cache.names.keys() {
         marker.mark(class);
     }
-    for row in &cache.rows {
-        mark_row(row, marker);
+    for object in cache.rows.iter().flat_map(row_objects) {
+        marker.mark(object);
     }
-    for row in cache.dispatches.iter().flatten() {
-        row.mark(marker);
+    for object in cache
+        .dispatches
+        .iter()
+        .flatten()
+        .flat_map(|row| row.objects())
+    {
+        marker.mark(object);
     }
 }
 
-unsafe fn mark_row(row: &MethodRow, marker: &mut heap::Marker<'_>) {
-    for object in [row.string, row.top, row.table, row.cell] {
-        marker.mark(object);
-    }
+/// The objects `row` keeps alive.
+fn row_objects(row: &MethodRow) -> [Sexp; 4] {
+    [row.string, row.top, row.table, row.cell]
 }
 
 /// The row of `symbol`, made when it has none.
@@ -952,7 +960,7 @@ unsafe fn method_symbol(generic: &str, class: &str) -> R<Sexp> {
 /// The dispatch variables a method frame gets.
 type Vars = SmallVec<[(Sexp, Sexp); 6]>;
 
-unsafe fn dispatch_vars(strings: &MethodStrings, call_env: Sexp, def_env: Sexp) -> Vars {
+fn dispatch_vars(strings: &MethodStrings, call_env: Sexp, def_env: Sexp) -> Vars {
     let symbols = symbols();
     Vars::from_buf([
         (symbols.dot_generic, strings.generic),
@@ -982,7 +990,7 @@ struct Found {
 }
 
 impl Found {
-    unsafe fn of(method: S3Method, call_env: Sexp, def_env: Sexp) -> Found {
+    fn of(method: S3Method, call_env: Sexp, def_env: Sexp) -> Found {
         Found {
             method: method.function,
             method_name: method.strings.name,
@@ -1047,7 +1055,7 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
     let object = if call.len() >= 2 {
         eval::eval(call.arg(1), env)?
     } else {
-        dispatch_argument(function, &promargs)?
+        value_of(dispatch_operand(function, &promargs)?)?
     };
     let found = generic_method(
         call.call,
@@ -1380,24 +1388,19 @@ impl DispatchKey {
 }
 
 impl DispatchRow {
-    unsafe fn mark(&self, marker: &mut heap::Marker<'_>) {
+    /// The objects the row keeps alive.
+    fn objects(&self) -> impl Iterator<Item = Sexp> {
         let key = &self.key;
-        for object in [
+        let held = [
             key.generic,
             key.enclosure,
             key.lookup,
             self.method,
             self.body,
             self.formals,
-        ] {
-            marker.mark(object);
-        }
-        for &class in &key.classes {
-            marker.mark(class);
-        }
-        for &(_, value) in &self.vars {
-            marker.mark(value);
-        }
+        ];
+        let values = self.vars.iter().map(|&(_, value)| value);
+        held.into_iter().chain(key.classes).chain(values)
     }
 }
 
@@ -1406,15 +1409,6 @@ impl DispatchRow {
 unsafe fn lookup_stamps(names: &[Sexp]) -> u64 {
     let heap = crate::heap();
     names.iter().map(|&name| heap.lookup_stamp(name)).sum()
-}
-
-/// Whether dispatches from `env` are kept: it is and stays its own top environment, so that no
-/// frame of a running function takes part in the lookup.
-unsafe fn kept_scope(env: Sexp) -> bool {
-    env == values::global_env()
-        || env == values::base_env()
-        || env == values::base_namespace()
-        || crate::envir::is_namespace(env)
 }
 
 /// Keeps the dispatch `key` describes, which found `found` for `object`, unless its lookup read
@@ -1427,6 +1421,14 @@ unsafe fn keep_dispatch(
     call: Sexp,
     args: &[Arg],
 ) -> R<()> {
+    // An environment that is and stays its own top environment, so that no frame of a running
+    // function takes part in the lookup.
+    let kept_scope = |env: Sexp| {
+        env == values::global_env()
+            || env == values::base_env()
+            || env == values::base_namespace()
+            || crate::envir::is_namespace(env)
+    };
     if found.method.kind() != SexpType::Closure
         || !kept_scope(key.lookup)
         || !kept_scope(key.enclosure)
@@ -1658,12 +1660,6 @@ unsafe fn lookup_generic_definition(
     Ok(None)
 }
 
-/// The object `UseMethod` and `NextMethod` dispatch on when the call names none: the value of
-/// [`dispatch_operand`].
-unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
-    value_of(dispatch_operand(function, args)?)
-}
-
 /// The argument whose value `UseMethod` and `NextMethod` dispatch on, unforced, found as GNU
 /// R's `GetObject` finds it: among the arguments as the call passed them, the one tagged with
 /// the first formal's name (exactly, then partially), else the first untagged one, else the
@@ -1832,7 +1828,7 @@ unsafe fn do_nextmethod(call: &Call<'_>) -> R<Sexp> {
     let mut classes = read(symbols.dot_class)?;
     if classes == unbound() {
         let args: eval::Args = crate::frame_args(interp(), position).into();
-        let object = dispatch_argument(function, &args)?;
+        let object = value_of(dispatch_operand(function, &args)?)?;
         classes = get_attr(object, symbols.class);
         if classes == nil() {
             return Err(error("object not specified"));

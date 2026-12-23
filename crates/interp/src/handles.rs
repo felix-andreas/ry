@@ -16,7 +16,7 @@ pub use heap::handle::{
 use {
     crate::{
         PooledReference, TaskCallbackRoutine,
-        base_fast_paths::{ClosureFrame, RoutineEntry},
+        base_fast_paths::ClosureFrame,
         builtin_libraries::NativeCall,
         builtins::{Arg, BuiltinFn, Call},
         bytecode,
@@ -6100,18 +6100,6 @@ pub fn call_kernel<'s>(
     }
 }
 
-/// The value of the direct routine `code` on `args`, or `None` when it declines.
-#[inline]
-pub fn call_routine<'s>(
-    context: &mut Cx<'s>,
-    code: RoutineEntry,
-    args: &[Tagged<'s>],
-) -> R<Option<Local<'s>>> {
-    // SAFETY: the handles keep the arguments alive, the routine may allocate, which `&mut Cx`
-    // permits, and its result is rooted before anything else allocates.
-    unsafe { Ok(code(raw_arguments(args))?.map(|value| rooted(context, value))) }
-}
-
 /// The value `argument` stands for when reading it runs no R code: a value, a forced promise's
 /// value, or what [`crate::eval::settle_without_code`] settles an unforced promise to; `None`
 /// for an empty argument or a promise whose reading would run code.
@@ -6150,26 +6138,6 @@ pub fn unserialize<'s>(context: &mut Cx<'s>, stream: &[u8]) -> R<Local<'s>> {
     unsafe {
         let value = crate::serialize::unserialize(stream, values::nil())?;
         Ok(rooted(context, value))
-    }
-}
-
-/// Records the call of `function` with `args` that a native entry finished, for a profile.
-#[cold]
-pub fn count_native_call(_context: &mut Cx<'_>, function: Local<'_, Closure>, args: &[Tagged<'_>]) {
-    // SAFETY: the closure and the arguments are rooted, and the profile only records them.
-    unsafe { crate::eval::count_package_call(function.raw(), None, raw_arguments(args)) }
-}
-
-/// Sets or clears the [`gp::NATIVE_ENTRY`] mark of `function`, and keeps a marked closure alive
-/// for the rest of the session.
-pub fn mark_native_entry(_context: &mut Cx<'_>, function: Local<'_, Closure>, marked: bool) {
-    // SAFETY: the closure is rooted, the mark is a header bit, and preserving it changes the
-    // heap's roots, which `&mut Cx` permits.
-    unsafe {
-        function.raw().set_gp_bits(gp::NATIVE_ENTRY, marked);
-        if marked {
-            crate::heap().preserve(function.raw());
-        }
     }
 }
 

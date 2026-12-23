@@ -266,7 +266,6 @@ pub mod gp {
     pub const DISPATCH_VARIABLE: u16 = 1 << 12;
     /// Enclosure chain may reach emptyenv without passing base; inherited from enclosure.
     pub const DETACHED: u16 = 1 << 11;
-    pub const NATIVE_ENTRY: u16 = 1 << 11;
     pub const TYPED_DEFINITION: u16 = 1 << 12;
     pub const CHECKED_PROMISE: u16 = 1 << 12;
     pub const ARGUMENT_REFERENCE: u16 = 1 << 13;
@@ -277,11 +276,10 @@ pub mod gp {
     pub const CLOSURE_MAYBE_JIT: u16 = 1 << 6;
     pub const CLOSURE_NO_JIT: u16 = 1 << 5;
     /// Every bit a closure can carry; no two may share a position.
-    pub const CLOSURE_BITS: [u16; 7] = [
+    pub const CLOSURE_BITS: [u16; 6] = [
         S4_OBJECT,
         CLOSURE_NO_JIT,
         CLOSURE_MAYBE_JIT,
-        NATIVE_ENTRY,
         CLOSURE_TRACE,
         CLOSURE_STEP,
         CLOSURE_DEBUG,

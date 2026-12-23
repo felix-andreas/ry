@@ -7960,7 +7960,7 @@ pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usi
 /// speculates on the result records the type that breaks the speculation itself. The caller
 /// releases the handles the call leaves.
 #[inline(always)]
-pub unsafe fn call_compiled<const SITE: u8>(
+pub unsafe fn call_compiled(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
@@ -7968,12 +7968,10 @@ pub unsafe fn call_compiled<const SITE: u8>(
     enter: impl FnOnce(Sexp, usize, usize) -> R<Sexp>,
 ) -> StepEnd {
     let state = stepper.state(machine);
-    let planned = if *state.header == (*state.heap).known().nil {
-        push_planned_frame::<false, false, false, GUARDING, SITE>(state, pc, given)
-    } else {
-        push_planned_frame::<true, false, false, GUARDING, GENERIC_SITE>(state, pc, given)
-    };
-    let returned = match planned {
+    if activity::hooks() != 0 {
+        return step_call(stepper, pc);
+    }
+    let returned = match push_planned_frame(state, pc, given) {
         Planned::Declined => return step_call(stepper, pc),
         Planned::Left(references, result) => {
             if (*state.interp).references_used != references {
@@ -7989,21 +7987,14 @@ pub unsafe fn call_compiled<const SITE: u8>(
                 Ok(value)
                     if *register_address(frame.header) == nil()
                         && activity::hooks() == 0
-                        && (pop_planned_frame::<false, GUARDING>(
+                        && pop_planned_frame(
                             state,
                             frame.depth,
                             frame.header,
                             base,
                             frame.references,
                             value,
-                        ) || pop_planned_frame::<true, GUARDING>(
-                            state,
-                            frame.depth,
-                            frame.header,
-                            base,
-                            frame.references,
-                            value,
-                        )) =>
+                        ) =>
                 {
                     Ok(value)
                 }
@@ -8026,18 +8017,6 @@ pub unsafe fn call_compiled<const SITE: u8>(
             state.exit = Err(unwind);
             StepEnd::Failed
         }
-    }
-}
-
-/// The class of the call site at `pc` in the code whose constants are `constants`, whose
-/// feedback word is `word` ([`GENERIC_SITE`] when its plan has none): the instance of the push
-/// each tier calls.
-#[inline]
-pub fn plan_class(constants: Sexp, pc: usize, word: i32) -> u8 {
-    let rows = &interp().bytecode.call_plans.rows;
-    match rows.get((word as usize).wrapping_sub(1)) {
-        Some(row) if word > 0 && row.owner == constants && row.site as usize == pc => row.class,
-        _ => GENERIC_SITE,
     }
 }
 
@@ -8083,17 +8062,8 @@ unsafe fn step_call(stepper: &mut Stepper, pc: usize) -> StepEnd {
             }
             entered => entered,
         }
-    } else if *state.header == (*state.heap).known().nil {
-        match call_fast::<false, false, false, GUARDING, GENERIC_SITE>(state, pc) {
-            None => call_fast::<false, true, false, GUARDING, GENERIC_SITE>(state, pc),
-            taken => taken,
-        }
     } else {
-        call_fast::<true, false, false, GUARDING, GENERIC_SITE>(state, pc)
-    };
-    let entered = match entered {
-        None if activity::summary_only() => call_summarized::<false>(state, pc),
-        entered => entered,
+        call_fast(state, pc)
     };
     match entered {
         Some(STOP) => {}
@@ -8570,9 +8540,6 @@ enum Flow {
     Goto(usize),
     /// Nowhere: the activation returns this value.
     Done(Sexp),
-    /// Nowhere: a prologue answered the call, and the activation returns this value without
-    /// running the rest of the body.
-    Answered(Sexp),
 }
 
 /// An op handler. Every instruction ends by tail-calling the handler of the next one, so the
@@ -8771,12 +8738,14 @@ unsafe fn enter_in_place(
     switch_to_callee(
         state,
         call_at,
-        function,
-        entered.header as usize,
-        slots,
-        entered.depth,
-        references,
-        loop_count(entered.value),
+        &PlannedFrame {
+            function,
+            header: entered.header as usize,
+            slots,
+            depth: entered.depth,
+            references,
+            loops: loop_count(entered.value),
+        },
     );
     let register_count = *pool_ints(state.constants, REGISTERS) as usize;
     if let Err(unwind) = reserve_registers(state.machine.base + register_count) {
@@ -8791,16 +8760,15 @@ unsafe fn enter_in_place(
 /// the body's `loops` loop states fit ([`in_place`]).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-unsafe fn switch_to_callee(
-    state: &mut Activation<'_, '_>,
-    call_at: usize,
-    function: Sexp,
-    header: usize,
-    slots: usize,
-    depth: u32,
-    references: u32,
-    loops: usize,
-) {
+unsafe fn switch_to_callee(state: &mut Activation<'_, '_>, call_at: usize, frame: &PlannedFrame) {
+    let PlannedFrame {
+        function,
+        header,
+        slots,
+        depth,
+        references,
+        loops,
+    } = *frame;
     let code = function.cdr();
     let bytecode = &mut (*state.interp).bytecode;
     let loop_mark = bytecode.loop_states.len();
@@ -8864,24 +8832,6 @@ unsafe fn scheduled_entry_in_place(state: &mut Activation<'_, '_>, entries: i32)
     // never moves), and reloads for the caller, so only a body that goes on in tier 0 reloads:
     // the tier may have started or stopped its recording.
     match event {
-        Some(TierExit::Finished(Ok(value))) => leave_fast::<false, false, GUARDING>(state, value)
-            .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
-            .or_else(|| {
-                if state.stepping {
-                    leave_fast::<false, true, GUARDING>(state, value)
-                        .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                if activity::summary_only() {
-                    leave_summarized(state, value)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| finished(state, Ok(value))),
         Some(TierExit::Finished(result)) => finished(state, result),
         Some(TierExit::Resume { pc, pending }) => {
             reload(state);
@@ -8916,6 +8866,11 @@ unsafe fn finished(state: &mut Activation<'_, '_>, result: R<Sexp>) -> usize {
 /// and goes on in the caller, or in the first caller further out that takes the unwind.
 #[inline(never)]
 unsafe fn resume_caller(state: &mut Activation<'_, '_>, mut result: R<Sexp>) -> usize {
+    if let Ok(value) = result
+        && let Some(next) = leave_fast(state, value)
+    {
+        return next;
+    }
     loop {
         let bytecode = &mut (*state.interp).bytecode;
         if bytecode.resumes.len() <= state.resume_base {
@@ -9159,11 +9114,6 @@ unsafe fn advance<const SINGLE: bool>(
         Ok(Flow::Next) => next,
         Ok(Flow::Goto(pc)) => pc,
         Ok(Flow::Done(value)) => finished(state, Ok(value)),
-        // The frame ends as `Return` ends one with nothing to run or keep on the way out,
-        // which `finished` would leave to the generic path.
-        Ok(Flow::Answered(value)) => leave_fast::<false, false, GUARDING>(state, value)
-            .or_else(|| leave_fast::<true, false, GUARDING>(state, value))
-            .unwrap_or_else(|| finished(state, Ok(value))),
         Err(unwind) => failed::<SINGLE>(state, at, unwind),
     }
 }
@@ -9347,7 +9297,7 @@ macro_rules! fast_paths {
             $(table[Op::$op as usize] = $name;)*
             table[Op::Argument as usize] = fast_get_var;
             table[Op::Subscript as usize] = fast_get_var;
-            table[Op::CallGeneric as usize] = fast_call_generic::<GENERIC_SITE>;
+            table[Op::CallGeneric as usize] = fast_call_generic;
             table[Op::CallRebinding as usize] = fast_call_rebinding;
             table[Op::Return as usize] = fast_return;
             table
@@ -9585,62 +9535,8 @@ unsafe fn settle_reference(promise: Sexp) -> Option<Sexp> {
 /// The fast handler of `CallGeneric`. Unlike the other fast paths, [`call_fast`] can end the
 /// activation the loop started with: an error the callee's entry raised, or the optimizing
 /// tier running the body whole and finishing it, answers [`STOP`].
-///
-/// The handler holds the path for a caller on its slots only. What that path leaves goes on
-/// in [`call_generic_by_name`], a tail call, so the rarer path adds no saved register to this
-/// one. A call under a hook flag leaves at the first test for [`call_generic_hooked`], so the
-/// paths after it test no flag, and a summarized call passes through no handler that declines
-/// it.
-///
-/// The instance for [`GENERIC_SITE`] is the handler. It leaves a site whose plan has a class
-/// ([`PlanRow::class`]) for that class's instance, whose push is specialized to it.
-unsafe fn fast_call_generic<const SITE: u8>(state: &mut Activation<'_, '_>, at: usize) {
-    if SITE == GENERIC_SITE {
-        if activity::hooks() != 0 {
-            become call_generic_hooked(state, at)
-        }
-        let feedback = pool_entry(state.constants, FEEDBACK);
-        if at + 1 < feedback.length() as usize {
-            let word = *feedback.data().cast::<i32>().add(at + 1);
-            let class = plan_class(state.constants, at, word);
-            if class != GENERIC_SITE {
-                become SITE_CALLS[class as usize](state, at)
-            }
-        }
-    }
-    if let Some(next) = call_fast::<false, false, false, UNHOOKED, SITE>(state, at) {
-        if next == STOP {
-            return;
-        }
-        dispatch!(state, next);
-    }
-    become call_generic_by_name(state, at)
-}
-
-/// The instances of [`fast_call_generic`] by site class, the generic one first.
-static SITE_CALLS: [Handler; 1 + SITE_CLASSES] = site_calls!(
-    0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33
-    34 35 36 37 38 39 40
-);
-
-macro_rules! site_calls {
-    ($($class:literal)*) => {
-        [$(fast_call_generic::<$class>),*]
-    };
-}
-use site_calls;
-
-/// `CallGeneric` from a frame that reads its variables by name, or at a site that passes
-/// `...` from a frame on its slots, through [`call_fast`] when it takes the call, and the
-/// generic handler for every call that no path took.
-#[inline(never)]
-unsafe fn call_generic_by_name(state: &mut Activation<'_, '_>, at: usize) {
-    let taken = if *state.header != (*state.heap).known().nil {
-        call_fast::<true, false, false, UNHOOKED, GENERIC_SITE>(state, at)
-    } else {
-        call_fast::<false, true, false, UNHOOKED, GENERIC_SITE>(state, at)
-    };
-    if let Some(next) = taken {
+unsafe fn fast_call_generic(state: &mut Activation<'_, '_>, at: usize) {
+    if let Some(next) = call_fast(state, at) {
         if next == STOP {
             return;
         }
@@ -9664,8 +9560,7 @@ unsafe fn generic_call_handler(state: &Activation<'_, '_>, at: usize) -> Handler
 /// whose slot of `target` holds a value no move handles ([`moves::extent`]), a call of a
 /// closure the site has a fast plan for is the ordinary call, which goes on in
 /// [`fast_call_generic`]. Every other one takes the generic handler, where a builtin updates
-/// the slot's value in place, a closure takes it as a move, and a closure with a native entry
-/// runs that.
+/// the slot's value in place, and a closure takes it as a move.
 unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
     let code = state.code;
     let function = *state.registers.add(*code.add(at + 2) as usize);
@@ -9673,7 +9568,6 @@ unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
     let plans = &(*state.interp).bytecode.call_plans;
     if *state.header == (*state.heap).known().nil
         && function.kind() == SexpType::Closure
-        && !function.has_gp(gp::NATIVE_ENTRY)
         && at + 1 < feedback.length() as usize
         && let word = *feedback.data().cast::<i32>().add(at + 1)
         && word > 0
@@ -9688,7 +9582,7 @@ unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
             if *slots.add(position) == target {
                 let value = *state.header.add(1 + position);
                 if !matches!(value.kind(), SexpType::Record | SexpType::List) && !value.is_array() {
-                    become fast_call_generic::<GENERIC_SITE>(state, at)
+                    become fast_call_generic(state, at)
                 }
                 break;
             }
@@ -9698,187 +9592,61 @@ unsafe fn fast_call_rebinding(state: &mut Activation<'_, '_>, at: usize) {
     become GENERIC_HANDLERS[Op::CallRebinding as usize](state, at)
 }
 
-/// `CallGeneric` while a hook flag is set: through [`call_summarized`] when the flag is a
-/// profile summary's and nothing else observes calls, and the generic handler otherwise.
+/// [`call_fast`] for the call at `at` under a hook flag: while a profile summary is collected
+/// and nothing else observes calls, the same path with the summary's records, which are the
+/// time the call takes as call setup and the samples that wait for the stack the call changes.
+#[cold]
 #[inline(never)]
-unsafe fn call_generic_hooked(state: &mut Activation<'_, '_>, at: usize) {
-    if activity::summary_only()
-        && let Some(next) = call_summarized::<false>(state, at)
-    {
-        if next == STOP {
-            return;
-        }
-        dispatch!(state, next);
+unsafe fn call_summarized(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
+    if !activity::summary_only() {
+        return None;
     }
-    become generic_call_handler(state, at)(state, at)
-}
-
-/// [`call_fast`] for the call at `at` while a profile summary is collected: the same path with
-/// the summary's records, which are the call's count, its body's entry count, the time the
-/// call takes as call setup, and the samples that wait for the stack the call changes.
-#[inline(never)]
-unsafe fn call_summarized<const DECLINED: bool>(
-    state: &mut Activation<'_, '_>,
-    at: usize,
-) -> Option<usize> {
     if activity::sample_ticked() {
         crate::profile_summary::resolve_samples(interp().frames.len());
     }
     let running = activity::current();
     activity::publish(Activity::CallSetup);
-    let taken = match call_fast::<false, false, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at) {
-        None if *state.header != (*state.heap).known().nil => {
-            call_fast::<true, false, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at)
-        }
-        None => call_fast::<false, true, DECLINED, SUMMARIZED, GENERIC_SITE>(state, at),
-        taken => taken,
-    };
+    let taken = enter_planned(state, at);
     activity::restore(running);
     taken
 }
 
-/// [`call_fast`] for the call at `at` of a closure whose native entry has just declined it
-/// ([`crate::base_fast_paths::native_entry_by_value`]), so the body runs after all: the call
-/// enters as a call of any other closure does, under a profile summary too.
-#[inline(never)]
-unsafe fn call_declined(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
-    if activity::hooks() != 0 {
-        return if activity::summary_only() {
-            call_summarized::<true>(state, at)
-        } else {
-            None
-        };
-    }
-    match call_fast::<false, false, true, UNHOOKED, GENERIC_SITE>(state, at) {
-        None if *state.header != (*state.heap).known().nil => {
-            call_fast::<true, false, true, UNHOOKED, GENERIC_SITE>(state, at)
-        }
-        None => call_fast::<false, true, true, UNHOOKED, GENERIC_SITE>(state, at),
-        taken => taken,
-    }
-}
-
-/// The fast handler of `Return`: [`return_fast`] for a frame that handed out no environment,
-/// and otherwise [`return_discarding`], a tail call for the reason [`fast_call_generic`] gives.
-/// A return under a hook flag leaves at the first test for [`return_hooked`].
+/// The fast handler of `Return`: [`leave_fast`], and the generic handler for the returns it
+/// leaves.
 unsafe fn fast_return(state: &mut Activation<'_, '_>, at: usize) {
-    if activity::hooks() != 0 {
-        become return_hooked(state, at)
-    }
-    if let Some(next) = return_fast::<false>(state, at) {
-        dispatch!(state, next);
-    }
-    become return_discarding(state, at)
-}
-
-/// `Return` from the callee of a stepped call ([`return_stepped`]), or from a frame that
-/// handed out an environment nothing holds any more ([`return_fast`]), and the generic handler
-/// for every return that neither path took. The stepped return is tested first, because it
-/// ends every closure call compiled code makes and its test is one load.
-#[inline(never)]
-unsafe fn return_discarding(state: &mut Activation<'_, '_>, at: usize) {
-    if state.stepping && return_stepped(state, at) {
-        return;
-    }
-    if let Some(next) = return_fast::<true>(state, at) {
-        dispatch!(state, next);
-    }
-    become GENERIC_HANDLERS[Op::Return as usize](state, at)
-}
-
-/// `Return` while a hook flag is set: through [`leave_summarized`] when the flag is a profile
-/// summary's and nothing else observes calls, and the generic handler otherwise, as
-/// [`call_generic_hooked`] is for a call.
-#[inline(never)]
-unsafe fn return_hooked(state: &mut Activation<'_, '_>, at: usize) {
-    if activity::summary_only() {
-        let value = *state.registers.add(*state.code.add(at + 1) as usize);
-        if let Some(next) = leave_summarized(state, value) {
-            if next == STOP {
-                return;
-            }
-            dispatch!(state, next);
-        }
-    }
-    become GENERIC_HANDLERS[Op::Return as usize](state, at)
-}
-
-/// [`leave_fast`] for the running activation while a profile summary is collected: the same
-/// exits with the summary's records, which are the census of package calls and the samples
-/// that wait for the stack the return changes. A stepped call's callee answers [`STOP`].
-#[inline(never)]
-unsafe fn leave_summarized(state: &mut Activation<'_, '_>, value: Sexp) -> Option<usize> {
-    if activity::sample_ticked() {
-        crate::profile_summary::resolve_samples(interp().frames.len());
-    }
-    leave_fast::<false, false, SUMMARIZED>(state, value)
-        .or_else(|| leave_fast::<true, false, SUMMARIZED>(state, value))
-        .or_else(|| {
-            if state.stepping {
-                leave_fast::<false, true, SUMMARIZED>(state, value)
-                    .or_else(|| leave_fast::<true, true, SUMMARIZED>(state, value))
-            } else {
-                None
-            }
-        })
-}
-
-/// How a compiled copy of [`call_fast`] or [`leave_fast`] treats the hook flags
-/// ([`activity::hooks`]). [`GUARDING`] tests them and declines under any. [`UNHOOKED`] tests
-/// nothing, because its handler left for the hooked one at its first instruction; a sampler's
-/// tick that arrives after that test waits for the next call or return, as one that arrives
-/// after a test here would. [`SUMMARIZED`] is the path while a profile summary is collected
-/// and nothing else observes calls, which the caller has checked
-/// ([`activity::summary_only`]): the same path with the summary's records, compiled apart so
-/// that a call without a summary carries none of them.
-const GUARDING: u8 = 0;
-const UNHOOKED: u8 = 1;
-const SUMMARIZED: u8 = 2;
-
-/// `Return` from the callee of a call the optimizing tier stepped ([`step_one`]), which hands
-/// the result back to compiled code: the exit [`return_fast`] takes, without [`eval::leave`].
-#[inline(never)]
-unsafe fn return_stepped(state: &mut Activation<'_, '_>, at: usize) -> bool {
     let value = *state.registers.add(*state.code.add(at + 1) as usize);
-    leave_fast::<false, true, GUARDING>(state, value)
-        .or_else(|| leave_fast::<true, true, GUARDING>(state, value))
-        .is_some()
+    if let Some(next) = leave_fast(state, value) {
+        if next == STOP {
+            return;
+        }
+        dispatch!(state, next);
+    }
+    become GENERIC_HANDLERS[Op::Return as usize](state, at)
 }
 
-/// `CallGeneric` of a closure whose site has a prepared plan ([`prepare_plan`]), while nothing
-/// observes calls: the call's frame is pushed ([`push_planned_frame`]) and the dispatch loop
-/// goes on in the callee's body. No Rust frame is entered. The const parameters are
-/// [`push_planned_frame`]'s; under [`SUMMARIZED`] the copy also counts the call and the
-/// callee's entry.
+/// `CallGeneric` of a closure whose site has a prepared plan ([`prepare_plan`]): the call's
+/// frame is pushed ([`push_planned_frame`]) and the dispatch loop goes on in the callee's body.
+/// No Rust frame is entered. `None` leaves the call to the generic handler.
 #[inline(always)]
-unsafe fn call_fast<
-    const BY_NAME: bool,
-    const SPREAD: bool,
-    const DECLINED: bool,
-    const HOOKS: u8,
-    const SITE: u8,
->(
-    state: &mut Activation<'_, '_>,
-    at: usize,
-) -> Option<usize> {
+unsafe fn call_fast(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
+    if activity::hooks() != 0 {
+        return call_summarized(state, at);
+    }
+    enter_planned(state, at)
+}
+
+/// [`call_fast`] once the hook flags are tested.
+#[inline(always)]
+unsafe fn enter_planned(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
     if state.resume_base == NO_RESUMES {
         return None;
     }
-    match push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS, SITE>(state, at, None) {
+    match push_planned_frame(state, at, None) {
         Planned::Declined => None,
         Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
         Planned::Pushed(frame) => {
-            switch_to_callee(
-                state,
-                at,
-                frame.function,
-                frame.header,
-                frame.slots,
-                frame.depth,
-                frame.references,
-                frame.loops,
-            );
-            if HOOKS == SUMMARIZED {
+            switch_to_callee(state, at, &frame);
+            if activity::enabled() {
                 activity::record(Counter::ClosureCalls);
                 count_code_entry(state.machine.code);
             }
@@ -9918,39 +9686,28 @@ struct PlannedFrame {
 /// and the call's frame is pushed. Nothing is matched and nothing is allocated unless the
 /// argument reference pool grows or the callee collects arguments in `...`.
 ///
-/// `BY_NAME` says where the arguments are read, and it must agree with the calling frame's
-/// header register. While the register is `NULL` the caller's code runs on its slots, an
-/// argument is a reference to a slot or to code compiled against the slots, and the callee
-/// finds its caller as the frame below its own. Otherwise the register holds the environment
-/// the caller reads by name (a slot frame that left its slots, or a body run in a heap
-/// frame), every argument is a reference over that environment, and the environment is the
-/// callee's caller. A call from the other kind of frame is left alone. The two are compiled
-/// apart so that the path from slots carries none of the other's tests.
+/// The calling frame's header register says where the arguments are read. While it is `NULL`
+/// the caller's code runs on its slots, an argument is a reference to a slot or to code
+/// compiled against the slots, and the callee finds its caller as the frame below its own.
+/// Otherwise the register holds the environment the caller reads by name (a slot frame that
+/// left its slots, or a body run in a heap frame), every argument is a reference over that
+/// environment, and the environment is the callee's caller.
 ///
-/// `SPREAD` says which sites the path takes: those whose plan is a spread plan
-/// ([`PLAN_SPREAD`]), from a frame on its slots, or all others. A spread plan's call first
-/// checks that the frame's `...` holds what the plan was made for, and then writes those
-/// arguments, which are the frame's caller's and pass on unchanged, where the site has `...`.
+/// A spread plan's call ([`PLAN_SPREAD`]) first checks that the frame's `...` holds what the
+/// plan was made for, and then writes those arguments, which are the frame's caller's and pass
+/// on unchanged, where the site has `...`.
 ///
 /// It does what [`op_call_generic`] does for the same call through [`collect_slot_arguments`]
 /// or [`eval::collect_arguments`], then
 /// [`eval::bind_plan`], [`eval::enter`] and [`enter_in_place`], and leaves every call that
-/// needs anything else to them: a debugger, an `Rprof` profile, a tracked move or a refused
-/// object system ([`activity::observers`]), a closure flagged for debugging or with a native
-/// entry, the namespace loader, `do.call`, a frame stack or register file that is full.
+/// needs anything else to them: a closure flagged for debugging, the namespace loader,
+/// `do.call`, a frame stack or register file that is full. The caller has checked that nothing
+/// but a profile summary observes calls ([`activity::observers`]).
 ///
-/// `DECLINED` takes a closure with a native entry, for the caller that has tried the entry
-/// ([`call_declined`]); every other copy leaves such a closure to the handler that tries it.
-///
-/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]).
-#[inline(always)]
-unsafe fn push_planned_frame<
-    const BY_NAME: bool,
-    const SPREAD: bool,
-    const DECLINED: bool,
-    const HOOKS: u8,
-    const SITE: u8,
->(
+/// One copy serves every site and both tiers. Copies with a site's facts as constants execute
+/// as many instructions and miss the instruction cache more (`decisions/runtime.md`).
+#[inline(never)]
+unsafe fn push_planned_frame(
     state: &mut Activation<'_, '_>,
     at: usize,
     given: Option<&[Option<Sexp>]>,
@@ -9963,18 +9720,16 @@ unsafe fn push_planned_frame<
     let feedback = pool_entry(state.constants, FEEDBACK);
     // The environment the calling frame reads by name, which is then where the arguments are
     // read and the callee's caller.
-    let caller_env = if BY_NAME { *state.header } else { nil };
-    if at + 1 >= feedback.length() as usize
-        || BY_NAME != (*state.header != nil)
-        || (HOOKS == GUARDING && activity::hooks() != 0)
-    {
+    let caller_env = *state.header;
+    let by_name = caller_env != nil;
+    if at + 1 >= feedback.length() as usize {
         return Planned::Declined;
     }
-    let fast = if BY_NAME {
+    let fast = if by_name {
         PLAN_FAST_BY_NAME
     } else {
         PLAN_FAST
-    } | if SPREAD { PLAN_SPREAD } else { 0 };
+    };
     let word = *feedback.data().cast::<i32>().add(at + 1);
     let function = *state.registers.add(*code.add(at + 2) as usize);
     let plans = &mut interp.bytecode.call_plans;
@@ -9992,23 +9747,14 @@ unsafe fn push_planned_frame<
         || (*row).site as usize != at
         || (*row).formals != function.car()
         || (*row).body != body
-        || (*row).flags & (fast | PLAN_SPREAD) != fast
-        || function.has_gp(
-            gp::CLOSURE_DEBUG
-                | gp::CLOSURE_STEP
-                | gp::CLOSURE_TRACE
-                | if DECLINED { 0 } else { gp::NATIVE_ENTRY },
-        )
+        || (*row).flags & fast == 0
+        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::CLOSURE_TRACE)
         || function == interp.namespace_loader
         || function == interp.do_call
     {
         return Planned::Declined;
     }
-    if SITE != GENERIC_SITE && (*row).class != SITE {
-        return push_planned_frame::<BY_NAME, SPREAD, DECLINED, HOOKS, GENERIC_SITE>(
-            state, at, given,
-        );
-    }
+    let spread = (*row).flags & PLAN_SPREAD != 0;
     let shape = (*row).shape;
     let (slots, loops) = (shape.slots as usize, (*row).loops as usize);
     let depth = interp.frames.len();
@@ -10023,39 +9769,16 @@ unsafe fn push_planned_frame<
     }
     let call_index = *code.add(at + 3) as usize;
     let references = interp.references_used;
-    // A specialized site binds each argument to the formal at its position.
-    let site_count = if SITE == GENERIC_SITE {
-        (*row).arguments as usize
-    } else {
-        const { site_arity(SITE) }
-    };
-    if SITE != GENERIC_SITE && syntax::testing::invariants_enabled() {
-        let plans = &interp.bytecode.call_plans;
-        let start = (*row).sources_at as usize;
-        let kinds_at = start + (*row).sources_len as usize;
-        assert_eq!(
-            site_class(
-                &plans.pool[kinds_at..kinds_at + (*row).arguments as usize],
-                &plans.pool[start..kinds_at],
-                shape.formals as usize,
-            ),
-            SITE,
-            "a call site's class matches its plan"
-        );
-    }
+    let site_count = (*row).arguments as usize;
     let pool = interp.bytecode.call_plans.pool.as_ptr();
     let sources = pool.add((*row).sources_at as usize);
-    let sources_len = if SITE == GENERIC_SITE {
-        (*row).sources_len as usize
-    } else {
-        site_count
-    };
+    let sources_len = (*row).sources_len as usize;
     let kinds = sources.add(sources_len);
-    let (dots, dots_count) = if SPREAD {
-        let spread = kinds.add(site_count);
-        let dots = *state.header.add(1 + *spread.add(SPREAD_SLOT) as usize);
-        let dots_count = *spread.add(SPREAD_COUNT) as usize;
-        let tags = spread.add(SPREAD_TAGS);
+    let (dots, dots_count) = if spread {
+        let words = kinds.add(site_count);
+        let dots = *state.header.add(1 + *words.add(SPREAD_SLOT) as usize);
+        let dots_count = *words.add(SPREAD_COUNT) as usize;
+        let tags = words.add(SPREAD_TAGS);
         let mut item = dots;
         for index in 0..dots_count {
             if item.kind() != SexpType::Dots
@@ -10089,7 +9812,7 @@ unsafe fn push_planned_frame<
                 Err(unwind) => return Planned::Left(interp.references_used, Err(unwind)),
             }
         };
-    let count = site_count - usize::from(SPREAD) + dots_count;
+    let count = site_count - usize::from(spread) + dots_count;
     let args_start = interp.frame_args.len();
     interp.frame_args.reserve(count);
     // Written past the stack's length, which moves once every argument is there. Until then
@@ -10112,7 +9835,7 @@ unsafe fn push_planned_frame<
     for index in 0..site_count {
         let expression = cell.car();
         let kind = *kinds.add(index);
-        if SPREAD && kind == ARGUMENT_DOTS {
+        if kind == ARGUMENT_DOTS {
             let mut item = dots;
             while item.kind() == SexpType::Dots {
                 args.add(written).write(Arg {
@@ -10125,21 +9848,20 @@ unsafe fn push_planned_frame<
             cell = cell.cdr();
             continue;
         }
-        let class = site_kind(SITE, const { site_kinds(SITE) }, index, kind);
-        let value = if class == SITE_VALUE {
+        let value = if kind == ARGUMENT_VALUE {
             expression
         } else {
             let eager_value = if !eager
-                || class == SITE_OTHER && kind < ARGUMENT_CODE
+                || kind < ARGUMENT_CODE
                 || written >= 64
                 || ((*row).never_eager & (1 << written) != 0
                     && !syntax::testing::invariants_enabled())
             {
                 None
-            } else if class == SITE_CODE {
+            } else if kind == ARGUMENT_CODE {
                 // Code that reads only the caller's slots computes the value the callee would
                 // force, since neither the callee nor the site's other arguments can assign.
-                if BY_NAME || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
+                if by_name || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
                     None
                 } else {
                     // Rooted, because the arguments bound after it allocate. The caller rooted
@@ -10181,9 +9903,9 @@ unsafe fn push_planned_frame<
                         }
                     }
                 }
-            } else if BY_NAME {
+            } else if by_name {
                 effects::eager_argument(expression, caller_env)
-            } else if class == SITE_SLOT {
+            } else if kind >= 0 {
                 let value = *state.header.add(1 + kind as usize);
                 if value == missing_value {
                     None
@@ -10199,81 +9921,17 @@ unsafe fn push_planned_frame<
             };
             // A spread plan was matched for arguments that are all given, and a variable
             // whose value is the empty argument reads as left out unless it stays a reference.
-            match eager_value.filter(|&value| !SPREAD || value != missing_value) {
+            match eager_value.filter(|&value| !spread || value != missing_value) {
                 Some(value) => {
                     eager_args |= 1 << written;
                     value
                 }
-                None => {
-                    let reference = if BY_NAME {
-                        if expression.kind() == SexpType::Bytecode {
-                            eval::env_code_reference(caller_env, expression)
-                        } else {
-                            eval::env_reference(caller_env, expression)
-                        }
-                    } else if class == SITE_CODE {
-                        // The pool's next reference, given back by the last call from this
-                        // site with the same code, needs only its target aimed.
-                        let index = interp.references_used as usize;
-                        match interp.references.get(index) {
-                            Some(&PooledReference { promise, target })
-                                if promise.refcount() == 1
-                                    && promise.tag() == expression
-                                    && promise.attrib() == target
-                                    && promise.gp()
-                                        & (eval::CODE_REFERENCE
-                                            | eval::PROMISE_SEEN
-                                            | eval::PROMISE_INTERRUPTED)
-                                        == eval::CODE_REFERENCE =>
-                            {
-                                debug_assert!(promise.car() == unbound);
-                                let aim = target.data().cast::<i32>();
-                                aim.write(owner as i32);
-                                aim.add(1).write(eval::NO_REFERENCE_SLOT as i32);
-                                aim.add(2).write(interp.frames[owner].slots as i32);
-                                interp.references_used += 1;
-                                activity::count(Counter::ArgumentReferences);
-                                Ok(promise)
-                            }
-                            _ => eval::code_reference(owner, expression),
-                        }
-                    } else {
-                        let slot = if kind >= 0 {
-                            kind as u32
-                        } else {
-                            eval::NO_REFERENCE_SLOT
-                        };
-                        // The pool's next reference, given back unforced by the last call that
-                        // used it and naming the same variable, needs only its target aimed.
-                        let index = interp.references_used as usize;
-                        match interp.references.get(index) {
-                            Some(&PooledReference { promise, target })
-                                if promise.refcount() == 1
-                                    && promise.cdr() == expression
-                                    && promise.tag() == nil
-                                    && promise.attrib() == target
-                                    && !promise
-                                        .has_gp(eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED) =>
-                            {
-                                debug_assert!(promise.car() == unbound);
-                                let aim = target.data().cast::<i32>();
-                                aim.write(owner as i32);
-                                aim.add(1).write(slot as i32);
-                                aim.add(2).write(interp.frames[owner].slots as i32);
-                                interp.references_used += 1;
-                                activity::count(Counter::ArgumentReferences);
-                                Ok(promise)
-                            }
-                            _ => eval::argument_reference(owner, slot, expression),
-                        }
-                    };
-                    match reference {
-                        Ok(reference) => reference,
-                        Err(unwind) => {
-                            return Planned::Left(references, Err(unwind));
-                        }
+                None => match site_reference(interp, owner, caller_env, kind, expression) {
+                    Ok(reference) => reference,
+                    Err(unwind) => {
+                        return Planned::Left(references, Err(unwind));
                     }
-                }
+                },
             }
         };
         args.add(written).write(Arg {
@@ -10284,7 +9942,7 @@ unsafe fn push_planned_frame<
         cell = cell.cdr();
     }
     interp.frame_args.set_len(args_start + count);
-    if SPREAD && syntax::testing::invariants_enabled() {
+    if spread && syntax::testing::invariants_enabled() {
         let collected = std::slice::from_raw_parts(args, count);
         let planned = std::slice::from_raw_parts(sources, sources_len);
         assert!(
@@ -10295,11 +9953,7 @@ unsafe fn push_planned_frame<
             "a spread plan disagrees with matching the call's arguments"
         );
     }
-    let formals = if SITE == GENERIC_SITE {
-        (shape.formals as usize).min(sources_len)
-    } else {
-        site_count
-    };
+    let formals = (shape.formals as usize).min(sources_len);
     // With no blocked formal, and every formal some first read follows bound to a plain atomic
     // value, `effects::demoted`'s shortcut demotes nothing and no argument goes into `...`.
     let keeps = eager_args != 0
@@ -10312,11 +9966,7 @@ unsafe fn push_planned_frame<
                 if index >= sources_len {
                     continue;
                 }
-                let source = if SITE == GENERIC_SITE {
-                    *sources.add(index)
-                } else {
-                    index as i32
-                };
+                let source = *sources.add(index);
                 if source < 0 {
                     if source != eval::LITERAL_DEFAULT {
                         break 'keeps false;
@@ -10402,8 +10052,8 @@ unsafe fn push_planned_frame<
             "the plan's order of evaluation demotes arguments the callee's keeps"
         );
         if demote != 0
-            && let Err(unwind) = demote_arguments::<BY_NAME, SPREAD>(
-                args, demote, first, kinds, site_count, dots_count, caller_env, owner,
+            && let Err(unwind) = demote_arguments(
+                interp, args, demote, first, kinds, site_count, dots_count, caller_env, owner,
             )
         {
             interp.frame_args.truncate(args_start);
@@ -10431,11 +10081,7 @@ unsafe fn push_planned_frame<
     let (mut missing, mut promised) = (0u64, 0u64);
     let (mut formal, mut formal_index) = (function.car(), 0);
     for index in 0..formals {
-        let source = if SITE == GENERIC_SITE {
-            *sources.add(index)
-        } else {
-            index as i32
-        };
+        let source = *sources.add(index);
         let value = if source >= 0 {
             (*args.add(source as usize)).value
         } else if source == eval::DOTS_SOURCE {
@@ -10475,7 +10121,7 @@ unsafe fn push_planned_frame<
         closures: interp.frame_closures.len() as u32,
         slots: header as u32,
         missing,
-        caller: if BY_NAME {
+        caller: if by_name {
             crate::NO_SLOTS
         } else {
             previous_owner
@@ -10509,12 +10155,68 @@ unsafe fn push_planned_frame<
     })
 }
 
+/// The reference a call passes for the argument `expression` of the kind `kind`: over
+/// `caller_env` when the calling frame reads its variables by name, and over the slots of the
+/// frame at `owner` when that is `NULL`.
+#[inline(always)]
+unsafe fn site_reference(
+    interp: &mut crate::Interp,
+    owner: usize,
+    caller_env: Sexp,
+    kind: i32,
+    expression: Sexp,
+) -> R<Sexp> {
+    if caller_env != nil() {
+        return if expression.kind() == SexpType::Bytecode {
+            eval::env_code_reference(caller_env, expression)
+        } else {
+            eval::env_reference(caller_env, expression)
+        };
+    }
+    let slot = if kind >= 0 {
+        kind as u32
+    } else {
+        eval::NO_REFERENCE_SLOT
+    };
+    // The pool's next reference, given back unforced by the last call that used it and naming
+    // the same code or variable, needs only its target aimed.
+    if let Some(&PooledReference { promise, target }) =
+        interp.references.get(interp.references_used as usize)
+        && promise.refcount() == 1
+        && promise.attrib() == target
+        && {
+            let state = promise.gp()
+                & (eval::CODE_REFERENCE | eval::PROMISE_SEEN | eval::PROMISE_INTERRUPTED);
+            if kind == ARGUMENT_CODE {
+                state == eval::CODE_REFERENCE && promise.tag() == expression
+            } else {
+                state == 0 && promise.cdr() == expression && promise.tag() == nil()
+            }
+        }
+    {
+        debug_assert!(promise.car() == unbound());
+        let aim = target.data().cast::<i32>();
+        aim.write(owner as i32);
+        aim.add(1).write(slot as i32);
+        aim.add(2).write(interp.frames[owner].slots as i32);
+        interp.references_used += 1;
+        activity::count(Counter::ArgumentReferences);
+        return Ok(promise);
+    }
+    if kind == ARGUMENT_CODE {
+        eval::code_reference(owner, expression)
+    } else {
+        eval::argument_reference(owner, slot, expression)
+    }
+}
+
 /// Binds the arguments at the positions `demote` names to references, as a call that binds
 /// none to values does (`effects::demoted`). `first` is the site's first argument cell.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn demote_arguments<const BY_NAME: bool, const SPREAD: bool>(
+unsafe fn demote_arguments(
+    interp: &mut crate::Interp,
     args: *mut Arg,
     demote: u64,
     first: Sexp,
@@ -10528,31 +10230,15 @@ unsafe fn demote_arguments<const BY_NAME: bool, const SPREAD: bool>(
     let mut written = 0;
     for index in 0..site_count {
         let kind = *kinds.add(index);
-        if SPREAD && kind == ARGUMENT_DOTS {
+        if kind == ARGUMENT_DOTS {
             written += dots_count;
-            cell = cell.cdr();
-            continue;
+        } else {
+            if written < 64 && demote & (1 << written) != 0 {
+                (*args.add(written)).value =
+                    site_reference(interp, owner, caller_env, kind, cell.car())?;
+            }
+            written += 1;
         }
-        if written < 64 && demote & (1 << written) != 0 {
-            let expression = cell.car();
-            (*args.add(written)).value = if BY_NAME {
-                if expression.kind() == SexpType::Bytecode {
-                    eval::env_code_reference(caller_env, expression)?
-                } else {
-                    eval::env_reference(caller_env, expression)?
-                }
-            } else if kind == ARGUMENT_CODE {
-                eval::code_reference(owner, expression)?
-            } else {
-                let slot = if kind >= 0 {
-                    kind as u32
-                } else {
-                    eval::NO_REFERENCE_SLOT
-                };
-                eval::argument_reference(owner, slot, expression)?
-            };
-        }
-        written += 1;
         cell = cell.cdr();
     }
     Ok(())
@@ -10641,62 +10327,40 @@ unsafe fn call_fast_left(
     }
 }
 
-/// `Return` from a body the dispatch loop entered in place, when the frame has nothing to run
-/// or keep on the way out: its code is still on the slots, no `on.exit`, nothing observing
-/// calls, and nothing left that names the environment it may have handed out. It does what
-/// [`finished`] does through [`eval::leave`] for such a frame and goes on after the caller's
-/// call instruction.
+/// Ends the running activation, which a call instruction entered in place, with `value`, and
+/// answers the caller's next instruction: the exit of a frame with nothing to run or keep on
+/// the way out, which does what [`finished`] does through [`eval::leave`] for such a frame.
+/// `None` when the exit needs [`eval::leave`].
 ///
-/// Without `DISCARD` it takes the frames that handed out no environment. With it, it takes
-/// the ones that did while their code stayed on the slots (a callee asked for its parent
-/// frame, or a promise or a closure was made over the frame): when nothing that outlives the
-/// frame names that environment ([`eval::outliving_cause`]) it dies here, as [`eval::leave`]
-/// would find.
+/// The callee of a call the optimizing tier stepped answers [`STOP`], with the step's outcome
+/// in [`Activation::exit`] and [`Activation::stepped`], as [`resume_caller`] leaves them.
 ///
 /// The value needs no root between the callee's registers and the caller's: giving up the
 /// slots' references frees nothing by itself, and nothing here allocates.
 #[inline(always)]
-unsafe fn return_fast<const DISCARD: bool>(
-    state: &mut Activation<'_, '_>,
-    at: usize,
-) -> Option<usize> {
-    let value = *state.registers.add(*state.code.add(at + 1) as usize);
-    leave_fast::<DISCARD, false, UNHOOKED>(state, value)
-}
-
-/// Ends the running activation, which a call instruction entered in place, with `value`, and
-/// answers the caller's next instruction: [`return_fast`]'s exit, which compiled code that ran
-/// the activation takes too. `None` when the exit needs [`eval::leave`].
-///
-/// With `STEPPED` it takes only the callee of a call the optimizing tier stepped, and answers
-/// [`STOP`] with the step's outcome in [`Activation::exit`] and [`Activation::stepped`], as
-/// [`resume_caller`] leaves them; without it, never that callee.
-///
-/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it also
-/// takes the summary's census of package calls.
-#[inline(always)]
-unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
-    state: &mut Activation<'_, '_>,
-    value: Sexp,
-) -> Option<usize> {
+unsafe fn leave_fast(state: &mut Activation<'_, '_>, value: Sexp) -> Option<usize> {
     let interp = &mut *state.interp;
     let nil = (*state.heap).known().nil;
     let count = interp.bytecode.resumes.len();
-    // A stepped call's callee returns to the optimizing tier, not to the caller's code.
-    let returns_to_tier = state.stepping && count == state.resume_base + 1;
-    if count <= state.resume_base
-        || returns_to_tier != STEPPED
-        || *state.header != nil
-        || (HOOKS == GUARDING && activity::hooks() != 0)
-    {
+    if count <= state.resume_base || *state.header != nil {
         return None;
     }
+    if activity::hooks() != 0 {
+        if !activity::summary_only() {
+            return None;
+        }
+        if activity::sample_ticked() {
+            crate::profile_summary::resolve_samples(interp.frames.len());
+        }
+    }
+    // A stepped call's callee returns to the optimizing tier, not to the caller's code.
+    let returns_to_tier = state.stepping && count == state.resume_base + 1;
     let resume = interp.bytecode.resumes.get_unchecked(count - 1);
     let (depth, references) = (resume.depth, resume.references);
     if depth == FORCING {
         return forced(state, Ok(value)).ok();
     }
-    if !pop_planned_frame::<DISCARD, HOOKS>(
+    if !pop_planned_frame(
         state,
         depth,
         state.machine.header,
@@ -10723,7 +10387,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     machine.loops = &mut *resume.loops;
     reload(state);
     let call_at = resume.call_at;
-    if STEPPED {
+    if returns_to_tier {
         // As in `resume_caller`: a failed speculation on the stepped call saw this result.
         state.feedback = pool_ints(state.constants, FEEDBACK);
     }
@@ -10731,7 +10395,7 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
     *state.registers.add(*state.code.add(call_at + 1) as usize) = value;
     release(state);
     let next = after_instruction(state.code, call_at);
-    if STEPPED {
+    if returns_to_tier {
         state.exit = Ok(nil);
         state.stepped = next;
         return Some(STOP);
@@ -10746,16 +10410,12 @@ unsafe fn leave_fast<const DISCARD: bool, const STEPPED: bool, const HOOKS: u8>(
 /// header register holds `NULL`. `false`, with nothing changed, when the frame has something
 /// to run or keep on the way out, which [`eval::leave`] does.
 ///
-/// Without `DISCARD` it takes the frames that handed out no environment. With it, it takes
-/// the ones that did while their code stayed on the slots (a callee asked for its parent
-/// frame, or a promise or a closure was made over the frame): when nothing that outlives the
-/// frame names that environment ([`eval::outliving_cause`]) it dies here, as [`eval::leave`]
-/// would find.
-///
-/// `HOOKS` is how the copy treats the hook flags ([`GUARDING`]); under [`SUMMARIZED`] it also
-/// takes the summary's census of package calls.
-#[inline(always)]
-unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
+/// A frame can have handed out its environment while its code stayed on the slots (a callee
+/// asked for its parent frame, or a promise or a closure was made over the frame). When nothing
+/// that outlives the frame names that environment ([`eval::outliving_cause`]) it dies here, as
+/// [`eval::leave`] would find.
+#[inline(never)]
+unsafe fn pop_planned_frame(
     state: &Activation<'_, '_>,
     depth: u32,
     header: usize,
@@ -10772,13 +10432,14 @@ unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
     let depth = depth as usize;
     let frame = &interp.frames[depth - 1];
     let pending = frame.pending.raw();
-    if !frame.on_exit.is_empty() || DISCARD == (pending == nil) {
+    let handed_out = pending != nil;
+    if !frame.on_exit.is_empty() {
         return false;
     }
     debug_assert!(frame.env.raw() == nil && frame.slots as usize == header);
     // A counted reference to the environment may be one that dies with the frame, such as a
     // closure only the frame's slots hold, which `outliving_cause` works out.
-    let outlived = DISCARD
+    let outlived = handed_out
         && (pending.refcount() != 0 || value == pending || heap.is_preserved(pending))
         && match eval::outliving_cause(depth - 1, value) {
             Some(cause) => {
@@ -10794,15 +10455,15 @@ unsafe fn pop_planned_frame<const DISCARD: bool, const HOOKS: u8>(
             None => false,
         };
     let frame = &interp.frames[depth - 1];
-    if HOOKS == SUMMARIZED {
+    if activity::enabled() {
         let args = interp.frame_args.get_unchecked(frame.args as usize..);
         eval::count_package_call(frame.function.raw(), Some(frame), args);
     }
-    if DISCARD && !outlived {
+    if handed_out && !outlived {
         crate::forget_pending_closures(interp, depth - 1);
         heap.discard_frame(pending, value);
     }
-    if DISCARD {
+    if handed_out {
         pending.set_gp_bits(gp::COMPILED_FRAME, false);
     }
     let frame = &interp.frames[depth - 1];
@@ -12480,7 +12141,7 @@ unsafe fn op_prologue(state: &mut Activation<'_, '_>, instruction: Instruction) 
     let value = result?;
     instruction.output(0, value);
     Ok(if finished {
-        Flow::Answered(value)
+        Flow::Done(value)
     } else {
         Flow::Next
     })
@@ -12492,43 +12153,6 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
     let call = state.constant(instruction, 2);
     let value = if function.kind() == SexpType::Closure {
         let arguments = closure_arguments(state, instruction, call)?;
-        if function.has_gp(gp::NATIVE_ENTRY)
-            && let Some(value) = if state.in_slots() {
-                crate::base_fast_paths::native_entry_by_value(
-                    function,
-                    arguments,
-                    true,
-                    |symbol, forced| {
-                        // R code a promise the entry forced ran can give the frame an
-                        // environment.
-                        if forced && !state.in_slots() {
-                            return None;
-                        }
-                        handles::reading(|context| {
-                            slot_eager_value(context, RunningFrame { state }, Gc::adopt(symbol))
-                                .map(|value| value.raw())
-                        })
-                    },
-                )?
-            } else {
-                let env = state.env(Reify::Site(Site::GenericCallNativeEntry))?;
-                crate::base_fast_paths::native_entry_by_value(
-                    function,
-                    arguments,
-                    true,
-                    |symbol, _| effects::eager_argument(symbol, env),
-                )?
-            }
-        {
-            state.record(instruction.at, value);
-            instruction.output(0, value);
-            return Ok(Flow::Next);
-        }
-        if function.has_gp(gp::NATIVE_ENTRY)
-            && let Some(next) = call_declined(state, instruction.at)
-        {
-            return Ok(Flow::Goto(next));
-        }
         // Binding a variable's value instead of a promise for it is invisible when the callee
         // cannot assign anything nor run R code before forcing it, nor look at the promise
         // (`substitute`, `missing`), and no handler can run R code in between. This path does
@@ -13126,9 +12750,6 @@ struct PlanRow {
     shape: eval::CallShape,
     /// How many `for` loops the body has.
     loops: u16,
-    /// The site class the arguments' kinds and sources make ([`site_class`]), set when the
-    /// plan prepares for a frame on its slots.
-    class: u8,
     flags: u8,
     /// The formals some formal's first read follows ([`effects::order_words`]'s second word),
     /// kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
@@ -13189,95 +12810,6 @@ const ARGUMENT_BY_NAME: i32 = -4;
 /// The kind of the `...` a spread plan's site passes ([`PLAN_SPREAD`]): the arguments the
 /// calling frame's `...` slot collected go in its place.
 const ARGUMENT_DOTS: i32 = -5;
-
-/// The [`push_planned_frame`] instance for any site. Every other instance is for a site
-/// class ([`PlanRow::class`]), numbered from 1 to [`SITE_CLASSES`]: sites whose arguments bind
-/// the formals at their positions, one each, with none passed through `...`. The classes of
-/// each argument count follow those of the count before, and within a count each argument's
-/// site kind ([`SITE_SLOT`], [`SITE_CODE`], [`SITE_VALUE`]) is a digit in base 3, the first
-/// argument's lowest.
-pub const GENERIC_SITE: u8 = 0;
-/// How many site classes there are: 1 + 3 + 9 + 27 for up to [`SITE_ARGUMENTS`].
-pub const SITE_CLASSES: usize = 40;
-/// The site kinds of an argument: any kind but these three, a variable in the caller's
-/// slots, code reading only them, and a value.
-const SITE_OTHER: u8 = 0;
-const SITE_SLOT: u8 = 1;
-const SITE_CODE: u8 = 2;
-const SITE_VALUE: u8 = 3;
-/// The most arguments a site class has.
-const SITE_ARGUMENTS: usize = 3;
-
-/// The class of a site whose arguments have the plan `kinds` and bind `sources`, called from
-/// a frame on its slots, or [`GENERIC_SITE`].
-fn site_class(kinds: &[i32], sources: &[i32], formals: usize) -> u8 {
-    if kinds.len() > SITE_ARGUMENTS
-        || formals != kinds.len()
-        || sources.len() != kinds.len()
-        || sources
-            .iter()
-            .enumerate()
-            .any(|(index, &source)| source != index as i32)
-    {
-        return GENERIC_SITE;
-    }
-    let mut class = 1 + (3usize.pow(kinds.len() as u32) - 1) / 2;
-    for (index, &kind) in kinds.iter().enumerate() {
-        let digit = match kind {
-            0.. => SITE_SLOT,
-            ARGUMENT_CODE => SITE_CODE,
-            ARGUMENT_VALUE => SITE_VALUE,
-            _ => return GENERIC_SITE,
-        };
-        class += (digit as usize - 1) * 3usize.pow(index as u32);
-    }
-    class as u8
-}
-
-/// How many arguments a site of the specialized class `class` passes.
-const fn site_arity(class: u8) -> usize {
-    let mut arity = 0;
-    let mut first = 1;
-    while class as usize >= first + 3usize.pow(arity as u32) {
-        first += 3usize.pow(arity as u32);
-        arity += 1;
-    }
-    arity
-}
-
-/// The site kind of the argument at `index` with the plan kind `kind`, a constant in a
-/// specialized instance, whose kinds are `kinds` ([`site_kinds`]).
-#[inline(always)]
-const fn site_kind(class: u8, kinds: u8, index: usize, kind: i32) -> u8 {
-    if class == GENERIC_SITE {
-        match kind {
-            0.. => SITE_SLOT,
-            ARGUMENT_CODE => SITE_CODE,
-            ARGUMENT_VALUE => SITE_VALUE,
-            _ => SITE_OTHER,
-        }
-    } else {
-        (kinds >> (2 * index)) & 3
-    }
-}
-
-/// The site kinds of a specialized class's arguments, two bits each, the first argument's
-/// lowest: a constant to shift where [`site_kind`] reads one.
-const fn site_kinds(class: u8) -> u8 {
-    if class == GENERIC_SITE {
-        return 0;
-    }
-    let arity = site_arity(class);
-    let mut digits = class as usize - 1 - (3usize.pow(arity as u32) - 1) / 2;
-    let mut kinds = 0;
-    let mut index = 0;
-    while index < arity {
-        kinds |= ((digits % 3) as u8 + 1) << (2 * index);
-        digits /= 3;
-        index += 1;
-    }
-    kinds
-}
 
 impl CallPlans {
     /// The plan `id` when it belongs to the site at `at` in the code whose constants are
@@ -13353,7 +12885,6 @@ impl CallPlans {
                     arguments: 0,
                     shape: eval::CallShape::default(),
                     loops: 0,
-                    class: GENERIC_SITE,
                     flags: 0,
                     order_reads: 0,
                     never_eager: 0,
@@ -13387,7 +12918,6 @@ impl CallPlans {
             arguments: u16::try_from(arguments).unwrap_or(u16::MAX),
             shape: *shape,
             loops: u16::try_from(loop_count(body)).unwrap_or(u16::MAX),
-            class: GENERIC_SITE,
             flags: if spread.is_empty() { 0 } else { PLAN_SPREAD },
             order_reads: 0,
             never_eager: 0,
@@ -13529,10 +13059,6 @@ unsafe fn prepare_plan(state: &Activation<'_, '_>, id: u32, arguments: Sexp) {
     }
     let start = (row.sources_at + row.sources_len) as usize;
     row.flags |= if on_slots { PLAN_FAST } else { 0 } | if by_name { PLAN_FAST_BY_NAME } else { 0 };
-    if on_slots && !spread {
-        let sources = &plans.pool[row.sources_at as usize..start];
-        row.class = site_class(&kinds, sources, row.shape.formals as usize);
-    }
     plans.pool[start..start + kinds.len()].copy_from_slice(&kinds);
     if let Some(slot) = dots_slot {
         plans.pool[start + kinds.len() + SPREAD_SLOT] = slot as i32;

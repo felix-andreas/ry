@@ -106,6 +106,8 @@ symbol_table! {
     comment = "comment",
     srcref = "srcref",
     srcfile = "srcfile",
+    file = "file",
+    refhook = "refhook",
     whole_srcref = "wholeSrcref",
     tmp = "*tmp*",
     vtmp = "*vtmp*",

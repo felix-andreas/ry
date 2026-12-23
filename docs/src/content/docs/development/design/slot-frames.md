@@ -330,7 +330,7 @@ empty environment and no binding cell.
   any other holder does. The list is ordered by frame, so a frame's closures are one run found
   from the end (`pending_closures_of`), and the frames that pop give theirs up from the end
   (`forget_pending_closures`). A return therefore never searches the list: a frame without an
-  environment has no entry, and `bytecode::return_fast` takes every such return whatever the
+  environment has no entry, and `bytecode::leave_fast` takes every such return whatever the
   frames below it hold. A frame that keeps a handler closure for a whole test would otherwise
   send every return above it down the general path.
 - **Return.** A closure dies with its frame when its reference count equals the number of the
@@ -546,7 +546,7 @@ code.
 ## The fast call path
 
 A closure call from compiled code that needs nothing but its arguments written and its frame
-pushed stays in the dispatch loop (`call_fast` and `return_fast` in `bytecode.rs`). It enters no
+pushed stays in the dispatch loop (`call_fast` and `leave_fast` in `bytecode.rs`). It enters no
 Rust frame, matches nothing, and allocates nothing unless the argument reference pool grows.
 
 - **Which sites.** A site whose plan is prepared (`prepare_plan`). The site prepares on a call
@@ -581,29 +581,25 @@ Rust frame, matches nothing, and allocates nothing unless the argument reference
   plan for, the instruction is the ordinary call followed by the store, so it takes this path
   (`fast_call_rebinding`): the callee's reference to the slot counts as a second holder, which
   is what a closure must see.
-- **Closures with a native entry.** A base closure such as `isTRUE`, `identical` or `unname`
-  has a native entry that answers a call whose arguments are plain values
-  (`base_fast_paths::native_entry_by_value`). The generic handler tries the entry first. When
-  the entry declines, because an argument is a call or an object, the body runs after all, and
-  the call enters through this path as a call of any other closure does (`call_declined`).
 - **What leaves the path.** A debugger, an `Rprof` sample that is due, the boundary-call recorder, a
   tracked move or a refused object system (`activity::hooks`), a closure flagged for debugging,
   stepping or tracing, the namespace loader, `do.call`, a full frame stack or register file, and
   a site's first calls, before its plan is stored and prepared. A site that met `PLAN_MISSES`
   closures it could not plan for stays on the generic path for good.
-- **Under a profile summary.** The call handler tests the hook flags before anything else and
-  leaves for a second handler when one is set. Under a summary alone that handler runs the same
-  path compiled with the summary's counts (`call_summarized`, `leave_summarized`): the closure
-  call, the package call and the body's entry. A summarized run therefore binds, runs and
-  returns a call exactly as an unsummarized run does.
-- **Return.** `return_fast` takes the return of a frame whose code is still on its slots, with
+- **Under a profile summary.** The path is the same code, which also counts the closure call,
+  the package call and the body's entry. A summarized run therefore binds, runs and returns a
+  call exactly as an unsummarized run does. Any other hook flag leaves the call to the generic
+  handler.
+- **One copy.** One push (`push_planned_frame`) and one pop (`pop_planned_frame`) serve every
+  site, callers on their slots and callers with an environment, and both tiers.
+- **Return.** `leave_fast` takes the return of a frame whose code is still on its slots, with
   no `on.exit` code and nothing observing calls. When the frame handed out an environment while
   its code stayed on the slots (a callee asked for its parent frame, or a promise or a closure
   was made over it), the return discards that environment when nothing that outlives the frame
   holds it: `outliving_cause` is asked whenever the environment has a counted reference, is the
   result or is held by `R_PreserveObject`. A function that defines a helper closure and calls it
   (`inner <- function() ...; inner()`) therefore returns here. When something does outlive the
-  frame, `return_fast` makes the environment complete with the cause it found (`lift_frame`) and
+  frame, `leave_fast` makes the environment complete with the cause it found (`lift_frame`) and
   finishes the return itself: it pops the frame and hands the environment to
   `Heap::release_frame`, as the general return does. A function that returns a closure
   (`function(n) function() n`) therefore returns here too. Only a lift that fails for want of

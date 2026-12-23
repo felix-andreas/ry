@@ -1097,13 +1097,6 @@ unsafe fn compile_in<'a>(
         if !every && !shape.may_run_natively() {
             return Err(Refusal(analysis::NEVER_NATIVE));
         }
-        if !every
-            && trigger == Trigger::HotEntry
-            && !shape.loops
-            && machine.function.has_gp(gp::NATIVE_ENTRY)
-        {
-            return Err(Refusal(analysis::NATIVE_ENTRY));
-        }
         // Without a closure call, the shape bounds what any plan of the body could save, so
         // it decides before the plan is made. A call may be inlined with a frame, whose callee
         // adds its own work, so only the plan says what such a body saves.

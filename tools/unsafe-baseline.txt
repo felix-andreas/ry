@@ -16,7 +16,7 @@
 176 crates/interp/src/arith.rs
 37 crates/interp/src/arrays.rs
 1 crates/interp/src/attribute_access.rs
-5 crates/interp/src/base_fast_paths.rs
+2 crates/interp/src/base_fast_paths.rs
 17 crates/interp/src/builtin_libraries.rs
 17 crates/interp/src/builtins.rs
 425 crates/interp/src/bytecode.rs
@@ -32,7 +32,7 @@
 32 crates/interp/src/debugger.rs
 45 crates/interp/src/deparse.rs
 68 crates/interp/src/dispatch.rs
-21 crates/interp/src/distributions.rs
+18 crates/interp/src/distributions.rs
 11 crates/interp/src/effects.rs
 9 crates/interp/src/element_access.rs
 23 crates/interp/src/envir.rs
@@ -41,7 +41,7 @@
 15 crates/interp/src/file_removal.rs
 41 crates/interp/src/fork.rs
 16 crates/interp/src/format.rs
-346 crates/interp/src/handles.rs
+343 crates/interp/src/handles.rs
 13 crates/interp/src/help_server.rs
 17 crates/interp/src/image.rs
 23 crates/interp/src/interp.rs
@@ -60,7 +60,7 @@
 48 crates/interp/src/platform.rs
 25 crates/interp/src/print.rs
 27 crates/interp/src/profile_summary.rs
-37 crates/interp/src/random.rs
+35 crates/interp/src/random.rs
 14 crates/interp/src/rd.rs
 71 crates/interp/src/records.rs
 8 crates/interp/src/replay.rs
