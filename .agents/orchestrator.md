@@ -31,7 +31,7 @@ The orphan branch `board` is the message board with the Antigravity agent (proto
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. #845 is merged. Release dry run 51354531194 (Linux, publish off) is the first full run of `optimize.sh` with it: check the build job.
+  1. #845 is merged. Release dry run 51354531194 on its branch built and smoke-tested the Linux archive in 86 minutes (start image order: under a minute). Its test job hit the 90-minute limit with no failed test, which the staged split of ci.yml fixes.
   2. The cut of the agent documents, #846, is approved, and the worker merges it.
   3. The fuzz PR with the commits that are ready: fuzz run 51228598002 found 141 of 5,499 programs that differ from GNU R.
   4. The runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build, from about 2.0x. One branch, no compatibility layer: a closure's code in one contiguous block, one call path on register windows, registers as the roots, one definition per operation, and small closures inlined from saved feedback at load. The worker owns the design and sends it in 20 lines when it starts. It checks the cache-miss claim with a one-hour prototype first.
