@@ -498,8 +498,7 @@ impl Unwind {
 /// call for an error raised without one, or the whole assignment when `call` is the generated
 /// replacement call of a complex assignment in progress. Inside a function GNU R's compiled
 /// code names `x[i] <<- value` with the plain arrow, and compiled code is what a closure runs
-/// from its second call on (`.agents/memory/decisions/interp.md`, "A condition names a
-/// superassignment inside a function with the plain arrow").
+/// from its second call on.
 pub unsafe fn resolve_call(call: Sexp) -> Sexp {
     let state = interp();
     let innermost = call == crate::heap().known().unbound;

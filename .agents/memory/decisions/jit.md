@@ -1,0 +1,31 @@
+# Tier 0, tier 1 and compiled code
+
+- **Two tiers, no baseline tier.** Tier 0's dispatch is 2.66% to 3.1% of a testthat run, which is all that baseline code can remove. Forced baseline ran 7.5% more instructions, because each step it hands to tier 0 costs more than tier 0 running it, and its code added instruction-cache pressure (about 30 bytes per instruction and body against 24 KB of shared handlers). Speed for untyped code comes from cheaper operations.
+- **Superinstructions do not pay.** Eight fused pairs covering 38.8% of dispatches moved instructions by 0.08%. Dispatch is threaded, so the lever is work per instruction.
+- **Removing repeated guards does not pay.** A repeat with nothing impure since is 1.5% of guards, and none is loop-invariant, because loop bodies make calls.
+- **Copy-and-patch was rejected**: a modest gain over a good interpreter, and stencils need a Clang build step.
+- **Untyped code is not compiled to machine code ahead of time.** Without a profile it is the baseline tier. Install-time native code covered 5 to 11% of package closures and measured neutral. Coverage is the lever, not faster native code.
+- **Bytecode is build output.** A cache keyed by content hash was rejected as a second copy that needs invalidation.
+- **Any call in a fast handler, even on a rare branch, makes the compiler save registers in the whole handler.** Rare variants are compiled apart and reached by a tail call.
+- **Passing tier 0's state as arguments with a returned struct was slower**: five values lived across every call, and every handler got a six-register prologue. So was outlining the bodies of instructions that call out (131k against 121.4k instructions for one `seq()`).
+- **The register window is cleared when it grows.** Without that the collector traces what a returned call left there, and finalizers run later than in GNU R (`bytecode__finalizer_under_wide_window`). A high-water mark was built, is sound, and was rejected for this reason.
+- **A frame written lazily was rejected.** The record costs 100 to 150 instructions a call, while every reader of `interp.frames` (unwinding, conditions, `sys.*`) would need a second representation.
+- **Native argument thunks in the constant pool were rejected**: its slots are tied to tier entry and to code-image serialization.
+- **A lazy argument is not settled when a frame is pushed.** One that is read after the callee ran R code must stay a reference.
+- **Quickening rewrites code words in place, never in a copy**, because feedback and deoptimization targets are keyed by position.
+- **Closures over one body share its code.** R6 copies each method into every object, and sharing took one program from 6,605 compiles to 246. A slot for code on the call object would grow every pairlist node by a fifth.
+- **Deoptimization returns to tier 0's loop and never calls into it**, or each deopt-and-reenter cycle nests native frames until the stack overflows.
+- **Guards stay, even where the checker proved a type.** A static `double` admits integers and logicals, and stubs claim scalars for functions that can return vectors. Dropping one saves a compare per read, and typed and untyped times were equal.
+- **A guard copies a compact sequence only up to 2^18 elements.** Without the bound, `typeof(seq_len(.Machine$integer.max))` copied 8 GB.
+- **An integer joined with a double stays a two-sided value.** R observes `typeof` and integer arithmetic, so widening is wrong.
+- **Compile decisions weigh cost against what the body does natively.** Never compiling loop-free bodies, or raising the threshold to 10,000 entries, lost the functional workload 19M instructions. Lower thresholds compile bodies that do not repay. Compiling at a back edge is impatient, because the loop is the hot code.
+- **The price of a body's own calls is above the measured cost.** At the measured 95 a recursive body compiles that runs slower. The price is 285.
+- **Failed compiles are retried for other call shapes.** A shallower native recursion can succeed.
+- **Cranelift `opt_level = "none"`, background compilation and an on-disk machine-code cache were rejected.** Lowering and register allocation dominate and `none` keeps both, and compiled code embeds heap pointers and speculation validated against the running state.
+- **Single-pass register allocation is for loop-free bodies only.** It made loop kernels 1.5 to 2.4x slower.
+- **Per-slot variables for a sequence's bounds, and speculating a sequence in the slot guard, were rejected.** Both cost at least what the reload costs. Expanding on the first read would differ from GNU R, which keeps the sequence compact.
+- **Tier 0 must not pay for code shared with tier 1**, because it runs nearly all builtin calls of a real workload. Testing arguments in compiled code with a cold second call saved 0.81% of one program and cost 0.02 to 0.18% on seven.
+- **A site's call class is a constant of the instance, not an encoded number.** Converting or decoding it per call cost the whole gain.
+- **`&str` compares and `nchar` as JIT operations were built and dropped.** They cut a compare from 2,400 to 235 instructions, and no program moved.
+- **Parked: cached cells for globals in top-level loops.** A prototype cut `s <- s + i` from 856 to 495 instructions (GNU R 249). The bar is 3% on a named workload.
+- **Parked: cheaper `withRestarts` set-up**, estimated at 1.5 to 2% of the conditions workload.

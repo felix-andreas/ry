@@ -1,11 +1,7 @@
 # syntax
 
-Read this before you change the lexer and parser. Cross-cutting traps live in `.agents/memory/MEMORY.md`.
-
-## Traps
-
 - **A parse error inside a `#:` comment is not an R syntax error** (`SyntaxError::in_annotation`, code `annotation`). The runtime's parser and the console's completeness test skip it, or a malformed comment stops a script GNU R would run.
-- **A function has one signature, resolved in `syntax::annotation` for checker and runtime alike**, and both spellings lower into one `Annotation`, so no checker path knows the spelling. A path that lowers a function from less than its file keeps the statement and the `#:` lines above it (`.agents/memory/decisions/syntax-semantics.md`, "A function has one signature, resolved in `syntax::annotation`").
+- **A function has one signature, resolved in `syntax::annotation` for checker and runtime alike**, and both spellings lower into one `Annotation`, so no checker path knows the spelling. A path that lowers a function from less than its file keeps the statement and the `#:` lines above it.
 - **Recovery stops at the statement boundary when the next line assigns** (`starts_new_statement`). `=` does not count, because inside a list it is a named argument.
 - **One mistake, one finding.** A lexer `ERROR_TOKEN` suppresses its statement's boundary report, and the `#:` grammar reports once per region (`error_unclosed`). Blame the incomplete construct, not where the search stopped.
 - **An unterminated quote ends at its first line break**, so typing a quote does not take the rest of the file out of analysis.

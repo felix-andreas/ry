@@ -758,12 +758,11 @@ The reason is that the objects were cheap. A binding cell, a promise or an envir
 small allocation, and the collector was 1.6% of the run, so 43 million fewer cells and 20 million
 fewer promises save little. What a call still pays for is matching its arguments, pushing and
 popping the frame record, and the bookkeeping this design adds in the objects' place (the
-reference pool, the escape check at return). The sources of the objects
-that are left are in `backlog.md`, "The call path after slot frames bind on demand".
+reference pool, the escape check at return).
 
 ## Prior decision
 
-`decisions/jit-ssa.md` ("Step 2 of the untyped roadmap") rejected slot frames when a plain call cost 3,968
+Slot frames were rejected when a plain call cost 3,968
 instructions and binding cells about 420 of them. That estimate covered values held inline with
 cells on demand, not frames without an environment, and it predates the testthat profile above,
 where frame work is about 2.2k instructions per call.

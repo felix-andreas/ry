@@ -113,7 +113,7 @@ const COMPILE_PER_WORD: u64 = 50_000;
 /// loop-free body pays [`ENTRY_COST`] only for the share of its calls its own calls do not
 /// make ([`saving_per_entry`]). Measured on a recursive tree walk, the direct path costs about
 /// 90 instructions a call more than tier 0's call and return, but at that difference a
-/// recursive body compiles that runs slower, so the price is higher (`decisions/jit-calls.md`).
+/// recursive body compiles that runs slower, so the price is higher.
 ///
 /// A closure call inlined with a frame of its own saves about [`SAVING_PER_FRAME`]: tier 0's
 /// call setup, its return and the dispatch between them, less the window and the activation

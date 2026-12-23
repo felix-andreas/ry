@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Prior art from new language implementations
-description: "What Roc, Bend, goose, Vx and Bun's compiler, the production JITs of JavaScriptCore (Bun), LuaJIT and V8, and Julia, Ř, Truffle, YJIT, Deegen, HHVM, Java's Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR do best (with CPython, PyPy, HotSpot and .NET in the verdict table), and which of their ideas ry's R runtime adopts, defers or rejects"
+description: "What Roc, Bend, goose, Vx, Rattle and Bun's compiler, the production JITs of JavaScriptCore (Bun), LuaJIT and V8, and Julia, Ř, Truffle, YJIT, Deegen, HHVM, Java's Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR do best (with CPython, PyPy, HotSpot and .NET in the verdict table), and which of their ideas ry's R runtime adopts, defers or rejects"
 tags: [runtime, memory-management, compilation, jit, type-system, ffi]
 status: draft
 generated: { by: ry-research-agent/1, at: 2026-10-31T16:00:00Z }
@@ -32,6 +32,10 @@ sources:
     resource: https://github.com/vx-lang/Vx
     title: "Vx repository: README.md, ROADMAP.md, docs/language_rules_for_a_parallel_compiler.md, www/book/src/quick-reference.md"
     last_modified: 2026-10-31T07:28:21-07:00
+  - id: rattle
+    resource: https://github.com/anthropics/rattle
+    title: "Rattle repository: rattle/README.md, rattle/docs/GUIDE.md, rattle/compiler/backend, rattle/compiler/interpreter, skills/rattle/SKILL.md"
+    last_modified: 2026-12-17T10:59:25-08:00
   - id: bun-aot
     resource: https://bun.sh/docs/compiler/aot
     title: "Bun documentation: the ahead-of-time compiler, and its internals page"
@@ -152,7 +156,7 @@ sources:
     last_modified: 2026-08-21T13:08:36-07:00
 ---
 
-This page studies four recent language implementations, one new compiler, the production JITs of
+This page studies five recent language implementations, one new compiler, the production JITs of
 JavaScriptCore, LuaJIT and V8, and a set of narrower reference points (Julia, Ř, Truffle, YJIT,
 Deegen, HHVM, Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR, plus CPython, PyPy,
 HotSpot and .NET in the table only) for ideas that ry's R runtime can use, and decides which ones it
@@ -176,7 +180,7 @@ refers to its steps.
 | Escape analysis, inspired by Bend's share inference | Bend | **Adopt, scoped** | Temporaries in compiled code that native code never sees |
 | Call-site specialization of known closures, inspired by lambda sets | Roc | **Adopt, scoped** | `lapply`, `vapply`, `Map`, `Reduce` in compiled code |
 | One IR feeding several backends | Roc | **Adopt** | Bytecode feeds the interpreter and the Cranelift tier |
-| A fast dev backend beside an optimizing one | Roc | **Built, measured and removed** | A Sparkplug-style baseline tier ran more instructions than tier 0, because tier 0's dispatch is only about 3% of the time (`decisions/jit-ssa.md`, "No baseline tier, and code images hold bytecode only") |
+| A fast dev backend beside an optimizing one | Roc | **Built, measured and removed** | A Sparkplug-style baseline tier ran more instructions than tier 0, because tier 0's dispatch is only about 3% of the time |
 | Static dispatch only | Roc | **Reject** | S3, S4 and R6 are dynamic; ry speculates on the class instead |
 | A top level that cannot perform effects | Roc | **Adopt, planned for strict mode** | A strict library file's top level holds only definitions and pure constants |
 | Purity inference: effectful types use `=>`, effectful names end in `!` | Roc | **Reject** | Freedom from effects stays a runtime body fact the JIT reads, outside the type |
@@ -194,11 +198,15 @@ refers to its steps.
 | Content-hashed identifiers | Vx | **Reject** | Bytecode and runtime summaries are install-time build output, so no cache needs a key |
 | LLVM and MLIR as the JIT backend | Vx | **Reject** | Compile latency; Cranelift is the choice |
 | Macros | Vx (`macro_rules`), Bend (templates) | **Reject** | ry has no macros, for checking speed; R's own non-standard evaluation keeps working |
+| Find the optimizer pass that broke a program: run the same function before and after each pass | Rattle | **Adopt, planned** | The typed core's passes, in the fuzz tests of typed closures |
+| A budget per function for copies and inlining, spent on callees in loops and small ones first, independent of threads and of other functions | Rattle | **Adopt, planned** | The typed core's inlining and specialization |
+| A guide written for coding agents, shipped with the language | Rattle | **Adopt, planned** | A skill for writing typed ry |
+| Contracts and machine-checked proofs | Rattle | **Reject** | Typed ry stays small, and `I64` overflow and list bounds keep their run-time checks |
 | Types as facts (free) or guesses (one check), with a second compiled copy that reads a guess in place | Bun | **Adopt, keeping errors for non-conforming values** | Typed entry stubs (`typed-runtime.md`, "Facts and guesses") |
 | Whole-program value tracking | Bun | **Adopt per namespace** | The typed core of a locked namespace or strict file; untyped code keeps profiles |
 | Closed bindings per locked namespace: the bindings are closed though their values are not | Bun | **Adopt** (step 2) | Direct calls to sibling namespace functions and imports, invalidated by `unlockBinding` and `assignInNamespace` |
 | Freezing built-ins instead of deoptimizing | Bun | **Adopt for ry's standard library only** | R bindings get invalidation on `unlockBinding`, because mocking rebinds them |
-| Ahead-of-time machine code from whole-program facts, no profiles, values tested once where they enter | Bun (`--aot`) | **Adopt for strict typed code only** | Untyped package closures measured neutral and were removed (`decisions/jit-ssa.md`, "No baseline tier, and code images hold bytecode only"); typed closures are the open target |
+| Ahead-of-time machine code from whole-program facts, no profiles, values tested once where they enter | Bun (`--aot`) | **Adopt for strict typed code only** | Untyped package closures measured neutral and were removed; typed closures are the open target |
 | Machine code mapped read-only from the file and shared between processes | Bun | **Adopt** | Typed code files in installed packages and executables |
 | Mapped images shared across worker processes | Bun | **Adopt, planned** (step 5) | callr, parallel and doParallel workers map the same package images; measured as resident memory per worker |
 | A report of code compiled to a slow path, worst first, with fixes | Bun | **Adopt, planned** | For strict typed code, beside its ahead-of-time compiler |
@@ -283,8 +291,7 @@ into the host through the C ABI.
   the boundary to untyped code boxes them. Records, tuples and tags travel as pointers whose field
   types come from an allocation-site profile, and `match` compiles to a branch on the layout id. This
   is Roc's specialization applied at runtime, where R loads code: the cache key is the closure and
-  the argument types seen, not a whole-program instantiation (`decisions/typed-native.md`, "Typed closures run as
-  native functions over records, tags and match").
+  the argument types seen, not a whole-program instantiation.
 - **Precise counts in compiled code.** The interpreter keeps R's count updates at every binding,
   which is what native code observes. The JIT tracks counts precisely inside a compiled function and
   drops increments and decrements that cancel. Three rules keep this correct for R. A binding in an
@@ -543,6 +550,38 @@ compiles the module with `llc` to an object file, links it with `clang` and runs
 - **MLIR and LLVM as the JIT backend,** for the compile-latency reasons in the runtime design.
 - **Placement types as a language feature,** because no benchmark code base targets accelerators.
 
+## Rattle
+
+**What it is.** Rattle ([anthropics/rattle](https://github.com/anthropics/rattle)) is a Rust-like
+systems language whose functions carry contracts (`requires`, `ensures`) that a proof assistant
+checks. Its proofs reach from the compiler's intermediate representation down to the bytes of the
+executable. Its README calls the language incomplete, and it supports x86-64 Linux only.[^rattle]
+
+**What it does best for ry.** Its compiler has an interpreter for its own intermediate
+representation, used as a reference for the code generators.[^rattle] Its fast build specializes and
+inlines generic code in one walk, on a budget proportional to each function's own size, so a
+function's code depends only on what the function reaches and not on thread timing.[^rattle] An
+optimized build names each function that a pass gave up on, with the pass and its reason.[^rattle]
+The repository ships a guide for coding agents that states the edit loop, the common errors and a
+complete small crate.[^rattle]
+
+**What ry adopts.**
+
+- **Finding the broken pass.** ry's fuzz tests compare compiled code with the interpreter, which
+  shows that a result is wrong but not which optimizer pass made it wrong. Compiling the same
+  function with only the first *n* passes finds the pass without a second evaluator for the typed IR.
+- **A budget for copies.** Inlining is where the typed core's compile time grows, so a budget per
+  function, spent on callees in loops and on small callees first, bounds that time.
+- **A guide for coding agents.** Typed ry is new, so no model has learned it from existing code.
+
+**What ry rejects.**
+
+- **Contracts and proofs.** Typed ry adds nothing until it earns its place, and the speed argument is
+  weak: proving checks away with range analysis cut 13% of the instructions of the `orders` program
+  and 7% of `fib`'s, and the run times moved less than the spread between runs.
+- **Linear types by default.** Typed ry counts references, so a program never has to consume a value.
+- **A panic that aborts the process.** R code must be able to catch every error.
+
 ## Bun's compiler
 
 **What it is.** `bun compile` (shorthand for `bun build --compile --aot`) compiles TypeScript and
@@ -622,8 +661,7 @@ that apply Bun's closed-world reasoning to untyped packages:
   the code needs no guesses and tests an R value once at the typed boundary. For untyped package
   closures the idea was built and measured: scalar numeric functions compiled at install covered
   5 to 11% of closures and left the testthat workload unchanged, and baseline code for every body
-  could save at most about 3% of its instructions, so code images hold bytecode only
-  (`decisions/jit-ssa.md`, "No baseline tier, and code images hold bytecode only").
+  could save at most about 3% of its instructions, so code images hold bytecode only.
 - **The test matrix** for typed differential tests and the typed fuzzer.
 
 **What ry rejects.**
@@ -661,7 +699,7 @@ it to machine code, and untyped code outside an installed package's numeric func
 JIT at run time. The typed core has Bun's split
 between facts and predictions: inside typed code a type is a fact, and an R value is checked and
 converted once where it enters. ry's boundary is stricter, because an R list never becomes a record
-without `as.record()` (`decisions/typed-stdlib.md`). Both compiled paths fall back to the interpreter where Bun
+without `as.record()`. Both compiled paths fall back to the interpreter where Bun
 runs a compiled slow second version of the function.
 
 **Ideas for ry,** not decisions (the adopted ones are listed above):
@@ -752,8 +790,7 @@ its hot builtins in Zig and C++.[^bun]
   dispatch sites run a few times and `$` dispatch has no site. What a site cached is a fact about
   a method name, not about the site, so S3 dispatch keeps it once per name: the method symbol
   carries the index of a row that holds the binding found from the top environment on, valid
-  under the symbol's lookup stamp (`MethodRows` in `crates/interp/src/dispatch.rs`;
-  `decisions/interp.md`, "S3 methods are found through one row per method symbol"). The JIT can guard
+  under the symbol's lookup stamp (`MethodRows` in `crates/interp/src/dispatch.rs`). The JIT can guard
   an inlined method on that stamp, as it does for global function lookups. **Rejected** in the
   per-site form.
 - **Value profiling, extended.** Tier 0 records a bit set of eleven value kinds per instruction
@@ -879,8 +916,7 @@ only once the function has run a few times.[^v8-lite]
 - **A Sparkplug-style baseline tier.** ry built one: per instruction, a call to that
   instruction's tier 0 handler with its operands as immediates and its branches as native jumps,
   sharing tier 0's register window. It removes only decoding and dispatch, which are about 3.1% of
-  `testthat_full`, and it ran 6.7% more instructions than tier 0 there, so it was removed
-  (`decisions/jit-ssa.md`, "No baseline tier, and code images hold bytecode only"). The time is in the op
+  `testthat_full`, and it ran 6.7% more instructions than tier 0 there, so it was removed. The time is in the op
   bodies (allocations, guards and frame searches), which the other roadmap steps attack.
   **Rejected after measurement.**
 
@@ -958,8 +994,7 @@ benchmarks.[^lbbv] Shopify reports YJIT about 20% faster than the CRuby interpre
 railsbench.[^yjit]
 
 **What ry adopts.** Nothing yet. Block versioning was planned as the second stage of a baseline
-tier, which was measured and removed: a call-threaded baseline ran more instructions than tier 0
-(`decisions/jit-ssa.md`, "No baseline tier, and code images hold bytecode only"). The idea that survives is
+tier, which was measured and removed: a call-threaded baseline ran more instructions than tier 0. The idea that survives is
 the one versioning shares with tier 1's speculation, a check at a block's entry instead of one in
 every instruction, and tier 1 already specializes on tier 0's value-kind feedback.
 
@@ -1122,6 +1157,7 @@ footnote also carries the source's link.
 [^bend]: Bend repository: README.md, guide/EFFECTS.md, <https://github.com/HigherOrderCO/Bend>
 [^goose]: goose repository: README.md, docs/implementation.md, docs/reference.md, <https://github.com/aardappel/goose>
 [^goose-lang]: goose-lang/goose: a Go subset with a semantics in Coq, <https://github.com/goose-lang/goose>
+[^rattle]: Rattle repository: rattle/README.md, rattle/docs/GUIDE.md, rattle/compiler/backend, rattle/compiler/interpreter, skills/rattle/SKILL.md, <https://github.com/anthropics/rattle>
 [^vx]: Vx repository: README.md, ROADMAP.md, docs/language_rules_for_a_parallel_compiler.md, www/book/src/quick-reference.md, <https://github.com/vx-lang/Vx>
 [^jsc-speculation]: Pizlo: Speculation in JavaScriptCore (WebKit blog, 2020), <https://webkit.org/blog/10308/speculation-in-javascriptcore/>
 [^jsc-b3]: Pizlo: Introducing the B3 JIT Compiler (WebKit blog, 2016), <https://webkit.org/blog/5852/introducing-the-b3-jit-compiler/>

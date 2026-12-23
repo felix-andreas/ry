@@ -1425,8 +1425,8 @@ impl<'db> InferenceTable<'db> {
     }
 
     /// A callback returning `Promoted<T>` (alone or beside `T`) where `T` is expected back, as
-    /// a fold's accumulator asks: `T` settles to a type the family keeps, R's outcome first
-    /// (`.agents/memory/decisions/type-checker.md`). `None` when the returns are not that shape.
+    /// a fold's accumulator asks: `T` settles to a type the family keeps, R's outcome first.
+    /// `None` when the returns are not that shape.
     fn family_fixed_point(
         &mut self,
         db: &'db dyn Db,

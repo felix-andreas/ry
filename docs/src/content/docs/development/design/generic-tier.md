@@ -53,8 +53,7 @@ spends about 10 instructions on dispatch and decoding for a plain instruction, a
 compiled code costs 560 more than entering the body in tier 0 (next section), so a generic body
 would need about 55 instructions per call before a baseline compile broke even, and a compiled
 body's builtin and closure calls are handed back to tier 0 at a cost above that saving. ry built
-that tier once and it ran more instructions than tier 0 (`decisions/jit-ssa.md`, "No baseline
-tier, and code images hold bytecode only"). The baseline tiers of JavaScriptCore and V8 remove
+that tier once and it ran more instructions than tier 0. The baseline tiers of JavaScriptCore and V8 remove
 their interpreters' dispatch and operand decoding and reuse the interpreters' inline caches. Tier 0
 has quickened handlers and inline caches for variable reads, function lookups, fields and calls,
 so the dispatch share is all a baseline tier could remove here.
@@ -126,8 +125,7 @@ arguments are effect free, so it is the cheaper call.
 
 An inlined frame runs the callee's plan on a window of registers above the caller's, with no
 environment, no promises and no frame record. An instruction of the callee that could run R code or
-look at the call is an exit that builds the frames first (`decisions/jit-ssa.md`, "Tier 1 leaves
-compiled code through frame states"). Generic callees qualify under these rules:
+look at the call is an exit that builds the frames first. Generic callees qualify under these rules:
 
 - **A callee without type feedback is planned from its instructions alone.** Tier 0 runs a
   one-expression closure without an activation and records nothing about it. Every call of such a

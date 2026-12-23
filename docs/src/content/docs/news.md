@@ -16,6 +16,9 @@ description: Release announcements and project news
   is `TRUE`, as in GNU R.
 - **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+- **The Linux release build runs R code faster**, because its profile-guided build trains on a better
+  mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
+  and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.
 - **Style and object-system lints are opt-in.** `assignment-operator`, `trailing-comma` and
   `object-system` (S4, R6 and Reference Class definitions) are off by default alongside the other
   style lints (`line-length`, `redundant-return`, `naming-style`, `single-quotes`, `data-table` and

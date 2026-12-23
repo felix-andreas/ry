@@ -231,7 +231,6 @@ first if you rebuild while a long run is going.
 The pass rate counts the packages whose tests pass under GNU R, since a suite that fails there
 measures the container, not ry. With the packages ry installed itself, ry passes 140 of the 164
 that GNU R passes (85.4%), and with the packages GNU R installed it passes 115 of 146 (78.8%).
-`MEMORY.md` records the current rate.
 
 ### Top CRAN packages
 
@@ -256,7 +255,6 @@ ORACLE_RY=$PWD/target/release/ry ./target/release/oracle packages --corpus .corp
 ```
 
 Of the 100 packages, 85 have tests and GNU R passes 84; ry passes 82 of those 84 (97.6%).
-`backlog.md` lists the two that fail and why.
 
 ## Installing on ry
 
@@ -458,7 +456,7 @@ process make the same sequence. A testthat suite that runs in parallel (`Config/
 hands files to its workers as they finish, so its collections vary from run to run; set
 `TESTTHAT_PARALLEL=false` to compare them. `--json` writes every comparison, and `--keep` keeps each runtime's
 report and stderr. Pass `--ry target/release/ry` for timings, with `libR.so` built beside it
-(`cargo build --release -p ry-lang -p libr`). `MEMORY.md` records the current rates.
+(`cargo build --release -p ry-lang -p libr`).
 
 The two time ratios answer different questions. Suite time adds up the `test_that()` blocks, so
 it measures evaluation. Process wall time also counts what happens between blocks, and at the full

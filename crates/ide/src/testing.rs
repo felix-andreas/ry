@@ -405,8 +405,7 @@ fn check_file(db: &RootDatabase, files: ProjectFiles, file: SourceFile) {
                         .find(|from| occurrence_set(from) == set)
                         .unwrap_or_default();
                     // A read that a local write reaches on some paths only reads the global on
-                    // the others, and is an occurrence of both (`backlog.md`, "A read that may
-                    // be a local or a global").
+                    // the others, and is an occurrence of both.
                     let is_local = |file, offset| match crate::target_at(db, files, file, offset) {
                         Some(crate::Target::Slot { .. }) => Some(true),
                         Some(crate::Target::Global(_)) => Some(false),
@@ -783,14 +782,13 @@ fn check_rename_keeps_meaning(workbench: &mut Workbench, sources: &[(String, Doc
         let name = unquote(name);
         let bare = name.trim_start_matches(['.', '_']);
         // A dot inside a name may make it an S3 method, whose name is what dispatch finds it by,
-        // and a generic's methods keep their names when it is renamed (`backlog.md`, "Rename of
-        // an S3 generic leaves its methods behind").
+        // and a generic's methods keep their names when it is renamed (`backlog.md`, "Rename
+        // gaps", as for the cases below).
         // A name the library binds too reads as the library's value ahead of a script's first
         // write to it and in every file that does not see the script, and rename does not tell
-        // those reads apart (`backlog.md`, "Rename takes a script's reads of a library name it
-        // later shadows" and "Editor targets ignore which files see a global").
+        // those reads apart.
         // An operator is spelled between percent signs wherever it is used, and rename does not
-        // reach those uses (`backlog.md`, "Rename leaves the uses of a `%op%` behind").
+        // reach those uses.
         // The checker reads rlang's `is_*` type predicates as type tests by their names, whoever
         // defines them, so a renamed one stops narrowing its argument.
         let method_prefix = format!("{name}.");
@@ -807,7 +805,7 @@ fn check_rename_keeps_meaning(workbench: &mut Workbench, sources: &[(String, Doc
         }
         // A record or column name is renamed where its value is built and where reads trace back
         // to that value. A second value of the same shape keeps its spelling, so the checker may
-        // find the two apart afterwards (`backlog.md`, "Rename of a field follows one value").
+        // find the two apart afterwards.
         let field = matches!(
             crate::target_at(&workbench.db, project, files[index], offset),
             Some(crate::Target::Field(_))

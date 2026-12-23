@@ -727,11 +727,11 @@ lowers counts and refuses to raise one), so the count only falls.
 
 A count rises only by a hand edit of its line. `check` compares each line with two references:
 the baseline's first version, and on a branch the baseline at the commit the branch left main
-at. It accepts a line above either only when `.agents/memory/backlog.md` names the functions
-that hold the new `unsafe` and allows at least that count:
+at. It accepts a line above either only when `.agents/memory/backlog.md` gives the reason
+for the new `unsafe` and allows at least that count:
 
 ```
-- `crates/interp/src/handles.rs` 107 to 149: `evaluate`, `force`, `frame_value`
+- `crates/interp/src/handles.rs` 107 to 149: safe wrappers over raw helpers live here.
 ```
 
 The expected case is `interp::handles`: a migrated builtin that calls a raw helper with no safe

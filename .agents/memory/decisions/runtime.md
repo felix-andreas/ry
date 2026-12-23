@@ -1,0 +1,72 @@
+# Runtime: heap, start images, interpreter
+
+## Settled by the user
+
+- **One thread first, ready for more.** Performance work targets one thread, and the parallel runtime is deferred. Keep parallelism possible: state in an explicit context rather than globals, allocation through a per-context bump buffer, safepoints at allocation and back edges, room in the reference count for a "shared across threads" mark (atomic counts only for marked objects), inline caches and feedback that only move forward, symbol and string tables readable concurrently, and warnings, conditions and the random stream collected per task and merged in a fixed order. A parallel task runs only code ry owns, because packages assume R's C API is single-threaded. Whether a function is free of effects is one stored fact, which promise elision and a parallel apply both read.
+- **Resident memory per worker must not grow.** Test suites run several processes, so each pays warm-up, package loading and memory again. Judge anonymous memory, image memory and the size of `.text` separately (`tools/bench/bench.py`): resident library text moves with link order and page-cache state by as much as a real change.
+
+## Object model and collector
+
+- **Objects do not move.** Native code holds raw pointers, so a moving nursery was rejected.
+- **Dirtying every vector that escaped to native code was rejected**: data.table takes read-only pointers to every column it reads.
+- **Conservative stack scanning was rejected**: finalizer timing would depend on code generation, and it covers one rooting rule only. Indirect handles as in V8 were rejected too (a slot and a load per value, useful only to a moving collector), and so was collecting only at an empty stack (evaluation re-enters from C).
+- **An unrooted value borrows the context.** Branding a rooted value proves that it stays in its scope and says nothing about an unrooted one. A string's bytes cannot be lent for a whole scope either, because native code writes into strings in place.
+- **Finalizers run at safe points**, when a native call returns or on `gc()`, never inside a collection. Queued finalizers root their weak reference's key, value and function, because the collector does not trace weak reference fields.
+- **A handler stack that is set aside must be traced.** A handler closure may be referenced by its entry alone, and a Rust local or thread-local is never traced.
+- **ry allocates for native code only where GNU R does**, so code that is correct under GNU R never needs an older result kept alive. A view of something GNU R stores inside the argument is pinned to the call instead.
+- **`UNPROTECT` below a call's own base is an error**, and an imbalance on return warns and cuts the region back.
+- **The pool of kept large mappings may grow to the whole vector limit.** A quarter of the heap limit made an 8 MB temporary fault fresh pages on every call (0.6x of GNU R against 1.2x), and a sixteenth cost a subset loop 4.2 s of system time against 2.2 s. `MADV_HUGEPAGE` for them cost 9.9 s of system time.
+- **A nursery that grows with survival was rejected**: 0.6% fewer instructions, and peak memory rose from 111 to 141 MB. A 32 MB nursery was slower than 8 MB because of first touches.
+- **Splitting the small size class by type was rejected**: a call allocates promises, cells and pairs interleaved, and one cursor keeps them adjacent.
+- **Emptying every cache per collection was rejected**: each site would pay a full lookup afterwards.
+- **Prefetching while marking and a bitmap layout without `locate` were rejected**: `locate` is about 1.2% of an allocation-heavy program. Reopen with a wall-clock target.
+- **The symbol table is a hash map.** Packed slots averaged 6.6 reads per lookup, about 80 instructions against 58.
+- **RELR relocations need glibc 2.36**, and release binaries promise less.
+
+## Start image and code images
+
+- **The start image is build output of a base R tree, and every start re-reads the environment.** An image written at run time and keyed by its inputs missed inputs (a shared `.Random.seed`, relative library paths) and needed a wrapper around every environment read. Rust state that holds heap objects across start-up is a fixed object, a heap root, or saved by `image::save_state`.
+- **Images are keyed by the ry build**, because one name per tree let builds displace each other. Unkeyed names belong to older builds and are never pruned.
+- **The order of objects in the image is regenerated, never committed**, because any change to what start-up allocates renumbers them. The image's bytes are a function of the session, so the writer zeroes what live contents do not determine.
+- **Giving compiled closures their own pages was rejected**: with `MADV_RANDOM` a cold empty start took 1.20x, and without advice nothing was saved.
+- **A damaged or foreign code image costs only its speed-up.** It warns once and is ignored. Raising an error made the package unloadable.
+- **An untrained code image saves nothing.** Decoding costs what compiling does, and a namespace loads many closures it never calls. Full untrained images of base R were 3M instructions slower and 25 MB larger.
+- **Mapping heap objects per package was rejected**: it needs relocation, and symbols and external references differ per process.
+- **An image of a session's imports, and a fork server, were rejected.** Interpreter state lives outside the heap (connections, routine tables, pointers into libraries), and a forked child inherits the server's environment and loses thread pools such as OpenMP's.
+- **One image per set of default packages was rejected** as size for a rare case. Unloading a dropped namespace instead would run its `.onUnload`.
+
+## Calls, promises and frames
+
+- **What a program can observe about promises limits every call path.** Each of these was tried and is wrong:
+  - binding a caller's variable by value: `f <- function(a, b) { b; a }` called as `f(x, x <- 2)` reads the new `x`, and a callee can `assign()` into `parent.frame()`;
+  - evaluating argument code at the call, which measured 6.9% faster on one program, for the same reasons;
+  - forcing a promise before the call, because handlers then see `sys.calls()` without the callee;
+  - passing the caller's own promise for a forwarded formal, because `substitute()` shows the caller's expression;
+  - binding values in a frame that forwards its formals to a builtin, because a warning handler can `substitute()` them;
+  - giving `lapply`'s function the element as a plain value, because `substitute()` and `sys.call()` see `X[[i]]`.
+
+  An early read needs a proof that nothing writes the variable first. Start every value as unknown, so that a missing case costs speed and never correctness. A purely static check demotes too much, since `x + y` may dispatch on `x`, and testing that arguments are plain is not enough, since forcing a promise runs code without dispatch.
+- **`GetFun` looks in the local frame first.** Frames gain bindings the compiler cannot see (`assign(envir = parent.frame())`, `<-` in a default), and those move no epoch.
+- **Pooling frames or argument lists needs care**: compiled watches need stable cell addresses, and dead frames are held by uncounted references. A reused reference must name its frame, because a stale shared one silently reads the wrong frame. A forced reference's tag is nil whatever its kind, so compare its attribute with the target every time.
+- **Making promises cheaper is not a lever by itself.** They are 1.4 of the 7.4 objects freed per call, below binding cells (2.8).
+- **A variable that is found by a walk belongs in the generic lookup.** The walk's registers cost the fast handlers 8 to 12 instructions on every read.
+- **A profile summary never chooses a path.** Only the boundary-call recorder may route calls to the general one.
+- **Binding a formal while collecting arguments, splitting the handler into collection and entry, and merging the resume record into the frame were rejected** on tier 0's shape: more live values meant more spills (143 against 111), and the halves together cost 592 instructions against 515.
+- **An S4 method needs a frame above its generic's.** Taking over the generic's frame or sharing its slots shows a later reader the method's variables.
+- **A refused native entry is remembered per argument types, never per closure.** One closure can refuse while its callee compiles, or for one representation of an annotation only.
+- **A hashed frame counts the `*tmp*` binding of a complex assignment**, although ry never binds it, because GNU R's count decides `ls(sorted = FALSE)`.
+- **`NextMethod` on a primitive names the call `<generic>.default`**, which means "do not dispatch again". Without it `[.simple.list` recurses forever.
+- **Sharing a names vector with the list it came from was rejected**: data.table's `setnames` rewrites names in place.
+- **`setitimer` for time limits was rejected**: it interrupts packages' system calls, and Windows has none.
+
+## Crate shape
+
+- **`interp` stays one crate.** 58 of its 69 modules form one dependency cycle, and a split would save an estimated 1 to 2 s of a 10 to 15 s loop. Putting the engine behind a table of function pointers would recreate R's C API in Rust.
+- **Incremental compilation for the `iterate` profile was rejected**: its code runs tier 0 at 2x to 3.6x the time, which defeats a profile meant for performance work.
+
+## Measured and not taken
+
+- Constant-time `Sys.getenv` and `options`: 1.5 to 1.9% of a testthat run at best.
+- A leaner `format()`: 2.5% of one workload, already about 7x faster than GNU R.
+- A builtin path for `Rf_eval` and a cheaper protect stack: about 1.8%.
+- libdeflate for lazy-load records: 1.1%, and only for packages GNU R installed.

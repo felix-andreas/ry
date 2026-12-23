@@ -544,7 +544,7 @@ Types are hash-consed, so type equality is an id comparison and nothing is ever 
 resolution cuts any cycle to `Unknown`. It returns at once for a type whose id says it holds no
 variable and applies no alias. A walk that has taken 64 steps starts a table of the subtrees it
 finishes, which lives for that one call, so a subtree shared through variables or aliases
-resolves once. The decision log records that design.
+resolves once.
 
 ### The package-load index
 
@@ -823,11 +823,12 @@ image applies, and `crates/interp/src/session.rs` either loads the image or star
     globals, weak references, untracked objects, symbols sorted by name, interned strings sorted
     by bytes, then every other live object by address. The same start-up therefore numbers the
     same objects the same way in both writes.
-  - A touch file comes from each training run of `tools/layout/train.py --image-touch DIR`,
-    which sets `RY_IMAGE_TOUCH=FILE`. The runtime then protects the mapped image (x86-64 Linux
-    only) and writes `image HEX`, the loaded image's header checksum, followed by one line per
-    first touch of a 16-byte granule: the address in hex and a phase, 0 for start-up, 1 inside a
-    namespace load, 2 otherwise. The mix adds an empty program to the training programs.
+  - A touch file comes from each of the two programs `tools/layout/train.py --image-touch DIR`
+    runs, an empty one and one that loads the training mix's packages. It sets
+    `RY_IMAGE_TOUCH=FILE`. The runtime then protects the mapped image (x86-64 Linux only) and
+    writes `image HEX`, the loaded image's header checksum, followed by one line per first touch
+    of a 16-byte granule: the address in hex and a phase, 0 for start-up, 1 inside a namespace
+    load, 2 otherwise.
   - `order` comes from `tools/layout/image_order.py`, which refuses a touch file whose image
     line differs from the checksum in `ids`. It writes `numbering HEX`, copied from `ids`, then
     one decimal id per line, sorted by the earliest phase any run touched the object in, then by
@@ -868,8 +869,7 @@ image applies, and `crates/interp/src/session.rs` either loads the image or star
   the heap half-built, so the start fails.
 - **The base tree only.** Installed packages have no image. Lazy loading already fetches a small
   fraction of a namespace's objects, so their cost is setup work (S4 metadata, S3 registration,
-  `.onLoad`), which runs natively behind hash-guarded prologues instead (`decisions/libr-rcmd.md`,
-  "Installed packages load through native fast paths, not an image").
+  `.onLoad`), which runs natively behind hash-guarded prologues instead.
 
 Interpreter state outside the heap is saved beside it: methods' dispatch globals, templates and
 primitive method tables, the S4 extends and implicit-class tables, the loaded builtin libraries

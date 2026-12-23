@@ -95,8 +95,7 @@ pub fn render_semantics(db: &RootDatabase, file: SourceFile) -> String {
 
 /// Panics unless a finding's message or related label follows the wording convention: it ends
 /// without a full stop, and it starts lowercase unless its first word is `I`, `R`, code, an
-/// acronym or a proper noun (`.agents/memory/decisions/syntax-semantics.md`, "Diagnostic
-/// messages are lowercase and end without a full stop").
+/// acronym or a proper noun.
 pub fn assert_message_style(message: &str) {
     assert!(
         !message.ends_with('.') || message.ends_with("..."),

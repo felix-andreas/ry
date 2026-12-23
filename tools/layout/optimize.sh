@@ -238,9 +238,10 @@ python3 -I tools/layout/gnu_stack.py check "$runtime"
 objcopy --remove-relocations='*' "$runtime"
 strip --strip-debug "$runtime"
 size -A "$runtime" | grep -E '^\.(symtab|strtab|text) ' >&2
-# The start image is laid out in the order the training runs first touch its objects: a first
-# write numbers the objects, the runs record their touches against that image, and the second
-# write places each object by its first touch (tools/layout/image_order.py).
+# The start image is laid out in the order an empty start and a load of the training packages first
+# touch its objects: a first write numbers the objects, the two runs record their touches against
+# that image, and the second write places each object by its first touch
+# (tools/layout/image_order.py).
 echo "optimize: start image layout" >&2
 rm -rf "$work/image-layout"
 mkdir -p "$work/image-layout"
