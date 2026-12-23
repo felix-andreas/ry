@@ -544,7 +544,7 @@ Types are hash-consed, so type equality is an id comparison and nothing is ever 
 resolution cuts any cycle to `Unknown`. It returns at once for a type whose id says it holds no
 variable and applies no alias. A walk that has taken 64 steps starts a table of the subtrees it
 finishes, which lives for that one call, so a subtree shared through variables or aliases
-resolves once. The decision log records that design.
+resolves once.
 
 ### The package-load index
 

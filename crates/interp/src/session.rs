@@ -1,8 +1,8 @@
 //! Starting an R session and running scripts. Startup follows GNU R's: the system `Renviron`,
 //! the C-level options, base R's own loader (`library/base/R/base`, which lazy-loads base from
 //! its database), the system profile, `methods`, then `.First.sys` for the default packages.
-//! Base R's R code is read from the user's GNU R installation, never vendored, because
-//! it is under the GPL.
+//! Base R's R code comes from the library in `R_HOME`: the base R tree that ry ships, or a GNU R
+//! installation.
 
 use {
     crate::{

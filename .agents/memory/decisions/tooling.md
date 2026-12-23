@@ -21,7 +21,8 @@
 - **Profile flags go through `RUSTC_WRAPPER`.** `RUSTFLAGS` changes symbol hashes, and the profile then silently matches about 1% of functions.
 - **BOLT needs LLVM 20.** Version 18 produced a library that crashed. Only functions that the profile saw run are instrumented, because all of them need over 14 GB.
 - **Release numbers come from `release` only.** `iterate` compiles in a third of the time and is up to 28% off on single kernels. `profiling` keeps fat LTO, because thin LTO changes the inlining a profile must show.
-- **The Linux binary links glibc 2.17 through zig.** A static binary cannot load `libR`, and musl's allocator made `ry check` 2 to 5 times slower.
+- **The Linux release is built natively on Ubuntu 22.04, so it needs glibc 2.35.** A static binary cannot load `libR`, and musl's allocator made `ry check` 2 to 5 times slower.
+- **The binary links no Apple framework, and shipping a macOS SDK was rejected (user criteria: fewer dependencies, no licensing exposure).** `patches/iana-time-zone` must match the version and features chrono asks for, or cargo silently uses the real crate.
 - **Separate symbol files were rejected.** A crash report must name functions on the user's machine.
 - **Linux arm64 and Intel macOS are not released**, because their runtimes have never run.
 
@@ -44,4 +45,3 @@
 - **The parser's known differences from GNU R are one list of rules**, not expected output, which pins GNU R's wording.
 - **One generator of typed programs serves all analysis fuzzers.** Random bytes test nothing: 3 of 1,500 inputs held a token.
 - **The default suite does not compare against live GNU R**, because about half of the generated builtin programs differ in messages or accepted types.
-- **A fuzzed engine gets forty times GNU R's own time on the same program**, at least the base limit and at most five times it. A higher fixed limit was rejected.

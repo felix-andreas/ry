@@ -4,7 +4,7 @@
 
 - **The bar is 2x Rust's time or better**, as the typed suite's geometric mean.
 - **`--aot` asks for ahead-of-time compilation**: `ry run --aot main.R` compiles before the program starts, `ry build --aot` and `ry install` compile into the installed package, and `ry build --aot --exe main.R` writes one executable.
-- **There are no row variables.** An open tag union cannot pass unlisted tags through with their types.
+- **Tag unions take no row variable.** An open one cannot pass unlisted tags through with their types.
 - **An R list does not convert to a record at a call.** The conversion would be implicit, checked deep inside a call, and a second route beside `List.from_r()` and `Num.from_r()`.
 
 ## Values and boundary

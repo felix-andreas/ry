@@ -111,8 +111,8 @@ package suites give, so the probes are a fair miniature. Twenty-seven of the 55 
 
 The JIT decides three probes and nothing else. With those three removed, the geometric mean is
 1.67x with the JIT on and 1.74x with it off, and the interpreter alone is faster on 23 probes
-against 13. The backlog records the same thing on the application suite ("JIT on runs about 1% more
-instructions than JIT off"). ry's 2x over GNU R comes from tier 0, the native entries and the
+against 13. On the application suite, too, a run with the JIT on takes about 1% more instructions than one
+with it off. ry's 2x over GNU R comes from tier 0, the native entries and the
 kernels, not from compiled code.
 
 The factor tracks what was removed, not what was compiled. Where a whole call disappears, ry is 37
@@ -330,9 +330,8 @@ ry's own types and scalars. If that is right, the feature the mandate is built a
 on the mandate's benchmark, and closing the gap means building and tightening what is already
 decided:
 
-- **Build the ahead-of-time compiler.** The shape is recorded as chosen ("Typed code
-  compiles ahead of time, and `ry build --aot --exe` writes an executable"), and the backlog files the
-  work as "mid priority" while the typed core compiles a closure at its first call. This is the
+- **Build the ahead-of-time compiler.** The shape is chosen (typed code compiles ahead
+  of time, and `ry build --aot --exe` writes an executable), while the typed core compiles a closure at its first call. This is the
   top runtime item, not a middle one.
 - **Turn the slow-path report into a guarantee.** `typed-runtime.md` designs `ry check --explain`,
   which lists the places typed code compiles to a slow path, and only `ry install --explain` is
@@ -436,8 +435,8 @@ running as machine code (5 to 11% today), 30% fewer instructions on the testthat
 application workloads at twice GNU R's speed." The third is all but met at the published 1.95x.
 The second is the right kind of target. The first is not, because native is not the same as fast:
 
-- ry's install-time baseline code ran 8.06G instructions against 7.96G without it, and the backlog
-  concludes that it "is no lever until baseline code inlines fast paths".
+- ry's install-time baseline code ran 8.06G instructions against 7.96G without it, so it is
+  no lever until baseline code inlines fast paths.
 - A baseline compiler that does inline them is worth 1.26x over GNU R's bytecode interpreter (rcp)
   and 41% to 45% over V8's interpreter (Sparkplug alone, by the
   [Maglev post](https://v8.dev/blog/maglev); [5% to 15%](https://v8.dev/blog/sparkplug) of V8's
@@ -455,9 +454,7 @@ Report those per-call counts on the workload after each merge, with the share of
 run inlined.
 
 The inlining tier is the JIT track's recorded end shape and roadmap row (c), "planned". The
-backlog's optimizing layer, which carries inlining with allocation sinking, is "not queued; starts
-only on the orchestrator's go, after the call-setup enter/leave contract lands". It is the only
-part of the JIT plan with a precedent for more than 1.5x on call-heavy code, so everything before
+optimizing layer, which carries inlining with allocation sinking, is the only part of the JIT plan with a precedent for more than 1.5x on call-heavy code, so everything before
 it should be chosen by whether it brings that layer closer.
 
 **Who shows it works, and how far.** Ř, at 1.8x on real code with all of this built. HHVM, at 7.8x
@@ -850,10 +847,9 @@ paths, share the exit cleanup, and compare Cranelift instructions and compile ti
 - **10x as the forecast and the public bar for untyped R** (the 10x row of the roadmap table in
   `r-runtime.md`). The target is the user's, so this is a recommendation to the user. Keep the
   design rule that rejects plans capped at a local optimum.
-- **Percent-level tier-0 items that the backlog keeps open or held**: "Tier-0 call entry and dispatch" (9.6% of self instructions in total, a few instructions
-  per item), "Builtin call shape (held: percent-level tier-0 tuning)" (ceiling 4.5%, expected gain
-  2% to 2.5%) and "Queued with measured ceilings". The user has said to stop chasing these. Close
-  them instead of holding them. The data-oriented layout rows
+- **Percent-level tier-0 items**: call entry and dispatch (9.6% of self instructions in total, a
+  few instructions per item) and the shape of builtin calls (ceiling 4.5%, expected gain 2% to
+  2.5%). The user has said to stop chasing these. The data-oriented layout rows
   that remove frame, reference and promise work per call belong to lever 3. The other
   open rows top out at 3.5% each and can close too.
 - **Single-function instruction wins as separate efforts**: S3 dispatch resolution, `match.arg`,

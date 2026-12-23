@@ -33,7 +33,7 @@ Additional_repositories: https://ak-finccam.github.io/r-packages
 
 - **Velocity first; do not de-risk.** Broken code on main is allowed, and so is not waiting for CI. Go to the end shape in one change, refactor as soon as the direction looks wrong, and never water down a design because it is large.
 - **Aim absurdly high**: 100x faster, half the code deleted. Settle for less only when measured. Compiler and runtime work measures itself against Bend, vx-lang, goose and Roc (`development/design/prior-art.md`).
-- **You own the design.** Decide, build, and leave the area you touch in its intended shape. Do not check in with the user about design. A large file is not a problem.
+- **You own the design.** Decide, build, and leave the area you touch in its intended shape. Add nothing the user did not ask for, and do not check in about design. A large file is not a problem.
 - An in-session worker commits to main. A cloud session delivers one large pull request, which a reviewer agent checks and an agent may merge. Commit and push after each logical step, with Conventional Commits. A release needs a commit with green CI.
 - `.agents/orchestrator.md` is for the orchestrating session only.
 - Never put model identifiers in commits or pull requests. Never edit `NOTES.md` or the landing page's hero animation.

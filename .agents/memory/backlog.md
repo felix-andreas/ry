@@ -101,7 +101,7 @@ Each has a pinned fixture that shows the wrong output.
 - A partial `ry check` parses every file. Persist each file's share of the project-wide folds.
 - A typed, strict finance code base peaks at about 712 MiB. Strict origins are the cause.
 - Range formatting in the server parses the document again per request.
-- **Rename gaps**, each leaving code that means something else: a method or field also bound outside the class, a read that is local on one path and global on another, a script's read of a library name, the uses of a `%op%`, and a field followed through one value only. Renaming a DataFrame column is not implemented, and neither is goto-definition from a column string.
+- **Rename gaps**, each leaving code that means something else: a method or field also bound outside the class, a read that is local on one path and global on another, a script's read of a library name, the uses of a `%op%`, a field followed through one value only, and the methods of a renamed S3 generic. Renaming a DataFrame column is not implemented, and neither is goto-definition from a column string.
 - Completion offers members of a receiver without a known type and `@type` names as values.
 - Call hierarchy covers top-level functions only and does not count `lapply(xs, f)`.
 - `x <- #: integer` with the value on the next line parses and checks, and the formatter refuses the file.
@@ -227,7 +227,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 - There is no one-line installer.
 - The user's to do: rename the GitHub repository to match the docs, and register the Marketplace identifier, `ry-lang` on crates.io and `ry-lang.org`.
 - BOLT training writes about 21 GB of `.fdata`. Merge the files as programs finish.
-- The diagnostics in `README.md` and `editors/code/README.md` are pasted text that nothing checks.
+- The two diagnostics in `editors/code/README.md` are pasted text that nothing checks.
 - The kernels, applications, typed and hot suites need a recorded release run (`--release ARCHIVE --write`).
 - `nix build` has not been run since the flake builds base R.
 

@@ -15,7 +15,7 @@
 - **A handler stack that is set aside must be traced.** A handler closure may be referenced by its entry alone, and a Rust local or thread-local is never traced.
 - **ry allocates for native code only where GNU R does**, so code that is correct under GNU R never needs an older result kept alive. A view of something GNU R stores inside the argument is pinned to the call instead.
 - **`UNPROTECT` below a call's own base is an error**, and an imbalance on return warns and cuts the region back.
-- **Kept large mappings never exceed the vector limit.** A quarter of the heap limit made an 8 MB temporary fault fresh pages on every call (0.6x of GNU R against 1.2x), and a sixteenth cost a subset loop 4.2 s of system time against 2.2 s. `MADV_HUGEPAGE` for them cost 9.9 s of system time.
+- **The pool of kept large mappings may grow to the whole vector limit.** A quarter of the heap limit made an 8 MB temporary fault fresh pages on every call (0.6x of GNU R against 1.2x), and a sixteenth cost a subset loop 4.2 s of system time against 2.2 s. `MADV_HUGEPAGE` for them cost 9.9 s of system time.
 - **A nursery that grows with survival was rejected**: 0.6% fewer instructions, and peak memory rose from 111 to 141 MB. A 32 MB nursery was slower than 8 MB because of first touches.
 - **Splitting the small size class by type was rejected**: a call allocates promises, cells and pairs interleaved, and one cursor keeps them adjacent.
 - **Emptying every cache per collection was rejected**: each site would pay a full lookup afterwards.

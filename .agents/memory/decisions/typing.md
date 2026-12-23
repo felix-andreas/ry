@@ -11,7 +11,7 @@
 - **A union with several members comes from joins and annotations, never from unification.** A flexible argument commits at its first use, in program order, which only decides which site is blamed.
 - **Overloads are a short ordered probe.** They exist because R's coercion table needs them: `abs(TRUE)` is an integer. A growing number of them means building promotion or shape features, never traits. Picking "the most specific" overload was rejected (ten more false reports).
 - **When a call's fits disagree, the result is unknown**, not a union, which turns silence into false operand errors.
-- **There are no row variables.** Open records are explicit, because implicit width subtyping would hide record typos, the most common record finding.
+- **`Record`, `DataFrame`, `LazyFrame` and `GroupBy` types may end in a declared row `..R`; `list`, `Tuple` and tag unions take none.** Openness is always written, because implicit width subtyping would hide record typos, the most common record finding.
 - **Two open operands of a comparison stay two types.** R compares across types, and unifying them made `keep(as.Date(x), "2019-01-01")` a `Date | character`. A ry value checks the pair at the call.
 - **An operand is never constrained to `numeric` by a comparison**, which leaked into callers. The cost is that `while (n && out)` makes a counter `logical`.
 - **Calls follow R's laziness**: a missing argument that is never read is no error. A conditional write of a formal covers only the paths that run it, and no report is made for the others.

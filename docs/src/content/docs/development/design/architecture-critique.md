@@ -322,8 +322,8 @@ The surface hygiene is very good, and better than most hand-written code bases o
 | `static mut` | 12 |
 | `.ok()` that hides a read error | `cli.rs:590`, `1129`, `1332`, `server.rs:851`. A missing `DESCRIPTION` and an unreadable one look the same |
 
-The guideline violations that matter are structural, and three of them hit the design review
-triggers in `AGENTS.md`. Multiple sources of truth: strictness, the dual lookup path, the
+The guideline violations that matter are structural, and three of them call for a
+redesign. Multiple sources of truth: strictness, the dual lookup path, the
 hand-mirrored `attached_by_file`, and R semantics themselves. Persisted derived state: the six
 caches. A design more complicated than the semantics require: the heap's bookkeeping sets.
 
