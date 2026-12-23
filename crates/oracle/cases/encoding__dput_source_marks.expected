@@ -1,0 +1,7 @@
+[stdout]
+| [1] "unknown" "unknown"
+[messages]
+[warnings]
+[errors]
+- a character vector argument expected (in Encoding(names(w)))
+[value]

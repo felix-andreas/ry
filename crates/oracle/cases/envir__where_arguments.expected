@@ -1,0 +1,630 @@
+[stdout]
+| == NULL 
+| E get("z", envir = v, inherits = FALSE) use of NULL environment is defunct 
+| E exists("z", envir = v) use of NULL environment is defunct 
+| E get0("z", envir = v) use of NULL environment is defunct 
+| E mget("z", envir = v) use of NULL environment is defunct 
+| E assign("zz", 1, envir = v) use of NULL environment is defunct 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) use of NULL environment is defunct 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) use of NULL environment is defunct 
+| E delayedAssign("dd", 1, eval.env = v) use of NULL environment is defunct 
+| E makeActiveBinding("ab", function() 1, v) use of NULL environment is defunct 
+| E lockBinding("z", v) use of NULL environment is defunct 
+| E environmentIsLocked(v) use of NULL environment is defunct 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) use of NULL environment is defunct 
+| E eapply(v, identity) use of NULL environment is defunct 
+| [1] 1
+| [1] "environment"
+| E bindingIsLocked("z", v) use of NULL environment is defunct 
+| E as.environment(where) using 'as.environment(NULL)' is defunct 
+| E as.environment(v) using 'as.environment(NULL)' is defunct 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v use of NULL environment is defunct 
+| [1] "NULL"
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) using 'as.environment(NULL)' is defunct 
+| E as.environment(pos) using 'as.environment(NULL)' is defunct 
+| == 1 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] TRUE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| character(0)
+| character(0)
+| == 1L 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] TRUE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| character(0)
+| character(0)
+| == -1L 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] TRUE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| character(0)
+| character(0)
+| == 0 
+| [1] FALSE
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid 'pos' argument 
+| E as.environment(v) invalid 'pos' argument 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid 'pos' argument 
+| E as.environment(pos) invalid 'pos' argument 
+| == 2.5 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] FALSE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| character(0)
+| character(0)
+| == 100 
+| E get("z", envir = v, inherits = FALSE) not that many frames on the stack 
+| E exists("z", envir = v) not that many frames on the stack 
+| E get0("z", envir = v) not that many frames on the stack 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) not that many frames on the stack 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid 'pos' argument 
+| E as.environment(v) invalid 'pos' argument 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) not that many frames on the stack 
+| E evalq(1, v) not that many frames on the stack 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid 'pos' argument 
+| E as.environment(pos) invalid 'pos' argument 
+| == -5 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid 'pos' argument 
+| E as.environment(v) invalid 'pos' argument 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid 'pos' argument 
+| E as.environment(pos) invalid 'pos' argument 
+| == NA 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'logical' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid object for 'as.environment' 
+| E as.environment(v) invalid object for 'as.environment' 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'logical' 
+| E evalq(1, v) invalid 'envir' argument of type 'logical' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid object for 'as.environment' 
+| E as.environment(pos) invalid object for 'as.environment' 
+| == "base" 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'character' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) no item called "base" on the search list 
+| E as.environment(v) no item called "base" on the search list 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'character' 
+| E evalq(1, v) invalid 'envir' argument of type 'character' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) no item called "base" on the search list 
+| E as.environment(pos) no item called "base" on the search list 
+| == ".GlobalEnv" 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'character' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] TRUE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'character' 
+| E evalq(1, v) invalid 'envir' argument of type 'character' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| character(0)
+| character(0)
+| == "nope" 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'character' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) no item called "nope" on the search list 
+| E as.environment(v) no item called "nope" on the search list 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'character' 
+| E evalq(1, v) invalid 'envir' argument of type 'character' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) no item called "nope" on the search list 
+| E as.environment(pos) no item called "nope" on the search list 
+| == list(z = 1) 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] TRUE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| == list() 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| [1] 1
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| [1] FALSE
+| [1] TRUE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| [1] 1
+| [1] 1
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| == 0+1i 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'complex' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid object for 'as.environment' 
+| E as.environment(v) invalid object for 'as.environment' 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'complex' 
+| E evalq(1, v) invalid 'envir' argument of type 'complex' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid object for 'as.environment' 
+| E as.environment(pos) invalid object for 'as.environment' 
+| == TRUE 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'logical' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid object for 'as.environment' 
+| E as.environment(v) invalid object for 'as.environment' 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'logical' 
+| E evalq(1, v) invalid 'envir' argument of type 'logical' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid object for 'as.environment' 
+| E as.environment(pos) invalid object for 'as.environment' 
+| == .Primitive("sum") 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'builtin' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid object for 'as.environment' 
+| E as.environment(v) invalid object for 'as.environment' 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'builtin' 
+| E evalq(1, v) invalid 'envir' argument of type 'builtin' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid object for 'as.environment' 
+| E as.environment(pos) invalid object for 'as.environment' 
+| == a 
+| E get("z", envir = v, inherits = FALSE) invalid 'envir' argument 
+| E exists("z", envir = v) invalid 'envir' argument 
+| E get0("z", envir = v) invalid 'envir' argument 
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) invalid 'envir' argument of type 'symbol' 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E as.environment(where) invalid object for 'as.environment' 
+| E as.environment(v) invalid object for 'as.environment' 
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) invalid 'envir' argument of type 'symbol' 
+| E evalq(1, v) invalid 'envir' argument of type 'symbol' 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E as.environment(pos) invalid object for 'as.environment' 
+| E as.environment(pos) invalid object for 'as.environment' 
+| == c(1, 2) 
+| E get("z", envir = v, inherits = FALSE) object 'z' not found 
+| [1] TRUE
+| [1] 5
+| E mget("z", envir = v) second argument must be an environment 
+| E assign("zz", 1, envir = v) invalid 'envir' argument 
+| E ls(envir = v) invalid 'envir' argument 
+| E rm(list = "zz", envir = v) invalid 'envir' argument 
+| E parent.env(v) argument is not an environment 
+| E eval(1, v) numeric 'envir' arg not of length one 
+| [1] FALSE
+| E delayedAssign("dd", 1, assign.env = v) invalid 'assign.env' argument 
+| E delayedAssign("dd", 1, eval.env = v) invalid 'eval.env' argument 
+| E makeActiveBinding("ab", function() 1, v) not an environment 
+| E lockBinding("z", v) not an environment 
+| E environmentIsLocked(v) not an environment 
+| E lockEnvironment(v) not an environment 
+| E as.list.environment(v) argument must be an environment 
+| E eapply(v, identity) argument must be an environment 
+| [1] 1
+| E list2env(list(a = 1), v) 'envir' argument must be an environment 
+| E bindingIsLocked("z", v) not an environment 
+| E exists("z", where = v) invalid 'envir' argument 
+| [1] FALSE
+| E sys.source("x", envir = v) 'x' is not an existing file 
+| E eval(quote(1), v) numeric 'envir' arg not of length one 
+| E evalq(1, v) numeric 'envir' arg not of length one 
+| E environment(f) <- v replacement object is not an environment 
+| E environment(ff) <- env replacement object is not an environment 
+| E asNamespace(ns, base.OK = FALSE) not a namespace 
+| E parent.env(env) argument is not an environment 
+| E ls(v) invalid 'envir' argument 
+| E objects(v) invalid 'envir' argument 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

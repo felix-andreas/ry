@@ -162,7 +162,7 @@ mod imp {
             ffi::{CStr, CString, c_char, c_void},
             fs::Metadata,
             io,
-            os::unix::fs::PermissionsExt,
+            os::unix::fs::{MetadataExt, PermissionsExt},
             path::Path,
         },
     };
@@ -230,6 +230,37 @@ mod imp {
         }
     }
 
+    /// The user and group numbers a file belongs to.
+    pub fn file_owner(metadata: &Metadata) -> Option<(u32, u32)> {
+        Some((metadata.uid(), metadata.gid()))
+    }
+
+    /// The names of a user and of a group, where the system has them.
+    pub fn owner_names(user: u32, group: u32) -> (Option<String>, Option<String>) {
+        // SAFETY: both calls return null or a record that stays valid until the next such call,
+        // and its name is copied before that.
+        unsafe {
+            let user_entry = libc::getpwuid(user);
+            let user_name = (!user_entry.is_null()).then(|| {
+                CStr::from_ptr((*user_entry).pw_name)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let group_entry = libc::getgrgid(group);
+            let group_name = (!group_entry.is_null()).then(|| {
+                CStr::from_ptr((*group_entry).gr_name)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            (user_name, group_name)
+        }
+    }
+
+    /// When the file's status last changed, in seconds since the epoch.
+    pub fn status_change_time(metadata: &Metadata) -> f64 {
+        metadata.ctime() as f64 + 1e-9 * metadata.ctime_nsec() as f64
+    }
+
     pub fn file_mode(_path: &Path, metadata: &Metadata) -> u32 {
         metadata.permissions().mode() & 0o7777
     }
@@ -287,6 +318,15 @@ mod imp {
                 .collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
+        // SAFETY: `getlogin` and `getpwuid` return null or a C string that stays valid until the
+        // next call, which is copied before then.
+        let (login, user, effective_user) = unsafe {
+            (
+                c_string(libc::getlogin()),
+                account(libc::getuid()),
+                account(libc::geteuid()),
+            )
+        };
         SystemName {
             sysname: field(&name.sysname),
             release: field(&name.release),
@@ -296,11 +336,9 @@ mod imp {
             // GNU R reads the login name from the terminal session and the two user names from
             // the password database, so a process without a controlling terminal still knows
             // its user.
-            // SAFETY: `getlogin` and `getpwuid` return null or a C string that stays valid
-            // until the next call, which is copied before then.
-            login: unsafe { c_string(libc::getlogin()) },
-            user: unsafe { account(libc::getuid()) },
-            effective_user: unsafe { account(libc::geteuid()) },
+            login,
+            user,
+            effective_user,
         }
     }
 
@@ -399,6 +437,25 @@ mod imp {
             }
             Some(CStr::from_ptr((*entry).pw_dir).to_bytes().to_vec())
         }
+    }
+
+    /// Sets the name the program sees itself under.
+    pub fn program_name(command: &mut std::process::Command, name: &str) {
+        std::os::unix::process::CommandExt::arg0(command, name);
+    }
+
+    /// Starts `command` as the leader of a process group of its own, which `kill` takes as the
+    /// negated process id.
+    pub fn own_process_group(command: &mut std::process::Command) {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+    }
+
+    /// The exit code, or the number of the signal that ended the process.
+    pub fn exit_status(status: std::process::ExitStatus) -> i32 {
+        status
+            .code()
+            .or_else(|| std::os::unix::process::ExitStatusExt::signal(&status))
+            .unwrap_or(127)
     }
 
     /// Sends `signal` to the process; whether that worked.
@@ -855,6 +912,24 @@ mod imp {
         }
     }
 
+    /// Windows has no numeric owners.
+    pub fn file_owner(_metadata: &Metadata) -> Option<(u32, u32)> {
+        None
+    }
+
+    pub fn owner_names(_user: u32, _group: u32) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+
+    /// The file's creation time, which the C runtime's `stat` reports in this place.
+    pub fn status_change_time(metadata: &Metadata) -> f64 {
+        metadata
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(f64::NAN, |duration| duration.as_secs_f64())
+    }
+
     /// The mode GNU R reports on Windows: read and write for everyone unless the file is
     /// read-only, plus execute for directories and executables.
     pub fn file_mode(path: &Path, metadata: &Metadata) -> u32 {
@@ -1035,6 +1110,16 @@ mod imp {
                 .ok()
                 .map(|home| home.replace('\\', "/").into_bytes()),
         }
+    }
+
+    /// A Windows program's name is part of its command line.
+    pub fn program_name(_command: &mut std::process::Command, _name: &str) {}
+
+    /// Only the Unix form of `system()` starts a process group.
+    pub fn own_process_group(_command: &mut std::process::Command) {}
+
+    pub fn exit_status(status: std::process::ExitStatus) -> i32 {
+        status.code().unwrap_or(127)
     }
 
     /// Windows has no signals between processes: signal 0 asks whether the process is alive,

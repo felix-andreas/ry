@@ -393,3 +393,30 @@ x |> f(y = 1)
 function(a = _) 1
 #++++
 no errors
+
+#==== comparisons
+#---- chained_comparisons
+low < x < high
+a & b == c != d
+f(-1 < 2 %in% 3 >= !4 == 5)
+#++++
+error: comparisons can't be chained; join them with `&&` or put parentheses around one
+ --> 1:9
+  | low < x < high
+  |         ^
+error: comparisons can't be chained; join them with `&&` or put parentheses around one
+ --> 2:12
+  | a & b == c != d
+  |            ^^
+error: comparisons can't be chained; join them with `&&` or put parentheses around one
+ --> 3:17
+  | f(-1 < 2 %in% 3 >= !4 == 5)
+  |                 ^^
+
+#---- comparisons_r_accepts
+(low < x) < high
+low < x && x < high
+!low < x
+low < !x == high
+#++++
+no errors

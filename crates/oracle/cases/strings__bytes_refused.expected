@@ -1,0 +1,28 @@
+[stdout]
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| [1] TRUE
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: strings with "bytes" encoding are not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| error: translating strings with "bytes" encoding is not allowed 
+| [1] 3
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 3L

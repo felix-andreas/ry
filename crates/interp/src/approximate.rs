@@ -23,6 +23,7 @@ use {
         hir::{Class, Hir, HirKind, Look},
     },
     rustc_hash::FxHashSet,
+    syntax::is_letter,
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -1435,7 +1436,9 @@ fn assertions_fail(assertions: u8, text: &[char], position: usize, not_bol: bool
         return false;
     }
     let word = |character: Option<&char>| {
-        character.is_some_and(|&character| character == '_' || character.is_alphanumeric())
+        character.is_some_and(|&character| {
+            character == '_' || character.is_ascii_digit() || is_letter(character)
+        })
     };
     let before = word(position.checked_sub(1).and_then(|index| text.get(index)));
     let at_end = position >= text.len();

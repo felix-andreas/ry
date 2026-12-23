@@ -1,0 +1,872 @@
+[stdout]
+| == Date 
+| strings in object
+| [1] 1 2
+| [1] TRUE TRUE
+| object in strings
+| [1]  1  2 NA  1
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA
+| [1] NA NA NA NA
+| numbers
+| [1]  2 NA NA  2
+| [1] NA  1 NA
+| factor
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] 2024-01-31 2024-02-01
+| Levels: 2024-01-31 2024-02-01
+| sets
+| [1] "19753"      "19754"      NA           "2024-01-31" "2024-02-01"
+| character(0)
+| [1] 19753 19754    NA
+| [1] "2024-01-31" "2024-02-01" "19753"      "19754"      NA          
+| character(0)
+| [1] "2024-01-31" "2024-02-01"
+| [1] FALSE FALSE
+| [1] FALSE
+| unique
+| [1] "2024-01-31" "2024-02-01" NA          
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+| 2024-01-31 2024-02-01 
+|          5          2 
+| $`2024-01-31`
+| [1] 1 4
+| 
+| $`2024-02-01`
+| [1] 2
+| 
+| x
+| 2024-01-31 2024-02-01 
+|          2          1 
+| merge
+|            k n m
+| 1 2024-01-31 1 1
+| 2 2024-01-31 4 1
+| 3 2024-02-01 2 2
+|            k m n
+| 1 2024-01-31 1 1
+| 2 2024-01-31 1 4
+| 3 2024-02-01 2 2
+|            k n  m
+| 1 2024-01-31 1  1
+| 2 2024-01-31 4  1
+| 3 2024-02-01 2  2
+| 4       <NA> 3 NA
+|            k n.x n.y
+| 1 2024-01-31   1   1
+| 2 2024-01-31   1   4
+| 3 2024-01-31   4   1
+| 4 2024-01-31   4   4
+| 5 2024-02-01   2   2
+| 6       <NA>   3   3
+| == POSIXct 
+| strings in object
+| [1] NA NA NA
+| [1] FALSE FALSE FALSE
+| object in strings
+| [1] NA NA NA NA
+| [1] FALSE FALSE FALSE FALSE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA NA
+| [1] NA NA NA NA
+| numbers
+| [1]  3 NA NA  3
+| [1] NA NA  1
+| factor
+| [1] 2024-01-31          2024-02-01 01:00:00 <NA>               
+| [4] 2024-01-31         
+| Levels: 2024-01-31 2024-02-01 01:00:00
+| [1] 2024-01-31          2024-02-01 01:00:00 <NA>               
+| [4] 2024-01-31         
+| Levels: 2024-01-31 2024-02-01 01:00:00 2024-02-01
+| [1] <NA> <NA> <NA>
+| Levels: 2024-01-31 2024-02-01 01:00:00
+| sets
+| [1] "1706659200"          "1706749200"          NA                   
+| [4] "2024-01-31"          "2024-02-01 01:00:00" "2024-02-01"         
+| character(0)
+| [1] 1706659200 1706749200         NA
+| [1] "2024-01-31"          "2024-02-01 01:00:00" "2024-02-01"         
+| [4] "1706659200"          "1706749200"          NA                   
+| character(0)
+| [1] "2024-01-31"          "2024-02-01 01:00:00" "2024-02-01"         
+| [1] FALSE FALSE FALSE
+| [1] FALSE
+| unique
+| [1] "2024-01-31 00:00:00 UTC" "2024-02-01 01:00:00 UTC"
+| [3] NA                       
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+|          2024-01-31 2024-02-01 01:00:00 
+|                   5                   2 
+| $`2024-01-31`
+| [1] 1 4
+| 
+| $`2024-02-01 01:00:00`
+| [1] 2
+| 
+| x
+|          2024-01-31 2024-02-01 01:00:00 
+|                   2                   1 
+| merge
+| [1] k n m
+| <0 rows> (or 0-length row.names)
+| [1] k m n
+| <0 rows> (or 0-length row.names)
+|                     k  n  m
+| 1 2024-01-31 00:00:00  1 NA
+| 2 2024-01-31 00:00:00  4 NA
+| 3 2024-01-31 00:00:00 NA  1
+| 4 2024-02-01 00:00:00 NA  2
+| 5 2024-02-01 00:00:00 NA  3
+| 6 2024-02-01 01:00:00  2 NA
+| 7                <NA>  3 NA
+|                     k n.x n.y
+| 1 2024-01-31 00:00:00   1   1
+| 2 2024-01-31 00:00:00   1   4
+| 3 2024-01-31 00:00:00   4   1
+| 4 2024-01-31 00:00:00   4   4
+| 5 2024-02-01 01:00:00   2   2
+| 6                <NA>   3   3
+| == midnights 
+| strings in object
+| [1] NA NA
+| [1] FALSE FALSE
+| object in strings
+| [1] NA NA NA NA
+| [1] FALSE FALSE FALSE FALSE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA
+| [1] NA NA NA NA
+| numbers
+| [1]  3 NA NA  3
+| [1] NA NA  1
+| factor
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] <NA> <NA>
+| Levels: 2024-01-31 2024-02-01
+| sets
+| [1] "1706659200" "1706745600" NA           "2024-01-31" "2024-02-01"
+| character(0)
+| [1] 1706659200 1706745600         NA
+| [1] "2024-01-31" "2024-02-01" "1706659200" "1706745600" NA          
+| character(0)
+| [1] "2024-01-31" "2024-02-01"
+| [1] FALSE FALSE
+| [1] FALSE
+| unique
+| [1] "2024-01-31 UTC" "2024-02-01 UTC" NA              
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+| 2024-01-31 2024-02-01 
+|          5          2 
+| $`2024-01-31`
+| [1] 1 4
+| 
+| $`2024-02-01`
+| [1] 2
+| 
+| x
+| 2024-01-31 2024-02-01 
+|          2          1 
+| merge
+| [1] k n m
+| <0 rows> (or 0-length row.names)
+| [1] k m n
+| <0 rows> (or 0-length row.names)
+|            k  n  m
+| 1 2024-01-31  1 NA
+| 2 2024-01-31  4 NA
+| 3 2024-01-31 NA  1
+| 4 2024-02-01  2 NA
+| 5 2024-02-01 NA  2
+| 6       <NA>  3 NA
+|            k n.x n.y
+| 1 2024-01-31   1   1
+| 2 2024-01-31   1   4
+| 3 2024-01-31   4   1
+| 4 2024-01-31   4   4
+| 5 2024-02-01   2   2
+| 6       <NA>   3   3
+| == POSIXlt 
+| strings in object
+| [1] NA NA
+| [1] FALSE FALSE
+| object in strings
+| [1] NA NA NA NA
+| [1] FALSE FALSE FALSE FALSE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA
+| [1] NA NA NA NA
+| numbers
+| [1] NA NA NA NA
+| [1] NA NA NA
+| factor
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] 2024-01-31 2024-02-01 <NA>       2024-01-31
+| Levels: 2024-01-31 2024-02-01
+| [1] <NA> <NA>
+| Levels: 2024-01-31 2024-02-01 <NA>
+| sets
+| [[1]]
+| [1] "2024-01-31 UTC"
+| 
+| [[2]]
+| [1] "2024-02-01 UTC"
+| 
+| [[3]]
+| [1] NA
+| 
+| [[4]]
+| [1] "2024-01-31"
+| 
+| [[5]]
+| [1] "2024-02-01"
+| 
+| list()
+| [[1]]
+| [1] "2024-01-31 UTC"
+| 
+| [[2]]
+| [1] "2024-02-01 UTC"
+| 
+| [[3]]
+| [1] NA
+| 
+| [[1]]
+| [1] "2024-01-31"
+| 
+| [[2]]
+| [1] "2024-02-01"
+| 
+| [[3]]
+| [1] "2024-01-31 UTC"
+| 
+| [[4]]
+| [1] "2024-02-01 UTC"
+| 
+| [[5]]
+| [1] NA
+| 
+| list()
+| [1] "2024-01-31" "2024-02-01"
+| [1] FALSE FALSE
+| [1] FALSE
+| unique
+| [1] "2024-01-31 UTC" "2024-02-01 UTC" NA              
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 3
+| groups
+| Error: arguments must have same length 
+| named list()
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 3, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 3, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 3, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 3, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 4, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 4, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 4, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 4, NA = 30, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 3, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 3, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 3, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 3, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 4, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 4, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 4, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 4, NA = 31, NA = -1, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 3, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 3, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 2
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 3, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 3, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 4, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 4, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 4, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 4, NA = 30, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 3, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 3, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 3, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 3, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 0, NA = 124, NA = 4, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 31, NA = 0, NA = 124, NA = 4, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| , , x.3 = 0, x.4 = 1, NA = 1, NA = 124, NA = 4, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 1
+| 
+| , , x.3 = 0, x.4 = 31, NA = 1, NA = 124, NA = 4, NA = 31, NA = 0, NA = UTC, NA = 0
+| 
+|    x.2
+| x.1 0
+|   0 0
+| 
+| merge
+| [1] k n m
+| <0 rows> (or 0-length row.names)
+| [1] k m n
+| <0 rows> (or 0-length row.names)
+|            k  n  m
+| 1 2024-01-31  1 NA
+| 2 2024-01-31  4 NA
+| 3 2024-01-31 NA  1
+| 4 2024-02-01  2 NA
+| 5 2024-02-01 NA  2
+| 6       <NA>  3 NA
+|            k n.x n.y
+| 1 2024-01-31   1   1
+| 2 2024-01-31   1   4
+| 3 2024-01-31   4   1
+| 4 2024-01-31   4   4
+| 5 2024-02-01   2   2
+| 6       <NA>   3   3
+| == factor 
+| strings in object
+| [1] 2 1
+| [1] TRUE TRUE
+| object in strings
+| [1]  2  1 NA  2
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA
+| [1] NA NA NA NA
+| numbers
+| [1] NA NA NA NA
+| [1] NA NA NA
+| factor
+| [1] b    a    <NA> b   
+| Levels: a b
+| [1] b    a    <NA> b   
+| Levels: a b
+| [1] a b
+| Levels: b a
+| sets
+| [1] "b" "a" NA 
+| [1] "b" "a"
+| [1] NA
+| [1] "a" "b" NA 
+| [1] "a" "b"
+| character(0)
+| [1] TRUE TRUE
+| [1] FALSE
+| unique
+| [1] b    a    <NA>
+| Levels: a b
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+| a b 
+| 2 5 
+| $a
+| [1] 2
+| 
+| $b
+| [1] 1 4
+| 
+| x
+| a b 
+| 1 2 
+| merge
+|   k n m
+| 1 a 2 1
+| 2 b 1 2
+| 3 b 4 2
+|   k m n
+| 1 a 1 2
+| 2 b 2 1
+| 3 b 2 4
+|      k n  m
+| 1    a 2  1
+| 2    b 1  2
+| 3    b 4  2
+| 4 <NA> 3 NA
+|      k n.x n.y
+| 1    a   2   2
+| 2    b   1   1
+| 3    b   1   4
+| 4    b   4   1
+| 5    b   4   4
+| 6 <NA>   3   3
+| == difftime 
+| strings in object
+| [1]  1  2 NA
+| [1]  TRUE  TRUE FALSE
+| object in strings
+| [1]  1  2 NA  1
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1]  1  2 NA
+| [1]  1  2 NA  1
+| numbers
+| [1]  1 NA NA  1
+| [1]  1 NA NA
+| factor
+| [1] 1    2.5  <NA> 1   
+| Levels: 1 2.5
+| [1] 1    2.5  <NA> 1   
+| Levels: 1 2.5 1 hours
+| [1] 1    2.5  <NA>
+| Levels: 1 2.5
+| sets
+| [1] "1"       "2.5"     NA        "1 hours"
+| [1] "1"   "2.5"
+| [1] NA
+| [1] "1"       "2.5"     "1 hours" NA       
+| [1] "1"   "2.5"
+| [1] "1 hours"
+| [1]  TRUE  TRUE FALSE
+| [1] FALSE
+| unique
+| Time differences in hours
+| [1] 1.0 2.5  NA
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+|   1 2.5 
+|   5   2 
+| $`1`
+| [1] 1 4
+| 
+| $`2.5`
+| [1] 2
+| 
+| x
+|   1 2.5 
+|   2   1 
+| merge
+|           k n m
+| 1 1.0 hours 1 1
+| 2 1.0 hours 4 1
+| 3 2.5 hours 2 2
+|     k m n
+| 1   1 1 1
+| 2   1 1 4
+| 3 2.5 2 2
+| Warning: NAs introduced by coercion 
+|           k n.x n.y
+| 1 1.0 hours   1   1
+| 2 1.0 hours   1   4
+| 3 1.0 hours   4   1
+| 4 1.0 hours   4   4
+| 5 2.5 hours   2   2
+| 6  NA hours   3   3
+| == box 
+| strings in object
+| [1]  1  2 NA
+| [1]  TRUE  TRUE FALSE
+| object in strings
+| [1]  1  2 NA  1
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1]  1  2 NA
+| [1]  1  2 NA  1
+| numbers
+| [1] NA NA NA NA
+| [1] NA NA NA
+| factor
+| Error: unimplemented type 'list' in 'orderVector1'
+|  
+| [1] a    <NA> <NA> a   
+| Levels: A B a
+| [1] <NA> <NA> a   
+| Levels: a b c
+| sets
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| [[3]]
+| [1] "c"
+| 
+| [[4]]
+| [1] "A"
+| 
+| [[5]]
+| [1] "B"
+| 
+| [[1]]
+| [1] "a"
+| 
+| [[1]]
+| [1] "b"
+| 
+| [[2]]
+| [1] "c"
+| 
+| [[1]]
+| [1] "A"
+| 
+| [[2]]
+| [1] "B"
+| 
+| [[3]]
+| [1] "a"
+| 
+| [[4]]
+| [1] "b"
+| 
+| [[5]]
+| [1] "c"
+| 
+| [[1]]
+| [1] "a"
+| 
+| [1] "A" "B"
+| [1]  TRUE  TRUE FALSE
+| [1] FALSE
+| unique
+| [[1]]
+| [1] "a"
+| 
+| [[2]]
+| [1] "b"
+| 
+| [[3]]
+| [1] "c"
+| 
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+| Error: arguments must have same length 
+| $a.b.c.a
+| [1] 1 2 3 4
+| 
+| , , x.3 = c, x.4 = a
+| 
+|    x.2
+| x.1 b
+|   a 1
+| 
+| merge
+| Error: 'x' must be atomic for 'sort.list', method "shell" and "quick"
+| Have you called 'sort' on a list? 
+| Error: 'x' must be atomic for 'sort.list', method "shell" and "quick"
+| Have you called 'sort' on a list? 
+| == crate 
+| strings in object
+| [1]  1  2 NA
+| [1]  TRUE  TRUE FALSE
+| object in strings
+| [1]  1  2 NA  1
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA  1
+| [1]  3 NA NA  3
+| numbers
+| [1] NA NA NA NA
+| [1] NA NA NA
+| factor
+| [1] <NA> <NA> <NA> <NA>
+| Levels: 1 2
+| [1] crate-1 crate-2 <NA>    crate-1
+| Levels: crate-1 crate-2 1
+| [1] <NA> <NA> 1   
+| Levels: 1 2
+| sets
+| [1] "1"       "2"       NA        "crate-1" "crate-2"
+| [1] "1"
+| [1]  2 NA
+| [1] "crate-1" "crate-2" "1"       "2"       NA       
+| [1] "1"
+| [1] "crate-1" "crate-2"
+| [1] FALSE FALSE  TRUE
+| [1] FALSE
+| unique
+| [1]  1  2 NA
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+|  1  2 
+| NA NA 
+| $`1`
+| integer(0)
+| 
+| $`2`
+| integer(0)
+| 
+| x
+| 1 2 
+| 0 0 
+| merge
+|   k n m
+| 1 1 1 1
+| 2 1 4 1
+| 3 2 2 2
+|         k m n
+| 1 crate-1 1 1
+| 2 crate-1 1 4
+| 3 crate-2 2 2
+|      k  n  m
+| 1    1  1  1
+| 2    1  4  1
+| 3    1 NA  3
+| 4    2  2  2
+| 5 <NA>  3 NA
+|    k n.x n.y
+| 1  1   1   1
+| 2  1   1   4
+| 3  1   4   1
+| 4  1   4   4
+| 5  2   2   2
+| 6 NA   3   3
+| == numeric_version 
+| strings in object
+| [1] 1 2
+| [1] TRUE TRUE
+| object in strings
+| [1]  1  2 NA  1
+| [1]  TRUE  TRUE FALSE  TRUE
+| object in object
+| [1] 1 2 3 1
+| list tables
+| [1] NA NA
+| [1] NA NA NA NA
+| numbers
+| [1] NA NA NA NA
+| [1] NA NA NA
+| factor
+| [1] 1.2  1.10 2    1.2 
+| Levels: 1.2 1.10 2
+| [1] 1.2  1.10 <NA> 1.2 
+| Levels: 1.2 1.10
+| [1] 1.2  1.10
+| Levels: 1.2 1.10 2
+| sets
+| [1] ‘1.2’  ‘1.10’ ‘2’   
+| [1] ‘1.2’  ‘1.10’
+| [1] ‘2’
+| [[1]]
+| [1] "1.2"
+| 
+| [[2]]
+| [1] "1.10"
+| 
+| [[3]]
+| [1] 2
+| 
+| [[1]]
+| [1] "1.2"
+| 
+| [[2]]
+| [1] "1.10"
+| 
+| character(0)
+| [1] TRUE TRUE
+| [1] FALSE
+| unique
+| [1] ‘1.2’  ‘1.10’ ‘2’   
+| [1] FALSE FALSE FALSE  TRUE
+| [1] 4
+| groups
+| Error: arguments must have same length 
+| $`1.2.1.10.2.1.2`
+| [1] 1 2 3 4
+| 
+| Error: all arguments must have the same length 
+| merge
+|      k n m
+| 1  1.2 1 1
+| 2  1.2 4 1
+| 3 1.10 2 2
+|      k m n
+| 1 1.10 2 2
+| 2  1.2 1 1
+| 3  1.2 1 4
+|      k n  m
+| 1  1.2 1  1
+| 2  1.2 4  1
+| 3 1.10 2  2
+| 4    2 3 NA
+|      k n.x n.y
+| 1  1.2   1   1
+| 2  1.2   1   4
+| 3  1.2   4   1
+| 4  1.2   4   4
+| 5 1.10   2   2
+| 6    2   3   3
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

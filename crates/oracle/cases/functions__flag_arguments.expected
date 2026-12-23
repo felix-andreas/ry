@@ -1,0 +1,126 @@
+[stdout]
+| E format.info(1.5, NA) invalid 'digits' argument 
+| E format.info(1.5, -1) invalid 'digits' argument 
+| E format.info(1.5, 23) invalid 'digits' argument 
+| W format.info(1.5, "a") NAs introduced by coercion 
+| E format.info(1.5, "a") invalid 'digits' argument 
+| E format.info(1.5, length) invalid 'digits' argument 
+| E format.info(list(1), NA) invalid 'digits' argument 
+| E format.info(1L, NA) invalid 'digits' argument 
+| E format.info(1.5, 7, NA) invalid 'nsmall' argument 
+| E format.info(1.5, 7, length) invalid 'nsmall' argument 
+| E format.info(1.5, 7, -1) invalid 'nsmall' argument 
+| E format.info("a", NA) invalid 'digits' argument 
+| [1] 1 0 0
+| E format.info(list(1, 2), NA, length) invalid 'digits' argument 
+| E format.info(0+1i, NA) invalid 'digits' argument 
+| E format.info(TRUE, NA) invalid 'digits' argument 
+| E format.info(raw(1), NA) invalid 'digits' argument 
+| E format.info(sum, NA) invalid 'digits' argument 
+| [1] 3 1 0
+| E format.info(1.5, 0) invalid 'digits' argument 
+| [1] 3 1 0
+| E format.info(1.5, 7, 21L) invalid 'nsmall' argument 
+| E anyNA(list(1), length) NA in coercion to boolean 
+| [1] FALSE
+| E anyNA(list(1, NA), 1:2) 'length = 2' in coercion to 'logical(1)' 
+| E anyNA(list(1, NA), "a") NA in coercion to boolean 
+| E anyNA(list(1, NA), NA) NA in coercion to boolean 
+| E anyNA(list(1, NA), NULL) NA in coercion to boolean 
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| [1] FALSE
+| E anyNA(list(1), list(TRUE)) NA in coercion to boolean 
+| [1] FALSE
+| E inherits(1, "a", which = 1:3) 'which' must be a length 1 logical vector 
+| E NULL NA in coercion to boolean 
+| E inherits(1, "a", 1) 'which' must be a length 1 logical vector 
+| E inherits(1, "a", "TRUE") 'which' must be a length 1 logical vector 
+| E inherits(1, "a", NULL) 'which' must be a length 1 logical vector 
+| E inherits(1, "a", c(TRUE, FALSE)) 'which' must be a length 1 logical vector 
+| E inherits(1, "a", length) 'which' must be a length 1 logical vector 
+| E inherits(1, 1, 1:3) 'what' must be a character vector or an object with a nameOfClass() method 
+| [1] FALSE
+| E inherits(1, 1) 'what' must be a character vector or an object with a nameOfClass() method 
+| integer(0)
+| E inherits(1, "a", c(NA, TRUE)) 'which' must be a length 1 logical vector 
+| E *"a" invalid argument to unary operator 
+| E +"a" invalid argument to unary operator 
+| E -"a" invalid argument to unary operator 
+| E !"a" invalid argument type 
+| E `/`(1) invalid unary operator 
+| E *1 invalid unary operator 
+| E `^`(1) invalid unary operator 
+| E `%%`(1) invalid unary operator 
+| E `%/%`(1) invalid unary operator 
+| E *TRUE invalid unary operator 
+| E `^`(0+1i) invalid complex unary operator 
+| E *(0+1i) invalid complex unary operator 
+| E *as.raw(1) invalid argument to unary operator 
+| E -as.raw(1) invalid argument to unary operator 
+| E *sum invalid argument to unary operator 
+| W Ops.factor(factor("a")) ‘*’ not meaningful for factors 
+| [1] NA
+| E -NULL invalid argument to unary operator 
+| E *NULL invalid argument to unary operator 
+| E *list(1) invalid argument to unary operator 
+| E `/`("a") invalid argument to unary operator 
+| E `^`(e1 = array(NA, 2)) invalid unary operator 
+| E `-`() operator needs one or two arguments 
+| E `*`() operator needs one or two arguments 
+| E &TRUE 1 argument passed to '&' which requires 2 
+| E print(e) operator needs two arguments 
+| E `*`(1, 2, 3) operator needs one or two arguments 
+| E print(e) operator needs two arguments 
+| E |"a" 1 argument passed to '|' which requires 2 
+| E sys.frame(NA) invalid 'which' argument 
+| E sys.frame(NA_character_) invalid 'which' argument 
+| E sys.call(NA) invalid 'which' argument 
+| E sys.function(NA) invalid 'which' value 
+| W sys.frame("a") NAs introduced by coercion 
+| E sys.frame("a") invalid 'which' argument 
+| E sys.frame(length) invalid 'which' argument 
+| E sys.call(length) invalid 'which' argument 
+| E sys.parent(NA) invalid 'n' argument 
+| E parent.frame(NA) invalid 'n' value 
+| E sys.call(c(NA, 1)) invalid 'which' argument 
+| tryCatchList(expr, classes, parentenv, handlers)
+| E sys.frame(NULL) invalid 'which' argument 
+| E sys.call(NULL) invalid 'which' argument 
+| W sys.function(1e+10) NAs introduced by coercion to integer range 
+| E sys.function(1e+10) invalid 'which' value 
+| W sys.frame(1e+10) NAs introduced by coercion to integer range 
+| E sys.frame(1e+10) invalid 'which' argument 
+| E sys.frame(list(1)) invalid 'which' argument 
+| E sys.frame(frame) invalid 'which' argument 
+| E sys.frame(frame) invalid 'which' argument 
+| E get("a", frame = NA) unused argument (frame = NA) 
+| E assign("a", 1, frame = NA) unused argument (frame = NA) 
+| E sys.frame(100) not that many frames on the stack 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) 'length = 2' in coercion to 'logical(1)' 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) 'length = 2' in coercion to 'logical(1)' 
+| E strsplit(1, "a") non-character argument 
+| [[1]]
+| [1] "a"
+| 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| W strsplit("ab", "b", fixed = TRUE, perl = TRUE) argument 'perl = TRUE' will be ignored 
+| [[1]]
+| [1] "a"
+| 
+| W strsplit(1, 1, fixed = TRUE, perl = TRUE) argument 'perl = TRUE' will be ignored 
+| E strsplit(1, 1, fixed = TRUE, perl = TRUE) non-character argument 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+| E strsplit(x, as.character(split), fixed, perl, useBytes) NA in coercion to boolean 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

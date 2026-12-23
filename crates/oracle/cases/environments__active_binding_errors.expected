@@ -1,0 +1,41 @@
+[stdout]
+| E makeActiveBinding("a", 1, 2) not a function 
+| E makeActiveBinding("a", sum, 2) not an environment 
+| E makeActiveBinding("a", 1, e) not a function 
+| E makeActiveBinding(1, 1, e) not a symbol 
+| E makeActiveBinding(quote(a + b), 1, e) not a symbol 
+| NULL
+| [1] "x"
+| E as.name(sym) attempt to use zero-length variable name 
+| NULL
+| NULL
+| [1] 2
+| E makeActiveBinding("b", function() 2, e) symbol already has a regular binding 
+| E activeBindingFunction("b", e) no active binding for "b" 
+| E activeBindingFunction("zz", e) no binding for "zz" 
+| E activeBindingFunction("a", 1) not an environment 
+| E activeBindingFunction(1, 1) not a symbol 
+| E bindingIsActive(1, e) not a symbol 
+| E bindingIsActive("a", 1) not an environment 
+| E bindingIsActive("zz", e) no binding for "zz" 
+| E makeActiveBinding("sum", function() 2, baseenv()) symbol already has a regular binding 
+| E makeActiveBinding("a", sum, NULL) use of NULL environment is defunct 
+| E makeActiveBinding("a", function() 3, e) cannot change active binding if binding is locked 
+| E makeActiveBinding("q", function() 3, e) cannot add bindings to a locked environment 
+| E lockBinding("zz", e) no binding for "zz" 
+| E lockBinding(1, e) not a symbol 
+| E unlockBinding("zz", e) no binding for "zz" 
+| E bindingIsLocked("zz", e) no binding for "zz" 
+| E lockBinding("a", 1) not an environment 
+| E bindingIsLocked("a", 1) not an environment 
+| E lockEnvironment(1) not an environment 
+| E environmentIsLocked(1) not an environment 
+| E lockEnvironment(env, bindings) NA in coercion to boolean 
+| E lockEnvironment(env, bindings) NA in coercion to boolean 
+| E mkUnbound(quote(zz)) could not find function "mkUnbound" 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

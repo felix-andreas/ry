@@ -1,0 +1,40 @@
+[stdout]
+|         a         b 
+|    1+100i 1000+  2i
+|              a              b              c              d 
+|    1.5+100.00i 1000.0+  2.25i    NaN+  1.00i             NA
+|           a           b 
+| 1e+10+ 1.0i 1e-10-30.5i
+|                   a                   b                   c                   d 
+| 1.000000+NaNi 0.349485+0.4808286i      NaN+2.0000000i     -Inf-      Infi
+|                   e                   f 
+| 1.500000+      Infi                  NA
+|    a    b 
+|   NA 0+1i
+|    a    b 
+|   NA 0+0i
+|      a 
+| NaN+1i
+|           [,1]   [,2]
+| [1,]    1+100i     NA
+| [2,] 1000+  2i Inf+0i
+|        [,1]   [,2]
+| a    1+100i     NA
+| b 1000+  2i Inf+0i
+|         a         b         c 
+|    1+100i 1000+  2i    0+  3i
+| abcdefghijkl            b 
+|  1+NaNi 10+1000i
+|        a        b        c 
+|  1+NaNi 10+1000i  1+NaNi
+|      a      b 
+| 1+  1i 1+NaNi
+|      a      b 
+|     NA 1+NaNi
+[messages]
+[warnings]
+[errors]
+[value]
+complex
+| c(a = complex(real=NA, imaginary=0), b = complex(real=1, imaginary=NaN)
+| )

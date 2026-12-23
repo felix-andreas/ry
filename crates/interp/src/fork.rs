@@ -44,7 +44,7 @@ pub const ROUTINES: &[(&str, NativeFn)] = &[
         values::integer_vector(&pids)
     }),
     ("mc_fds", |call| unsafe {
-        let input = values::as_integer_scalar(call.arg(0)) != 0;
+        let input = values::as_integer_scalar_warning(call.arg(0))? != 0;
         let fds: Vec<i32> = forks()
             .children
             .iter()
@@ -233,7 +233,7 @@ unsafe fn send_master(call: &NativeCall<'_>) -> R<Sexp> {
 /// `mc_exit(code)`: announces the exit to the master and ends the child without running the
 /// session's exit handlers, which belong to the master.
 unsafe fn exit(call: &NativeCall<'_>) -> R<Sexp> {
-    let code = values::as_integer_scalar(call.arg(0));
+    let code = values::as_integer_scalar_warning(call.arg(0))?;
     let state = forks();
     if !state.is_child {
         return Err(call.error("'mcexit' can only be used in a child process"));
@@ -255,7 +255,7 @@ unsafe fn exit(call: &NativeCall<'_>) -> R<Sexp> {
 /// message with a `pid` attribute, or the pid alone once the child has exited, or `NULL` for a
 /// process that is not a tended child.
 unsafe fn read_child(call: &NativeCall<'_>) -> R<Sexp> {
-    let pid = values::as_integer_scalar(call.arg(0));
+    let pid = values::as_integer_scalar_warning(call.arg(0))?;
     match forks().children.iter().position(|child| child.pid == pid) {
         Some(index) => read_message(index),
         None => Ok(nil()),
@@ -265,7 +265,7 @@ unsafe fn read_child(call: &NativeCall<'_>) -> R<Sexp> {
 /// `mc_read_children(timeout)`: reads one message from whichever child has one first. Returns
 /// `NULL` when there are no children, `TRUE` on a timeout and `FALSE` on an error.
 unsafe fn read_children(call: &NativeCall<'_>) -> R<Sexp> {
-    let timeout = values::as_real_scalar(call.arg(0));
+    let timeout = values::as_real_scalar_warning(call.arg(0))?;
     match wait_readable(None, timeout, call)? {
         Readiness::NoChildren => Ok(nil()),
         Readiness::TimedOut => scalar_bool(true),
@@ -284,7 +284,7 @@ unsafe fn read_children(call: &NativeCall<'_>) -> R<Sexp> {
 /// `pids` is empty) have a message or have exited. Returns their pids, `NULL` when none of them
 /// is a tended child, `TRUE` on a timeout and `FALSE` on an error.
 unsafe fn select_children(call: &NativeCall<'_>) -> R<Sexp> {
-    let timeout = values::as_real_scalar(call.arg(0));
+    let timeout = values::as_real_scalar_warning(call.arg(0))?;
     let pids = coerce_vector(call.arg(1), SexpType::Integer)?;
     let pids = values::ints(pids).to_vec();
     let only = if pids.is_empty() {
@@ -302,7 +302,7 @@ unsafe fn select_children(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `mc_rm_child(pid)`: stops tending a child, closing its pipes. Returns whether it was one.
 unsafe fn remove_child(call: &NativeCall<'_>) -> R<Sexp> {
-    let pid = values::as_integer_scalar(call.arg(0));
+    let pid = values::as_integer_scalar_warning(call.arg(0))?;
     let state = forks();
     let Some(index) = state.children.iter().position(|child| child.pid == pid) else {
         return scalar_bool(false);
@@ -314,8 +314,8 @@ unsafe fn remove_child(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `mc_kill(pid, signal)`.
 unsafe fn kill(call: &NativeCall<'_>) -> R<Sexp> {
-    let pid = values::as_integer_scalar(call.arg(0));
-    let signal = values::as_integer_scalar(call.arg(1));
+    let pid = values::as_integer_scalar_warning(call.arg(0))?;
+    let signal = values::as_integer_scalar_warning(call.arg(1))?;
     if pid == NA_INTEGER || signal == NA_INTEGER || libc::kill(pid, signal) != 0 {
         return Err(call.error("'mckill' failed"));
     }
@@ -324,7 +324,7 @@ unsafe fn kill(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `mc_send_child_stdin(pid, what)`: writes a raw vector to a child's standard input.
 unsafe fn send_child_stdin(call: &NativeCall<'_>) -> R<Sexp> {
-    let pid = values::as_integer_scalar(call.arg(0));
+    let pid = values::as_integer_scalar_warning(call.arg(0))?;
     let what = call.arg(1);
     if what.kind() != SexpType::Raw {
         return Err(call.error("what must be a raw vector"));

@@ -162,7 +162,7 @@ pub const ROUTINES: &[(&str, NativeFn)] = &[
     ("ARIMA_Like", arima::arima_like),
     ("ARIMA_CSS", arima::css),
     ("getQ0", arima::get_q0),
-    ("getQ0bis", arima::get_q0_bis),
+    ("getQ0bis", arima::get_q0),
     ("KalmanLike", arima::kalman_like),
     ("KalmanFore", arima::kalman_fore),
     ("KalmanSmooth", arima::kalman_smooth),
@@ -1239,7 +1239,10 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
                 .map(|(_, item)| item)
                 .collect(),
             SexpType::Nil => continue,
-            kind if kind.is_atomic() => vec![value],
+            kind if kind.is_atomic() || kind == SexpType::Expression => {
+                record(value, matrix_shape(value).0, &mut columns)?;
+                continue;
+            }
             _ => {
                 return Err(call.error(format!(
                     "invalid 'type' ({}) of argument",
@@ -1248,14 +1251,12 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
             }
         };
         for item in items {
-            if !item.kind().is_atomic() {
-                return Err(call.error(format!(
-                    "invalid 'type' ({}) of argument",
-                    item.kind().name()
-                )));
+            if !(item.kind().is_atomic()
+                || matches!(item.kind(), SexpType::List | SexpType::Expression))
+            {
+                return Err(call.error("invalid 'type' (unknown) of argument"));
             }
-            let rows = matrix_shape(item).0;
-            record(item, rows, &mut columns)?;
+            record(item, matrix_shape(item).0, &mut columns)?;
         }
     }
     let Some(count) = cases else {
@@ -1263,6 +1264,16 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
     };
     let mut complete = vec![1; count];
     for (value, rows) in columns {
+        if matches!(
+            value.kind(),
+            SexpType::Raw | SexpType::List | SexpType::Expression
+        ) && !(rows == 0 || length(value) == 0)
+        {
+            return Err(call.error(format!(
+                "invalid 'type' ({}) of argument",
+                value.kind().name()
+            )));
+        }
         if rows == 0 {
             continue;
         }
@@ -1291,7 +1302,7 @@ unsafe fn compcases(call: &NativeCall<'_>) -> R<Sexp> {
 /// `fft(z, inverse)`: the unnormalized discrete Fourier transform of a vector, or of every
 /// dimension of an array.
 unsafe fn fft(call: &NativeCall<'_>) -> R<Sexp> {
-    let z = complex_copy(call.arg(0))?;
+    let z = complex_copy(call, call.arg(0))?;
     let inverse = fft_inverse(call);
     let data = values::complexes_mut(z);
     let result = match values::dims(z) {
@@ -1307,7 +1318,7 @@ unsafe fn mvfft(call: &NativeCall<'_>) -> R<Sexp> {
     let Some(dims) = values::dims(call.arg(0)).filter(|dims| dims.len() == 2) else {
         return Err(call.error("vector-valued (multivariate) series required"));
     };
-    let z = complex_copy(call.arg(0))?;
+    let z = complex_copy(call, call.arg(0))?;
     let inverse = fft_inverse(call);
     fft_columns(
         complex_doubles(values::complexes_mut(z)),
@@ -1332,7 +1343,13 @@ fn complex_doubles(values: &mut [heap::object::Rcomplex]) -> &mut [f64] {
 }
 
 /// A fresh complex copy of `z`, keeping its attributes.
-unsafe fn complex_copy(z: Sexp) -> R<Sexp> {
+unsafe fn complex_copy(call: &NativeCall<'_>, z: Sexp) -> R<Sexp> {
+    if !matches!(
+        z.kind(),
+        SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::Complex
+    ) {
+        return Err(call.error("non-numeric argument"));
+    }
     let converted = coerce_vector(z, SexpType::Complex)?;
     if converted == z {
         values::duplicate(z)
@@ -1353,6 +1370,12 @@ unsafe fn nextn(call: &NativeCall<'_>) -> R<Sexp> {
         .any(|&factor| factor == NA_INTEGER || factor <= 1)
     {
         return Err(call.error("invalid factors"));
+    }
+    if !matches!(
+        call.arg(0).kind(),
+        SexpType::Integer | SexpType::Real | SexpType::Nil
+    ) {
+        return Err(call.error("'n' must have typeof(.) \"integer\" or \"double\""));
     }
     let next = |value: u64| {
         let mut candidate = value.max(1);
@@ -4093,21 +4116,25 @@ fn robustness_weights(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 /// upper triangular factor column by column (a chi-square root on the diagonal, then standard
 /// normals above it), which is the order GNU R draws in, so seeded streams agree.
 unsafe fn r_wishart(call: &NativeCall<'_>) -> R<Sexp> {
-    let count = values::as_integer_scalar(call.arg(0));
+    let scale = call.arg(2);
+    let Some(dims) = values::dims(scale) else {
+        return Err(error(
+            "INTEGER() can only be applied to a 'integer', not a 'NULL'",
+        ));
+    };
+    let count = values::as_integer_scalar_warning(call.arg(0))?;
     let count = if count == NA_INTEGER || count <= 0 {
         1
     } else {
         count as usize
     };
-    let df = values::as_real_scalar(call.arg(1));
-    let scale = call.arg(2);
-    let p = match values::dims(scale) {
-        Some(dims) if scale.kind() == SexpType::Real && dims.len() == 2 && dims[0] == dims[1] => {
-            dims[0]
-        }
+    let df = values::as_real_scalar_warning(call.arg(1))?;
+    let p = match dims[..] {
+        [rows, columns] if scale.kind() == SexpType::Real && rows == columns => rows,
         _ => return Err(error("'scal' must be a square, real matrix")),
     };
-    if p == 0 || df.is_nan() || df < p as f64 {
+    // As in GNU R, missing degrees of freedom draw `NaN`.
+    if p == 0 || df < p as f64 {
         return Err(error("inconsistent degrees of freedom and dimension"));
     }
     let sigma = values::reals(scale);

@@ -1,0 +1,3 @@
+setwd(tempdir()); options(warn=1); n <- as.raw(0); b <- function(...) unlist(lapply(list(...), function(x) if (is.character(x)) charToRaw(x) else as.raw(x)))
+L <- list(b("A\nX\nq\rw,'e\rf#\n"), b("a\rb\rc"), b("a,'b\rc'\r\nd,e"),b("a,'b\rc"),b("a,'b\nc"), b("a,'b\n"), b("a\nb\n",0,"'\r\n",0), b("a\nb\nc'",0,"\n",0), b("a\nb\nc'",0,"\r",0,"d\n",0),b("a\nb\n",0,"\r",0,"d'\n",0),b("a\nb\n",0,"\rq 'd\n",0,"r"),b("a\nb\nc\r'd\nr"),b("a\nb\nc 'd\nr"),b("a\nb\nc 'd\n\n"),b("a\nb\nc 'd\n",0),b("a\nb\nc 'd\n",0,"e"),b("a\nb\nc 'd\n",0,"\n"))
+for (i in seq_along(L)) { cat("#",i,"\n"); writeBin(L[[i]],"f"); for (s in c("",",")) { cat(i,s,"\n"); str(try(read.table("f",sep=s))); str(scan("f","",sep=s));  str(count.fields("f",sep=s)) }; str(readLines("f")) }

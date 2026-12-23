@@ -1,0 +1,65 @@
+[stdout]
+| # 1 
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:3] "A" "X" "\n"
+|  int [1:4] 1 1 NA 1
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:2] "A" "X"
+|  int [1:4] 1 1 NA 1
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:2] "A" "X"
+|  int [1:4] 1 1 NA 1
+|  chr [1:4] "A" "X" "" ""
+| # 2 
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:6] "A" "X" "" "q" "" "r"
+|  int [1:4] 1 1 2 2
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:2] "A" "X"
+|  int [1:4] 1 1 1 1
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:2] "A" "X"
+|  int [1:4] 1 1 1 1
+|  chr [1:4] "A" "X" "" ""
+| # 3 
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "A" "X"
+|  chr [1:4] "A" "X" "b\n" "\n"
+[messages]
+[warnings]
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain an embedded nul (in readLines("f"))
+- line 4 appears to contain an embedded nul (in readLines("f"))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain an embedded nul (in readLines("f"))
+- line 4 appears to contain an embedded nul (in readLines("f"))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+[errors]
+- quoted string on line 4 terminated by EOF (in count.fields("f", sep = s))
+[value]

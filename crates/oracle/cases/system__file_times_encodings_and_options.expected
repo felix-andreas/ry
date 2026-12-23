@@ -1,0 +1,50 @@
+[stdout]
+| [1] FALSE
+| [1] TRUE
+| [1]  TRUE FALSE
+| [1] 0
+| [1] TRUE
+| [1] 1.5e+09
+| [1] 1.5e+09
+| [1] TRUE
+| [1] 5
+| E quit("foo") unrecognized value of 'save' 
+| E quit(1) one of "yes", "no", "ask" or "default" expected. 
+| [1] FALSE  TRUE  TRUE  TRUE FALSE  TRUE  TRUE
+| [1] FALSE FALSE FALSE  TRUE FALSE  TRUE  TRUE
+| E validEnc(1) invalid 'x' argument 
+| E validEnc(NULL) invalid 'x' argument 
+| [1] TRUE TRUE TRUE
+| E tempfile(character()) no 'pattern' 
+| E tempfile("a", character()) no 'tempdir' 
+| E options(1) invalid argument 
+| E options(a = 1, 2) invalid argument 
+| E options(list(a = 1), "width") invalid argument 
+| named list()
+| $a
+| [1] 1
+| 
+| $b
+| NULL
+| 
+| E .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name) attempt to use zero-length variable name 
+| E loadNamespace(name) there is no package called ‘1’ 
+| E isNamespaceLoaded("") attempt to use zero-length variable name 
+| [1] FALSE
+| E isNamespaceLoaded(NULL) invalid type/length (symbol/0) in vector allocation 
+| [1] TRUE
+| E is.finite(x) default method not implemented for type 'list' 
+| E is.finite(x) default method not implemented for type 'symbol' 
+| E is.finite(x) default method not implemented for type 'builtin' 
+| <environment: namespace:base>
+| E .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name) attempt to use zero-length variable name 
+| E .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name) attempt to use zero-length variable name 
+| E asNamespace(1) not a namespace 
+| E loadNamespace("") attempt to use zero-length variable name 
+| E requireNamespace("") attempt to use zero-length variable name 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

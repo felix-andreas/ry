@@ -1,0 +1,154 @@
+[stdout]
+| E unique.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E duplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E anyDuplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E print(e) 'fromLast' must be length 1 
+| E unique.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E duplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E anyDuplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E print(e) 'fromLast' must be length 1 
+| E unique.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E duplicated.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E anyDuplicated.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E print(e) 'fromLast' must be TRUE or FALSE 
+| [1] 1
+| [1]  TRUE FALSE
+| [1] 1
+| NULL
+| E unique.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E duplicated.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E anyDuplicated.default(c(1, 1), fromLast = v) 'fromLast' must be TRUE or FALSE 
+| E print(e) 'fromLast' must be TRUE or FALSE 
+| E unique.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E duplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E anyDuplicated.default(c(1, 1), fromLast = v) 'fromLast' must be length 1 
+| E print(e) 'fromLast' must be length 1 
+| E round(1.5, NULL) invalid second argument of length 0 
+| E round(1.5, "a") non-numeric argument to mathematical function 
+| E signif(1.5, NULL) invalid second argument of length 0 
+| E round(1.5, numeric()) invalid second argument of length 0 
+| E round(numeric(), NULL) invalid second argument of length 0 
+| E round(0+1i, NULL) invalid second argument of length 0 
+| E round("a", NULL) invalid second argument of length 0 
+| E round(numeric(), "a") non-numeric argument to mathematical function 
+| E round(NULL, 1) non-numeric argument to mathematical function 
+| E round(quote(a), NULL) invalid second argument of length 0 
+| E round(1.5, list(1)) non-numeric argument to mathematical function 
+| W assign(c("n", "d"), 3) only the first element is used as variable name 
+| [1] 3
+| E assign(character(), 3) invalid first argument 
+| [1] 3
+| E assign("", 3) attempt to use zero-length variable name 
+| E assign("a", 3, inherits = NA) invalid 'inherits' argument 
+| [1] 3
+| E assign("a", 3, envir = 0+1i) invalid 'envir' argument 
+| E assign("a", 3, envir = NULL) use of NULL environment is defunct 
+| E assign("a", 3, envir = list()) invalid 'envir' argument 
+| [1] 1 2 3
+| [1] 1 2 3
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| E order(3:1, decreasing = v) 'decreasing' elements must be TRUE or FALSE 
+| [1] 3 2 1
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| [1] 1 2 3
+| [1] 1 2 3
+| E is.na(na.last) || na.last 'length = 2' in coercion to 'logical(1)' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| [1] 1 2 3
+| [1] 3 2 1
+| E is.na(na.last) || na.last 'length = 2' in coercion to 'logical(1)' 
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") NAs introduced by coercion 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| E order(3:1, decreasing = v) 'decreasing' elements must be TRUE or FALSE 
+| W order(3:1, na.last = v) NAs introduced by coercion 
+| [1] 3 2 1
+| W sort.int(c(1, 3, 2), na.last = v) NAs introduced by coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") NAs introduced by coercion 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) NAs introduced by coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") NAs introduced by coercion 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| [1] 1 2 3
+| W order(3:1, na.last = v) NAs introduced by coercion 
+| [1] 3 2 1
+| W sort.int(c(1, 3, 2), na.last = v) NAs introduced by coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") NAs introduced by coercion 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| [1] 1 2 3
+| [1] 1 2 3
+| W is.na(na.last) is.na() applied to non-(list or vector) of type 'builtin' 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| E as.logical(decreasing) cannot coerce type 'builtin' to vector of type 'logical' 
+| [1] 3 2 1
+| W is.na(na.last) is.na() applied to non-(list or vector) of type 'builtin' 
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| [1] 1 2 3
+| [1] 1 2 3
+| [1] 1 2 3
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| [1] 1 2 3
+| [1] 3 2 1
+| [1] 1 2 3
+| [1] 1 2 3
+| [1] 1 2 3
+| [1] 1 2 3
+| E order(x, na.last = na.last, decreasing = decreasing, method = "radix") 'decreasing' elements must be TRUE or FALSE 
+| E order(3:1, decreasing = v) 'decreasing' elements must be TRUE or FALSE 
+| [1] 3 2 1
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) imaginary parts discarded in coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) imaginary parts discarded in coercion 
+| [1] 1 2 3
+| W sort.int(x, na.last = na.last, decreasing = decreasing, ...) imaginary parts discarded in coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") imaginary parts discarded in coercion 
+| [1] 1 2 3
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| [1] 1 2 3
+| W order(3:1, na.last = v) imaginary parts discarded in coercion 
+| [1] 3 2 1
+| W sort.int(c(1, 3, 2), na.last = v) imaginary parts discarded in coercion 
+| W order(x, na.last = na.last, decreasing = decreasing, method = "radix") imaginary parts discarded in coercion 
+| [1] 1 2 3
+| [1] 1 2 3
+| [1] 1 2 3
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E sort(c(1, 3, 2), decreasing = v) 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? 
+| [1] 1 2 3
+| [1] 3 2 1
+| E is.na(na.last) || na.last invalid 'y' type in 'x || y' 
+| E print(e) missing subscript 
+| E w[[]] <- 1 missing subscript 
+| E `[[<-`(`*tmp*`, 1, , value = 1) missing subscript 
+| E q[[]] <- 1:3 invalid subscript in list assign 
+| E w[[1, 2]] <- 1 [[ ]] improper number of subscripts 
+| E `[[<-`(m, 1, , 1) missing subscript 
+| E `[[<-`(`*tmp*`, 1, , value = 1) missing subscript 
+| E g() missing subscript 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

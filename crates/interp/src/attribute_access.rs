@@ -320,8 +320,8 @@ fn do_set_attr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 }
 
 /// `attr(x, which) <- value` from a complex assignment, whose target is already unshared, for
-/// any attribute but the dims, which need `dim<-`'s checks, and a class the full call would
-/// refuse.
+/// any attribute but those with checks of their own (the dims, `comment` and `tsp`) and a class
+/// the full call would refuse.
 fn direct_set_attr<'a, 's>(context: &'a mut Cx<'s>, values: &[Local<'s>]) -> R<Option<Gc<'a>>> {
     let &[object, which, value] = values else {
         return Ok(None);
@@ -356,7 +356,14 @@ fn direct_set_attr<'a, 's>(context: &'a mut Cx<'s>, values: &[Local<'s>]) -> R<O
             return Ok(None);
         }
         set_class(context, &mut object, value)?;
-    } else if name.is(symbol(|symbols| symbols.dim)) || name.is(symbol(|symbols| symbols.dimnames))
+    } else if [
+        symbol(|symbols| symbols.dim),
+        symbol(|symbols| symbols.dimnames),
+        symbol(|symbols| symbols.comment),
+        symbol(|symbols| symbols.tsp),
+    ]
+    .into_iter()
+    .any(|checked| name.is(checked))
     {
         return Ok(None);
     } else {
@@ -690,7 +697,6 @@ fn over_classes<'s, T>(
 fn do_inherits<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
     let what = arguments.value(1);
-    let which = logical_scalar(context, arguments.value(2)) == 1;
     // A class generator (an R6 or S4 generator, say) names its class through `nameOfClass()`.
     let what = if what.r_type() == SexpType::String {
         what
@@ -698,11 +704,24 @@ fn do_inherits<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
         let quoted = quoted(context, what)?;
         let name = call_function(context, "nameOfClass", &[quoted], base_namespace())?;
         if name.r_type() != SexpType::String {
-            return Err(arguments.error(
+            return Err(error(
                 "'what' must be a character vector or an object with a nameOfClass() method",
             ));
         }
         name
+    };
+    let which = arguments.value(2);
+    if which.r_type() != SexpType::Logical || handles::length(context, which) != 1 {
+        return Err(error("'which' must be a length 1 logical vector"));
+    }
+    let which = match logical_scalar(context, which) {
+        NA_LOGICAL => {
+            return Err(handles::error_in(
+                handles::null(),
+                "NA in coercion to boolean",
+            ));
+        }
+        which => which == 1,
     };
     inherits(context, object, what, which)
 }

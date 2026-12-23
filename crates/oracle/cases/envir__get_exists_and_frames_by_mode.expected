@@ -1,0 +1,109 @@
+[stdout]
+| call: E FUN(X[[i]], ...) invalid 'mode' argument 'call'
+| language: c(zz = TRUE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| list: c(zz = FALSE, l = TRUE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| pairlist: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| numeric: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = TRUE, d = TRUE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| integer: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = TRUE, d = TRUE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| double: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = TRUE, d = TRUE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| name: c(zz = FALSE, l = FALSE, s = TRUE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| symbol: c(zz = FALSE, l = FALSE, s = TRUE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| function: c(zz = FALSE, l = FALSE, s = FALSE, f = TRUE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = TRUE, bu = TRUE)
+| closure: c(zz = FALSE, l = FALSE, s = FALSE, f = TRUE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = TRUE, bu = TRUE)
+| builtin: c(zz = FALSE, l = FALSE, s = FALSE, f = TRUE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = TRUE, bu = TRUE)
+| special: c(zz = FALSE, l = FALSE, s = FALSE, f = TRUE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = TRUE, bu = TRUE)
+| NULL: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = TRUE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| character: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = TRUE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| environment: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = TRUE, ex = FALSE, cl = FALSE, bu = FALSE)
+| expression: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = TRUE, cl = FALSE, bu = FALSE)
+| logical: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| raw: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| complex: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| promise: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| S4: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| object: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| externalptr: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| any: c(zz = TRUE, l = TRUE, s = TRUE, f = TRUE, n = TRUE, d = TRUE, n0 = TRUE, ch = TRUE, en = TRUE, ex = TRUE, cl = TRUE, bu = TRUE)
+| char: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| ...: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| zork: E FUN(X[[i]], ...) invalid 'mode' argument 'zork'
+| bytecode: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| weakref: c(zz = FALSE, l = FALSE, s = FALSE, f = FALSE, n = FALSE, d = FALSE, n0 = FALSE, ch = FALSE, en = FALSE, ex = FALSE, cl = FALSE, bu = FALSE)
+| (: E FUN(X[[i]], ...) invalid 'mode' argument '('
+| vector: E FUN(X[[i]], ...) invalid 'mode' argument 'vector'
+| NA: E FUN(X[[i]], ...) invalid 'mode' argument 'NA'
+| : E FUN(X[[i]], ...) invalid 'mode' argument ''
+| g: E get(c("n", "d")) first argument has length > 1
+| e: E exists(c("n", "d")) first argument has length > 1
+| 0: E get0(c("n", "d")) first argument has length > 1
+| W only the first element is used as variable name 
+| a: 3
+| m: E mget("n", mode = "zork") invalid 'mode' argument 'zork'
+| m: list(n = 1)
+| ae: E as.environment("foo") no item called "foo" on the search list
+| ae: E as.environment(c("a", "b")) no item called "a" on the search list
+| ae: E as.environment(NA) invalid object for 'as.environment'
+| ae: E as.environment(0) invalid 'pos' argument
+| ae: <environment>
+| ae: E as.environment(100) invalid 'pos' argument
+| ae: E as.environment(1 + (0+2i)) invalid object for 'as.environment'
+| W NAs introduced by coercion to integer range 
+| ae: E as.environment(1e+10) invalid 'pos' argument
+| ae: E as.environment(NULL) using 'as.environment(NULL)' is defunct
+| ae: E as.environment(sum) invalid object for 'as.environment'
+| ae: list(<environment>, <environment>)
+| ae: E as.environment(TRUE) invalid object for 'as.environment'
+| ae: E as.environment(as.raw(1)) invalid object for 'as.environment'
+| ae: E as.environment(quote(a)) invalid object for 'as.environment'
+| ae: E as.environment(0+1i) invalid object for 'as.environment'
+| ae: E as.environment(1e+10 + (0+0i)) invalid object for 'as.environment'
+| ae: E as.environment(character()) no item called "NA" on the search list
+| ae: E as.environment(numeric()) invalid 'pos' argument
+| ae: E as.environment("1") no item called "1" on the search list
+| pe: E `parent.env<-`(`*tmp*`, value = 1) 'parent' is not an environment
+| pe: E `parent.env<-`(`*tmp*`, value = <environment>) argument is not an environment
+| mg: E mget("a", 3) second argument must be an environment
+| mg: E mget("a", NULL) use of NULL environment is defunct
+| mg: E mget("a", "x") second argument must be an environment
+| ls: E as.environment(pos) invalid 'pos' argument
+| pte: list(<environment>, <environment>)
+| pte: E pos.to.env(NA) invalid 'pos' argument
+| pte: E pos.to.env(0) invalid 'pos' argument
+| pte: E pos.to.env(100) invalid 'pos' argument
+| W NAs introduced by coercion 
+| pte: E pos.to.env("a") invalid 'pos' argument
+| pte: E pos.to.env(NULL) invalid 'pos' argument
+| pte: E doTryCatch(return(expr), name, parentenv, handler) 'symbol' object cannot be coerced to type 'integer'
+| pte: E pos.to.env(-3) invalid 'pos' argument
+| s1: E doTryCatch(return(expr), name, parentenv, handler) more elements supplied than there are to replace
+| s2: E doTryCatch(return(expr), name, parentenv, handler) missing subscript
+| s3: E doTryCatch(return(expr), name, parentenv, handler) missing subscript
+| s4: E doTryCatch(return(expr), name, parentenv, handler) replacement has length zero
+| s5: E w[[]] <- 1 missing subscript
+| s6: E w[[]] <- 1:3 more elements supplied than there are to replace
+| s7: E w[[]] <- NULL replacement has length zero
+| s8: E lw[[]] <- 1:3 missing subscript
+| s9: E w[[1, ]] <- 1:3 more elements supplied than there are to replace
+| s10: E w[[1, ]] <- 1 [[ ]] improper number of subscripts
+| s11: E `[[<-`(`*tmp*`, 1, , value = 1) missing subscript
+| s12: E q[[]] <- 1 object of type 'symbol' is not subsettable
+| s13: E q[[]] <- 1 object of type 'builtin' is not subsettable
+| s14: E q[[]] <- 1 missing subscript
+| s15: E q[[]] <- 1:3 missing subscript
+| s16: E q[[]] <- 1:3 invalid subscript in list assign
+| s17: E w[[]] <- sum long vectors not supported yet: subassign.c:1861
+| s18: E w[[]] <- list(1) missing subscript
+| s19: E lw[[]] <- NULL missing subscript
+| s20: NULL
+| s21: E w[[]] missing subscript
+| s22: E lw[[]] missing subscript
+| s23: E doTryCatch(return(expr), name, parentenv, handler) SubAssignArgs: invalid number of arguments
+| s24: E doTryCatch(return(expr), name, parentenv, handler) SubAssignArgs: invalid number of arguments
+| s25: E x[[]] <- 1 missing subscript
+| s26: E x[[]] <- 1 missing subscript
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

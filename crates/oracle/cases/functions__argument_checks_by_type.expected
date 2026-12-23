@@ -1,0 +1,47 @@
+[stdout]
+| error: invalid 'size' argument 
+| error: invalid 'size' argument 
+| error: invalid 'size' argument 
+| error: incorrect number of probabilities 
+| error: invalid 'size' argument 
+| error: invalid 'size' argument 
+| error: 'hostname' must be a character vector of length 1 
+| error: 'hostname' must be a character vector of length 1 
+| error: 'hostname' must be a character vector of length 1 
+| error: anyNA() applied to non-(list or vector) of type 'builtin' 
+| error: anyNA() applied to non-(list or vector) of type 'symbol' 
+| [1] FALSE
+| [1] FALSE
+| error: anyNA() applied to non-(list or vector) of type 'builtin' 
+| error: invalid 'type' argument 
+| error: invalid 'type' argument 
+| [1] TRUE
+| [1] TRUE
+| warning: NAs introduced by coercion 
+| error: invalid connection 
+| error: invalid connection 
+| [1] 0
+| error: 'file' must be a character string or connection 
+| warning: imaginary parts discarded in coercion 
+| warning: imaginary parts discarded in coercion 
+| factor()
+| Levels: 1 2
+| rep.int(1:2, -1)
+| error: invalid 'tz' value 
+| error: invalid 'pattern' argument 
+| error: invalid 'pattern' argument 
+| warning: argument 'pattern' has length > 1 and only the first element will be used 
+| [1] NA
+| error: vector size cannot be infinite 
+| error: invalid 'n' argument 
+| warning: NAs introduced by coercion 
+| error: vector size cannot be NA/NaN 
+| error: 'x' is too short 
+| error: invalid 'n' argument 
+| [1] 3 7
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| c(3, 7)

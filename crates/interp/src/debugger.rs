@@ -27,6 +27,7 @@ use {
         collections::{BTreeMap, BTreeSet},
         path::{Path, PathBuf},
     },
+    syntax::is_letter,
 };
 
 /// The client's side of the conversation. Messages are DAP protocol objects, already parsed
@@ -1093,32 +1094,31 @@ fn quoted_name(name: &str) -> String {
     let mut characters = name.chars();
     let syntactic = match characters.next() {
         Some('.') => !name[1..].starts_with(|character: char| character.is_ascii_digit()),
-        Some(first) => first.is_alphabetic(),
+        Some(first) => is_letter(first),
         None => false,
-    } && name
-        .chars()
-        .all(|character| character.is_alphanumeric() || character == '.' || character == '_')
-        && !matches!(
-            name,
-            "if" | "else"
-                | "repeat"
-                | "while"
-                | "function"
-                | "for"
-                | "next"
-                | "break"
-                | "TRUE"
-                | "FALSE"
-                | "NULL"
-                | "Inf"
-                | "NaN"
-                | "NA"
-                | "NA_integer_"
-                | "NA_real_"
-                | "NA_character_"
-                | "NA_complex_"
-                | "in"
-        );
+    } && name.chars().all(|character| {
+        is_letter(character) || character.is_ascii_digit() || matches!(character, '.' | '_')
+    }) && !matches!(
+        name,
+        "if" | "else"
+            | "repeat"
+            | "while"
+            | "function"
+            | "for"
+            | "next"
+            | "break"
+            | "TRUE"
+            | "FALSE"
+            | "NULL"
+            | "Inf"
+            | "NaN"
+            | "NA"
+            | "NA_integer_"
+            | "NA_real_"
+            | "NA_character_"
+            | "NA_complex_"
+            | "in"
+    );
     match syntactic {
         true => name.to_owned(),
         false => format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`")),

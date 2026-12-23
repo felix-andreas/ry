@@ -1098,6 +1098,15 @@ fn regex_statement(writer: &mut Writer) -> String {
     let subject = format!("c({})", subjects.join(", "));
     let pattern = PATTERNS[writer.zoo.rng.below(PATTERNS.len())];
     let options = OPTIONS[writer.zoo.rng.below(OPTIONS.len())];
+    // GNU R's Perl `gregexpr` steps by bytes over an empty match, so on text that is not ASCII it
+    // reports one place several times. The other engines and `gsub` step by characters.
+    let matches_empty = [r#""""#, r#""a|""#, r#""x*""#].contains(&pattern);
+    let every_options = match options {
+        ", perl = TRUE" if matches_empty => "",
+        ", perl = TRUE, ignore.case = TRUE" if matches_empty => ", ignore.case = TRUE",
+        _ => options,
+    };
+    let perl_every_pattern = if matches_empty { r#""\\w+""# } else { pattern };
     let replacement = REPLACEMENTS[writer.zoo.rng.below(REPLACEMENTS.len())];
     let count = 1 + writer.zoo.rng.below(4);
     let call = match writer.zoo.rng.below(40) {
@@ -1105,9 +1114,9 @@ fn regex_statement(writer: &mut Writer) -> String {
         2 | 3 => format!("sub({pattern}, {replacement}, {subject}{options})"),
         4..=6 => format!("gsub({pattern}, {replacement}, {subject}{options})"),
         7 | 8 => format!("regexpr({pattern}, {subject}{options})"),
-        9 | 10 => format!("gregexpr({pattern}, {subject}{options})"),
+        9 | 10 => format!("gregexpr({pattern}, {subject}{every_options})"),
         11 => format!("regmatches({subject}, regexpr({pattern}, {subject}{options}))"),
-        12 => format!("regmatches({subject}, gregexpr({pattern}, {subject}{options}))"),
+        12 => format!("regmatches({subject}, gregexpr({pattern}, {subject}{every_options}))"),
         // GNU R's default engine splits an ASCII string at `\b` into empty strings.
         13 | 14 if pattern == r#""\\b""# => format!("strsplit({subject}, \"\\\\s\"{options})"),
         13 | 14 => format!("strsplit({subject}, {pattern}{options})"),
@@ -1170,7 +1179,7 @@ fn regex_statement(writer: &mut Writer) -> String {
             "list(paste({subject}, collapse = \"+\"), paste0({subject}, 1:2), toString({subject}), strrep({subject}, {count}), rev({subject}))"
         ),
         _ => format!(
-            "list(regexpr({pattern}, {subject}, perl = TRUE), gregexpr({pattern}, {subject}, perl = TRUE)[[1]])"
+            "list(regexpr({pattern}, {subject}, perl = TRUE), gregexpr({perl_every_pattern}, {subject}, perl = TRUE)[[1]])"
         ),
     };
     writer.labels += 1;
@@ -1178,7 +1187,10 @@ fn regex_statement(writer: &mut Writer) -> String {
 }
 
 /// The text of an R expression of at most `depth` levels, built to parse whatever its parts
-/// are: a part that needs them gets parentheses in the template. `loops` allows `while` and
+/// are: a part that needs them gets parentheses in the template. A comparison and an assignment
+/// always do, because GNU R refuses a chained comparison and, in its byte compiler, an
+/// assignment to what precedence makes of `a | b <- c`. So does a pipe, whose right side must be
+/// a call and not the `^` of `a |> f() ^ b`. `loops` allows `while` and
 /// `repeat`, which an expression that is evaluated must not hold.
 fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
     const LEAVES: [&str; 32] = [
@@ -1215,7 +1227,7 @@ fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
         "break",
         "next",
     ];
-    const NODES: [&str; 78] = [
+    const NODES: [&str; 80] = [
         "A + B",
         "A - B",
         "A * B",
@@ -1230,18 +1242,18 @@ fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
         "A %/% B",
         "A %o% B",
         "A:B",
-        "A < B",
-        "A == B",
-        "A != B",
-        "A >= B",
+        "(A < B)",
+        "(A == B)",
+        "(A != B)",
+        "(A >= B)",
         "A && B",
         "A || B",
         "A & B",
         "A | B",
-        "T <- B",
-        "T <<- B",
+        "(T <- B)",
+        "(T <<- B)",
         "(T = B)",
-        "A -> T",
+        "(A -> T)",
         "A ~ B",
         "~A",
         "A$b",
@@ -1263,12 +1275,12 @@ fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
         "function(p, q = A) B",
         "function(...) A",
         "\\(p) A",
-        "A |> f()",
+        "(A |> f())",
         "A |> f(k = B)",
         "-A^B",
         "(-A)^B",
         "A^-B",
-        "!A == B",
+        "(!A == B)",
         "A$`b c`",
         "\"f\"(A)",
         "`[`(A, B)",
@@ -1294,6 +1306,8 @@ fn quoted(writer: &mut Writer, depth: usize, loops: bool) -> String {
         "- -A",
         "(function(p) p)(A)",
         "if (A) (B) else {C}",
+        "if (A < B) C",
+        "{ T <- B; A }",
     ];
     const LOOPS: [&str; 3] = ["while (A) B", "repeat A", "while (TRUE) break"];
     if depth == 0 || writer.zoo.rng.chance(1, 4) {

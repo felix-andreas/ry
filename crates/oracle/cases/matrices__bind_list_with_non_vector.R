@@ -1,0 +1,5 @@
+t <- function(e) print(tryCatch(e, error = function(e) conditionMessage(e)))
+t(rbind(list(1), sum)); t(cbind(1, sum)); t(rbind(list(1), quote(a))); t(cbind(list(1), quote(a+b))); t(cbind(list(1), function(x) x))
+t(rbind(1, quote(a))); t(cbind(list(1), globalenv()))
+t(rbind(list(1), function(x) x)); t(rbind(list(1), quote(a+b))); t(rbind(1, globalenv()))
+e <- new.env(); t(cbind(1, e)); t(cbind(sum)); t(rbind(sum)); t(rbind(expression(a), sum)); t(cbind(matrix(list(1,2),2), sum)); t(cbind(matrix(list(1,2),2), quote(a)))

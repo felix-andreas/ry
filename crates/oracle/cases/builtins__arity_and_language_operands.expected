@@ -1,0 +1,154 @@
+[stdout]
+| ## logic arity
+| <simpleError in withVisible(e): '||' operator requires 2 arguments>
+| <simpleError in withVisible(e): '||' operator requires 2 arguments>
+| <simpleError in withVisible(e): '||' operator requires 2 arguments>
+| <simpleError in withVisible(e): '&&' operator requires 2 arguments>
+| <simpleError in withVisible(e): '&&' operator requires 2 arguments>
+|  logi FALSE
+| <simpleError in withVisible(e): '&&' operator requires 2 arguments>
+| <simpleError in "a" || TRUE: invalid 'x' type in 'x || y'>
+| <simpleError in F2 || TRUE: 'length = 2' in coercion to 'logical(1)'>
+| <simpleError in FALSE || L: invalid 'y' type in 'x || y'>
+| <simpleError in !NULL: 0 arguments passed to '!' which requires 1>
+| <simpleError in !1: 2 arguments passed to '!' which requires 1>
+| <simpleError in `&`(): 0 arguments passed to '&' which requires 2>
+| <simpleError in &1: 1 argument passed to '&' which requires 2>
+| <simpleError in `&`(1, 2, 3): 3 arguments passed to '&' which requires 2>
+| <simpleError in |TRUE: 1 argument passed to '|' which requires 2>
+| ## assign arity
+| <simpleError in withVisible(e): incorrect number of arguments to "=">
+| <simpleError in withVisible(e): incorrect number of arguments to "=">
+| <simpleError in withVisible(e): incorrect number of arguments to "=">
+| <simpleError in withVisible(e): incorrect number of arguments to "<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<<-">
+| <simpleError in withVisible(e): incorrect number of arguments to "<<-">
+| <simpleError in 1 <- 2: invalid (do_set) left-hand side to assignment>
+| <simpleError in NULL <- 2: invalid (do_set) left-hand side to assignment>
+| <simpleError in f(1) = 2: target of assignment expands to non-language object>
+| ## special arity
+| <simpleError in `$`(2): 1 argument passed to '$' which requires 2>
+| <simpleError in `$`(): 0 arguments passed to '$' which requires 2>
+| <simpleError in `$`(list(a = 1), a, b): 3 arguments passed to '$' which requires 2>
+| <simpleError in `@`(0.5): 1 argument passed to '@' which requires 2>
+| <simpleError in `@`(): 0 arguments passed to '@' which requires 2>
+| <simpleError in `@`(v, w, 64): 3 arguments passed to '@' which requires 2>
+| <simpleError in withVisible(e): invalid type or length for slot name>
+| <simpleError in v@b: no applicable method for `@` applied to an object of class "character">
+| <simpleError in `@<-`(v, v): 2 arguments passed to '@<-' which requires 3>
+| <simpleError in `@<-`(v): 1 argument passed to '@<-' which requires 3>
+| <simpleError in (function (cl, name, valueClass) {    ClassDef <- getClass(cl)    slotClass <- ClassDef@slots[[name]]    if (is.null(slotClass))         stop(gettextf("%s is not a slot in class %s", sQuote(name),             dQuote(cl)), domain = NA)    if (.identC(slotClass, valueClass))         return(TRUE)    ok <- possibleExtends(valueClass, slotClass, ClassDef2 = getClassDef(slotClass,         where = .classEnv(ClassDef)))    if (isFALSE(ok))         stop(gettextf("assignment of an object of class %s is not valid for @%s in an object of class %s; is(value, \"%s\") is not TRUE",             dQuote(valueClass), sQuote(name), dQuote(cl), slotClass),             domain = NA)    TRUE})("character", "b", "numeric"): ‘b’ is not a slot in class “character”>
+| <simpleError in `@<-`(v, b, 1, 2): 4 arguments passed to '@<-' which requires 3>
+| <simpleError in `$<-`(v): 1 argument passed to '$<-' which requires 3>
+| <simpleError in `$<-`(v, a): 2 arguments passed to '$<-' which requires 3>
+| <simpleError in `$<-`(v, a, 1, 2): 4 arguments passed to '$<-' which requires 3>
+| <simpleError in withVisible(e): SubAssignArgs: invalid number of arguments>
+| <MissingSubscriptError in withVisible(e): missing subscript>
+| <simpleError in withVisible(e): SubAssignArgs: invalid number of arguments>
+| <simpleError in withVisible(e): SubAssignArgs: invalid number of arguments>
+| <simpleError in withVisible(e): SubAssignArgs: invalid number of arguments>
+|  num [1:3] 5 5 5
+| <simpleError in withVisible(e): more elements supplied than there are to replace>
+| List of 2
+|  $ : num 5
+|  $ : num 5
+| <MissingSubscriptError in withVisible(e): missing subscript>
+| <simpleError in w[[]]: no index specified>
+|  int [1:3] 1 2 3
+|  NULL
+| <simpleError in NULL[[]]: no index specified>
+| <simpleError in (NULL): 0 arguments passed to '(' which requires 1>
+| <simpleError in (1): 2 arguments passed to '(' which requires 1>
+|  NULL
+| <simpleError in if (NULL) NULL: argument is of length zero>
+|  NULL
+| <simpleError in for (NULL in NULL) NULL: 0 arguments passed to 'for' which requires 3>
+| <simpleError in for (i in NULL) NULL: 1 argument passed to 'for' which requires 3>
+| <simpleError in while (NULL) NULL: 0 arguments passed to 'while' which requires 2>
+| <simpleError in repeat NULL: 0 arguments passed to 'repeat' which requires 1>
+| <simpleError in withVisible(e): incorrect number of arguments to "function">
+| <simpleError in withVisible(e): incorrect number of arguments to "function">
+| function ()  
+| <simpleError in withVisible(e): invalid formal argument list for "function">
+| function ()  
+|  - attr(*, "srcref")= num 2
+| <simpleError in return(1, 2): multi-argument returns are not permitted>
+| <simpleError in quote(): 0 arguments passed to 'quote' which requires 1>
+| <simpleError in quote(1, 2): 2 arguments passed to 'quote' which requires 1>
+| Class 'formula'  language `~`()
+|   ..- attr(*, ".Environment")=<environment: R_GlobalEnv> 
+| <simpleError in `:`(): 0 arguments passed to ':' which requires 2>
+| <simpleError in `:`(1): 1 argument passed to ':' which requires 2>
+| <simpleError in `:`(1, 2, 3): 3 arguments passed to ':' which requires 2>
+| <simpleError in missing(): 0 arguments passed to 'missing' which requires 1>
+| <simpleError in on.exit(1, 2, 3, 4): unused argument (4)>
+| ## arith arity
+| <simpleError in `^`(): operator needs one or two arguments>
+| <simpleError in `^`(1): invalid unary operator>
+| <simpleError in `^`(1, 2, 3): operator needs one or two arguments>
+| <simpleError in `+`(): operator needs one or two arguments>
+| <simpleError in `-`(): operator needs one or two arguments>
+| <simpleError in *1: invalid unary operator>
+| <simpleError in `*`(): operator needs one or two arguments>
+| <simpleError in `+`(1, 2, 3): operator needs one or two arguments>
+| <simpleError in `/`(1): invalid unary operator>
+| <simpleError in `%%`(1): invalid unary operator>
+| <simpleError in `%/%`(): operator needs one or two arguments>
+| <simpleError in withVisible(e): operator needs two arguments>
+| <simpleError in withVisible(e): operator needs two arguments>
+| <simpleError in withVisible(e): operator needs two arguments>
+| <simpleError in withVisible(e): operator needs two arguments>
+| <simpleError in withVisible(e): operator needs two arguments>
+| <simpleError in %*%1: 1 argument passed to '%*%' which requires at least 2>
+| <simpleError in `%*%`(): 0 arguments passed to '%*%' which requires at least 2>
+| ## compare language
+| <simpleError in 0L <= X: comparison (<=) is not possible for language types>
+| <simpleError in 0L <= X: comparison (<=) is not possible for language types>
+|  logi TRUE
+|  logi TRUE
+| <simpleError in X < 1: comparison (<) is not possible for language types>
+| <simpleError in L > 1: comparison (>) is not possible for language types>
+|  logi TRUE
+| <simpleError in sum == 1: comparison (==) is possible only for atomic and list types>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'double'>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'double'>
+| <simpleError in 1 < globalenv(): comparison (<) is possible only for atomic and list types>
+|  logi [1:3] FALSE FALSE FALSE
+|  logi TRUE
+| <simpleError in NULL < X: comparison (<) is not possible for language types>
+|  logi(0) 
+| <simpleError in list(1) < X: comparison (<) is not possible for language types>
+| <simpleError in quote(f(x)) >= quote(g(x)): comparison (>=) is not possible for language types>
+|  logi TRUE
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'integer'>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'logical'>
+| <simpleError in E1 == E1: comparison of these types is not implemented>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'complex'>
+|  logi(0) 
+| <simpleError in E1 == list(1): comparison of these types is not implemented>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'raw'>
+|  logi [1:2] FALSE TRUE
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'double'>
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'integer'>
+|  logi TRUE
+| <simpleError in E1 < quote(a): comparison (<) is not possible for language types>
+|  logi TRUE
+|  logi(0) 
+|  logi(0) 
+|  logi(0) 
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'double'>
+|  logi [1:2] TRUE FALSE
+| <simpleError in withVisible(e): 'list' object cannot be coerced to type 'double'>
+|  logi [1:2] FALSE FALSE
+|  logi [1:2] TRUE FALSE
+|  logi(0) 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

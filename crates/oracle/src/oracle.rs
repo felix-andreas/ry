@@ -1296,9 +1296,9 @@ pub fn library_dependent(case: &Path) -> bool {
 const LIBRARY_DEPENDENT: &str = "# oracle: library-dependent";
 
 /// Whether `case` declares, in a leading `# oracle: runs once` comment, that a second evaluation
-/// in the same process says nothing about the runtime: the script ends the process, leaves
-/// standard output diverted, or waits for something its first pass used up. An engine made with
-/// [`ProcessEngine::repeated`] runs such a case once.
+/// in the same process says nothing about the runtime: the script ends the process, prints as the
+/// session ends, leaves standard output diverted, or waits for something its first pass used up.
+/// An engine made with [`ProcessEngine::repeated`] runs such a case once.
 pub fn runs_once(case: &Path) -> bool {
     std::fs::read_to_string(case).is_ok_and(|text| {
         text.lines()

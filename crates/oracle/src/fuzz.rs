@@ -1408,12 +1408,25 @@ pub fn compare_engines(
                     &engine.name(),
                     &outcome,
                 ) {
-                    let expressions = differing_expressions(reference_outcome, &outcome)
+                    let differences = differing_expressions(reference_outcome, &outcome);
+                    let source_of = |difference: &ExpressionDifference| {
+                        let index = difference.position.checked_sub(1)?;
+                        top_level.get(index).map(String::as_str)
+                    };
+                    if !differences.is_empty()
+                        && differences.iter().all(|difference| {
+                            source_of(difference)
+                                .is_some_and(|source| is_reference_bug(difference, source))
+                        })
+                    {
+                        continue;
+                    }
+                    let expressions = differences
                         .iter()
                         .take(64)
                         .filter_map(|difference| {
                             Some(DifferingExpression {
-                                source: top_level.get(difference.position.checked_sub(1)?)?.clone(),
+                                source: source_of(difference)?.to_owned(),
                                 difference: classify(difference),
                             })
                         })
@@ -1446,6 +1459,69 @@ pub fn compare_engines(
         }
     }
     (divergences, unavailable)
+}
+
+/// Whether the expression `source` differs only because GNU R runs into a bug of its own. Each
+/// bug needs the construct that reaches it and an answer the bug explains, so a wrong answer of
+/// the other engine is still a finding.
+fn is_reference_bug(difference: &ExpressionDifference, source: &str) -> bool {
+    let reference_says =
+        |message: &str| (difference.reference.iter()).any(|entry| entry.contains(message));
+    let other_says = |message: &str| difference.other.iter().any(|entry| entry.contains(message));
+    if ["internal error", "in ry yet", "supported by ry"]
+        .iter()
+        .any(|failure| other_says(failure))
+    {
+        return false;
+    }
+    // `NextMethod()` hands the next method a `.Method` that is no string when the method was
+    // called by its own name.
+    if reference_says("error: wrong value for .Method") {
+        return calls_a_method_by_name(source);
+    }
+    // The lexer refuses a token of more than 8191 characters.
+    if reference_says("error: input buffer overflow") {
+        return ["source(", "parse(", "dget("]
+            .iter()
+            .any(|parser| source.contains(parser));
+    }
+    // A C function that reads a value without checking its type: the value is refused either way.
+    if reference_says("attempt access index ") || reference_says("() can only be applied to a '") {
+        return other_says("error: ");
+    }
+    (difference.reference.iter())
+        .any(|entry| compares_factor_codes(entry) && difference.other.contains(entry))
+}
+
+/// Whether `source` calls a function whose name joins a generic and a class with a dot.
+fn calls_a_method_by_name(source: &str) -> bool {
+    source.match_indices('(').any(|(open, _)| {
+        let before = &source[..open];
+        let name = match before.strip_suffix('`') {
+            Some(quoted) => quoted.rsplit('`').next().unwrap_or(quoted),
+            None => before
+                .rsplit(|character: char| {
+                    !(character.is_alphanumeric() || matches!(character, '.' | '_'))
+                })
+                .next()
+                .unwrap_or(before),
+        };
+        name.trim_matches('.').contains('.')
+    })
+}
+
+/// Whether `entry` is the warning for a factor compared with an object of another class whose
+/// comparison method differs. GNU R then compares the bare values, and reads a factor's integer
+/// codes as doubles.
+fn compares_factor_codes(entry: &str) -> bool {
+    entry
+        .split_once("Incompatible methods (")
+        .and_then(|(_, rest)| rest.split_once(") for "))
+        .is_some_and(|(methods, operator)| {
+            let operator = operator.trim_start_matches(['"', '\\']);
+            (methods.contains("Ops.factor") || methods.contains("Ops.ordered"))
+                && operator.starts_with(['<', '>', '=', '!'])
+        })
 }
 
 /// The failure report for one seed: the program, every engine's difference, and the commands

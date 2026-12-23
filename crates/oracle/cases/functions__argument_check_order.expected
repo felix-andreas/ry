@@ -1,0 +1,106 @@
+[stdout]
+| W intToUtf8(65:67, TRUE, TRUE) allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored 
+| [1] "A" "B" "C"
+| W intToUtf8(65:67, 1, 1) allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored 
+| [1] "A" "B" "C"
+| E intToUtf8(65:67, NA, TRUE) argument 'multiple' must be TRUE or FALSE 
+| E balancePOSIXlt(list(1, 2)) a valid "POSIXlt" object is a list of at least 9 elements 
+| E balancePOSIXlt(list()) a valid "POSIXlt" object is a list of at least 9 elements 
+| E balancePOSIXlt(vector("list", 21)) a valid "POSIXlt" object has names 
+| E balancePOSIXlt(1:3) a valid "POSIXlt" object is a list of at least 9 elements 
+| E balancePOSIXlt(1:3, length, 1) invalid 'fill.only' argument 
+| E balancePOSIXlt(1:3, NA, 1) invalid 'fill.only' argument 
+| E balancePOSIXlt(1:3, FALSE, length) invalid 'classed' argument 
+| E balancePOSIXlt(raw(2), 1:3, 2) a valid "POSIXlt" object is a list of at least 9 elements 
+| E balancePOSIXlt(list(1), "a", 2) invalid 'fill.only' argument 
+| E as.POSIXct.POSIXlt(1, NA_character_) a valid "POSIXlt" object is a list of at least 9 elements 
+| E as.POSIXct.POSIXlt(list(1), 0.5) a valid "POSIXlt" object is a list of at least 9 elements 
+| E as.POSIXct.POSIXlt(vector("list", 16), 0.5) a valid "POSIXlt" object has names 
+| E as.POSIXct.POSIXlt(as.POSIXlt("2024-01-01", tz = "UTC"), 0.5) invalid 'tz' value 
+| E format.POSIXlt(list(1), 3) wrong class 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W as.raw(3:4):5 numerical expression has 2 elements: only the first used 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W 1:as.raw(3:4) numerical expression has 2 elements: only the first used 
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| E print(e) unimplemented type 'raw' in 'asReal'
+|  
+| W c("1", "2"):3 numerical expression has 2 elements: only the first used 
+| [1] 1 2 3
+| W c("a", "b"):3 numerical expression has 2 elements: only the first used 
+| W print(e) NAs introduced by coercion 
+| E c("a", "b"):3 NA/NaN argument 
+| W 3:c("a", "b") numerical expression has 2 elements: only the first used 
+| W print(e) NAs introduced by coercion 
+| E 3:c("a", "b") NA/NaN argument 
+| [1] 1+0i 2+0i 3+0i
+| W (1:2 + (0+0i)):3 numerical expression has 2 elements: only the first used 
+| [1] 1 2 3
+| W list(1, 2):3 numerical expression has 2 elements: only the first used 
+| E list(1, 2):3 NA/NaN argument 
+| E list(1):3 NA/NaN argument 
+| W list("a", 2):3 numerical expression has 2 elements: only the first used 
+| E list("a", 2):3 NA/NaN argument 
+| E NULL:3 argument of length 0 
+| E quote(a):3 NA/NaN argument 
+| E sum:3 NA/NaN argument 
+| E expression(1):3 NA/NaN argument 
+| E 1:list(1:2) NA/NaN argument 
+| [1] 1 2 3
+| W factor(c("a", "b")):3 numerical expression has 2 elements: only the first used 
+| [1] 1 2 3
+| E unserialize("a") character vectors are no longer accepted by unserialize() 
+| E unserialize("a", "b") character vectors are no longer accepted by unserialize() 
+| E unserialize(1:3) 'connection' must be a connection 
+| E unserialize(NULL) 'connection' must be a connection 
+| E unserialize(sum) 'connection' must be a connection 
+| E unserialize(list()) 'connection' must be a connection 
+| E .makeMessage(..., domain = domain) invalid 'domain' value 
+| E .makeMessage(..., domain = domain) invalid 'domain' value 
+| E print(e) a 
+| E is.null(domain) || !is.na(domain) 'length = 2' in coercion to 'logical(1)' 
+| E if (is.null(domain) || !is.na(domain)) args <- .Internal(gettext(domain,  missing value where TRUE/FALSE needed 
+| E .makeMessage(..., domain = domain) invalid 'domain' value 
+| E .makeMessage(..., domain = domain, appendLF = appendLF) invalid 'domain' value 
+| E gettext("a", domain = TRUE) invalid 'domain' value 
+| E ngettext(1, "a", "b", domain = TRUE) invalid 'domain' value 
+| E gettext("a", domain = 1L) invalid 'domain' value 
+| E gettext("a", domain = FALSE) invalid 'domain' value 
+| E .makeMessage(..., domain = domain) invalid 'domain' value 
+| E .makeMessage(..., domain = domain) invalid 'domain' value 
+| E packBits(Inf) argument 'x' must be raw, integer or logical 
+| E packBits("a") argument 'x' must be raw, integer or logical 
+| E packBits(1 + (0+0i)) argument 'x' must be raw, integer or logical 
+| E packBits(NULL) argument 'x' must be raw, integer or logical 
+| E packBits(list(1)) argument 'x' must be raw, integer or logical 
+| E packBits(TRUE) argument 'x' must be a multiple of 8 long 
+| E match.arg(type) 'arg' should be one of “raw”, “integer”, “double” 
+| E match.arg(type) 'arg' must be NULL or a character vector 
+| E match.arg(type) 'arg' should be one of “raw”, “integer”, “double” 
+| E packBits(c(TRUE, NA, rep(FALSE, 6))) argument 'x' must not contain NAs 
+| E packBits(rep(TRUE, 8), "integer") argument 'x' must be a multiple of 32 long 
+| E match.arg(type) 'arg' must be of length 1 
+| E match.arg(type) 'arg' must be of length 1 
+| E charClass(1, 1) argument 'class' must be a character string 
+| E charClass("a", 1) argument 'class' must be a character string 
+| E charClass("a", c("alpha", "digit")) argument 'class' must be a character string 
+| E charClass("a", NA_character_) character class "NA" is invalid 
+| E charClass(c("a", "b"), "alpha") argument 'x' must be a length-1 character vector 
+| [1] FALSE
+| [1] TRUE TRUE
+| E charClass("a", "zz") character class "zz" is invalid 
+| E charClass(1:3, "zz") character class "zz" is invalid 
+| logical(0)
+| E charClass(1:3, NULL) argument 'class' must be a character string 
+| [1] FALSE
+| E charClass("a", factor("alpha")) argument 'class' must be a character string 
+| [1] FALSE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| FALSE

@@ -1,0 +1,130 @@
+[stdout]
+| W cannot remove file 'a', reason 'No such file or directory' file.remove(c("a", NA, "~/nonexist")) 
+| W cannot remove file '~/nonexist', reason 'No such file or directory' file.remove(c("a", NA, "~/nonexist")) 
+| rm : c(FALSE, FALSE, FALSE) 
+| W cannot remove file '/', reason 'Device or resource busy' file.remove("/") 
+| rm : FALSE 
+| rm : logical(0) 
+| W cannot create file '/nonexistent/x', reason 'No such file or directory' file.create(c("/nonexistent/x", NA, "ok")) 
+| cr : c(FALSE, FALSE, TRUE) 
+| cr : c(FALSE, TRUE) 
+| cr : TRUE 
+| cr : E invalid filename argument file.create(1) 
+| W cannot rename file 'a1' to 'b1', reason 'No such file or directory' file.rename("a1", "b1") 
+| ren : FALSE 
+| ren : E 'from' and 'to' are of different lengths file.rename(c("a1", "b1"), "b1") 
+| ren : E invalid 'to' argument file.rename("ok", NA) 
+| ren : E invalid 'from' argument file.rename(1, 2) 
+| ren : E invalid 'to' argument file.rename("a", 2) 
+| app : FALSE 
+| app : E invalid 'file1' argument file.append(NA, "nofile") 
+| app : FALSE 
+| cp : TRUE 
+| cp : FALSE 
+| cp : FALSE 
+| W cannot create file '/nonexistent/f', reason 'No such file or directory' file.create(to[okay]) 
+| cp : FALSE 
+| cp : E invalid filename argument dir.exists(to) 
+| cp : E more 'from' files than 'to' files file.copy(c("ok", "ok2"), "ok3") 
+| W cannot symlink 'ok' to 'ok2', reason 'File exists' file.symlink("ok", "ok2") 
+| sl : FALSE 
+| sl : TRUE 
+| sl : E invalid 'file' argument file.exists(to) 
+| W cannot link 'nope' to 'l1', reason 'No such file or directory' file.link("nope", "l1") 
+| ln : FALSE 
+| W cannot link 'ok' to 'ok2', reason 'File exists' file.link("ok", "ok2") 
+| ln : FALSE 
+| W cannot link 'ok' to '/nonexistent/l', reason 'No such file or directory' file.link("ok", "/nonexistent/l") 
+| ln : FALSE 
+| ln : E no files to link from file.link(character(), "ok2") 
+| ln : E no files to link to file.link("ok", character()) 
+| sl : E no files to link from file.symlink(character(), "ok2") 
+| W 'ok' already exists dir.create("ok") 
+| dc : FALSE 
+| W cannot create dir '/nonexistent/a', reason 'No such file or directory' dir.create("/nonexistent/a") 
+| dc : FALSE 
+| dc : TRUE 
+| W 'd1' already exists dir.create("d1") 
+| dc : FALSE 
+| dc : FALSE 
+| W cannot create dir 'ok/x', reason 'Not a directory' dir.create("ok/x") 
+| dc : FALSE 
+| W cannot create dir 'ok', reason 'Not a directory' dir.create("ok/x/y", recursive = TRUE) 
+| dc : FALSE 
+| dc : E invalid 'path' argument dir.create(c("a", "b")) 
+| dc : FALSE 
+| dc : E zero-length 'path' argument dir.create("") 
+| dc : E 'x' cannot be coerced to class "octmode" as.octmode(mode) 
+| dc : TRUE 
+| W 'x' already exists dir.create("x", recursive = NA) 
+| dc : FALSE 
+| ul : 0L 
+| ul : 1L 
+| ul : 0L 
+| ul : 1L 
+| ul : 0L 
+| ul : E invalid 'recursive' argument unlink("a", recursive = NA) 
+| ul : E invalid 'force' argument unlink("a", force = NA) 
+| ul : E invalid 'expand' argument unlink("a", expand = NA) 
+| ul : E invalid 'recursive' argument unlink("a", recursive = "x") 
+| rl : c("ok", "", NA, NA) 
+| rl : E invalid 'paths' argument Sys.readlink(1) 
+| ch : FALSE 
+| ch : TRUE 
+| ch : E 'x' cannot be coerced to class "octmode" as.octmode(mode) 
+| ch : E invalid 'paths' argument Sys.chmod(1) 
+| ch : E 'x' cannot be coerced to class "octmode" as.octmode(mode) 
+| um : structure(18L, class = "octmode") 
+| um : E 'x' cannot be coerced to class "octmode" as.octmode(mode) 
+| st : FALSE 
+| st : E invalid 'time' argument Sys.setFileTime("ok", NA) 
+| st : E invalid 'path' argument Sys.setFileTime(1, 1) 
+| ld : character(0) 
+| ld : E invalid 'directory' argument list.dirs(1) 
+| ld : E invalid 'full.names' argument list.dirs(full.names = NA) 
+| ld : E NA in coercion to boolean list.dirs(path, full.names, recursive) 
+| ex : E invalid 'file' argument file.exists() 
+| ex : E invalid 'file' argument file.exists(NA) 
+| ex : E invalid 'file' argument file.exists(1) 
+| fs : NA_real_ 
+| dx : E invalid filename argument dir.exists(1) 
+| dx : E invalid filename argument dir.exists(NA) 
+| bn : E a character vector argument expected basename(1) 
+| dn : E a character vector argument expected dirname(NA) 
+| dn : E a character vector argument expected dirname(quote(a)) 
+| pe : E invalid 'path' argument path.expand(1) 
+| pe : E invalid 'path' argument path.expand(NA) 
+| sh : "'1'" 
+| ge : "" 
+| ge : "" 
+| se : E all arguments must be named Sys.setenv(1) 
+| se : TRUE 
+| us : TRUE 
+| se : E all arguments must be named Sys.setenv("=") 
+| se : FALSE 
+| us : TRUE 
+| 1
+| rl : "" 
+| W NAs introduced by coercion Sys.sleep("a") 
+| sl : E invalid 'time' value Sys.sleep("a") 
+| sl : E invalid 'time' value Sys.sleep(-1) 
+| sl : E invalid 'time' value Sys.sleep(NA) 
+| fc : E default method not implemented for type 'builtin' is.finite(x) 
+| fc : E default method not implemented for type 'symbol' is.finite(x) 
+| wd : E cannot change working directory setwd("nope") 
+| wd : E cannot change working directory setwd("ok") 
+| wd : E missing value is invalid setwd(NA_character_) 
+| wd : E cannot change working directory setwd("") 
+| wd : E character argument expected setwd(character()) 
+| W path[1]="nope": No such file or directory normalizePath("nope") 
+| np : "nope" 
+| np : E path[1]="nope": No such file or directory normalizePath("nope", mustWork = TRUE) 
+| np : E invalid 'path' argument path.expand(path) 
+| np : E invalid 'path' argument path.expand(path) 
+| np : E path[1]="": No such file or directory normalizePath("", mustWork = TRUE) 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -325,7 +325,7 @@ impl Evaluator for Interpreter {
     }
 
     unsafe fn dot_last(&self) -> ApiResult<()> {
-        Ok(())
+        interp::session::run_last()
     }
 }
 
@@ -1108,7 +1108,7 @@ unsafe fn dll_info(dll: *mut Dll) -> ApiResult<Sexp> {
 unsafe fn do_dyn_load(call: &Call<'_>) -> ApiResult<Sexp> {
     let path = call.arg(0);
     if path.kind() != SexpType::String || xlength(path)? != 1 {
-        return Err(error_in(call.call, "character argument expected"));
+        return Err(error("character argument expected"));
     }
     let path = utf8_text(path.element(0))?.into_owned();
     if let Some(package) = builtin_libraries::builtin_library(&path) {
@@ -1130,7 +1130,7 @@ unsafe fn do_dyn_load(call: &Call<'_>) -> ApiResult<Sexp> {
 unsafe fn do_dyn_unload(call: &Call<'_>) -> ApiResult<Sexp> {
     let path = call.arg(0);
     if path.kind() != SexpType::String || xlength(path)? != 1 {
-        return Err(error_in(call.call, "character argument expected"));
+        return Err(error("character argument expected"));
     }
     let path = utf8_text(path.element(0))?.into_owned();
     if builtin_libraries::builtin_library(&path).is_none() {
@@ -1595,6 +1595,7 @@ pub unsafe extern "C" fn ry_run(
             }
         };
     }
+    outcome = interp::session::end_script(outcome);
     finish_script_session();
     match outcome {
         interp::session::Outcome::Completed => 0,
@@ -1644,7 +1645,7 @@ unsafe fn run_echoed(input: Option<&str>, path: Option<&str>) -> c_int {
         },
         true,
     );
-    match outcome {
+    match interp::session::end_script(outcome) {
         interp::session::Outcome::Completed => 0,
         interp::session::Outcome::Failed => 1,
     }
@@ -2032,6 +2033,8 @@ pub unsafe extern "C" fn ry_repl(read: ReadConsole, startup: *const c_char, flag
         |prompt| unsafe { interp::console_server::read_line(prompt) },
         false,
     );
+    // The console is over, so a failure of `.Last`, which is reported, changes nothing.
+    interp::session::end_script(interp::session::Outcome::Completed);
     interp::console_server::finish();
     interp::session::finish();
     0

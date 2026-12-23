@@ -1,0 +1,45 @@
+[stdout]
+| E `[[<-`("a", w, quote(v + 1)) attempt to select more than one element in vectorIndex 
+| E `[[<-`("a", w, 1) attempt to select more than one element in vectorIndex 
+| E `[[<-`("a", 1:2, 1) attempt to select more than one element in vectorIndex 
+| E `[[<-`("a", 1:3, "b") attempt to select more than one element in vectorIndex 
+| E print(e) invalid subscript type 'raw' 
+| E `[[<-`(1:3, c(TRUE, FALSE), "b") attempt to select more than one element in vectorIndex 
+| E `[[<-`(1:3, w, 2) attempt to select more than one element in vectorIndex 
+| E print(e) invalid subscript type 'raw' 
+| W deparse(list(1L), rep_len(d, 4)) invalid 'cutoff' value for 'deparse', using default 
+| [1] "list(1L)"
+| W deparse(quote(x + y), d) invalid 'cutoff' value for 'deparse', using default 
+| [1] "x + y"
+| W deparse(quote(x + y), 700) invalid 'cutoff' value for 'deparse', using default 
+| [1] "x + y"
+| W deparse(quote(x + y), 700, quote(x)) invalid 'cutoff' value for 'deparse', using default 
+| E deparse(expr, width.cutoff, backtick, .deparseOpts(control),  NA in coercion to boolean 
+| W deparse(quote(x + y), 700, NULL) invalid 'cutoff' value for 'deparse', using default 
+| [1] "x + y"
+| W deparse(quote(x + y), 700, 1) invalid 'cutoff' value for 'deparse', using default 
+| [1] "x + y"
+| W nextn(as.raw(1:3), "sum") NAs introduced by coercion 
+| E nextn(as.raw(1:3), "sum") invalid factors 
+| E nextn(as.raw(1:3), 2) 'n' must have typeof(.) "integer" or "double" 
+| E nextn("a", 2) 'n' must have typeof(.) "integer" or "double" 
+| E nextn(3, NULL) no factors 
+| E nextn(3, 1) invalid factors 
+| E nextn(TRUE, 2) 'n' must have typeof(.) "integer" or "double" 
+| E `[[<-`(1:3, 1:2, integer(0)) attempt to select more than one element in vectorIndex 
+| E `[[<-`(1:3, 1:2, 1:2) attempt to select more than one element in vectorIndex 
+| E print(e) more elements supplied than there are to replace 
+| E print(e) long vectors not supported yet: subassign.c:1861 
+| E print(e) long vectors not supported yet: subassign.c:1861 
+| E print(e) long vectors not supported yet: subassign.c:1861 
+| E print(e) long vectors not supported yet: subassign.c:1861 
+| E print(e) more elements supplied than there are to replace 
+| E print(e) more elements supplied than there are to replace 
+| E `[[<-`(matrix(1:4, 2), 1, 1:2, 1) attempt to select more than one element in get1index 
+| E print(e) long vectors not supported yet: subassign.c:1861 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

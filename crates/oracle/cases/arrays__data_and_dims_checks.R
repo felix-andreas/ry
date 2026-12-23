@@ -1,0 +1,17 @@
+outcome <- function(value) withCallingHandlers(tryCatch(print(value), error = function(e) cat("error:", conditionMessage(e), "\n")), warning = function(w) { cat("warning:", conditionMessage(w), "\n"); invokeRestart("muffleWarning") })
+# `matrix()` and `array()` take a vector, and `dim<-` takes an atomic vector.
+outcome(array(NULL, 1))
+outcome(array(quote(a + b)))
+outcome(array(pairlist(1, 2)))
+outcome(as.matrix(NULL))
+outcome(array(list(1, 2), c(1, 2)))
+outcome(array(expression(a, b), 2))
+x <- 1:6
+outcome(dim(x) <- list(2, 3))
+outcome(dim(x) <- data.frame(a = c(2L, 3L)))
+outcome(dim(x) <- quote(a))
+outcome(dim(x) <- list())
+outcome(dim(x) <- "6")
+outcome(list(1)[[quote(a + b)]])
+outcome(quote(f(x))[[quote(a + b)]])
+outcome(list(1)[[list(1, 2)]])

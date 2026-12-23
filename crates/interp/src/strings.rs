@@ -26,6 +26,7 @@ use {
         unwind::{R, Unwind, error},
         values::{self, length, na_string, string_at},
     },
+    ::syntax::is_letter,
     fancy_regex::{Regex, RegexBuilder},
     heap::{
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp, is_na_real},
@@ -148,6 +149,7 @@ fn paste<'s>(
     let Some(list) = handles::dense::<List>(context, arguments.value(0))? else {
         return Err(error("invalid first argument"));
     };
+    let recycle_zero = handles::strict_flag(context, arguments, recycle_zero)?;
     let collapse = arguments.value(collapse);
     let collapse = if collapse.r_type() == SexpType::Nil {
         None
@@ -168,7 +170,7 @@ fn paste<'s>(
         any_empty |= column.is_empty();
         columns.push(column);
     }
-    if any_empty && is_true(context, arguments.value(recycle_zero)) {
+    if any_empty && recycle_zero {
         count = 0;
     }
     let Some(collapse) = collapse else {
@@ -412,7 +414,15 @@ fn do_nchar<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
             }
         };
     }
-    handles::copy_shape(context, x, &mut result)?;
+    // Coercing a list to character drops its dimensions, so only its names are left to copy.
+    if x.r_type().is_atomic() {
+        handles::copy_shape(context, x, &mut result)?;
+    } else {
+        let names = handles::names_of(context, x)?;
+        if names.r_type() != SexpType::Nil {
+            handles::set_attribute_named(context, &mut result, "names", names)?;
+        }
+    }
     Ok(result.finish().value())
 }
 
@@ -565,6 +575,27 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             result.set(context, index, handles::na());
             continue;
         }
+        let encoding = handles::encoding(chars);
+        let keeps_encoding =
+            replacement.bytes().is_ascii() || handles::encoding(replacement) == encoding;
+        if encoding == Encoding::Bytes || handles::encoding(replacement) == Encoding::Bytes {
+            if !keeps_encoding {
+                return Err(error(
+                    "translating strings with \"bytes\" encoding is not allowed",
+                ));
+            }
+            // A string marked as bytes is edited byte by byte and keeps its mark.
+            let mut edited = chars.bytes().to_vec();
+            let first = start.max(1) as usize - 1;
+            let end = edited.len().min(stop.max(0) as usize);
+            if let Some(target) = edited.get_mut(first..end) {
+                for (byte, &new) in target.iter_mut().zip(replacement.bytes()) {
+                    *byte = new;
+                }
+            }
+            handles::set_bytes(context, &mut result, index, &edited, Encoding::Bytes)?;
+            continue;
+        }
         let current = handles::text(chars);
         let replacement = handles::text(replacement);
         let length_in_chars = current.chars().count() as i64;
@@ -584,7 +615,24 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
                 edited.push(character);
             }
         }
-        handles::set_text(context, &mut result, index, &edited)?;
+        // GNU R keeps the string's own encoding unless the replacement has another one; then it
+        // translates both, and the result has none declared.
+        let latin1 = (encoding == Encoding::Latin1 && keeps_encoding)
+            .then(|| {
+                edited
+                    .chars()
+                    .map(u8::try_from)
+                    .collect::<Result<Vec<u8>, _>>()
+            })
+            .and_then(Result::ok);
+        if let Some(bytes) = latin1 {
+            handles::set_bytes(context, &mut result, index, &bytes, Encoding::Latin1)?;
+        } else if keeps_encoding {
+            handles::set_text(context, &mut result, index, &edited)?;
+        } else {
+            let bytes = edited.as_bytes();
+            handles::set_bytes(context, &mut result, index, bytes, Encoding::Native)?;
+        }
     }
     Ok(result.finish().value())
 }
@@ -611,16 +659,16 @@ fn char_span(text: &str, start: i32, stop: i32) -> (usize, usize) {
 }
 
 fn do_strsplit<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let x = arguments.value(0);
-    let Some(text) = handles::dense::<Str>(context, x)? else {
+    let fixed = handles::strict_flag(context, arguments, 2)?;
+    let perl = handles::strict_flag(context, arguments, 3)?;
+    let use_bytes = handles::strict_flag(context, arguments, 4)?;
+    let options = pattern_options(context, false, perl, fixed)?;
+    let Some(text) = handles::dense::<Str>(context, arguments.value(0))? else {
         return Err(error("non-character argument"));
     };
-    let perl = is_true(context, arguments.value(3));
-    let fixed = is_true(context, arguments.value(2));
-    let options = pattern_options(context, false, perl, fixed)?;
     let split = handles::dense::<Str>(context, arguments.value(1))?;
     let forced_bytes = has_bytes(context, &[Some(text), split]);
-    let use_bytes = is_true(context, arguments.value(4)) || forced_bytes;
+    let use_bytes = use_bytes || forced_bytes;
     // The separators are read for every element, across the allocations that make the pieces,
     // so their text is copied out of the heap once.
     let splits: SmallVec<[Option<String>; 1]> = split.map_or_else(SmallVec::new, |split| {
@@ -695,7 +743,7 @@ fn do_strsplit<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
         }
     }
     let mut result = lists.finish();
-    handles::copy_names(context, x, &mut result)?;
+    handles::copy_names(context, arguments.value(0), &mut result)?;
     Ok(result.finish().value())
 }
 
@@ -832,8 +880,6 @@ struct FormatArgument<'s> {
     length: usize,
     /// `as.character(value)`, for `%s`.
     text: Option<Local<'s, Str>>,
-    /// Whether a double vector holds only whole numbers, which `%d` requires.
-    whole: Option<bool>,
 }
 
 fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
@@ -845,11 +891,11 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
             "only {MAX_SPRINTF_ARGUMENTS} arguments are allowed"
         )));
     }
-    refuse_bytes(context, formats)?;
+    handles::refuse_bytes(context, formats.value())?;
     let mut arguments: SmallVec<[FormatArgument<'s>; 8]> = SmallVec::new();
     for position in 1..call.len() {
         if let Some(text) = handles::dense::<Str>(context, call.value(position))? {
-            refuse_bytes(context, text)?;
+            handles::refuse_bytes(context, text.value())?;
         }
     }
     for position in 1..call.len() {
@@ -861,8 +907,11 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
                 kind.name()
             )));
         }
-        // A number is read element by element, so a deferred vector expands once here.
-        let value = if matches!(kind, SexpType::Logical | SexpType::Integer | SexpType::Real) {
+        // A vector is read element by element, so a deferred one expands once here.
+        let value = if matches!(
+            kind,
+            SexpType::Logical | SexpType::Integer | SexpType::Real | SexpType::String
+        ) {
             handles::materialize(context, value)?
         } else {
             value
@@ -872,7 +921,6 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
             kind,
             length: handles::length(context, value),
             text: None,
-            whole: None,
         });
     }
     let format_count = formats.len();
@@ -1204,8 +1252,33 @@ fn format_conversion<'s>(
         }
     };
     let argument = &mut arguments[conversion.argument as usize];
+    if row == 0 {
+        convert_argument(context, conversion.kind, argument, call)?;
+    }
     let index = row % argument.length;
     let value = argument.value;
+    let (fits, formats) = match value.r_type() {
+        SexpType::Logical => (
+            matches!(conversion.kind, 'd' | 'i'),
+            "%d or %i for logical objects",
+        ),
+        SexpType::Integer => (
+            matches!(conversion.kind, 'd' | 'i' | 'o' | 'x' | 'X'),
+            "%d, %i, %o, %x or %X for integer objects",
+        ),
+        SexpType::Real => (
+            matches!(conversion.kind, 'a' | 'A' | 'f' | 'e' | 'E' | 'g' | 'G'),
+            "%f, %e, %g or %a for numeric objects",
+        ),
+        SexpType::String => (conversion.kind == 's', "%s for character objects"),
+        _ => return Err(error("unsupported type")),
+    };
+    if !fits {
+        return Err(error(format!(
+            "invalid format '{}'; use format {formats}",
+            spec_as_run(conversion.text, star)
+        )));
+    }
     let begin = out.len();
     if let Some(negative) = negative_precision
         && conversion.kind == 's'
@@ -1213,15 +1286,7 @@ fn format_conversion<'s>(
         push_unparsed(out, conversion, width, negative, 's');
         return Ok(());
     }
-    if conversion.kind == 's' {
-        let text = match argument.text {
-            Some(text) => text,
-            None => {
-                let text = as_character(context, value, |context| call.environment(context))?;
-                argument.text = Some(text);
-                text
-            }
-        };
+    if let Some(text) = value.standard::<Str>() {
         let chars = text.get(context, index);
         let text = if handles::is_na(chars) {
             Cow::Borrowed("NA")
@@ -1243,57 +1308,8 @@ fn format_conversion<'s>(
         }
         return Ok(());
     }
-    let integer_conversion = matches!(conversion.kind, 'd' | 'i' | 'o' | 'x' | 'X');
-    match value.r_type() {
-        SexpType::String => {
-            return Err(error(format!(
-                "invalid format '{}'; use format %s for character objects",
-                spec_as_run(conversion.text, star)
-            )));
-        }
-        SexpType::Logical | SexpType::Integer | SexpType::Real => {}
-        _ => return Err(error("unsupported type")),
-    }
-    if integer_conversion {
-        let integer = match value.standard::<Real>() {
-            Some(numbers) => {
-                let whole = match argument.whole {
-                    Some(whole) => whole,
-                    None => {
-                        // GNU R takes a double for `%d` when C's `(int) x == x` holds for every
-                        // element or it is `NA`, so NaN, the infinities and 2^31 fail while -2^31
-                        // passes and then becomes NA in the coercion, which warns once.
-                        let numbers = numbers.as_slice(context);
-                        let whole = numbers.iter().all(|&number| {
-                            is_na_real(number)
-                                || (number == number.trunc()
-                                    && (-2147483648.0..2147483648.0).contains(&number))
-                        });
-                        argument.whole = Some(whole);
-                        if whole && numbers.contains(&-2147483648.0) {
-                            conditions::warn(
-                                context,
-                                "NAs introduced by coercion to integer range",
-                            )?;
-                        }
-                        whole
-                    }
-                };
-                if !whole {
-                    return Err(error(format!(
-                        "invalid format '{}'; use format %f, %e, %g or %a for numeric objects",
-                        spec_as_run(conversion.text, star)
-                    )));
-                }
-                let number = numbers.as_slice(context)[index];
-                if is_na_real(number) || number == -2147483648.0 {
-                    NA_INTEGER
-                } else {
-                    number as i32
-                }
-            }
-            None => integer_elements(context, value)[index],
-        };
+    if value.r_type() != SexpType::Real {
+        let integer = integer_elements(context, value)[index];
         if let Some(negative) = negative_precision {
             // An integer NA goes through `%s`, so the echo names that conversion.
             let kind = if integer == NA_INTEGER {
@@ -1313,17 +1329,10 @@ fn format_conversion<'s>(
         }
         return push_integer(out, integer, conversion, width, left, precision);
     }
-    let number = match value.standard::<Real>() {
-        Some(numbers) => numbers.as_slice(context)[index],
-        None => {
-            let integer = integer_elements(context, value)[index];
-            if integer == NA_INTEGER {
-                values::na_real()
-            } else {
-                f64::from(integer)
-            }
-        }
-    };
+    let numbers = value
+        .standard::<Real>()
+        .ok_or_else(|| error("internal error: a number that is not a double vector"))?;
+    let number = numbers.as_slice(context)[index];
     if !number.is_finite() {
         // GNU R prints the specials through `%s`, which keeps the width but not the precision,
         // after putting the sign or space the flags ask for in front.
@@ -1348,6 +1357,56 @@ fn format_conversion<'s>(
         return Ok(());
     }
     push_real(out, number, conversion, width, left, precision)
+}
+
+/// Replaces an argument by the vector the conversion `kind` prints. GNU R does this in the first
+/// row only, so a later format that reads the argument finds the converted vector, and refuses
+/// it when its own conversion prints another type.
+fn convert_argument<'s>(
+    context: &mut Cx<'s>,
+    kind: char,
+    argument: &mut FormatArgument<'s>,
+    call: &Args<'_, 's>,
+) -> R<()> {
+    let value = argument.value;
+    let converted = match (kind, value.r_type()) {
+        ('s', SexpType::String) => return Ok(()),
+        ('s', _) => match argument.text {
+            Some(text) => text.value(),
+            None => as_character(context, value, |context| call.environment(context))?.value(),
+        },
+        ('d' | 'i' | 'o' | 'x' | 'X', SexpType::Real) => {
+            // C's `(int) x == x` for every element that is not `NA`, so NaN, the infinities and
+            // 2^31 fail while -2^31 passes and then becomes NA in the coercion, which warns.
+            let whole = value.standard::<Real>().is_some_and(|numbers| {
+                numbers.as_slice(context).iter().all(|&number| {
+                    is_na_real(number)
+                        || (number == number.trunc()
+                            && (-2147483648.0..2147483648.0).contains(&number))
+                })
+            });
+            if !whole {
+                return Ok(());
+            }
+            handles::coerce(context, value, SexpType::Integer)?
+        }
+        ('d' | 'i' | 'o' | 'x' | 'X', _) | (_, SexpType::Real | SexpType::String) => {
+            return Ok(());
+        }
+        _ => {
+            argument.text = None;
+            if handles::is_object(value) {
+                let environment = call.environment(context)?;
+                let quoted = handles::quoted_value(context, value)?;
+                handles::call_function(context, "as.double", &[quoted], environment)?
+            } else {
+                handles::coerce(context, value, SexpType::Real)?
+            }
+        }
+    };
+    argument.value = handles::materialize(context, converted)?;
+    argument.length = handles::length(context, converted);
+    Ok(())
 }
 
 /// A specification the way GNU R hands it to C, which is how its error messages show it: without
@@ -1645,7 +1704,7 @@ fn change_case<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, upper: bool) 
     if all_ascii(context, text) {
         return change_ascii_case(context, x, text, upper);
     }
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     for (index, chars) in text.iter(context).enumerate() {
         if !handles::is_na(chars)
             && !chars.has_mark(gp::LATIN1)
@@ -1747,7 +1806,7 @@ fn do_chartr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     let Some(text) = handles::dense::<Str>(context, x)? else {
         return Err(error("invalid 'x' argument"));
     };
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     map_strings(context, x, text, |text| {
         Some(
             text.chars()
@@ -1795,9 +1854,11 @@ fn do_strtrim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     let Some(text) = handles::dense::<Str>(context, x)? else {
         return Err(error("strtrim() requires a character vector"));
     };
+    handles::refuse_bytes(context, text.value())?;
     let widths = handles::integer_vector(context, arguments.value(1))?;
     if !text.is_empty()
         && (widths.is_empty()
+            || widths.len() < text.len() && !text.len().is_multiple_of(widths.len())
             || widths
                 .as_slice(context)
                 .iter()
@@ -1857,6 +1918,14 @@ fn starts_or_ends_with<'s>(
         return Err(error("non-character object(s)"));
     };
     let (text_count, affix_count) = (x.len(), affix.len());
+    let single_ascii = affix_count == 1 && {
+        let only = affix.get(context, 0);
+        handles::is_na(only) || only.bytes().is_ascii()
+    };
+    if !single_ascii {
+        handles::refuse_bytes(context, x.value())?;
+        handles::refuse_bytes(context, affix.value())?;
+    }
     let count = if text_count == 0 || affix_count == 0 {
         0
     } else {
@@ -1943,8 +2012,14 @@ fn do_strrep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         if repeat < 0 {
             return Err(error("invalid 'times' value"));
         }
-        let repeated = handles::text(chars).repeat(repeat as usize);
-        handles::set_text(context, &mut result, index, &repeated)?;
+        let repeated = chars.bytes().repeat(repeat as usize);
+        handles::set_bytes(
+            context,
+            &mut result,
+            index,
+            &repeated,
+            handles::encoding(chars),
+        )?;
     }
     if text_count >= times_count {
         handles::copy_names(context, x, &mut result)?;
@@ -1953,7 +2028,7 @@ fn do_strrep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
 }
 
 fn do_strtoi<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let base = handles::integer_scalar(context, arguments.value(1));
+    let base = handles::integer_scalar_warning(context, arguments.value(1))?;
     if base == NA_INTEGER || base == 1 || !(0..=36).contains(&base) {
         return Err(error("invalid 'base' argument"));
     }
@@ -2037,7 +2112,7 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
         return Err(error("invalid 'allow_' value"));
     }
     let allow_underscore = allow_underscore == 1;
-    refuse_bytes(context, names)?;
+    handles::refuse_bytes(context, names.value())?;
     // GNU R decodes the first character, and the one after a leading dot, with `Mbrtowc`,
     // whose error shows the text, and the whole name with `mbstowcs`, whose error counts it.
     for (index, chars) in names.iter(context).enumerate() {
@@ -2069,7 +2144,7 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             let needs_prefix = match (characters.next(), characters.next()) {
                 (None, _) => true,
                 (Some('.'), Some(second)) => second.is_ascii_digit(),
-                (Some(first), _) => !(first.is_alphabetic() || first == '.'),
+                (Some(first), _) => !(is_letter(first) || first == '.'),
             };
             let mut made: String = if needs_prefix {
                 "X".to_owned()
@@ -2077,7 +2152,8 @@ fn do_make_names<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
                 String::new()
             };
             made.extend(name.chars().map(|character| {
-                if character.is_alphanumeric()
+                if is_letter(character)
+                    || character.is_ascii_digit()
                     || character == '.'
                     || (allow_underscore && character == '_')
                 {
@@ -2110,7 +2186,7 @@ fn do_make_unique<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
         }
         _ => return Err(error("'sep' must be a character string")),
     };
-    refuse_bytes(context, names)?;
+    handles::refuse_bytes(context, names.value())?;
     make_unique_interned(context, names, separator.as_bytes())
 }
 
@@ -2256,7 +2332,7 @@ fn do_abbreviate<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     let Some(text) = handles::dense::<Str>(context, arguments.value(0))? else {
         return Err(error("the first argument must be a character vector"));
     };
-    let minimum = handles::integer_scalar(context, arguments.value(1));
+    let minimum = handles::integer_scalar_warning(context, arguments.value(1))?;
     if minimum == NA_INTEGER {
         return Err(error("invalid 'minlength' argument"));
     }
@@ -2264,7 +2340,7 @@ fn do_abbreviate<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
     if use_classes == NA_INTEGER {
         return Err(error("invalid 'use.classes' argument"));
     }
-    refuse_bytes(context, text)?;
+    handles::refuse_bytes(context, text.value())?;
     let mut shortened_non_ascii = false;
     let mut result = context.alloc::<Str>(text.len())?;
     for index in 0..text.len() {
@@ -2423,10 +2499,24 @@ fn single_string<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
 }
 
 fn do_int_to_utf8<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let points = handles::integer_vector(context, arguments.value(0))?;
-    let multiple = is_true(context, arguments.value(1));
+    let points = arguments.value(0);
+    if points.r_type() == SexpType::Integer && handles::inherits(context, points, "factor") {
+        return Err(error("argument 'x' must be an integer vector"));
+    }
+    let points = handles::integer_vector(context, points)?;
+    let multiple = match handles::logical_scalar(context, arguments.value(1)) {
+        NA_LOGICAL => return Err(error("argument 'multiple' must be TRUE or FALSE")),
+        multiple => multiple == 1,
+    };
     let surrogate_pairs = is_true(context, arguments.value(2));
     if multiple {
+        if surrogate_pairs {
+            conditions::warn(
+                context,
+                "allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be \
+                 ignored",
+            )?;
+        }
         let mut result = context.alloc::<Str>(points.len())?;
         let mut encoded = [0; 4];
         for index in 0..points.len() {
@@ -2548,8 +2638,11 @@ fn do_raw_to_char<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
 fn do_pmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let targets = match_vector(context, arguments.value(0))?;
     let table = match_vector(context, arguments.value(1))?;
-    let no_match = handles::integer_scalar(context, arguments.value(2));
-    let duplicates = is_true(context, arguments.value(3));
+    let no_match = handles::integer_scalar_warning(context, arguments.value(2))?;
+    let duplicates = match handles::logical_scalar(context, arguments.value(3)) {
+        NA_LOGICAL => return Err(error("invalid 'duplicates.ok' argument")),
+        duplicates => duplicates == 1,
+    };
     // A match is its 1-based table position, so 0 marks a target without one.
     let mut matched: SmallVec<[i32; 8]> = smallvec![0; targets.len()];
     {
@@ -2598,7 +2691,7 @@ fn do_pmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
 fn do_charmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let targets = match_vector(context, arguments.value(0))?;
     let table = match_vector(context, arguments.value(1))?;
-    let no_match = handles::integer_scalar(context, arguments.value(2));
+    let no_match = handles::integer_scalar_warning(context, arguments.value(2))?;
     let indices: SmallVec<[i32; 8]> = {
         let table = match_texts(context, table);
         match_texts(context, targets)
@@ -2659,15 +2752,16 @@ fn do_grep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 }
 
 fn grep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, logical: bool) -> R<Local<'s>> {
-    let value = is_true(context, arguments.value(3));
-    let invert = is_true(context, arguments.value(7));
-    let ignore_case = is_true(context, arguments.value(2));
-    let perl = is_true(context, arguments.value(4));
-    let fixed = is_true(context, arguments.value(5));
+    let value = handles::strict_flag(context, arguments, 3)?;
+    let invert = handles::strict_flag(context, arguments, 7)?;
+    let ignore_case = handles::strict_flag(context, arguments, 2)?;
+    let perl = handles::strict_flag(context, arguments, 4)?;
+    let fixed = handles::strict_flag(context, arguments, 5)?;
+    let use_bytes = handles::strict_flag(context, arguments, 6)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
-    let use_bytes = is_true(context, arguments.value(6)) || has_bytes(context, &[pattern, text]);
+    let use_bytes = use_bytes || has_bytes(context, &[pattern, text]);
     let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let count = text.len();
@@ -2780,15 +2874,16 @@ fn do_gsub<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 }
 
 fn substitute<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, global: bool) -> R<Local<'s>> {
-    let ignore_case = is_true(context, arguments.value(3));
-    let perl = is_true(context, arguments.value(4));
-    let fixed = is_true(context, arguments.value(5));
+    let ignore_case = handles::strict_flag(context, arguments, 3)?;
+    let perl = handles::strict_flag(context, arguments, 4)?;
+    let fixed = handles::strict_flag(context, arguments, 5)?;
+    let use_bytes = handles::strict_flag(context, arguments, 6)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let replacement = handles::dense::<Str>(context, arguments.value(1))?;
     let text = handles::dense::<Str>(context, arguments.value(2))?;
     let forced_bytes = has_bytes(context, &[pattern, replacement, text]);
-    let use_bytes = is_true(context, arguments.value(6)) || forced_bytes;
+    let use_bytes = use_bytes || forced_bytes;
     let pattern = pattern_argument(context, pattern)?;
     let replacement = match replacement {
         Some(replacement) if !replacement.is_empty() => replacement,
@@ -3016,17 +3111,18 @@ fn do_gregexpr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 
 /// `regexpr` and `gregexpr`: match positions, with the attributes base R's `regmatches` reads.
 fn regexpr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, global: bool) -> R<Local<'s>> {
-    let ignore_case = is_true(context, arguments.value(2));
-    let perl = is_true(context, arguments.value(3));
-    let fixed = is_true(context, arguments.value(4));
+    let ignore_case = handles::strict_flag(context, arguments, 2)?;
+    let perl = handles::strict_flag(context, arguments, 3)?;
+    let fixed = handles::strict_flag(context, arguments, 4)?;
+    let use_bytes = handles::strict_flag(context, arguments, 5)?;
     let options = pattern_options(context, ignore_case, perl, fixed)?;
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
-    let use_bytes = is_true(context, arguments.value(5)) || has_bytes(context, &[pattern, text]);
-    let pattern = pattern_argument(context, pattern)?;
-    if handles::is_na(pattern.get(context, 0)) {
+    let use_bytes = use_bytes || has_bytes(context, &[pattern, text]);
+    if pattern.is_some_and(|text| !text.is_empty() && handles::is_na(text.get(context, 0))) {
         return Err(error("invalid 'pattern' argument"));
     }
+    let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let (compiled, report) = {
         let pattern = pattern_text(context, pattern, use_bytes);
@@ -3165,15 +3261,16 @@ fn do_grep_raw<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     ) else {
         return Err(arguments.error("invalid 'pattern' or 'x' argument"));
     };
-    let offset = handles::integer_scalar(context, arguments.value(2));
-    if offset == NA_INTEGER || offset < 1 {
-        return Err(arguments.error("invalid 'offset' argument"));
+    let offset = handles::integer_scalar_warning(context, arguments.value(2))?;
+    if offset != NA_INTEGER && offset < 1 {
+        return Err(error("invalid 'offset' argument"));
     }
-    let ignore_case = is_true(context, arguments.value(3));
-    let fixed = is_true(context, arguments.value(4));
-    let value = is_true(context, arguments.value(5));
-    let all = is_true(context, arguments.value(6));
-    let mut invert = is_true(context, arguments.value(7));
+    let ignore_case = handles::strict_flag(context, arguments, 3)?;
+    let fixed = handles::strict_flag(context, arguments, 4)?;
+    let value = handles::strict_flag(context, arguments, 5)?;
+    let all = handles::strict_flag(context, arguments, 6)?;
+    let mut invert = handles::strict_flag(context, arguments, 7)?;
+    let options = pattern_options(context, ignore_case, false, fixed)?;
     if invert && !value {
         conditions::warn(context, "argument 'invert = TRUE' will be ignored")?;
         invert = false;
@@ -3181,46 +3278,50 @@ fn do_grep_raw<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     let needle = pattern.as_slice(context).to_vec();
     let haystack = x.as_slice(context).to_vec();
     let start = offset as usize - 1;
-    let regex = if fixed {
-        if ignore_case {
-            conditions::warn(context, "argument 'ignore.case = TRUE' will be ignored")?;
-        }
-        None
-    } else {
-        let text = translate_byte_regex(&String::from_utf8_lossy(&needle));
-        let flags = if ignore_case { "(?i-u)" } else { "(?-u)" };
-        let compiled = regex::bytes::Regex::new(&format!("{flags}{text}")).map_err(|failure| {
-            arguments.error(format!(
-                "invalid regular expression '{}': {failure}",
-                String::from_utf8_lossy(&needle)
-            ))
-        })?;
-        Some(compiled)
-    };
-    let find = |from: usize| -> Option<(usize, usize)> {
-        if from > haystack.len() {
-            return None;
-        }
-        match &regex {
-            Some(regex) => regex
-                .find_at(&haystack, from)
-                .map(|found| (found.start(), found.end())),
-            None if needle.is_empty() => Some((from, from)),
-            None => haystack[from..]
-                .windows(needle.len())
-                .position(|window| window == needle.as_slice())
-                .map(|position| (from + position, from + position + needle.len())),
-        }
-    };
+    if offset == NA_INTEGER || start >= haystack.len() {
+        return Ok(integers(context, &[])?.finish().value());
+    }
     let mut matches = Vec::new();
-    let mut from = start;
-    while let Some((begin, end)) = find(from) {
-        matches.push((begin, end));
-        if !all {
-            break;
+    if fixed {
+        let finder = memmem::Finder::new(&needle);
+        let mut from = start;
+        while !needle.is_empty()
+            && let Some(position) = finder.find(&haystack[from..])
+        {
+            let end = from + position + needle.len();
+            matches.push((from + position, end));
+            if !all {
+                break;
+            }
+            from = end;
         }
-        // An empty match moves on by one byte, or the search would never advance.
-        from = if end > begin { end } else { end + 1 };
+    } else {
+        let matcher = Matcher::compile(
+            &values::escape_high_bytes(&needle),
+            options,
+            CompileErrors::Wide,
+        )
+        .map_err(|failure| compile_failure(context, failure))?;
+        // The search starts at the offset, so `^` matches there.
+        let text = values::escape_high_bytes(&haystack[start..]);
+        let mut from = 0;
+        let mut position = start;
+        while let Some((begin, end)) = matcher.find_at(&text, from)? {
+            let first = position + text[from..begin].chars().count();
+            position = first + text[begin..end].chars().count();
+            matches.push((first, position));
+            if !all {
+                break;
+            }
+            if begin == end {
+                conditions::warn(
+                    context,
+                    "pattern matches an empty string infinitely, returning first match only",
+                )?;
+                break;
+            }
+            from = end;
+        }
     }
     if !value {
         let positions: Vec<i32> = matches.iter().map(|&(begin, _)| begin as i32 + 1).collect();
@@ -3272,10 +3373,10 @@ fn do_regexec<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
     let pattern = handles::dense::<Str>(context, arguments.value(0))?;
     let text = handles::dense::<Str>(context, arguments.value(1))?;
     let use_bytes = is_true(context, arguments.value(4)) || has_bytes(context, &[pattern, text]);
-    let pattern = pattern_argument(context, pattern)?;
-    if handles::is_na(pattern.get(context, 0)) {
+    if pattern.is_some_and(|text| !text.is_empty() && handles::is_na(text.get(context, 0))) {
         return Err(error("invalid 'pattern' argument"));
     }
+    let pattern = pattern_argument(context, pattern)?;
     let text = text_argument(context, arguments.value(1), text)?;
     let (compiled, report) = {
         let pattern = pattern_text(context, pattern, use_bytes);
@@ -4331,27 +4432,17 @@ pub(crate) struct Translation {
     pub(crate) scopes: Vec<ApproximateSettings>,
 }
 
-pub(crate) fn translate(pattern: &str) -> Translation {
-    translate_classes(pattern, true)
-}
-
-/// A pattern for `grepRaw`, which GNU R compiles with TRE's byte interface, so its classes
-/// cover ASCII only.
-pub fn translate_byte_regex(pattern: &str) -> String {
-    translate_classes(pattern, false).pattern
-}
-
-/// Translates a POSIX pattern whose classes (`\s`, `[[:space:]]`) follow Unicode, or only ASCII.
+/// Translates a POSIX pattern into the regex engine's syntax.
 ///
 /// TRE runs a pattern with approximate settings on its approximate matcher, unless the pattern
 /// has backreferences, which only its backtracking matcher supports and which ignores the
 /// settings. The first pass finds out, and a pattern for the approximate matcher is translated
 /// again with its scopes.
-fn translate_classes(pattern: &str, unicode: bool) -> Translation {
+pub(crate) fn translate(pattern: &str) -> Translation {
     let chars: Vec<char> = pattern.chars().collect();
-    let (translation, approximate) = translate_pass(&chars, unicode, false);
+    let (translation, approximate) = translate_pass(&chars, false);
     if approximate {
-        translate_pass(&chars, unicode, true).0
+        translate_pass(&chars, true).0
     } else {
         translation
     }
@@ -4359,7 +4450,7 @@ fn translate_classes(pattern: &str, unicode: bool) -> Translation {
 
 /// One translation of `chars`, with approximate scopes when `approximate`, and whether the
 /// pattern needs TRE's approximate matcher.
-fn translate_pass(chars: &[char], unicode: bool, approximate: bool) -> (Translation, bool) {
+fn translate_pass(chars: &[char], approximate: bool) -> (Translation, bool) {
     let mut problem = None;
     let mut minimal = false;
     let mut repeats_minimally = false;
@@ -4404,20 +4495,13 @@ fn translate_pass(chars: &[char], unicode: bool, approximate: bool) -> (Translat
             '\\' => {
                 word_assertion |= matches!(chars.get(index + 1), Some('b' | 'B' | '<' | '>'));
                 backreference |= matches!(chars.get(index + 1), Some('1'..='9'));
-                index = translate_escape(
-                    chars,
-                    index,
-                    unicode,
-                    approximate,
-                    &mut output,
-                    &mut problem,
-                );
+                index = translate_escape(chars, index, approximate, &mut output, &mut problem);
                 atom = Some(start);
                 quantified = false;
                 continue;
             }
             '[' => {
-                index = translate_class(chars, index, unicode, &mut output, &mut problem);
+                index = translate_class(chars, index, &mut output, &mut problem);
                 atom = Some(start);
                 quantified = false;
                 continue;
@@ -4602,28 +4686,48 @@ fn translate_pass(chars: &[char], unicode: bool, approximate: bool) -> (Translat
     (translation, settings_seen && !backreference)
 }
 
+/// The bytes that are Latin-1 letters, as the stand-ins that bytes match as (see
+/// [`values::escape_high_bytes`]): with `useBytes = TRUE`, TRE classifies a byte as the code
+/// point of its value. No other text a pattern matches holds a stand-in.
+macro_rules! byte_letters {
+    () => {
+        concat!(byte_uppercase!(), byte_lowercase!())
+    };
+}
+
+macro_rules! byte_uppercase {
+    () => {
+        r"\x{10FFC0}-\x{10FFD6}\x{10FFD8}-\x{10FFDE}"
+    };
+}
+
+macro_rules! byte_lowercase {
+    () => {
+        r"\x{10FFAA}\x{10FFB5}\x{10FFBA}\x{10FFDF}-\x{10FFF6}\x{10FFF8}-\x{10FFFF}"
+    };
+}
+
 /// What TRE's `\s` and `[[:space:]]` match: glibc's `iswspace`, which leaves out the
 /// non-breaking spaces.
 const POSIX_SPACE: &str =
     r"\t\n\x0B\f\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2028}\x{2029}\x{205F}\x{3000}";
 const POSIX_BLANK: &str = r"\t \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{205F}\x{3000}";
 /// glibc counts every digit but the ASCII ones as a letter, so that `iswalnum` holds for them.
-const POSIX_ALPHA: &str = r"\p{Alphabetic}[\p{Nd}--[0-9]]";
+const POSIX_ALPHA: &str = concat!(r"\p{Alphabetic}[\p{Nd}--[0-9]]", byte_letters!());
 /// What glibc gives no class but `cntrl`: control characters, and code points Unicode has not
-/// assigned.
-const NOT_GRAPHIC: &str = r"\p{Cc}\p{Cn}\p{Cs}";
-const WORD: &str = r"\p{Alphabetic}\p{Nd}_";
+/// assigned. The last two code points stand for the bytes 0xFE and 0xFF, which are letters.
+const NOT_GRAPHIC: &str = r"\p{Cc}[\p{Cn}--[\x{10FFFE}\x{10FFFF}]]\x{10FF80}-\x{10FF9F}";
+const POSIX_ALNUM: &str = concat!(r"\p{Alphabetic}\p{Nd}", byte_letters!());
+const WORD: &str = concat!(r"\p{Alphabetic}\p{Nd}_", byte_letters!());
+
 /// TRE's `\d` is ASCII even though its other classes follow the locale.
 const DIGIT: &str = "0-9";
-const ASCII_WORD: &str = "0-9A-Za-z_";
-const ASCII_SPACE: &str = r"\t\n\x0B\f\r ";
 
 /// Translates the escape at `index` (outside a bracket expression) and returns the index after
 /// it.
 pub(crate) fn translate_escape(
     chars: &[char],
     index: usize,
-    unicode: bool,
     approximate: bool,
     output: &mut String,
     problem: &mut Option<&'static str>,
@@ -4635,7 +4739,7 @@ pub(crate) fn translate_escape(
         return index + 1;
     };
     let next = index + 2;
-    if let Some(class) = escape_class(escaped, unicode) {
+    if let Some(class) = escape_class(escaped) {
         output.push('[');
         output.push_str(&class);
         output.push(']');
@@ -4697,13 +4801,11 @@ pub(crate) fn translate_escape(
 }
 
 /// The class contents an escape such as `\d` stands for, written to sit inside brackets.
-fn escape_class(escaped: char, unicode: bool) -> Option<String> {
-    let contents = match (escaped.to_ascii_lowercase(), unicode) {
-        ('d', _) => DIGIT,
-        ('w', true) => WORD,
-        ('w', false) => ASCII_WORD,
-        ('s', true) => POSIX_SPACE,
-        ('s', false) => ASCII_SPACE,
+fn escape_class(escaped: char) -> Option<String> {
+    let contents = match escaped.to_ascii_lowercase() {
+        'd' => DIGIT,
+        'w' => WORD,
+        's' => POSIX_SPACE,
         _ => return None,
     };
     Some(if escaped.is_ascii_uppercase() {
@@ -4750,7 +4852,6 @@ fn hex_escape(chars: &[char], start: usize) -> (u32, usize) {
 pub(crate) fn translate_class(
     chars: &[char],
     index: usize,
-    unicode: bool,
     output: &mut String,
     problem: &mut Option<&'static str>,
 ) -> usize {
@@ -4767,12 +4868,12 @@ pub(crate) fn translate_class(
             return cursor + 1;
         }
         first = false;
-        let (item, next) = class_item(chars, cursor, unicode, problem);
+        let (item, next) = class_item(chars, cursor, problem);
         let range_end = match item {
             ClassItem::Literal(_) if chars.get(next) == Some(&'-') => chars
                 .get(next + 1)
                 .filter(|&&end| end != ']')
-                .map(|_| class_item(chars, next + 1, unicode, problem)),
+                .map(|_| class_item(chars, next + 1, problem)),
             _ => None,
         };
         match (item, range_end) {
@@ -4805,14 +4906,13 @@ enum ClassItem {
 fn class_item(
     chars: &[char],
     index: usize,
-    unicode: bool,
     problem: &mut Option<&'static str>,
 ) -> (ClassItem, usize) {
     let character = chars[index];
     if character == '['
         && let Some((kind, name, end)) = bracket_term(chars, index)
     {
-        let set = match (kind, posix_class(&name, unicode)) {
+        let set = match (kind, posix_class(&name)) {
             (':', Some(set)) => set,
             (':', None) => {
                 problem.get_or_insert("Unknown character class name");
@@ -4857,8 +4957,8 @@ fn bracket_term(chars: &[char], index: usize) -> Option<(char, String, usize)> {
 /// glibc's in a UTF-8 locale, which TRE asks through `iswctype`: every other script's digit is
 /// alphabetic, a titlecase letter is both upper and lower case, the line and paragraph
 /// separators are control characters, and punctuation is every graphic character that is not
-/// alphanumeric. The ASCII ones are the `regex` crate's own `[:name:]` classes.
-fn posix_class(name: &str, unicode: bool) -> Option<String> {
+/// alphanumeric.
+pub(crate) fn posix_class(name: &str) -> Option<String> {
     const NAMES: &[&str] = &[
         "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
         "upper", "xdigit", "word",
@@ -4866,19 +4966,20 @@ fn posix_class(name: &str, unicode: bool) -> Option<String> {
     if !NAMES.contains(&name) {
         return None;
     }
-    if !unicode {
-        return Some(format!("[:{name}:]"));
-    }
     Some(match name {
         "alpha" => POSIX_ALPHA.to_owned(),
         "digit" => "0-9".to_owned(),
-        "alnum" => r"\p{Alphabetic}\p{Nd}".to_owned(),
-        "upper" => r"\p{Uppercase}\p{Lt}".to_owned(),
-        "lower" => r"\p{Lowercase}\x{1C5}\x{1C8}\x{1CB}\x{1F2}".to_owned(),
+        "alnum" => POSIX_ALNUM.to_owned(),
+        "upper" => concat!(r"\p{Uppercase}\p{Lt}", byte_uppercase!()).to_owned(),
+        "lower" => concat!(
+            r"\p{Lowercase}\x{1C5}\x{1C8}\x{1CB}\x{1F2}",
+            byte_lowercase!()
+        )
+        .to_owned(),
         "space" => POSIX_SPACE.to_owned(),
         "blank" => POSIX_BLANK.to_owned(),
-        "punct" => format!(r"[[^{NOT_GRAPHIC}{POSIX_SPACE}]--[\p{{Alphabetic}}\p{{Nd}}]]"),
-        "cntrl" => r"\p{Cc}\x{2028}\x{2029}".to_owned(),
+        "punct" => format!("[[^{NOT_GRAPHIC}{POSIX_SPACE}]--[{POSIX_ALNUM}]]"),
+        "cntrl" => r"\p{Cc}\x{2028}\x{2029}\x{10FF80}-\x{10FF9F}".to_owned(),
         "print" => format!(r"[^{NOT_GRAPHIC}\x{{2028}}\x{{2029}}]"),
         "graph" => format!("[^{NOT_GRAPHIC}{POSIX_SPACE}]"),
         "xdigit" => "0-9A-Fa-f".to_owned(),
@@ -5105,7 +5206,7 @@ pub(crate) unsafe fn flag(value: Sexp) -> bool {
 /// for vctrs, whose `as.character` method refuses a class with no cast to character. Only that
 /// dispatch needs the caller's environment, so `environment` is asked for then, and a slot frame
 /// keeps its slots otherwise.
-fn as_character<'s>(
+pub(crate) fn as_character<'s>(
     context: &mut Cx<'s>,
     value: Local<'s>,
     environment: impl FnOnce(&mut Cx<'s>) -> R<Local<'s, Environment>>,
@@ -5123,20 +5224,6 @@ fn as_character<'s>(
 #[inline]
 fn is_true(context: &mut Cx<'_>, value: Local<'_>) -> bool {
     handles::logical_scalar(context, value) == 1
-}
-
-/// Fails as GNU R does when a string marked as bytes and not ASCII would need a character
-/// reading.
-fn refuse_bytes(context: &Cx<'_>, text: Local<'_, Str>) -> R<()> {
-    if text
-        .iter(context)
-        .any(|chars| handles::is_bytes(chars) && !chars.bytes().is_ascii())
-    {
-        return Err(error(
-            "translating strings with \"bytes\" encoding is not allowed",
-        ));
-    }
-    Ok(())
 }
 
 /// Maps every non-`NA` element of the character vector `text`, which is `x` or its standard

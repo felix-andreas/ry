@@ -7,13 +7,14 @@ use {
         coerce::integer_scalar,
         deparse,
         eval::{self, value_of},
-        format::{self, Settings, display_width, encode_element, encode_string, pad},
+        format::{self, Settings, display_width, encode_element, encode_string, pad, padded_width},
         handles, interp, scope,
         unwind::{R, error},
         values::{self, char_str, get_attr, length, nil, symbol_name, symbols},
         write_console,
     },
     heap::object::{NA_LOGICAL, Sexp, SexpType, gp},
+    std::borrow::Cow,
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
@@ -56,8 +57,8 @@ unsafe fn do_prmatrix(call: &Call<'_>) -> R<Sexp> {
     let column_labels = labels(call.arg(2), "column", cols)?;
     crate::heap().root(column_labels);
     let mut options = PrintOptions::defaults(call.env()?);
-    options.quote = values::as_integer_scalar(call.arg(3)) != 0;
-    options.right = values::as_integer_scalar(call.arg(4)) != 0;
+    options.quote = values::as_integer_scalar_warning(call.arg(3))? != 0;
+    options.right = values::as_integer_scalar_warning(call.arg(4))? != 0;
     let na_print = call.arg(5);
     if na_print != nil() {
         if na_print.kind() != SexpType::String || length(na_print) == 0 {
@@ -113,7 +114,7 @@ impl PrintOptions {
             max: if max == nil() {
                 99999
             } else {
-                values::as_integer_scalar(max).max(1) as usize
+                values::as_integer_scalar(max).max(0) as usize
             },
             use_source: true,
             env,
@@ -269,9 +270,7 @@ pub unsafe fn print_value(value: Sexp, options: &PrintOptions, tag: &mut String)
                     // empty one, on a line of its own, as a 1-D table does.
                     let dimnames_names = values::names(get_attr(value, symbols().dimnames));
                     if dimnames_names != nil() {
-                        let title = values::string_at(dimnames_names, 0)
-                            .map(|text| text.into_owned())
-                            .unwrap_or_default();
+                        let title = dimension_title(values::string_at(dimnames_names, 0));
                         out(&format!("{title}\n"));
                     }
                     print_vector(value, options)?
@@ -282,6 +281,11 @@ pub unsafe fn print_value(value: Sexp, options: &PrintOptions, tag: &mut String)
         _ => out("<unknown>\n"),
     }
     print_attributes(value, options, tag)
+}
+
+/// The text of an array's dimension title or of a slice's name, where a missing one prints as `NA`.
+fn dimension_title(title: Option<Cow<'_, str>>) -> String {
+    title.map_or_else(|| "NA".to_owned(), Cow::into_owned)
 }
 
 unsafe fn print_primitive(value: Sexp) -> R<()> {
@@ -416,13 +420,7 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
     );
     let measures = measure_items(subset, &items, options.quote);
     if names != nil() {
-        print_named_vector(
-            &items,
-            &measures,
-            names,
-            (vector.kind() == SexpType::Complex).then_some(vector),
-            options,
-        );
+        print_named_vector(&items, &measures, names, vector, options);
     } else {
         let right = vector.kind() != SexpType::String || options.right;
         let width = measures
@@ -480,7 +478,7 @@ unsafe fn print_named_vector(
     items: &[String],
     measures: &[Measure],
     names: Sexp,
-    complex: Option<Sexp>,
+    vector: Sexp,
     options: &PrintOptions,
 ) {
     let name_texts: Vec<String> = (0..items.len())
@@ -501,9 +499,10 @@ unsafe fn print_named_vector(
             text.push_str(&" ".repeat(options.gap));
         }
         text.push('\n');
-        if let Some(vector) = complex {
+        if vector.kind() == SexpType::Complex {
             // GNU R prints named complex values at their own width, unpadded to the names and
-            // without a trailing gap, but an NA at the common width.
+            // without a trailing gap, but an NA at the common width. A NaN imaginary part is not
+            // padded either.
             for index in chunk_start..chunk_end {
                 if index > chunk_start {
                     text.push_str(&" ".repeat(options.gap));
@@ -511,10 +510,15 @@ unsafe fn print_named_vector(
                 let value = values::complexes(vector)[index];
                 match values::is_na(value.r) || values::is_na(value.i) {
                     true => text.push_str(&pad(&items[index], width, true)),
+                    false if value.i.is_nan() => {
+                        let (real, _) = items[index].split_once('+').unwrap_or((&items[index], ""));
+                        text.push_str(&format!("{real}+NaNi"));
+                    }
                     false => text.push_str(&items[index]),
                 }
             }
         } else {
+            let width = padded_width(vector.kind(), width);
             for index in chunk_start..chunk_end {
                 text.push_str(&pad_measured(&items[index], measures[index], width, true));
                 text.push_str(&" ".repeat(options.gap));
@@ -700,16 +704,12 @@ unsafe fn print_matrix_rows(
     };
     let dimnames_names = values::names(dimnames);
     let row_title = if dimnames_names != nil() {
-        values::string_at(dimnames_names, 0)
-            .map(|text| text.into_owned())
-            .unwrap_or_default()
+        dimension_title(values::string_at(dimnames_names, 0))
     } else {
         String::new()
     };
     let col_title = if dimnames_names != nil() && length(dimnames_names) > 1 {
-        values::string_at(dimnames_names, 1)
-            .map(|text| text.into_owned())
-            .unwrap_or_default()
+        dimension_title(values::string_at(dimnames_names, 1))
     } else {
         String::new()
     };
@@ -839,7 +839,10 @@ unsafe fn print_matrix_rows(
             for col in start..end {
                 text.push_str(&" ".repeat(options.gap));
                 let (item, measure) = &columns[col][row];
-                text.push_str(&pad_measured(item, *measure, widths[col], right));
+                // The gap is part of the cell that GNU R pads.
+                let width = padded_width(matrix.kind(), options.gap + widths[col])
+                    .saturating_sub(options.gap);
+                text.push_str(&pad_measured(item, *measure, width, right));
             }
             text.push('\n');
         }
@@ -867,14 +870,14 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
     let max_reached = slice > 0 && options.max < slice * slices;
     let (shown_slices, last_rows, last_cols) = if max_reached && truncates_columns {
         let shown = options.max.div_ceil(slice);
-        let remaining = options.max - slice * (shown - 1);
+        let remaining = options.max - slice * shown.saturating_sub(1);
         match remaining < cols {
             true => (shown, 1, remaining),
             false => (shown, remaining / cols, cols),
         }
     } else if max_reached && cols > 0 {
         let shown = options.max.div_ceil(slice);
-        let last_rows = (options.max - slice * (shown - 1)) / cols;
+        let last_rows = (options.max - slice * shown.saturating_sub(1)) / cols;
         if last_rows == 0 {
             (shown - 1, rows, cols)
         } else {
@@ -889,8 +892,8 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
         crate::heap().root(leading);
         if dimnames_names != nil() {
             let titles = values::string_vector(&[
-                &values::string_at(dimnames_names, 0).unwrap_or_default(),
-                &values::string_at(dimnames_names, 1).unwrap_or_default(),
+                &dimension_title(values::string_at(dimnames_names, 0)),
+                &dimension_title(values::string_at(dimnames_names, 1)),
             ])?;
             values::set_attr(leading, symbols().names, titles)?;
         }
@@ -928,15 +931,13 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
                 nil()
             };
             if names != nil() {
-                let name = values::string_at(names, position)
-                    .map(|text| text.into_owned())
-                    .unwrap_or_default();
+                let name = dimension_title(values::string_at(names, position));
                 // Named dimnames label each slice `dimension = name`, even when the dimension's
                 // own name is empty.
                 if dimnames_names == nil() {
                     parts.push(name);
                 } else {
-                    let title = values::string_at(dimnames_names, dimension).unwrap_or_default();
+                    let title = dimension_title(values::string_at(dimnames_names, dimension));
                     parts.push(format!("{title} = {name}"));
                 }
             } else {
@@ -1041,8 +1042,17 @@ unsafe fn summarize_cell(element: Sexp, options: &PrintOptions) -> R<String> {
             item.trim_start().to_owned()
         }
         SexpType::String if count == 1 => {
-            let text = values::string_at(element, 0).map(|text| text.into_owned());
-            format!("\"{}\"", text.unwrap_or_else(|| "NA".to_owned()))
+            // GNU R writes a string of 100 bytes or more into a buffer that ends it after 99.
+            const SHOWN_BYTES: usize = 99;
+            values::refuse_bytes(element)?;
+            let text = values::string_at(element, 0).unwrap_or(Cow::Borrowed("NA"));
+            match text.len() > SHOWN_BYTES {
+                true => format!(
+                    "\"{}\" [truncated]",
+                    &text[..text.floor_char_boundary(SHOWN_BYTES)]
+                ),
+                false => format!("\"{text}\""),
+            }
         }
         SexpType::Logical => format!("logical,{count}"),
         SexpType::Integer => format!("integer,{count}"),
@@ -1242,7 +1252,7 @@ unsafe fn do_print_default(call: &Call<'_>) -> R<Sexp> {
                     if max < 0 {
                         return Err(error("invalid 'max' argument"));
                     }
-                    options.max = max.max(1) as usize;
+                    options.max = max as usize;
                 }
             }
             "width" => {
@@ -1262,7 +1272,9 @@ unsafe fn do_print_default(call: &Call<'_>) -> R<Sexp> {
         }
     }
     options.call_args = call_args;
-    if value.has_gp(gp::S4_OBJECT)
+    // GNU R shows an S4 object only for a call that sets no other argument.
+    if options.call_args.is_empty()
+        && value.has_gp(gp::S4_OBJECT)
         && value.is_object()
         && interp().globals.methods_namespace != nil()
     {

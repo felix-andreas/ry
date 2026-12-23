@@ -128,6 +128,7 @@ SOURCE_FILE@0..9
     WHITESPACE@7..8 " "
     LITERAL@8..9
       DOUBLE@8..9 "3"
+err: 6..7: comparisons can't be chained; join them with `&&` or put parentheses around one
 
 #---- pipe_and_special
 x |> f() %in% y

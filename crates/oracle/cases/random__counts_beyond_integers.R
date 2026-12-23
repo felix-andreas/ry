@@ -1,0 +1,2 @@
+# Sample sizes that do not fit an integer.
+set.seed(1); p <- c(Inf,123456.789,0.1,2.2e-16,0.1,0.1,0.1,Inf,NA); print(rgeom(9, p)); str(rgeom(9,p)); set.seed(1);print(rgeom(9,p)); print(rpois(6,c(-1,1e10,-1,3,NA,1e10))); print(rbinom(4,c(1,-1,3e9,-1),0.5)); print(rpois(2,-1)); str(rbinom(3,c(-1,3e9,-1),0.5)); print(rnbinom(4,c(-1,1e12,-1,1),0.5)); print(rhyper(2,-1,1,1)); print(rsignrank(3,c(-1,1e6,-1)))

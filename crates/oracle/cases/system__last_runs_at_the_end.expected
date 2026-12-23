@@ -1,0 +1,9 @@
+[stdout]
+| first
+| last
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

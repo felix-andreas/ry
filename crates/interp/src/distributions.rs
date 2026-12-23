@@ -70,7 +70,7 @@ use {
         rmath::*,
         unwind::{R, Unwind, error},
         values::{
-            alloc, alloc_uninit, as_integer_scalar, copy_attributes, get_attr, inherits,
+            alloc, alloc_uninit, as_integer_scalar_warning, copy_attributes, get_attr, inherits,
             integer_vector, ints, ints_mut, length, list_vector, materialize, nil, reals,
             reals_mut, set_attr, symbols,
         },
@@ -261,8 +261,8 @@ distributions! {
     base {
         "besselJ" 2 2 BesselJ |v, _| bessel_j(v[0], v[1]);
         "besselY" 2 2 BesselY |v, _| bessel_y(v[0], v[1]);
-        "besselI" 3 2 BesselI |v, f| bessel_i(v[0], v[1], f[0] as f64);
-        "besselK" 3 2 BesselK |v, f| bessel_k(v[0], v[1], f[0] as f64);
+        "besselI" 3 3 BesselI |v, _| bessel_i(v[0], v[1], v[2]);
+        "besselK" 3 3 BesselK |v, _| bessel_k(v[0], v[1], v[2]);
         "psigamma" 2 2 Psigamma |v, _| psigamma(v[0], v[1]);
     }
     random {
@@ -416,6 +416,13 @@ unsafe fn math<K: Kernel>(
         let original = materialize(argument(args, index))?;
         if !is_numeric(original) {
             return Err(error(match interface {
+                // GNU R's `math2`, which these forms go through, has a complex branch without
+                // any of them in it.
+                Interface::Internal
+                    if index == 0 && args.len() == 2 && original.kind() == SexpType::Complex =>
+                {
+                    "unimplemented complex function"
+                }
                 Interface::Internal => "non-numeric argument to mathematical function",
                 Interface::Stats => "Non-numeric argument to mathematical function",
             }));
@@ -429,7 +436,11 @@ unsafe fn math<K: Kernel>(
         flags[slot] = flag(argument(args, index))?;
     }
     if lengths[..vectors].contains(&0) {
-        return alloc(SexpType::Real, 0).map(Some);
+        let result = alloc(SexpType::Real, 0)?;
+        if lengths[0] == 0 {
+            copy_attributes(originals[0], result)?;
+        }
+        return Ok(Some(result));
     }
     let count = lengths[..vectors].iter().copied().max().unwrap_or(0);
     // The loop below writes every element.
@@ -685,15 +696,15 @@ unsafe fn random_vector<S: Sampler>(
     integer: bool,
     conditions: Conditions,
 ) -> R<Option<Sexp>> {
-    let count = random_count(argument(args, 0))?;
     let parameters = args.len().saturating_sub(1).min(3);
+    if !(1..=parameters).all(|index| is_numeric(argument(args, index))) {
+        return Err(error("invalid arguments"));
+    }
+    let count = random_count(argument(args, 0))?;
     let mut operands = [nil(); 3];
     let mut lengths = [0usize; 3];
     for index in 0..parameters {
         let original = materialize(argument(args, index + 1))?;
-        if !is_numeric(original) {
-            return Err(error("invalid arguments"));
-        }
         operands[index] = coerce_vector(original, SexpType::Real)?;
         lengths[index] = length(original);
     }
@@ -833,8 +844,18 @@ unsafe fn random_count(value: Sexp) -> R<usize> {
 
 /// The drawn deviates, as integers when the routine counts and every count fits.
 unsafe fn random_result(drawn: Sexp, integer: bool) -> R<Sexp> {
-    let fits = |value: &f64| value.is_nan() || value.abs() <= f64::from(i32::MAX);
-    if !integer || !reals(drawn).iter().all(fits) {
+    if !integer {
+        return Ok(drawn);
+    }
+    let too_large = |value: &f64| value.abs() > f64::from(i32::MAX);
+    if let Some(first) = reals(drawn).iter().position(too_large) {
+        // GNU R fills an integer vector up to the first count that does not fit, so a NaN before
+        // it is that vector's NA.
+        for value in &mut reals_mut(drawn)[..first] {
+            if value.is_nan() {
+                *value = NA_REAL;
+            }
+        }
         return Ok(drawn);
     }
     let result = alloc_uninit(SexpType::Integer, length(drawn))?;
@@ -851,11 +872,11 @@ unsafe fn random_result(drawn: Sexp, integer: bool) -> R<Sexp> {
 /// `rmultinom(n, size, prob)`: `n` draws of the counts of `size` objects put into
 /// `length(prob)` boxes, as the columns of an integer matrix.
 unsafe fn rmultinom_routine(n: Sexp, size: Sexp, prob: Sexp) -> R<Sexp> {
-    let draws = as_integer_scalar(n);
+    let draws = as_integer_scalar_warning(n)?;
+    let size = as_integer_scalar_warning(size)?;
     if draws == NA_INTEGER || draws < 0 {
         return Err(error("invalid first argument 'n'"));
     }
-    let size = as_integer_scalar(size);
     if size == NA_INTEGER || size < 0 {
         return Err(error("invalid second argument 'size'"));
     }

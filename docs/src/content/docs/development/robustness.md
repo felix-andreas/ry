@@ -387,7 +387,7 @@ object, while plain `RY_GC_STRESS=1` passed 3 of 3, since it tenures the object 
 | `just fuzz-corpus SEED COUNT ENGINES` | Mutated snippets of real R code (base help examples, R's regression tests, the oracle cases) under GNU R and ry's engines, observing. |
 | `just gc-torture [young\|seeded\|repeat]` | Every oracle case under collection stress, under `RY_GC_STRESS=young`, under `RY_GC_STRESS=seed:N` with the heap checked, or under the last with each case evaluated twice in one process. |
 | `just asan [ARGS]` | The `heap` and `interp` tests under AddressSanitizer, which stops at a read or write of a freed object. |
-| `just ci-stress SEED` | One of the release gate's stress jobs: `just gc-torture repeat` with `FUZZ_SEED=SEED`, then 300 generated programs under GNU R, tier 0, the JIT and the repeated seeded stress. CI runs seeds 0, 1 and 2. |
+| `just ci-stress SEED` | One of the release gate's stress jobs: `just gc-torture repeat` with `FUZZ_SEED=SEED`, then generated programs against GNU R: 300 of the grammar under tier 0, the JIT and the repeated seeded stress, and 40 each of the kinds `metamorphic`, `language`, `perturbed`, `parser` and `frame` under tier 0 and the JIT. CI runs seeds 0, 1 and 2, whose programs never change; fresh seeds are the Fuzz workflow's. |
 | `just fuzz-deep [MINUTES] [BASE] [DEPTH]` | Every seeded harness at a deep budget until the time limit, described below. |
 | `just fuzz-run TARGET` | One `cargo fuzz` target under libFuzzer. |
 | `just fuzz-all SECONDS [FEATURES]` | Every `cargo fuzz` target for `SECONDS` of wall clock each, after seeding the corpora and building the targets. `FEATURES` limits the targets: `runtime` leaves out the two that link Polars. |

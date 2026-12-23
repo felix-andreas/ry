@@ -1,0 +1,658 @@
+[stdout]
+| MMMMM 1L integer 1 
+| MMaMM 1 double 1 
+| MMcMM 1 double 1 
+| MMdMM 1 double 1 
+| MMeMM "E seq.int(by = NA) invalid '(to - from)/by'" character 1 
+| MMiMM 1 double 1 
+| MMkMM 1 double 1 
+| MaMMM 1L integer 1 
+| MaaMM 1 double 1 
+| MacMM 1 double 1 
+| MadMM 1 double 1 
+| MaeMM "E seq.int(to = 1, by = NA) invalid '(to - from)/by'" character 1 
+| MaiMM 1 double 1 
+| MakMM 1 double 1 
+| MdMMM 1:7 integer 7 
+| MdaMM 1:7 integer 7 
+| MdcMM "E seq.int(to = 7.5, by = 0) invalid '(to - from)/by'" character 1 
+| MddMM c(1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5) double 14 
+| MdeMM "E seq.int(to = 7.5, by = NA) invalid '(to - from)/by'" character 1 
+| MdiMM "E seq.int(to = 7.5, by = -1L) wrong sign in 'by' argument" character 1 
+| MdkMM NaN double 1 
+| MfMMM "E seq.int(to = c(1, 2)) 'to' must be of length 1" character 1 
+| MfaMM "E seq.int(to = c(1, 2), by = 1) 'to' must be of length 1" character 1 
+| MfcMM "E seq.int(to = c(1, 2), by = 0) 'to' must be of length 1" character 1 
+| MfdMM "E seq.int(to = c(1, 2), by = 0.5) 'to' must be of length 1" character 1 
+| MfeMM "E seq.int(to = c(1, 2), by = NA) 'to' must be of length 1" character 1 
+| MfiMM "E seq.int(to = c(1, 2), by = -1L) 'to' must be of length 1" character 1 
+| MfkMM "E seq.int(to = c(1, 2), by = Inf) 'to' must be of length 1" character 1 
+| MkMMM "E seq.int(to = -Inf) 'to' must be a finite number" character 1 
+| MkaMM "E seq.int(to = -Inf, by = 1) 'to' must be a finite number" character 1 
+| MkcMM "E seq.int(to = -Inf, by = 0) 'to' must be a finite number" character 1 
+| MkdMM "E seq.int(to = -Inf, by = 0.5) 'to' must be a finite number" character 1 
+| MkeMM "E seq.int(to = -Inf, by = NA) 'to' must be a finite number" character 1 
+| MkiMM "E seq.int(to = -Inf, by = -1L) 'to' must be a finite number" character 1 
+| MkkMM "E seq.int(to = -Inf, by = Inf) 'to' must be a finite number" character 1 
+| aMMMM 1L integer 1 
+| aMaMM 1 double 1 
+| aMcMM 1 double 1 
+| aMdMM 1 double 1 
+| aMeMM "E seq.int(from = 1, by = NA) invalid '(to - from)/by'" character 1 
+| aMiMM 1 double 1 
+| aMkMM 1 double 1 
+| aaMMM 1L integer 1 
+| aaaMM 1 double 1 
+| aacMM 1 double 1 
+| aadMM 1 double 1 
+| aaeMM "E seq.int(from = 1, to = 1, by = NA) invalid '(to - from)/by'" character 1 
+| aaiMM 1 double 1 
+| aakMM 1 double 1 
+| adMMM 1:7 integer 7 
+| adaMM 1:7 integer 7 
+| adcMM "E seq.int(from = 1, to = 7.5, by = 0) invalid '(to - from)/by'" character 1 
+| addMM c(1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5) double 14 
+| adeMM "E seq.int(from = 1, to = 7.5, by = NA) invalid '(to - from)/by'" character 1 
+| adiMM "E seq.int(from = 1, to = 7.5, by = -1L) wrong sign in 'by' argument" character 1 
+| adkMM NaN double 1 
+| afMMM "E seq.int(from = 1, to = c(1, 2)) 'to' must be of length 1" character 1 
+| afaMM "E seq.int(from = 1, to = c(1, 2), by = 1) 'to' must be of length 1" character 1 
+| afcMM "E seq.int(from = 1, to = c(1, 2), by = 0) 'to' must be of length 1" character 1 
+| afdMM "E seq.int(from = 1, to = c(1, 2), by = 0.5) 'to' must be of length 1" character 1 
+| afeMM "E seq.int(from = 1, to = c(1, 2), by = NA) 'to' must be of length 1" character 1 
+| afiMM "E seq.int(from = 1, to = c(1, 2), by = -1L) 'to' must be of length 1" character 1 
+| afkMM "E seq.int(from = 1, to = c(1, 2), by = Inf) 'to' must be of length 1" character 1 
+| akMMM "E seq.int(from = 1, to = -Inf) 'to' must be a finite number" character 1 
+| akaMM "E seq.int(from = 1, to = -Inf, by = 1) 'to' must be a finite number" character 1 
+| akcMM "E seq.int(from = 1, to = -Inf, by = 0) 'to' must be a finite number" character 1 
+| akdMM "E seq.int(from = 1, to = -Inf, by = 0.5) 'to' must be a finite number" character 1 
+| akeMM "E seq.int(from = 1, to = -Inf, by = NA) 'to' must be a finite number" character 1 
+| akiMM "E seq.int(from = 1, to = -Inf, by = -1L) 'to' must be a finite number" character 1 
+| akkMM "E seq.int(from = 1, to = -Inf, by = Inf) 'to' must be a finite number" character 1 
+| dMMMM 1:2 integer 2 
+| dMaMM "E seq.int(from = 2.5, by = 1) wrong sign in 'by' argument" character 1 
+| dMcMM "E seq.int(from = 2.5, by = 0) invalid '(to - from)/by'" character 1 
+| dMdMM "E seq.int(from = 2.5, by = 0.5) wrong sign in 'by' argument" character 1 
+| dMeMM "E seq.int(from = 2.5, by = NA) invalid '(to - from)/by'" character 1 
+| dMiMM c(2.5, 1.5) double 2 
+| dMkMM NaN double 1 
+| daMMM c(2.5, 1.5) double 2 
+| daaMM "E seq.int(from = 2.5, to = 1, by = 1) wrong sign in 'by' argument" character 1 
+| dacMM "E seq.int(from = 2.5, to = 1, by = 0) invalid '(to - from)/by'" character 1 
+| dadMM "E seq.int(from = 2.5, to = 1, by = 0.5) wrong sign in 'by' argument" character 1 
+| daeMM "E seq.int(from = 2.5, to = 1, by = NA) invalid '(to - from)/by'" character 1 
+| daiMM c(2.5, 1.5) double 2 
+| dakMM NaN double 1 
+| ddMMM c(2.5, 3.5, 4.5, 5.5, 6.5, 7.5) double 6 
+| ddaMM c(2.5, 3.5, 4.5, 5.5, 6.5, 7.5) double 6 
+| ddcMM "E seq.int(from = 2.5, to = 7.5, by = 0) invalid '(to - from)/by'" character 1 
+| dddMM c(2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5) double 11 
+| ddeMM "E seq.int(from = 2.5, to = 7.5, by = NA) invalid '(to - from)/by'" character 1 
+| ddiMM "E seq.int(from = 2.5, to = 7.5, by = -1L) wrong sign in 'by' argument" character 1 
+| ddkMM NaN double 1 
+| dfMMM "E seq.int(from = 2.5, to = c(1, 2)) 'to' must be of length 1" character 1 
+| dfaMM "E seq.int(from = 2.5, to = c(1, 2), by = 1) 'to' must be of length 1" character 1 
+| dfcMM "E seq.int(from = 2.5, to = c(1, 2), by = 0) 'to' must be of length 1" character 1 
+| dfdMM "E seq.int(from = 2.5, to = c(1, 2), by = 0.5) 'to' must be of length 1" character 1 
+| dfeMM "E seq.int(from = 2.5, to = c(1, 2), by = NA) 'to' must be of length 1" character 1 
+| dfiMM "E seq.int(from = 2.5, to = c(1, 2), by = -1L) 'to' must be of length 1" character 1 
+| dfkMM "E seq.int(from = 2.5, to = c(1, 2), by = Inf) 'to' must be of length 1" character 1 
+| dkMMM "E seq.int(from = 2.5, to = -Inf) 'to' must be a finite number" character 1 
+| dkaMM "E seq.int(from = 2.5, to = -Inf, by = 1) 'to' must be a finite number" character 1 
+| dkcMM "E seq.int(from = 2.5, to = -Inf, by = 0) 'to' must be a finite number" character 1 
+| dkdMM "E seq.int(from = 2.5, to = -Inf, by = 0.5) 'to' must be a finite number" character 1 
+| dkeMM "E seq.int(from = 2.5, to = -Inf, by = NA) 'to' must be a finite number" character 1 
+| dkiMM "E seq.int(from = 2.5, to = -Inf, by = -1L) 'to' must be a finite number" character 1 
+| dkkMM "E seq.int(from = 2.5, to = -Inf, by = Inf) 'to' must be a finite number" character 1 
+| fMMMM 1:2 integer 2 
+| fMaMM "E seq.int(from = c(1, 2), by = 1) 'from' must be of length 1" character 1 
+| fMcMM "E seq.int(from = c(1, 2), by = 0) 'from' must be of length 1" character 1 
+| fMdMM "E seq.int(from = c(1, 2), by = 0.5) 'from' must be of length 1" character 1 
+| fMeMM "E seq.int(from = c(1, 2), by = NA) 'from' must be of length 1" character 1 
+| fMiMM "E seq.int(from = c(1, 2), by = -1L) 'from' must be of length 1" character 1 
+| fMkMM "E seq.int(from = c(1, 2), by = Inf) 'from' must be of length 1" character 1 
+| faMMM "E seq.int(from = c(1, 2), to = 1) 'from' must be of length 1" character 1 
+| faaMM "E seq.int(from = c(1, 2), to = 1, by = 1) 'from' must be of length 1" character 1 
+| facMM "E seq.int(from = c(1, 2), to = 1, by = 0) 'from' must be of length 1" character 1 
+| fadMM "E seq.int(from = c(1, 2), to = 1, by = 0.5) 'from' must be of length 1" character 1 
+| faeMM "E seq.int(from = c(1, 2), to = 1, by = NA) 'from' must be of length 1" character 1 
+| faiMM "E seq.int(from = c(1, 2), to = 1, by = -1L) 'from' must be of length 1" character 1 
+| fakMM "E seq.int(from = c(1, 2), to = 1, by = Inf) 'from' must be of length 1" character 1 
+| fdMMM "E seq.int(from = c(1, 2), to = 7.5) 'from' must be of length 1" character 1 
+| fdaMM "E seq.int(from = c(1, 2), to = 7.5, by = 1) 'from' must be of length 1" character 1 
+| fdcMM "E seq.int(from = c(1, 2), to = 7.5, by = 0) 'from' must be of length 1" character 1 
+| fddMM "E seq.int(from = c(1, 2), to = 7.5, by = 0.5) 'from' must be of length 1" character 1 
+| fdeMM "E seq.int(from = c(1, 2), to = 7.5, by = NA) 'from' must be of length 1" character 1 
+| fdiMM "E seq.int(from = c(1, 2), to = 7.5, by = -1L) 'from' must be of length 1" character 1 
+| fdkMM "E seq.int(from = c(1, 2), to = 7.5, by = Inf) 'from' must be of length 1" character 1 
+| ffMMM "E seq.int(from = c(1, 2), to = c(1, 2)) 'from' must be of length 1" character 1 
+| ffaMM "E seq.int(from = c(1, 2), to = c(1, 2), by = 1) 'from' must be of length 1" character 1 
+| ffcMM "E seq.int(from = c(1, 2), to = c(1, 2), by = 0) 'from' must be of length 1" character 1 
+| ffdMM "E seq.int(from = c(1, 2), to = c(1, 2), by = 0.5) 'from' must be of length 1" character 1 
+| ffeMM "E seq.int(from = c(1, 2), to = c(1, 2), by = NA) 'from' must be of length 1" character 1 
+| ffiMM "E seq.int(from = c(1, 2), to = c(1, 2), by = -1L) 'from' must be of length 1" character 1 
+| ffkMM "E seq.int(from = c(1, 2), to = c(1, 2), by = Inf) 'from' must be of length 1" character 1 
+| fkMMM "E seq.int(from = c(1, 2), to = -Inf) 'from' must be of length 1" character 1 
+| fkaMM "E seq.int(from = c(1, 2), to = -Inf, by = 1) 'from' must be of length 1" character 1 
+| fkcMM "E seq.int(from = c(1, 2), to = -Inf, by = 0) 'from' must be of length 1" character 1 
+| fkdMM "E seq.int(from = c(1, 2), to = -Inf, by = 0.5) 'from' must be of length 1" character 1 
+| fkeMM "E seq.int(from = c(1, 2), to = -Inf, by = NA) 'from' must be of length 1" character 1 
+| fkiMM "E seq.int(from = c(1, 2), to = -Inf, by = -1L) 'from' must be of length 1" character 1 
+| fkkMM "E seq.int(from = c(1, 2), to = -Inf, by = Inf) 'from' must be of length 1" character 1 
+| MMMMM 1L integer 1 
+| MMMaM 1L integer 1 
+| MMMbM 1:5 integer 5 
+| MMMcM integer(0) integer 0 
+| MMMdM 1:3 integer 3 
+| MMMeM "E seq.int(length.out = NA) 'length.out' must be a finite number" character 1 
+| MMMfM 1:3 integer 3 W seq.int(length.out = c(3, 2)) first element used of 'length.out' argument 
+| MMMgM 1:3 integer 3 
+| MMMhM 1L integer 1 
+| MMMiM integer(0) integer 0 
+| MMMjM "E seq.int(length.out = -3) 'length.out' must be a non-negative number" character 1 
+| MMMkM "E seq.int(length.out = Inf) 'length.out' must be a finite number" character 1 
+| MMMlM 1:2 integer 2 
+| MdMMM 1:7 integer 7 
+| MdMaM 7.5 double 1 
+| MdMbM c(3.5, 4.5, 5.5, 6.5, 7.5) double 5 
+| MdMcM integer(0) integer 0 
+| MdMdM c(5.5, 6.5, 7.5) double 3 
+| MdMeM "E seq.int(to = 7.5, length.out = NA) 'length.out' must be a finite number" character 1 
+| MdMfM c(5.5, 6.5, 7.5) double 3 W seq.int(to = 7.5, length.out = c(3, 2)) first element used of 'length.out' argument 
+| MdMgM c(5.5, 6.5, 7.5) double 3 
+| MdMhM 1:7 integer 7 
+| MdMiM integer(0) integer 0 
+| MdMjM "E seq.int(to = 7.5, length.out = -3) 'length.out' must be a non-negative number" character 1 
+| MdMkM "E seq.int(to = 7.5, length.out = Inf) 'length.out' must be a finite number" character 1 
+| MdMlM c(6.5, 7.5) double 2 
+| MfMMM "E seq.int(to = c(1, 2)) 'to' must be of length 1" character 1 
+| MfMaM 1L integer 1 
+| MfMbM -3:1 integer 5 
+| MfMcM integer(0) integer 0 
+| MfMdM -1:1 integer 3 
+| MfMeM "E seq.int(to = c(1, 2), length.out = NA) 'length.out' must be a finite number" character 1 
+| MfMfM -1:1 integer 3 W seq.int(to = c(1, 2), length.out = c(3, 2)) first element used of 'length.out' argument 
+| MfMgM -1:1 integer 3 
+| MfMhM "E seq.int(to = c(1, 2), length.out = NULL) 'to' must be of length 1" character 1 
+| MfMiM integer(0) integer 0 
+| MfMjM "E seq.int(to = c(1, 2), length.out = -3) 'length.out' must be a non-negative number" character 1 
+| MfMkM "E seq.int(to = c(1, 2), length.out = Inf) 'length.out' must be a finite number" character 1 
+| MfMlM 0:1 integer 2 
+| aMMMM 1L integer 1 
+| aMMaM 1L integer 1 
+| aMMbM 1:5 integer 5 
+| aMMcM integer(0) integer 0 
+| aMMdM 1:3 integer 3 
+| aMMeM "E seq.int(from = 1, length.out = NA) 'length.out' must be a finite number" character 1 
+| aMMfM 1:3 integer 3 W seq.int(from = 1, length.out = c(3, 2)) first element used of 'length.out' argument 
+| aMMgM 1:3 integer 3 
+| aMMhM 1L integer 1 
+| aMMiM integer(0) integer 0 
+| aMMjM "E seq.int(from = 1, length.out = -3) 'length.out' must be a non-negative number" character 1 
+| aMMkM "E seq.int(from = 1, length.out = Inf) 'length.out' must be a finite number" character 1 
+| aMMlM 1:2 integer 2 
+| adMMM 1:7 integer 7 
+| adMaM 1L integer 1 
+| adMbM c(1, 2.625, 4.25, 5.875, 7.5) double 5 
+| adMcM integer(0) integer 0 
+| adMdM c(1, 4.25, 7.5) double 3 
+| adMeM "E seq.int(from = 1, to = 7.5, length.out = NA) 'length.out' must be a finite number" character 1 
+| adMfM c(1, 4.25, 7.5) double 3 W seq.int(from = 1, to = 7.5, length.out = c(3, 2)) first element used of 'length.out' argument 
+| adMgM c(1, 4.25, 7.5) double 3 
+| adMhM 1:7 integer 7 
+| adMiM integer(0) integer 0 
+| adMjM "E seq.int(from = 1, to = 7.5, length.out = -3) 'length.out' must be a non-negative number character 1 
+| adMkM "E seq.int(from = 1, to = 7.5, length.out = Inf) 'length.out' must be a finite number" character 1 
+| adMlM c(1, 7.5) double 2 
+| afMMM "E seq.int(from = 1, to = c(1, 2)) 'to' must be of length 1" character 1 
+| afMaM 1L integer 1 
+| afMbM c(1L, 1L, 1L, 1L, 1L) integer 5 
+| afMcM integer(0) integer 0 
+| afMdM c(1L, 1L, 1L) integer 3 
+| afMeM "E seq.int(from = 1, to = c(1, 2), length.out = NA) 'length.out' must be a finite number" character 1 
+| afMfM c(1L, 1L, 1L) integer 3 W seq.int(from = 1, to = c(1, 2), length.out = c(3, 2)) first element used of 'length.out' argument 
+| afMgM c(1L, 1L, 1L) integer 3 
+| afMhM "E seq.int(from = 1, to = c(1, 2), length.out = NULL) 'to' must be of length 1" character 1 
+| afMiM integer(0) integer 0 
+| afMjM "E seq.int(from = 1, to = c(1, 2), length.out = -3) 'length.out' must be a non-negative nu character 1 
+| afMkM "E seq.int(from = 1, to = c(1, 2), length.out = Inf) 'length.out' must be a finite number" character 1 
+| afMlM c(1L, 1L) integer 2 
+| dMMMM 1:2 integer 2 
+| dMMaM 2.5 double 1 
+| dMMbM c(2.5, 3.5, 4.5, 5.5, 6.5) double 5 
+| dMMcM integer(0) integer 0 
+| dMMdM c(2.5, 3.5, 4.5) double 3 
+| dMMeM "E seq.int(from = 2.5, length.out = NA) 'length.out' must be a finite number" character 1 
+| dMMfM c(2.5, 3.5, 4.5) double 3 W seq.int(from = 2.5, length.out = c(3, 2)) first element used of 'length.out' argument 
+| dMMgM c(2.5, 3.5, 4.5) double 3 
+| dMMhM c(2.5, 1.5) double 2 
+| dMMiM integer(0) integer 0 
+| dMMjM "E seq.int(from = 2.5, length.out = -3) 'length.out' must be a non-negative number" character 1 
+| dMMkM "E seq.int(from = 2.5, length.out = Inf) 'length.out' must be a finite number" character 1 
+| dMMlM c(2.5, 3.5) double 2 
+| ddMMM c(2.5, 3.5, 4.5, 5.5, 6.5, 7.5) double 6 
+| ddMaM 2.5 double 1 
+| ddMbM c(2.5, 3.75, 5, 6.25, 7.5) double 5 
+| ddMcM integer(0) integer 0 
+| ddMdM c(2.5, 5, 7.5) double 3 
+| ddMeM "E seq.int(from = 2.5, to = 7.5, length.out = NA) 'length.out' must be a finite number" character 1 
+| ddMfM c(2.5, 5, 7.5) double 3 W seq.int(from = 2.5, to = 7.5, length.out = c(3, 2)) first element used of 'length.out' argument 
+| ddMgM c(2.5, 5, 7.5) double 3 
+| ddMhM c(2.5, 3.5, 4.5, 5.5, 6.5, 7.5) double 6 
+| ddMiM integer(0) integer 0 
+| ddMjM "E seq.int(from = 2.5, to = 7.5, length.out = -3) 'length.out' must be a non-negative numb character 1 
+| ddMkM "E seq.int(from = 2.5, to = 7.5, length.out = Inf) 'length.out' must be a finite number" character 1 
+| ddMlM c(2.5, 7.5) double 2 
+| dfMMM "E seq.int(from = 2.5, to = c(1, 2)) 'to' must be of length 1" character 1 
+| dfMaM 2.5 double 1 
+| dfMbM c(2.5, 2.125, 1.75, 1.375, 1) double 5 
+| dfMcM integer(0) integer 0 
+| dfMdM c(2.5, 1.75, 1) double 3 
+| dfMeM "E seq.int(from = 2.5, to = c(1, 2), length.out = NA) 'length.out' must be a finite number character 1 
+| dfMfM c(2.5, 1.75, 1) double 3 W seq.int(from = 2.5, to = c(1, 2), length.out = c(3, 2)) first element used of 'length.out' argument 
+| dfMgM c(2.5, 1.75, 1) double 3 
+| dfMhM "E seq.int(from = 2.5, to = c(1, 2), length.out = NULL) 'to' must be of length 1" character 1 
+| dfMiM integer(0) integer 0 
+| dfMjM "E seq.int(from = 2.5, to = c(1, 2), length.out = -3) 'length.out' must be a non-negative  character 1 
+| dfMkM "E seq.int(from = 2.5, to = c(1, 2), length.out = Inf) 'length.out' must be a finite numbe character 1 
+| dfMlM c(2.5, 1) double 2 
+| fMMMM 1:2 integer 2 
+| fMMaM 1L integer 1 
+| fMMbM 1:5 integer 5 
+| fMMcM integer(0) integer 0 
+| fMMdM 1:3 integer 3 
+| fMMeM "E seq.int(from = c(1, 2), length.out = NA) 'length.out' must be a finite number" character 1 
+| fMMfM 1:3 integer 3 W seq.int(from = c(1, 2), length.out = c(3, 2)) first element used of 'length.out' argument 
+| fMMgM 1:3 integer 3 
+| fMMhM "E seq.int(from = c(1, 2), length.out = NULL) 'from' must be of length 1" character 1 
+| fMMiM integer(0) integer 0 
+| fMMjM "E seq.int(from = c(1, 2), length.out = -3) 'length.out' must be a non-negative number" character 1 
+| fMMkM "E seq.int(from = c(1, 2), length.out = Inf) 'length.out' must be a finite number" character 1 
+| fMMlM 1:2 integer 2 
+| fdMMM "E seq.int(from = c(1, 2), to = 7.5) 'from' must be of length 1" character 1 
+| fdMaM 1L integer 1 
+| fdMbM c(1, 2.625, 4.25, 5.875, 7.5) double 5 
+| fdMcM integer(0) integer 0 
+| fdMdM c(1, 4.25, 7.5) double 3 
+| fdMeM "E seq.int(from = c(1, 2), to = 7.5, length.out = NA) 'length.out' must be a finite number character 1 
+| fdMfM c(1, 4.25, 7.5) double 3 W seq.int(from = c(1, 2), to = 7.5, length.out = c(3, 2)) first element used of 'length.out' argument 
+| fdMgM c(1, 4.25, 7.5) double 3 
+| fdMhM "E seq.int(from = c(1, 2), to = 7.5, length.out = NULL) 'from' must be of length 1" character 1 
+| fdMiM integer(0) integer 0 
+| fdMjM "E seq.int(from = c(1, 2), to = 7.5, length.out = -3) 'length.out' must be a non-negative  character 1 
+| fdMkM "E seq.int(from = c(1, 2), to = 7.5, length.out = Inf) 'length.out' must be a finite numbe character 1 
+| fdMlM c(1, 7.5) double 2 
+| ffMMM "E seq.int(from = c(1, 2), to = c(1, 2)) 'from' must be of length 1" character 1 
+| ffMaM 1L integer 1 
+| ffMbM c(1L, 1L, 1L, 1L, 1L) integer 5 
+| ffMcM integer(0) integer 0 
+| ffMdM c(1L, 1L, 1L) integer 3 
+| ffMeM "E seq.int(from = c(1, 2), to = c(1, 2), length.out = NA) 'length.out' must be a finite nu character 1 
+| ffMfM c(1L, 1L, 1L) integer 3 W seq.int(from = c(1, 2), to = c(1, 2), length.out = c(3, 2)) first element used of 'length.out' argument 
+| ffMgM c(1L, 1L, 1L) integer 3 
+| ffMhM "E seq.int(from = c(1, 2), to = c(1, 2), length.out = NULL) 'from' must be of length 1" character 1 
+| ffMiM integer(0) integer 0 
+| ffMjM "E seq.int(from = c(1, 2), to = c(1, 2), length.out = -3) 'length.out' must be a non-negat character 1 
+| ffMkM "E seq.int(from = c(1, 2), to = c(1, 2), length.out = Inf) 'length.out' must be a finite n character 1 
+| ffMlM c(1L, 1L) integer 2 
+| MMMbM 1:5 integer 5 
+| MMMbM 1:5 integer 5 
+| MbMbM 1:5 integer 5 
+| MMMcM integer(0) integer 0 
+| MMMcM integer(0) integer 0 
+| MbMcM integer(0) integer 0 
+| MMMdM 1:3 integer 3 
+| MMMdM 1:3 integer 3 
+| MbMdM 3:5 integer 3 
+| MMabM 1:5 integer 5 
+| MMabM 1:5 integer 5 
+| MbabM 1:5 integer 5 
+| MMacM integer(0) integer 0 
+| MMacM integer(0) integer 0 
+| MbacM integer(0) integer 0 
+| MMadM 1:3 integer 3 
+| MMadM 1:3 integer 3 
+| MbadM 3:5 integer 3 
+| MMcbM c(1L, 1L, 1L, 1L, 1L) integer 5 
+| MMcbM c(1L, 1L, 1L, 1L, 1L) integer 5 
+| MbcbM c(5L, 5L, 5L, 5L, 5L) integer 5 
+| MMccM integer(0) integer 0 
+| MMccM integer(0) integer 0 
+| MbccM integer(0) integer 0 
+| MMcdM c(1L, 1L, 1L) integer 3 
+| MMcdM c(1L, 1L, 1L) integer 3 
+| MbcdM c(5L, 5L, 5L) integer 3 
+| MMebM "E seq.int(by = NA, length.out = 5L) 'by' must be a finite number" character 1 
+| MMebM "E seq.int(by = NA, length.out = 5L) 'by' must be a finite number" character 1 
+| MbebM "E seq.int(to = 5L, by = NA, length.out = 5L) 'by' must be a finite number" character 1 
+| MMecM integer(0) integer 0 
+| MMecM integer(0) integer 0 
+| MbecM integer(0) integer 0 
+| MMedM "E seq.int(by = NA, length.out = 2.5) 'by' must be a finite number" character 1 
+| MMedM "E seq.int(by = NA, length.out = 2.5) 'by' must be a finite number" character 1 
+| MbedM "E seq.int(to = 5L, by = NA, length.out = 2.5) 'by' must be a finite number" character 1 
+| MMhbM "E seq.int(by = NULL, length.out = 5L) 'by' must be a finite number" character 1 
+| MMhbM "E seq.int(by = NULL, length.out = 5L) 'by' must be a finite number" character 1 
+| MbhbM "E seq.int(to = 5L, by = NULL, length.out = 5L) 'by' must be a finite number" character 1 
+| MMhcM integer(0) integer 0 
+| MMhcM integer(0) integer 0 
+| MbhcM integer(0) integer 0 
+| MMhdM "E seq.int(by = NULL, length.out = 2.5) 'by' must be a finite number" character 1 
+| MMhdM "E seq.int(by = NULL, length.out = 2.5) 'by' must be a finite number" character 1 
+| MbhdM "E seq.int(to = 5L, by = NULL, length.out = 2.5) 'by' must be a finite number" character 1 
+| MMkbM "E seq.int(by = Inf, length.out = 5L) 'by' must be a finite number" character 1 
+| MMkbM "E seq.int(by = Inf, length.out = 5L) 'by' must be a finite number" character 1 
+| MbkbM "E seq.int(to = 5L, by = Inf, length.out = 5L) 'by' must be a finite number" character 1 
+| MMkcM integer(0) integer 0 
+| MMkcM integer(0) integer 0 
+| MbkcM integer(0) integer 0 
+| MMkdM "E seq.int(by = Inf, length.out = 2.5) 'by' must be a finite number" character 1 
+| MMkdM "E seq.int(by = Inf, length.out = 2.5) 'by' must be a finite number" character 1 
+| MbkdM "E seq.int(to = 5L, by = Inf, length.out = 2.5) 'by' must be a finite number" character 1 
+| dMMbM c(2.5, 3.5, 4.5, 5.5, 6.5) double 5 
+| MdMbM c(3.5, 4.5, 5.5, 6.5, 7.5) double 5 
+| dbMbM c(2.5, 3.125, 3.75, 4.375, 5) double 5 
+| dMMcM integer(0) integer 0 
+| MdMcM integer(0) integer 0 
+| dbMcM integer(0) integer 0 
+| dMMdM c(2.5, 3.5, 4.5) double 3 
+| MdMdM c(5.5, 6.5, 7.5) double 3 
+| dbMdM c(2.5, 3.75, 5) double 3 
+| dMabM c(2.5, 3.5, 4.5, 5.5, 6.5) double 5 
+| MdabM c(3.5, 4.5, 5.5, 6.5, 7.5) double 5 
+| dbabM "E seq.int(from = 2.5, to = 5L, by = 1, length.out = 5L) too many arguments" character 1 
+| dMacM integer(0) integer 0 
+| MdacM integer(0) integer 0 
+| dbacM integer(0) integer 0 
+| dMadM c(2.5, 3.5, 4.5) double 3 
+| MdadM c(5.5, 6.5, 7.5) double 3 
+| dbadM "E seq.int(from = 2.5, to = 5L, by = 1, length.out = 2.5) too many arguments" character 1 
+| dMcbM c(2.5, 2.5, 2.5, 2.5, 2.5) double 5 
+| MdcbM c(7.5, 7.5, 7.5, 7.5, 7.5) double 5 
+| dbcbM "E seq.int(from = 2.5, to = 5L, by = 0, length.out = 5L) too many arguments" character 1 
+| dMccM integer(0) integer 0 
+| MdccM integer(0) integer 0 
+| dbccM integer(0) integer 0 
+| dMcdM c(2.5, 2.5, 2.5) double 3 
+| MdcdM c(7.5, 7.5, 7.5) double 3 
+| dbcdM "E seq.int(from = 2.5, to = 5L, by = 0, length.out = 2.5) too many arguments" character 1 
+| dMebM "E seq.int(from = 2.5, by = NA, length.out = 5L) 'by' must be a finite number" character 1 
+| MdebM "E seq.int(to = 7.5, by = NA, length.out = 5L) 'by' must be a finite number" character 1 
+| dbebM "E seq.int(from = 2.5, to = 5L, by = NA, length.out = 5L) too many arguments" character 1 
+| dMecM integer(0) integer 0 
+| MdecM integer(0) integer 0 
+| dbecM integer(0) integer 0 
+| dMedM "E seq.int(from = 2.5, by = NA, length.out = 2.5) 'by' must be a finite number" character 1 
+| MdedM "E seq.int(to = 7.5, by = NA, length.out = 2.5) 'by' must be a finite number" character 1 
+| dbedM "E seq.int(from = 2.5, to = 5L, by = NA, length.out = 2.5) too many arguments" character 1 
+| dMhbM "E seq.int(from = 2.5, by = NULL, length.out = 5L) 'by' must be a finite number" character 1 
+| MdhbM "E seq.int(to = 7.5, by = NULL, length.out = 5L) 'by' must be a finite number" character 1 
+| dbhbM "E seq.int(from = 2.5, to = 5L, by = NULL, length.out = 5L) too many arguments" character 1 
+| dMhcM integer(0) integer 0 
+| MdhcM integer(0) integer 0 
+| dbhcM integer(0) integer 0 
+| dMhdM "E seq.int(from = 2.5, by = NULL, length.out = 2.5) 'by' must be a finite number" character 1 
+| MdhdM "E seq.int(to = 7.5, by = NULL, length.out = 2.5) 'by' must be a finite number" character 1 
+| dbhdM "E seq.int(from = 2.5, to = 5L, by = NULL, length.out = 2.5) too many arguments" character 1 
+| dMkbM "E seq.int(from = 2.5, by = Inf, length.out = 5L) 'by' must be a finite number" character 1 
+| MdkbM "E seq.int(to = 7.5, by = Inf, length.out = 5L) 'by' must be a finite number" character 1 
+| dbkbM "E seq.int(from = 2.5, to = 5L, by = Inf, length.out = 5L) too many arguments" character 1 
+| dMkcM integer(0) integer 0 
+| MdkcM integer(0) integer 0 
+| dbkcM integer(0) integer 0 
+| dMkdM "E seq.int(from = 2.5, by = Inf, length.out = 2.5) 'by' must be a finite number" character 1 
+| MdkdM "E seq.int(to = 7.5, by = Inf, length.out = 2.5) 'by' must be a finite number" character 1 
+| dbkdM "E seq.int(from = 2.5, to = 5L, by = Inf, length.out = 2.5) too many arguments" character 1 
+| MMMMa 1:3 integer 3 
+| MbMMa 3:5 integer 3 
+| MMMMa 1:3 integer 3 
+| MMbMa c(1L, 3L, 5L) integer 3 
+| MMMba "E seq.int(length.out = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMb integer(0) integer 0 
+| MbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| MMbMb integer(0) integer 0 
+| MMMbb integer(0) integer 0 
+| MMMMc 1L integer 1 
+| MbMMc 5L integer 1 
+| MMMMc 1L integer 1 
+| MMbMc 1L integer 1 
+| MMMbc "E seq.int(length.out = 5L, along.with = list(1)) 'from' must be a finite number" character 1 
+| aMMMa 1:3 integer 3 
+| abMMa c(1L, 3L, 5L) integer 3 
+| MMMMa 1:3 integer 3 
+| aMbMa c(1L, 3L, 5L) integer 3 
+| aMMba 1:3 integer 3 
+| aMMMb integer(0) integer 0 
+| abMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| aMbMb integer(0) integer 0 
+| aMMbb integer(0) integer 0 
+| aMMMc 1L integer 1 
+| abMMc 1L integer 1 
+| MMMMc 1L integer 1 
+| aMbMc 1L integer 1 
+| aMMbc 1L integer 1 
+| bMMMa 5:7 integer 3 
+| bbMMa c(5L, 5L, 5L) integer 3 
+| MMMMa 1:3 integer 3 
+| bMbMa c(5L, 7L, 9L) integer 3 
+| bMMba 5:7 integer 3 
+| bMMMb integer(0) integer 0 
+| bbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| bMbMb integer(0) integer 0 
+| bMMbb integer(0) integer 0 
+| bMMMc 5L integer 1 
+| bbMMc 5L integer 1 
+| MMMMc 1L integer 1 
+| bMbMc 5L integer 1 
+| bMMbc 5L integer 1 
+| cMMMa 0:2 integer 3 
+| cbMMa c(0, 2.5, 5) double 3 
+| MMMMa 1:3 integer 3 
+| cMbMa c(0L, 2L, 4L) integer 3 
+| cMMba 0:2 integer 3 
+| cMMMb integer(0) integer 0 
+| cbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| cMbMb integer(0) integer 0 
+| cMMbb integer(0) integer 0 
+| cMMMc 0L integer 1 
+| cbMMc 0L integer 1 
+| MMMMc 1L integer 1 
+| cMbMc 0L integer 1 
+| cMMbc 0L integer 1 
+| dMMMa c(2.5, 3.5, 4.5) double 3 
+| dbMMa c(2.5, 3.75, 5) double 3 
+| MMMMa 1:3 integer 3 
+| dMbMa c(2.5, 4.5, 6.5) double 3 
+| dMMba c(2.5, 3.5, 4.5) double 3 
+| dMMMb integer(0) integer 0 
+| dbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| dMbMb integer(0) integer 0 
+| dMMbb integer(0) integer 0 
+| dMMMc 2.5 double 1 
+| dbMMc 2.5 double 1 
+| MMMMc 1L integer 1 
+| dMbMc 2.5 double 1 
+| dMMbc 2.5 double 1 
+| eMMMa "E seq.int(from = NA, along.with = 1:3) 'from' must be a finite number" character 1 
+| ebMMa "E seq.int(from = NA, to = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMa 1:3 integer 3 
+| eMbMa "E seq.int(from = NA, by = 2L, along.with = 1:3) 'from' must be a finite number" character 1 
+| eMMba "E seq.int(from = NA, length.out = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| eMMMb integer(0) integer 0 
+| ebMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| eMbMb integer(0) integer 0 
+| eMMbb integer(0) integer 0 
+| eMMMc "E seq.int(from = NA, along.with = list(1)) 'from' must be a finite number" character 1 
+| ebMMc "E seq.int(from = NA, to = 5L, along.with = list(1)) 'from' must be a finite number" character 1 
+| MMMMc 1L integer 1 
+| eMbMc "E seq.int(from = NA, by = 2L, along.with = list(1)) 'from' must be a finite number" character 1 
+| eMMbc "E seq.int(from = NA, length.out = 5L, along.with = list(1)) 'from' must be a finite numbe character 1 
+| fMMMa 1:3 integer 3 
+| fbMMa c(1L, 3L, 5L) integer 3 
+| MMMMa 1:3 integer 3 
+| fMbMa c(1L, 3L, 5L) integer 3 
+| fMMba 1:3 integer 3 
+| fMMMb integer(0) integer 0 
+| fbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| fMbMb integer(0) integer 0 
+| fMMbb integer(0) integer 0 
+| fMMMc 1L integer 1 
+| fbMMc 1L integer 1 
+| MMMMc 1L integer 1 
+| fMbMc 1L integer 1 
+| fMMbc 1L integer 1 
+| gMMMa 3:5 integer 3 
+| gbMMa 3:5 integer 3 
+| MMMMa 1:3 integer 3 
+| gMbMa c(3L, 5L, 7L) integer 3 
+| gMMba 3:5 integer 3 
+| gMMMb integer(0) integer 0 
+| gbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| gMbMb integer(0) integer 0 
+| gMMbb integer(0) integer 0 
+| gMMMc 3L integer 1 
+| gbMMc 3L integer 1 
+| MMMMc 1L integer 1 
+| gMbMc 3L integer 1 
+| gMMbc 3L integer 1 
+| hMMMa "E seq.int(from = NULL, along.with = 1:3) 'from' must be a finite number" character 1 
+| hbMMa "E seq.int(from = NULL, to = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMa 1:3 integer 3 
+| hMbMa "E seq.int(from = NULL, by = 2L, along.with = 1:3) 'from' must be a finite number" character 1 
+| hMMba "E seq.int(from = NULL, length.out = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| hMMMb integer(0) integer 0 
+| hbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| hMbMb integer(0) integer 0 
+| hMMbb integer(0) integer 0 
+| hMMMc "E seq.int(from = NULL, along.with = list(1)) 'from' must be a finite number" character 1 
+| hbMMc "E seq.int(from = NULL, to = 5L, along.with = list(1)) 'from' must be a finite number" character 1 
+| MMMMc 1L integer 1 
+| hMbMc "E seq.int(from = NULL, by = 2L, along.with = list(1)) 'from' must be a finite number" character 1 
+| hMMbc "E seq.int(from = NULL, length.out = 5L, along.with = list(1)) 'from' must be a finite num character 1 
+| iMMMa 1:3 integer 3 
+| ibMMa c(1L, 3L, 5L) integer 3 
+| MMMMa 1:3 integer 3 
+| iMbMa c(1L, 3L, 5L) integer 3 
+| iMMba 1:3 integer 3 
+| iMMMb integer(0) integer 0 
+| ibMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| iMbMb integer(0) integer 0 
+| iMMbb integer(0) integer 0 
+| iMMMc 1L integer 1 
+| ibMMc 1L integer 1 
+| MMMMc 1L integer 1 
+| iMbMc 1L integer 1 
+| iMMbc 1L integer 1 
+| jMMMa 3:5 integer 3 
+| jbMMa 3:5 integer 3 
+| MMMMa 1:3 integer 3 
+| jMbMa c(3L, 5L, 7L) integer 3 
+| jMMba 3:5 integer 3 
+| jMMMb integer(0) integer 0 
+| jbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| jMbMb integer(0) integer 0 
+| jMMbb integer(0) integer 0 
+| jMMMc 3L integer 1 
+| jbMMc 3L integer 1 
+| MMMMc 1L integer 1 
+| jMbMc 3L integer 1 
+| jMMbc 3L integer 1 
+| kMMMa "E seq.int(from = Inf, along.with = 1:3) 'from' must be a finite number" character 1 
+| kbMMa "E seq.int(from = Inf, to = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMa 1:3 integer 3 
+| kMbMa "E seq.int(from = Inf, by = 2L, along.with = 1:3) 'from' must be a finite number" character 1 
+| kMMba "E seq.int(from = Inf, length.out = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| kMMMb integer(0) integer 0 
+| kbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| kMbMb integer(0) integer 0 
+| kMMbb integer(0) integer 0 
+| kMMMc "E seq.int(from = Inf, along.with = list(1)) 'from' must be a finite number" character 1 
+| kbMMc "E seq.int(from = Inf, to = 5L, along.with = list(1)) 'from' must be a finite number" character 1 
+| MMMMc 1L integer 1 
+| kMbMc "E seq.int(from = Inf, by = 2L, along.with = list(1)) 'from' must be a finite number" character 1 
+| kMMbc "E seq.int(from = Inf, length.out = 5L, along.with = list(1)) 'from' must be a finite numb character 1 
+| mMMMa "E seq.int(from = numeric(0), along.with = 1:3) 'from' must be a finite number" character 1 
+| mbMMa "E seq.int(from = numeric(0), to = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMa 1:3 integer 3 
+| mMbMa "E seq.int(from = numeric(0), by = 2L, along.with = 1:3) 'from' must be a finite number" character 1 
+| mMMba "E seq.int(from = numeric(0), length.out = 5L, along.with = 1:3) 'from' must be a finite n character 1 
+| mMMMb integer(0) integer 0 
+| mbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| mMbMb integer(0) integer 0 
+| mMMbb integer(0) integer 0 
+| mMMMc "E seq.int(from = numeric(0), along.with = list(1)) 'from' must be a finite number" character 1 
+| mbMMc "E seq.int(from = numeric(0), to = 5L, along.with = list(1)) 'from' must be a finite numbe character 1 
+| MMMMc 1L integer 1 
+| mMbMc "E seq.int(from = numeric(0), by = 2L, along.with = list(1)) 'from' must be a finite numbe character 1 
+| mMMbc "E seq.int(from = numeric(0), length.out = 5L, along.with = list( 'from' must be a finite  character 1 
+| nMMMa "E seq.int(from = list(2), along.with = 1:3) 'from' must be a finite number" character 1 
+| nbMMa "E seq.int(from = list(2), to = 5L, along.with = 1:3) 'from' must be a finite number" character 1 
+| MMMMa 1:3 integer 3 
+| nMbMa "E seq.int(from = list(2), by = 2L, along.with = 1:3) 'from' must be a finite number" character 1 
+| nMMba "E seq.int(from = list(2), length.out = 5L, along.with = 1:3) 'from' must be a finite numb character 1 
+| nMMMb integer(0) integer 0 
+| nbMMb integer(0) integer 0 
+| MMMMb integer(0) integer 0 
+| nMbMb integer(0) integer 0 
+| nMMbb integer(0) integer 0 
+| nMMMc "E seq.int(from = list(2), along.with = list(1)) 'from' must be a finite number" character 1 
+| nbMMc "E seq.int(from = list(2), to = 5L, along.with = list(1)) 'from' must be a finite number" character 1 
+| MMMMc 1L integer 1 
+| nMbMc "E seq.int(from = list(2), by = 2L, along.with = list(1)) 'from' must be a finite number" character 1 
+| nMMbc "E seq.int(from = list(2), length.out = 5L, along.with = list(1)) 'from' must be a finite  character 1 
+| MMMMM 1L integer 1 
+| MMMaM 1L integer 1 
+| MMMbM 1:5 integer 5 
+| MMMcM integer(0) integer 0 
+| MMMdM 1:3 integer 3 
+| MMMeM "E seq.int(length.out = NA) 'length.out' must be a finite number" character 1 
+| MMMfM 1:3 integer 3 W seq.int(length.out = c(3, 2)) first element used of 'length.out' argument 
+| MMMgM 1:3 integer 3 
+| MMMhM 1L integer 1 
+| MMMiM integer(0) integer 0 
+| MMMjM "E seq.int(length.out = -3) 'length.out' must be a non-negative number" character 1 
+| MMMkM "E seq.int(length.out = Inf) 'length.out' must be a finite number" character 1 
+| MMMlM 1:2 integer 2 
+| MMMMM 1L integer 1 
+| MMaMM 1 double 1 
+| MMbMM 1 double 1 
+| MMcMM 1 double 1 
+| MMdMM 1 double 1 
+| MMeMM "E seq.int(by = NA) invalid '(to - from)/by'" character 1 
+| MMfMM "E seq.int(by = c(1, 2)) 'by' must be of length 1" character 1 
+| MMgMM 1 double 1 
+| MMhMM "E seq.int(by = NULL) 'by' must be of length 1" character 1 
+| MMiMM 1 double 1 
+| MMjMM 1 double 1 
+| MMkMM 1 double 1 
+| MMlMM 1 double 1 
+| MMMMM 1L integer 1 
+| MaMMM 1L integer 1 
+| MbMMM 1:5 integer 5 
+| McMMM 1:0 integer 2 
+| MdMMM 1:7 integer 7 
+| MeMMM "E seq.int(to = NA_real_) 'to' must be a finite number" character 1 
+| MfMMM "E seq.int(to = c(1, 2)) 'to' must be of length 1" character 1 
+| MgMMM 1:3 integer 3 
+| MhMMM "E seq.int(to = NULL) 'to' must be of length 1" character 1 
+| MiMMM 1:-4 integer 6 
+| MkMMM "E seq.int(to = -Inf) 'to' must be a finite number" character 1 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

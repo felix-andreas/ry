@@ -1434,7 +1434,18 @@ fn native_inherits<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Lo
     if handles::is_s4(x) || what.r_type() != SexpType::String {
         return Ok(None);
     }
-    let which = which.is_some_and(|which| handles::logical_scalar(context, which) == 1);
+    let which = match which {
+        None => false,
+        Some(which)
+            if which.r_type() == SexpType::Logical && handles::length(context, which) == 1 =>
+        {
+            match handles::logical_scalar(context, which) {
+                NA_LOGICAL => return Ok(None),
+                which => which == 1,
+            }
+        }
+        Some(_) => return Ok(None),
+    };
     crate::attribute_access::inherits(context, x, what, which).map(Some)
 }
 
@@ -3128,6 +3139,15 @@ fn do_format_default<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'
         let Some(value) = argument(context, frame, symbol)? else {
             return decline();
         };
+        // Reading text or a large double as an integer warns, from `prettyNum()`'s call.
+        let quiet = match value.r_type() {
+            SexpType::Nil | SexpType::Logical | SexpType::Integer => true,
+            SexpType::Real => handles::integer_scalar(context, value) != NA_INTEGER,
+            _ => false,
+        };
+        if !quiet {
+            return decline();
+        }
         kernel_args.push(value);
     }
     kernel_args.push(handles::integer(context, 3)?);
@@ -4080,11 +4100,11 @@ fn date_days(
         .iter(context)
         .map(|text| (!handles::is_na(text)).then(|| handles::text(text)))
         .collect();
-    // `strptime()` turns these into infinite times.
+    // `strptime()` turns the infinities into infinite times, and refuses invalid and long texts.
     if texts
         .iter()
         .flatten()
-        .any(|text| text == "Inf" || text == "-Inf")
+        .any(|text| text == "Inf" || text == "-Inf" || text.len() > 1000 || !text.is_ascii())
     {
         return None;
     }
@@ -4103,6 +4123,9 @@ fn date_days(
                 return None;
             }
             let format = handles::text(format);
+            if format.len() > 1000 || !format.is_ascii() {
+                return None;
+            }
             days.push(match text {
                 None => NA_REAL,
                 Some(text) => match date_from_text(text, &format, true) {
@@ -4203,6 +4226,12 @@ fn do_deparse<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         let Some(backtick) = argument(context, frame, backtick_symbol)? else {
             return decline();
         };
+        // The R body raises the error, and the kernel must not warn about the cutoff before it.
+        if backtick.r_type() != SexpType::Nil
+            && handles::logical_scalar(context, backtick) == NA_LOGICAL
+        {
+            return decline();
+        }
         backtick
     };
     let Some(control) = argument(context, frame, handles::symbol(|symbols| symbols.control))?

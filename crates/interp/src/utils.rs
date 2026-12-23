@@ -211,7 +211,7 @@ enum UtilsSocket {
 /// `.Call(C_sockconnect, port, host)`: a connected socket's number, or 0 after printing why
 /// the connection failed, which `make.socket()` turns into "socket not established".
 unsafe fn do_sockconnect(call: &NativeCall<'_>) -> R<Sexp> {
-    let port = values::as_integer_scalar(call.arg(0));
+    let port = values::as_integer_scalar_warning(call.arg(0))?;
     let host = values::require_str(call.arg(1), "host")?;
     let Ok(port) = u16::try_from(port) else {
         return scalar_integer(0);
@@ -241,7 +241,7 @@ unsafe fn do_sockconnect(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `.Call(C_sockopen, port)`: a socket listening on `port`.
 unsafe fn do_sockopen(call: &NativeCall<'_>) -> R<Sexp> {
-    let port = values::as_integer_scalar(call.arg(0));
+    let port = values::as_integer_scalar_warning(call.arg(0))?;
     let port = u16::try_from(port).map_err(|_| error("invalid 'port' argument"))?;
     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
         Ok(listener) => {
@@ -258,7 +258,7 @@ unsafe fn do_sockopen(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_socklisten, socket)`: waits for one connection on a listening socket and returns
 /// the connected socket, with the peer's host name as its `host` attribute.
 unsafe fn do_socklisten(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let accepted = {
         let sockets = lock_sockets();
         match sockets.get(&key) {
@@ -289,8 +289,8 @@ unsafe fn do_socklisten(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_sockread, socket, maxlen)`: at most `maxlen` bytes from one read, or `""` at the
 /// end of the stream.
 unsafe fn do_sockread(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
-    let maximum = values::as_integer_scalar(call.arg(1));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
+    let maximum = values::as_integer_scalar_warning(call.arg(1))?;
     let maximum = usize::try_from(maximum).map_err(|_| error("maxlen must be non-negative"))?;
     let stream = socket_stream(key);
     let mut buffer = vec![0; maximum];
@@ -309,7 +309,7 @@ unsafe fn do_sockread(call: &NativeCall<'_>) -> R<Sexp> {
 
 /// `.Call(C_sockwrite, socket, string)`: the number of bytes written.
 unsafe fn do_sockwrite(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let text = values::require_str(call.arg(1), "string")?;
     let written = socket_stream(key).and_then(|mut stream| stream.write(text.as_bytes()));
     match written {
@@ -324,7 +324,7 @@ unsafe fn do_sockwrite(call: &NativeCall<'_>) -> R<Sexp> {
 /// `.Call(C_sockclose, socket)`: FALSE when the socket closed and TRUE when it could not, as
 /// GNU R returns.
 unsafe fn do_sockclose(call: &NativeCall<'_>) -> R<Sexp> {
-    let key = values::as_integer_scalar(call.arg(0));
+    let key = values::as_integer_scalar_warning(call.arg(0))?;
     let closed = lock_sockets().remove(&key).is_some();
     if !closed {
         report_socket_error(&std::io::Error::from_raw_os_error(libc::EBADF));
@@ -1357,7 +1357,7 @@ unsafe fn read_string(text: &[u8], mark: Option<Encoding>) -> R<Sexp> {
 /// ends joining its lines into one.
 unsafe fn do_read_table_head(call: &NativeCall<'_>) -> R<Sexp> {
     let file = call.arg(0);
-    let count = values::as_integer_scalar(call.arg(1));
+    let count = values::as_integer_scalar_warning(call.arg(1))?;
     let mut blank_lines_skip = values::as_logical_scalar(call.arg(3));
     if count == NA_INTEGER || count <= 0 {
         return Err(error("invalid 'nlines' argument"));
@@ -1519,7 +1519,7 @@ fn head_lines(
 unsafe fn do_count_fields(call: &NativeCall<'_>) -> R<Sexp> {
     let file = call.arg(0);
     let comment = comment_char(call.arg(5))?;
-    let skip = values::as_integer_scalar(call.arg(3));
+    let skip = values::as_integer_scalar_warning(call.arg(3))?;
     let skip = if skip == NA_INTEGER || skip < 0 {
         0
     } else {
@@ -1599,10 +1599,10 @@ fn count_fields(reader: &mut Reader<'_>, blank_lines_skip: bool) -> R<Option<Vec
             if fields == 0 {
                 fields += 1;
             }
-            if quoted_on != 0 {
-                if character == quote {
-                    quoted_on = 0;
-                }
+            // As in GNU R, the other quote character inside a quoted field takes over from the one
+            // that opened it, so `"it's"` leaves the quote open.
+            if quoted_on != 0 && character == quote {
+                quoted_on = 0;
             } else if reader.is_quote(character) {
                 quoted_on = lines + 1;
                 quote = character;
@@ -1917,8 +1917,8 @@ unsafe fn character_factor(x: Sexp, is_na_string: &dyn Fn(&[u8]) -> bool) -> R<S
 unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
     let x = call.arg(0);
     let file = call.arg(1);
-    let rows = values::as_integer_scalar(call.arg(2));
-    let columns = values::as_integer_scalar(call.arg(3));
+    let rows = values::as_integer_scalar_warning(call.arg(2))?;
+    let columns = values::as_integer_scalar_warning(call.arg(3))?;
     let row_names = call.arg(4);
     let [separator, eol, na, decimal] = [5, 6, 7, 8].map(|index| call.arg(index));
     let escape = values::as_logical_scalar(call.arg(10));
@@ -1998,16 +1998,25 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
     } else if length(x) != rows * columns {
         return Err(error("corrupt matrix -- dims do not match length"));
     }
+    let reencodes = crate::connections::reencodes(file)?;
     let mut output = Vec::new();
+    let mut ends = Vec::new();
+    let end_piece = |ends: &mut Vec<usize>, output: &[u8]| {
+        if reencodes {
+            ends.push(output.len());
+        }
+    };
     let written = (|| -> R<()> {
         for row in 0..rows {
             if row_names != nil() {
                 write_element(row_names, row, quote_row_names, &settings, &mut output)?;
                 output.extend_from_slice(&separator);
+                end_piece(&mut ends, &output);
             }
             for (column, &quoted) in quote_columns.iter().enumerate() {
                 if column > 0 {
                     output.extend_from_slice(&separator);
+                    end_piece(&mut ends, &output);
                 }
                 let (vector, index) = if is_frame {
                     (x.element(column), row)
@@ -2016,6 +2025,7 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
                 };
                 if is_missing(vector, index) {
                     output.extend_from_slice(&na);
+                    end_piece(&mut ends, &output);
                     continue;
                 }
                 match levels.get(column).copied().flatten() {
@@ -2035,16 +2045,19 @@ unsafe fn do_write_table(call: &NativeCall<'_>) -> R<Sexp> {
                     }
                     None => write_element(vector, index, quoted, &settings, &mut output)?,
                 }
+                end_piece(&mut ends, &output);
             }
             output.extend_from_slice(&eol);
+            end_piece(&mut ends, &output);
             if output.len() > 1 << 16 {
-                crate::connections::print(file, &output)?;
+                crate::connections::print_pieces(file, &output, &ends)?;
                 output.clear();
+                ends.clear();
             }
         }
         Ok(())
     })();
-    crate::connections::print(file, &output)?;
+    crate::connections::print_pieces(file, &output, &ends)?;
     written?;
     Ok(nil())
 }
@@ -2258,7 +2271,7 @@ unsafe fn object_size(object: Sexp) -> usize {
 /// `octsize(size)`: the low 11 octal digits of the size, as the raw bytes of a tar header
 /// field. A missing size leaves the field zeroed.
 unsafe fn do_octal_size(call: &NativeCall<'_>) -> R<Sexp> {
-    let size = values::as_real_scalar(call.arg(0));
+    let size = values::as_real_scalar_warning(call.arg(0))?;
     let result = alloc(SexpType::Raw, 11)?;
     if !size.is_nan() {
         let bits = size as i64;
@@ -2272,50 +2285,36 @@ unsafe fn do_octal_size(call: &NativeCall<'_>) -> R<Sexp> {
 /// `charClass(x, class)`: whether each character of `x` (a string, or code points) belongs to
 /// the named character class.
 unsafe fn do_char_class(call: &NativeCall<'_>) -> R<Sexp> {
-    let x = call.arg(0);
-    let characters: Vec<Option<char>> = match x.kind() {
-        SexpType::String if length(x) == 1 => values::string_at(x, 0)
-            .map(|text| text.chars().map(Some).collect())
-            .unwrap_or_default(),
-        SexpType::Integer | SexpType::Real => {
-            let codes = coerce_vector(x, SexpType::Integer)?;
-            values::ints(codes)
-                .iter()
-                .map(|code| u32::try_from(*code).ok().and_then(char::from_u32))
-                .collect()
+    let (x, class) = (call.arg(0), call.arg(1));
+    if class.kind() != SexpType::String || length(class) != 1 {
+        return Err(error("argument 'class' must be a character string"));
+    }
+    // GNU R reads an `NA` here as the text "NA".
+    let class = values::char_str(class.element(0));
+    let members = match class.as_ref() {
+        "word" => None,
+        name => crate::strings::posix_class(name),
+    }
+    .ok_or_else(|| error(format!("character class \"{class}\" is invalid")))?;
+    let members = regex::Regex::new(&format!("^[{members}]$"))
+        .map_err(|failure| error(format!("character class \"{class}\": {failure}")))?;
+    let characters: Vec<Option<char>> = if x.kind() == SexpType::String {
+        if length(x) != 1 {
+            return Err(error("argument 'x' must be a length-1 character vector"));
         }
-        _ => {
-            return Err(error(
-                "argument 'x' must be a length-1 character vector or an integer vector",
-            ));
-        }
-    };
-    let class = values::require_str(call.arg(1), "class")?;
-    let test: fn(char) -> bool = match class.as_ref() {
-        "alnum" => char::is_alphanumeric,
-        "alpha" => char::is_alphabetic,
-        "blank" => |character| character == ' ' || character == '\t',
-        "cntrl" => char::is_control,
-        "digit" => |character| character.is_ascii_digit(),
-        "graph" => |character| !character.is_control() && !character.is_whitespace(),
-        "lower" => char::is_lowercase,
-        "print" => |character| !character.is_control(),
-        "punct" => |character| {
-            !character.is_control() && !character.is_whitespace() && !character.is_alphanumeric()
-        },
-        "space" => char::is_whitespace,
-        "upper" => char::is_uppercase,
-        "xdigit" => |character| character.is_ascii_hexdigit(),
-        _ => {
-            return Err(error(
-                "character class \"{class}\" is invalid".replace("{class}", &class),
-            ));
-        }
+        values::char_str(x.element(0)).chars().map(Some).collect()
+    } else {
+        let codes = coerce_vector(x, SexpType::Integer)?;
+        values::ints(codes)
+            .iter()
+            .map(|code| u32::try_from(*code).ok().and_then(char::from_u32))
+            .collect()
     };
     let result = alloc(SexpType::Logical, characters.len())?;
     for (index, character) in characters.iter().enumerate() {
-        values::ints_mut(result)[index] =
-            character.map_or(NA_LOGICAL, |character| test(character) as i32);
+        values::ints_mut(result)[index] = character.map_or(NA_LOGICAL, |character| {
+            members.is_match(character.encode_utf8(&mut [0; 4])) as i32
+        });
     }
     Ok(result)
 }
@@ -2332,6 +2331,9 @@ unsafe fn do_flush_console(_: &NativeCall<'_>) -> R<Sexp> {
 /// `nsl(hostname)`: the host's IPv4 address, or `NULL` with a warning when it does not resolve.
 unsafe fn do_nsl(call: &NativeCall<'_>) -> R<Sexp> {
     use std::net::ToSocketAddrs;
+    if call.arg(0).kind() != SexpType::String || length(call.arg(0)) != 1 {
+        return Err(error("'hostname' must be a character vector of length 1"));
+    }
     let host = values::require_str(call.arg(0), "hostname")?;
     let address = (host.as_ref(), 0)
         .to_socket_addrs()
@@ -2369,7 +2371,7 @@ unsafe fn do_rprof(call: &NativeCall<'_>) -> R<Sexp> {
         return Ok(nil());
     };
     let append = values::as_logical_scalar(call.arg(1)) == 1;
-    let interval = values::as_real_scalar(call.arg(2));
+    let interval = values::as_real_scalar_warning(call.arg(2))?;
     let interval = if interval.is_nan() { 0.02 } else { interval };
     let micros = if interval * 1e6 < MINIMUM_PROFILE_MICROS as f64 {
         warning(format!(
@@ -2502,7 +2504,7 @@ unsafe fn do_rprofmem(call: &NativeCall<'_>) -> R<Sexp> {
         return Ok(nil());
     };
     let append = values::as_logical_scalar(call.arg(1)) == 1;
-    let threshold = values::as_real_scalar(call.arg(2));
+    let threshold = values::as_real_scalar_warning(call.arg(2))?;
     let threshold = if threshold.is_finite() && threshold > 0.0 {
         threshold as usize
     } else {
@@ -2584,7 +2586,7 @@ unsafe fn do_hashtab(call: &NativeCall<'_>) -> R<Sexp> {
     if kind != "identical" && kind != "address" {
         return Err(error(format!("bad hash table type: {kind}")));
     }
-    let exponent = values::as_integer_scalar(call.arg(1)).clamp(0, 24);
+    let exponent = values::as_integer_scalar_warning(call.arg(1))?.clamp(0, 24);
     let capacity = 1usize << exponent;
     let state = new_state(&kind, capacity)?;
     let marker = values::install(HASHTAB_MARKER)?;

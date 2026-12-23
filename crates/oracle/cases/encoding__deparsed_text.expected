@@ -1,0 +1,6 @@
+[stdout]
+[messages]
+[warnings]
+[errors]
+- object 'f' not found
+[value]

@@ -1,0 +1,3 @@
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+a <- array(1:8,c(2,2,2)); t({colnames(a)[1] <- ""; a}); t({colnames(a) <- c("a","b"); a}); t({colnames(a) <- "a"; a}); t({rownames(a) <- "a"; a}); t({rownames(a)[1] <- "a"; a}); a <- array(1:8,8); t({colnames(a) <- "a"; a}); t({rownames(a)[1] <- "a"; a})
+a <- array(1:48, c(4,3,4)); a[0] <- NULL; t(attributes(a)); a[,1,1] <- "x"; t(attributes(a)); t({colnames(a)[1] <- ""; dimnames(a)}); t({a[47] <- FALSE; attributes(a)})

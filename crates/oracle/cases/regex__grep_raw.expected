@@ -1,0 +1,89 @@
+[stdout]
+| [[:upper:]] 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 216 217 218 219 220 221 222 
+| [[:alpha:]] 170 181 186 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 248 249 250 251 252 253 254 255 
+| [[:punct:]] 160 161 162 163 164 165 166 167 168 169 171 172 173 174 175 176 177 178 179 180 182 183 184 185 187 188 189 190 191 215 247 
+| \w 170 181 186 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 216 217 218 219 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240 241 242 243 244 245 246 248 249 250 251 252 253 254 255 
+| [[:cntrl:]] 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 
+| [1] 2
+| [1] 8
+| E grepRaw("(", x) invalid regular expression, reason 'Missing ')'' 
+| E grepRaw("[[:foo:]]", x) invalid regular expression, reason 'Unknown character class name' 
+| [1] 61 61
+| [1] 6
+| [1] 4
+| [1] 6
+| [[1]]
+| raw(0)
+| 
+| [[2]]
+| [1] c4 e4 62 00
+| 
+| [[3]]
+| [1] 62 c3 84
+| 
+| W grepRaw("a*", x, all = TRUE) pattern matches an empty string infinitely, returning first match only 
+| [1] 1 2
+| W grepRaw("a*", x, all = TRUE, value = TRUE) pattern matches an empty string infinitely, returning first match only 
+| [[1]]
+| [1] 61
+| 
+| [[2]]
+| raw(0)
+| 
+| [1] 1
+| [1] 1
+| W grepRaw("", x, all = TRUE) pattern matches an empty string infinitely, returning first match only 
+| [1] 1
+| integer(0)
+| integer(0)
+| [[1]]
+| [1] 61
+| 
+| [[2]]
+| [1] 61
+| 
+| [[1]]
+| [1] 61 c4
+| 
+| [[2]]
+| [1] 61 62
+| 
+| [1] 5
+| [1] 62 00
+| [1] 62 00
+| integer(0)
+| integer(0)
+| integer(0)
+| E grepRaw("a", x, offset = 0) invalid 'offset' argument 
+| integer(0)
+| W grepRaw("a", x, offset = "b") NAs introduced by coercion 
+| integer(0)
+| E grepRaw(pattern, x, offset, ignore.case, fixed, value, all, invert) NA in coercion to boolean 
+| E grepRaw(pattern, x, offset, ignore.case, fixed, value, all, invert) NA in coercion to boolean 
+| E grepRaw(pattern, x, offset, ignore.case, fixed, value, all, invert) NA in coercion to boolean 
+| E grepRaw(pattern, x, offset, ignore.case, fixed, value, all, invert) NA in coercion to boolean 
+| E grepRaw(pattern, x, offset, ignore.case, fixed, value, all, invert) NA in coercion to boolean 
+| W grepRaw("a", x, invert = TRUE) argument 'invert = TRUE' will be ignored 
+| [1] 1
+| W grepRaw("a", x, fixed = TRUE, ignore.case = TRUE) argument 'ignore.case = TRUE' will be ignored 
+| [1] 1
+| integer(0)
+| integer(0)
+| [1] 2
+| E charToRaw(as.character(pattern)) argument must be a character vector of length 1 
+| W charToRaw(as.character(pattern)) argument should be a character vector of length 1
+| all but the first element will be ignored 
+| [1] 2
+| integer(0)
+| integer(0)
+| integer(0)
+| integer(0)
+| [[1]]
+| [1] 01 02 03
+| 
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| list(as.raw(c(0x01, 0x02, 0x03)))

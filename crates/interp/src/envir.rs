@@ -142,20 +142,17 @@ fn do_nothing<'s>(_context: &mut Cx<'s>, _arguments: &Args<'_, 's>) -> R<Local<'
     Ok(handles::null())
 }
 
-/// An environment argument: an environment, or what `as.environment` makes of anything but
-/// `NULL`. `what` names the argument in the error for a value that stands for none.
+/// An environment argument, which most functions take only as an environment or an S4 object
+/// that holds one. `invalid` is the error for any other value but `NULL`.
 fn environment_arg<'s>(
-    context: &mut Cx<'s>,
+    context: &Cx<'s>,
     value: Local<'s>,
-    what: &str,
+    invalid: &str,
 ) -> R<Local<'s, Environment>> {
-    if let Some(environment) = value.downcast::<Environment>() {
-        return Ok(environment);
-    }
     if value.r_type() == SexpType::Nil {
         return Err(error("use of NULL environment is defunct"));
     }
-    environment_from(context, value).map_err(|_| error(format!("invalid '{what}' argument")))
+    simple_as_environment(context, value).ok_or_else(|| error(invalid))
 }
 
 /// The frame of the closure whose environment is `env`, as a stack index.
@@ -306,16 +303,16 @@ pub(crate) fn sys_parent_number(mut n: i64, origin: Option<usize>) -> i64 {
 }
 
 /// The `which` or `n` argument of a `sys.*` function, 0 for one that takes none.
-fn which_argument(context: &mut Cx<'_>, arguments: &Args<'_, '_>) -> i32 {
+fn which_argument(context: &mut Cx<'_>, arguments: &Args<'_, '_>) -> R<i32> {
     if arguments.is_empty() {
-        0
+        Ok(0)
     } else {
-        handles::integer_scalar(context, arguments.value(0))
+        handles::integer_scalar_warning(context, arguments.value(0))
     }
 }
 
 fn do_sys_call<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let n = which_argument(context, arguments);
+    let n = which_argument(context, arguments)?;
     if n == NA_INTEGER {
         return Err(error("invalid 'which' argument"));
     }
@@ -323,7 +320,7 @@ fn do_sys_call<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
 }
 
 fn do_sys_function<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let n = which_argument(context, arguments);
+    let n = which_argument(context, arguments)?;
     if n == NA_INTEGER {
         return Err(error("invalid 'which' value"));
     }
@@ -331,7 +328,10 @@ fn do_sys_function<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Loca
 }
 
 fn do_sys_frame<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let n = which_argument(context, arguments);
+    let n = which_argument(context, arguments)?;
+    if n == NA_INTEGER {
+        return Err(error("invalid 'which' argument"));
+    }
     sys_frame_at(context, n, sys_origin(arguments))
 }
 
@@ -360,7 +360,7 @@ fn do_sys_frames<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
 }
 
 fn do_sys_parent<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let n = which_argument(context, arguments);
+    let n = which_argument(context, arguments)?;
     if n == NA_INTEGER {
         return Err(error("invalid 'n' argument"));
     }
@@ -430,7 +430,7 @@ fn do_parent_frame<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Loca
     let mut n = if default {
         1
     } else {
-        handles::integer_scalar(context, value)
+        handles::integer_scalar_warning(context, value)?
     };
     if n == NA_INTEGER || n < 1 {
         return Err(error("invalid 'n' value"));
@@ -566,12 +566,13 @@ fn do_parent_env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
 }
 
 fn do_set_parent_env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let environment = environment_arg(context, arguments.value(0), "env")?;
+    let environment = simple_as_environment(context, arguments.value(0))
+        .ok_or_else(|| error("argument is not an environment"))?;
     let Some(parent) = arguments.value(1).downcast::<Environment>() else {
-        return Err(arguments.error("'parent' is not an environment"));
+        return Err(error("'parent' is not an environment"));
     };
     if environment.is(handles::empty_environment()) {
-        return Err(arguments.error("can not set the parent of the empty environment"));
+        return Err(error("can not set the parent of the empty environment"));
     }
     handles::set_enclosure(context, environment, parent);
     Ok(environment.value())
@@ -798,9 +799,12 @@ fn symbol_text(context: &Cx<'_>, symbol: Local<'_, Symbol>) -> String {
 
 fn do_assign<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let symbol = name_symbol(context, arguments.value(0), "invalid first argument", false)?;
+    if handles::length(context, arguments.value(0)) > 1 {
+        conditions::warn(context, "only the first element is used as variable name")?;
+    }
     let value = arguments.value(1);
-    let environment = environment_arg(context, arguments.value(2), "envir")?;
-    if handles::logical_scalar(context, arguments.value(3)) == 1 {
+    let environment = environment_arg(context, arguments.value(2), "invalid 'envir' argument")?;
+    if handles::required_flag(context, arguments.value(3), "inherits")? {
         eval::assign_outward(context, symbol, value, environment)?;
     } else {
         handles::assign_in_frame(context, symbol, value, environment)?;
@@ -808,16 +812,43 @@ fn do_assign<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     Ok(value)
 }
 
-/// Whether `value` matches the `mode` argument of `get` and `exists`.
-fn mode_matches(value: Local<'_>, mode: &str) -> bool {
+/// The `mode` argument of `get`, `get0`, `exists` and `mget`: any type name, where the three
+/// function types are one mode and so are the two number types.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Any,
+    Function,
+    Numeric,
+    Type(SexpType),
+}
+
+fn parse_mode(name: &str) -> R<Mode> {
+    Ok(match name {
+        "any" => Mode::Any,
+        "function" => Mode::Function,
+        "numeric" => Mode::Numeric,
+        "name" => Mode::Type(SexpType::Symbol),
+        "object" => Mode::Type(SexpType::Object),
+        name => {
+            let kind = (0..SexpType::Free.code())
+                .filter_map(SexpType::from_code)
+                .find(|kind| kind.name() == name);
+            match kind {
+                Some(kind) if values::is_function_type(kind) => Mode::Function,
+                Some(SexpType::Integer | SexpType::Real) => Mode::Numeric,
+                Some(kind) => Mode::Type(kind),
+                None => return Err(error(format!("invalid 'mode' argument '{name}'"))),
+            }
+        }
+    })
+}
+
+fn mode_matches(value: Local<'_>, mode: Mode) -> bool {
     match mode {
-        "any" => true,
-        "function" => values::is_function_type(value.r_type()),
-        "numeric" => matches!(value.r_type(), SexpType::Integer | SexpType::Real),
-        "name" => value.r_type() == SexpType::Symbol,
-        "call" => value.r_type() == SexpType::Language,
-        "list" => value.r_type() == SexpType::List,
-        mode => value.r_type().name() == mode,
+        Mode::Any => true,
+        Mode::Function => values::is_function_type(value.r_type()),
+        Mode::Numeric => matches!(value.r_type(), SexpType::Integer | SexpType::Real),
+        Mode::Type(kind) => value.r_type() == kind,
     }
 }
 
@@ -828,13 +859,13 @@ fn lookup<'s>(
     context: &mut Cx<'s>,
     symbol: Local<'s, Symbol>,
     environment: Local<'s, Environment>,
-    mode: &str,
+    mode: Mode,
     inherits: bool,
 ) -> R<Option<Local<'s>>> {
     let mut frame = environment;
     while !frame.is(handles::empty_environment()) {
         if let Some(value) = eval::frame_content(context, frame, symbol)? {
-            if mode == "any" {
+            if mode == Mode::Any {
                 return Ok(Some(value));
             }
             let forced = eval::forced_value(context, value)?;
@@ -851,16 +882,38 @@ fn lookup<'s>(
     Ok(None)
 }
 
-/// The arguments `get`, `get0` and `exists` share: the symbol, the environment, the mode and
-/// `inherits`.
+/// The arguments `get`, `get0` and `exists` share: the symbol, the environment, the mode with
+/// its name, and `inherits`.
 fn lookup_arguments<'s>(
     context: &mut Cx<'s>,
     arguments: &Args<'_, 's>,
-) -> R<(Local<'s, Symbol>, Local<'s, Environment>, String, bool)> {
+) -> R<(
+    Local<'s, Symbol>,
+    Local<'s, Environment>,
+    (Mode, String),
+    bool,
+)> {
+    if arguments.value(0).r_type() == SexpType::String
+        && handles::length(context, arguments.value(0)) > 1
+    {
+        return Err(error("first argument has length > 1"));
+    }
     let symbol = name_symbol(context, arguments.value(0), "invalid first argument", true)?;
-    let environment = environment_arg(context, arguments.value(1), "envir")?;
-    let mode = required_text(context, arguments.value(2), "mode")?.into_owned();
-    let inherits = handles::logical_scalar(context, arguments.value(3)) == 1;
+    // A number is a frame, counted from the frame of the lookup function itself.
+    let environment = arguments.value(1);
+    let environment = if matches!(environment.r_type(), SexpType::Integer | SexpType::Real) {
+        let frame = handles::integer_scalar_warning(context, environment)?;
+        sys_frame_at(context, frame, arguments.frame_index())?
+    } else {
+        environment
+    };
+    let environment = environment_arg(context, environment, "invalid 'envir' argument")?;
+    let mode = match handles::dense::<Str>(context, arguments.value(2))? {
+        Some(mode) if !mode.is_empty() => handles::text(mode.get(context, 0)).into_owned(),
+        _ => return Err(error("invalid 'mode' argument")),
+    };
+    let mode = (parse_mode(&mode)?, mode);
+    let inherits = handles::required_flag(context, arguments.value(3), "inherits")?;
     Ok((symbol, environment, mode, inherits))
 }
 
@@ -882,23 +935,23 @@ fn found_value<'s>(
 }
 
 fn do_get<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let (symbol, environment, mode, inherits) = lookup_arguments(context, arguments)?;
-    match lookup(context, symbol, environment, &mode, inherits)? {
+    let (symbol, environment, (mode, mode_name), inherits) = lookup_arguments(context, arguments)?;
+    match lookup(context, symbol, environment, mode, inherits)? {
         Some(value) => found_value(context, arguments, symbol, value),
-        None if mode == "any" => Err(error(format!(
+        None if mode == Mode::Any => Err(error(format!(
             "object '{}' not found",
             symbol_text(context, symbol)
         ))),
         None => Err(error(format!(
-            "object '{}' of mode '{mode}' was not found",
+            "object '{}' of mode '{mode_name}' was not found",
             symbol_text(context, symbol)
         ))),
     }
 }
 
 fn do_get0<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let (symbol, environment, mode, inherits) = lookup_arguments(context, arguments)?;
-    match lookup(context, symbol, environment, &mode, inherits)? {
+    let (symbol, environment, (mode, _), inherits) = lookup_arguments(context, arguments)?;
+    match lookup(context, symbol, environment, mode, inherits)? {
         Some(value) => found_value(context, arguments, symbol, value),
         None => Ok(arguments.value(4)),
     }
@@ -908,7 +961,13 @@ fn do_mget<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let Some(names) = handles::dense::<Str>(context, arguments.value(0))? else {
         return Err(error("invalid first argument"));
     };
-    let environment = environment_arg(context, arguments.value(1), "envir")?;
+    let environment = match arguments.value(1).downcast::<Environment>() {
+        Some(environment) => environment,
+        None if arguments.value(1).r_type() == SexpType::Nil => {
+            return Err(error("use of NULL environment is defunct"));
+        }
+        None => return Err(error("second argument must be an environment")),
+    };
     let count = names.len();
     let modes = match handles::dense::<Str>(context, arguments.value(2))? {
         Some(modes) if modes.len() == 1 || modes.len() == count => modes,
@@ -928,7 +987,7 @@ fn do_mget<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let Some(if_not_found) = if_not_found.standard::<List>() else {
         return Err(error("invalid 'ifnotfound' argument"));
     };
-    let inherits = handles::logical_scalar(context, arguments.value(4)) == 1;
+    let inherits = handles::required_flag(context, arguments.value(4), "inherits")?;
     let mut result = context.alloc::<List>(count)?;
     for index in 0..count {
         let name = names.get(context, index);
@@ -940,12 +999,8 @@ fn do_mget<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
         let symbol = handles::install_bytes(context, name.as_bytes())?;
         let symbol = context.root(symbol);
         let mode = modes.get(context, index % modes.len());
-        let mode = if handles::is_na(mode) {
-            "any".to_owned()
-        } else {
-            handles::text(mode).into_owned()
-        };
-        let value = match lookup(context, symbol, environment, &mode, inherits)? {
+        let mode = parse_mode(&handles::text(mode))?;
+        let value = match lookup(context, symbol, environment, mode, inherits)? {
             Some(value) => eval::forced_value(context, value)?,
             None => {
                 let fallback = context.root(if_not_found.get(context, index % fallbacks));
@@ -980,9 +1035,9 @@ fn do_mget<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 }
 
 fn do_exists<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let (symbol, environment, mode, inherits) = lookup_arguments(context, arguments)?;
-    if mode != "any" {
-        let found = lookup(context, symbol, environment, &mode, inherits)?.is_some();
+    let (symbol, environment, (mode, _), inherits) = lookup_arguments(context, arguments)?;
+    if mode != Mode::Any {
+        let found = lookup(context, symbol, environment, mode, inherits)?.is_some();
         return handles::logical_constant(context, found as i32);
     }
     // As in GNU R, an active binding exists without its function being called.
@@ -1009,10 +1064,10 @@ fn do_remove<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         return Ok(handles::null());
     }
     let Some(names) = handles::dense::<Str>(context, arguments.value(0))? else {
-        return Err(arguments.error("invalid first argument"));
+        return Err(error("invalid first argument"));
     };
-    let environment = environment_arg(context, arguments.value(1), "envir")?;
-    let inherits = handles::logical_scalar(context, arguments.value(2)) == 1;
+    let environment = environment_arg(context, arguments.value(1), "invalid 'envir' argument")?;
+    let inherits = handles::required_flag(context, arguments.value(2), "inherits")?;
     for index in 0..names.len() {
         let name = names.get(context, index);
         let name = if handles::is_na(name) {
@@ -1106,7 +1161,8 @@ fn symbol_names<'s>(context: &mut Cx<'s>, symbols: &[Gc<'static, Symbol>]) -> R<
 }
 
 fn do_ls<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let environment = environment_arg(context, arguments.value(0), "envir")?;
+    let environment = simple_as_environment(context, arguments.value(0))
+        .ok_or_else(|| error("invalid 'envir' argument"))?;
     let all = handles::logical_scalar(context, arguments.value(1)) == 1;
     let sorted = handles::logical_scalar(context, arguments.value(2)) != 0;
     environment_names(context, environment, all, sorted)
@@ -1153,7 +1209,13 @@ pub fn list_to_environment<'s>(
 ) -> R<Local<'s, Environment>> {
     let enclosure = enclosure.unwrap_or_else(handles::base_environment);
     let environment = handles::new_environment(context, enclosure)?;
-    fill_environment(context, environment, list, EmptyName::Skip)?;
+    fill_environment(
+        context,
+        environment,
+        list,
+        EmptyName::Skip,
+        BindingOrder::Reversed,
+    )?;
     Ok(environment)
 }
 
@@ -1164,6 +1226,7 @@ fn fill_environment<'s>(
     environment: Local<'s, Environment>,
     list: Local<'s>,
     empty_name: EmptyName,
+    order: BindingOrder,
 ) -> R<()> {
     let names = handles::names_of(context, list)?;
     let Some(names) = handles::dense::<Str>(context, names)? else {
@@ -1172,7 +1235,11 @@ fn fill_environment<'s>(
     let Some(list) = handles::dense::<List>(context, list)? else {
         return Ok(());
     };
-    for index in 0..list.len() {
+    let positions: &mut dyn Iterator<Item = usize> = match order {
+        BindingOrder::Listed => &mut (0..list.len()),
+        BindingOrder::Reversed => &mut (0..list.len()).rev(),
+    };
+    for index in positions {
         let name = names.get(context, index);
         if name.bytes().is_empty() && !handles::is_na(name) {
             match empty_name {
@@ -1193,6 +1260,14 @@ enum EmptyName {
     Reject,
 }
 
+/// A frame lists its newest binding first, and GNU R's `eval` over a list makes a frame that
+/// lists the elements in their order, so that caller binds them from the last to the first.
+#[derive(Clone, Copy)]
+enum BindingOrder {
+    Listed,
+    Reversed,
+}
+
 fn do_list2env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let list = arguments.value(0);
     if list.r_type() != SexpType::List && list.r_type() != SexpType::Nil {
@@ -1208,13 +1283,20 @@ fn do_list2env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s
     let Some(environment) = arguments.value(1).downcast::<Environment>() else {
         return Err(error("'envir' argument must be an environment"));
     };
-    fill_environment(context, environment, list, EmptyName::Reject)?;
+    fill_environment(
+        context,
+        environment,
+        list,
+        EmptyName::Reject,
+        BindingOrder::Listed,
+    )?;
     Ok(environment.value())
 }
 
 fn do_lock_environment<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let environment = environment_arg(context, arguments.value(0), "env")?;
-    if handles::logical_scalar(context, arguments.value(1)) == 1 {
+    let environment = simple_as_environment(context, arguments.value(0))
+        .ok_or_else(|| error("not an environment"))?;
+    if handles::strict_flag(context, arguments, 1)? {
         for symbol in handles::bound_symbols(context, environment, false) {
             if let Some(binding) = handles::frame_binding(context, environment, symbol) {
                 handles::set_binding_locked(binding, true);
@@ -1291,13 +1373,16 @@ fn do_binding_is_locked<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R
 fn do_make_active_binding<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let symbol = name_symbol(context, arguments.value(0), "not a symbol", false)?;
     let function = arguments.value(1);
-    let environment = environment_arg(context, arguments.value(2), "env")?;
     if !values::is_function_type(function.r_type()) {
-        return Err(arguments.error("'fun' must be a function"));
+        return Err(error("not a function"));
     }
+    let environment = environment_arg(context, arguments.value(2), "not an environment")?;
     if let Some(binding) = handles::frame_binding(context, environment, symbol) {
         if !binding.is_active() {
-            return Err(arguments.error("symbol already has a regular binding"));
+            return Err(error("symbol already has a regular binding"));
+        }
+        if binding.is_locked() {
+            return Err(error("cannot change active binding if binding is locked"));
         }
         let binding = context.root(binding);
         handles::assign_binding(context, binding, function)?;
@@ -1319,7 +1404,11 @@ fn do_binding_is_active<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R
 fn do_active_binding_function<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let binding = binding_cell(context, arguments)?;
     if !binding.read(context).is_active() {
-        return Err(arguments.error("no active binding"));
+        let name = match arguments.value(0).downcast::<Symbol>() {
+            Some(symbol) => handles::text(symbol.read(context).name()).into_owned(),
+            None => String::new(),
+        };
+        return Err(error(format!("no active binding for \"{name}\"")));
     }
     Ok(context.root(binding.read(context).content()))
 }
@@ -1392,89 +1481,175 @@ fn do_search<'s>(context: &mut Cx<'s>, _arguments: &Args<'_, 's>) -> R<Local<'s>
 
 /// `as.environment`: a number is a search-path position, a string a search-path name, a list
 /// a new environment.
-pub fn environment_from<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Environment>> {
+pub fn environment_from<'s>(
+    context: &mut Cx<'s>,
+    value: Local<'s>,
+    call: Local<'s>,
+) -> R<Local<'s, Environment>> {
     if let Some(environment) = value.downcast::<Environment>() {
         return Ok(environment);
     }
     match value.r_type() {
         SexpType::Integer | SexpType::Real => {
             let position = handles::integer_scalar(context, value);
-            if position == -1 {
-                // The calling environment.
-                let count = interp().frames.len();
-                if count == 0 {
-                    return Ok(handles::global_environment());
-                }
-                let environment = context.root_answer(|context| {
-                    eval::caller_environment(context, count - 1, Reify::Site(Site::CallingPosition))
-                })?;
-                return environment
-                    .downcast::<Environment>()
-                    .ok_or_else(|| error("internal error: a frame without an environment"));
-            }
-            if position < 1 {
-                return Err(error("invalid 'pos' argument"));
-            }
-            let found = search_environments(context).nth(position as usize - 1);
-            found
-                .map(|environment| context.root(environment))
-                .ok_or_else(|| error("invalid 'pos' argument"))
+            environment_at(context, position, call)
         }
         SexpType::String => {
             let name = required_text(context, value, "pos")?;
-            if name == ".GlobalEnv" {
-                return Ok(handles::global_environment());
-            }
-            if name == "package:base" {
-                return Ok(handles::base_environment());
+            if let Some(environment) = permanent_environment(&name) {
+                return Ok(environment);
             }
             let name = name.into_owned();
-            for environment in search_list(context) {
-                if search_label(context, environment.value()) == name {
-                    return Ok(environment);
-                }
-            }
-            Err(error(format!(
-                "no item called \"{name}\" on the search list"
-            )))
+            environment_named(context, &name, call)
         }
-        SexpType::List => list_to_environment(context, value, Some(handles::empty_environment())),
+        SexpType::List => {
+            let list2env = handles::interned_symbol(handles::install_bytes(context, b"list2env")?);
+            let parent = handles::empty_environment();
+            let conversion = handles::call_of(
+                context,
+                list2env.value(),
+                &[value, handles::null(), parent.value()],
+            )?;
+            handles::evaluate(context, conversion.value(), handles::base_environment())?
+                .downcast::<Environment>()
+                .ok_or_else(|| error("internal error: list2env() returned no environment"))
+        }
         SexpType::Object if handles::is_s4(value) => {
             let data = handles::get_attribute(
                 context,
                 value,
                 handles::symbol(|symbols| symbols.dot_xdata),
             );
-            context
-                .root(data)
-                .downcast::<Environment>()
-                .ok_or_else(|| error("S4 object does not extend class \"environment\""))
+            context.root(data).downcast::<Environment>().ok_or_else(|| {
+                handles::error_in(call, "S4 object does not extend class \"environment\"")
+            })
         }
-        _ => Err(error("invalid object for 'as.environment'")),
+        _ => Err(handles::error_in(
+            call,
+            "invalid object for 'as.environment'",
+        )),
     }
+}
+
+/// The environment at `position` of the search path; -1 is the caller's.
+fn environment_at<'s>(
+    context: &mut Cx<'s>,
+    position: i32,
+    call: Local<'s>,
+) -> R<Local<'s, Environment>> {
+    if position == -1 {
+        let count = interp().frames.len();
+        if count == 0 {
+            return Ok(handles::global_environment());
+        }
+        let environment = context.root_answer(|context| {
+            eval::caller_environment(context, count - 1, Reify::Site(Site::CallingPosition))
+        })?;
+        return environment
+            .downcast::<Environment>()
+            .ok_or_else(|| error("internal error: a frame without an environment"));
+    }
+    let found = (position >= 1)
+        .then(|| search_environments(context).nth(position as usize - 1))
+        .flatten();
+    found
+        .map(|environment| context.root(environment))
+        .ok_or_else(|| handles::error_in(call, "invalid 'pos' argument"))
+}
+
+/// The two search-path entries whose names no attribute holds. They answer for a borrowed name,
+/// before the walk over the other entries needs a copy of it.
+fn permanent_environment<'s>(name: &str) -> Option<Local<'s, Environment>> {
+    match name {
+        ".GlobalEnv" => Some(handles::global_environment()),
+        "package:base" => Some(handles::base_environment()),
+        _ => None,
+    }
+}
+
+/// The attached environment that `search()` shows as `name`.
+fn environment_named<'s>(
+    context: &mut Cx<'s>,
+    name: &str,
+    call: Local<'s>,
+) -> R<Local<'s, Environment>> {
+    for environment in search_list(context) {
+        if search_label(context, environment.value()) == name {
+            return Ok(environment);
+        }
+    }
+    Err(handles::error_in(
+        call,
+        format!("no item called \"{name}\" on the search list"),
+    ))
 }
 
 fn do_as_environment<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let value = arguments.value(0);
-    if value.r_type() == SexpType::Nil {
-        return Err(arguments.error("using 'as.environment(NULL)' is defunct"));
+    let call = arguments.expression();
+    match value.r_type() {
+        SexpType::Nil => Err(arguments.error("using 'as.environment(NULL)' is defunct")),
+        SexpType::Integer | SexpType::Real => environments_at(context, value, call),
+        SexpType::String => {
+            let name = match handles::dense::<Str>(context, value)? {
+                Some(names) if !names.is_empty() => handles::text(names.get(context, 0)),
+                _ => Cow::Borrowed("NA"),
+            };
+            if let Some(environment) = permanent_environment(&name) {
+                return Ok(environment.value());
+            }
+            let name = name.into_owned();
+            Ok(environment_named(context, &name, call)?.value())
+        }
+        _ => Ok(environment_from(context, value, call)?.value()),
     }
-    Ok(environment_from(context, value)?.value())
 }
 
 fn do_pos_to_env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    Ok(environment_from(context, arguments.value(0))?.value())
+    let positions = handles::coerce(context, arguments.value(0), SexpType::Integer)?;
+    environments_at(context, positions, arguments.expression())
+}
+
+/// The environment at a search position, or for several positions a list of them.
+fn environments_at<'s>(
+    context: &mut Cx<'s>,
+    positions: Local<'s>,
+    call: Local<'s>,
+) -> R<Local<'s>> {
+    let positions = handles::coerce(context, positions, SexpType::Integer)?;
+    let count = handles::length(context, positions);
+    if count == 1 {
+        let position = handles::integer_scalar(context, positions);
+        return Ok(environment_at(context, position, call)?.value());
+    }
+    let Some(positions) = handles::dense::<Integer>(context, positions)?.filter(|_| count > 0)
+    else {
+        return Err(handles::error_in(call, "invalid 'pos' argument"));
+    };
+    let mut result = context.alloc::<List>(count)?;
+    for index in 0..count {
+        let position = positions.read(context).as_slice()[index];
+        let environment = environment_at(context, position, call)?;
+        result.set(context, index, environment.value());
+    }
+    Ok(result.finish().value())
 }
 
 fn do_attach<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let what = arguments.value(0);
-    let position = handles::integer_scalar(context, arguments.value(1)).max(2) as usize;
+    let position = handles::integer_scalar_warning(context, arguments.value(1))?.max(2) as usize;
     let name = arguments.value(2);
     // An attached environment is a copy of `what`'s bindings, as in GNU R, so attaching a
     // namespace leaves its own parent, the imports, in place.
     let environment = handles::new_environment(context, handles::empty_environment())?;
     if what.r_type() == SexpType::List {
-        fill_environment(context, environment, what, EmptyName::Skip)?;
+        fill_environment(
+            context,
+            environment,
+            what,
+            EmptyName::Skip,
+            BindingOrder::Listed,
+        )?;
     } else if let Some(source) = what.downcast::<Environment>() {
         for symbol in environment_symbols(context, source.read(context).value(), true, false) {
             let Some(binding) = handles::frame_binding(context, source, symbol) else {
@@ -1514,7 +1689,7 @@ fn do_attach<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
 }
 
 fn do_detach<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let position = handles::integer_scalar(context, arguments.value(0));
+    let position = handles::integer_scalar_warning(context, arguments.value(0))?;
     if position < 2 {
         return Err(arguments.error("invalid 'pos' argument"));
     }
@@ -1734,12 +1909,12 @@ fn do_options<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
         interp().visible = true;
         return options_list(context);
     }
-    // A list without a name stands for its elements, each named by its name.
+    // A lone list without a name stands for its elements, each named by its name.
     let mut items: SmallVec<[Tagged<'s>; 4]> = SmallVec::new();
     for index in 0..arguments.len() {
         let (tag, value) = (arguments.tag(index), arguments.value(index));
         let list = match tag.r_type() {
-            SexpType::Nil => handles::dense::<List>(context, value)?,
+            SexpType::Nil if arguments.len() == 1 => handles::dense::<List>(context, value)?,
             _ => None,
         };
         let Some(list) = list else {
@@ -1774,7 +1949,7 @@ fn do_options<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
             // GNU R reads only the first name of a character argument: `options(c("a", "b"))`
             // answers `a` alone.
             if names.is_empty() {
-                return Err(arguments.error("invalid argument"));
+                return Err(error("invalid argument"));
             }
             let name = context.root(names.get(context, 0));
             // A later argument may remove the option, which leaves the value reachable only
@@ -1782,7 +1957,7 @@ fn do_options<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
             let value = context.root(option_named(context, &handles::text(name.read(context))));
             entries.push((name, value));
         } else if item.value.r_type() != SexpType::Nil {
-            return Err(arguments.error("invalid argument"));
+            return Err(error("invalid argument"));
         }
     }
     interp().visible = !changed;
@@ -2054,6 +2229,14 @@ fn default_options(context: &mut Cx<'_>) -> R<()> {
 
 // Namespaces.
 
+/// The name of a namespace to look up, where any value that converts to a symbol names one.
+fn namespace_symbol<'s>(context: &mut Cx<'s>, name: Local<'s>) -> R<Local<'s, Symbol>> {
+    let symbol = handles::coerce(context, name, SexpType::Symbol)?;
+    symbol
+        .downcast::<Symbol>()
+        .ok_or_else(|| error("bad namespace name"))
+}
+
 fn registry_symbol<'s>(context: &mut Cx<'s>, name: Local<'s>) -> R<Local<'s, Symbol>> {
     if let Some(symbol) = name.downcast::<Symbol>() {
         return Ok(symbol);
@@ -2065,13 +2248,13 @@ fn registry_symbol<'s>(context: &mut Cx<'s>, name: Local<'s>) -> R<Local<'s, Sym
 }
 
 fn do_get_registered_namespace<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let symbol = registry_symbol(context, arguments.value(0))?;
+    let symbol = namespace_symbol(context, arguments.value(0))?;
     let value = eval::frame_content(context, handles::namespace_registry(), symbol)?;
     Ok(value.unwrap_or_else(handles::null))
 }
 
 fn do_is_registered_namespace<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let symbol = registry_symbol(context, arguments.value(0))?;
+    let symbol = namespace_symbol(context, arguments.value(0))?;
     let registered = handles::frame_binding(context, handles::namespace_registry(), symbol);
     handles::logical_constant(context, registered.is_some() as i32)
 }
@@ -2095,9 +2278,17 @@ fn do_unregister_namespace<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -
 }
 
 fn do_import_into_env<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let target = environment_arg(context, arguments.value(0), "impenv")?;
+    let target = environment_arg(
+        context,
+        arguments.value(0),
+        "bad import environment argument",
+    )?;
     let target_names = handles::character_vector(context, arguments.value(1))?;
-    let source = environment_arg(context, arguments.value(2), "expenv")?;
+    let source = environment_arg(
+        context,
+        arguments.value(2),
+        "bad export environment argument",
+    )?;
     let source_names = handles::character_vector(context, arguments.value(3))?;
     if target_names.len() != source_names.len() {
         return Err(arguments.error("length of import and export names must match"));
@@ -2891,6 +3082,16 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         })?;
         result.set(context, index, value);
     }
+    if longest > 0 {
+        for &length in &lengths {
+            if !longest.is_multiple_of(length) {
+                conditions::warn(
+                    context,
+                    "longer argument not a multiple of length of shorter",
+                )?;
+            }
+        }
+    }
     Ok(result.finish().value())
 }
 
@@ -3081,7 +3282,11 @@ fn rapply_leaf<'s>(context: &mut Cx<'s>, rapply: Rapply<'s>, object: Local<'s>) 
 }
 
 fn do_eapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let environment = environment_arg(context, arguments.value(0), "env")?;
+    let environment = environment_arg(
+        context,
+        arguments.value(0),
+        "argument must be an environment",
+    )?;
     let all = handles::logical_scalar(context, arguments.value(2)) == 1;
     let use_names = handles::logical_scalar(context, arguments.value(3)) != 0;
     let bound = environment_symbols(context, environment.read(context).value(), all, false);
@@ -3158,7 +3363,7 @@ fn do_dots_length<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
 }
 
 fn do_dots_elt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let index = handles::integer_scalar(context, arguments.value(0));
+    let index = handles::integer_scalar_warning(context, arguments.value(0))?;
     if index < 1 {
         return Err(error(format!(
             "indexing '...' with non-positive index {index}"
@@ -3356,7 +3561,7 @@ fn do_match_call<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             continue;
         };
         let Some(found) = eval::variable(context, context.root(dots), dots_environment)? else {
-            continue;
+            return Err(error("... used in a situation where it does not exist"));
         };
         if found.r_type() != SexpType::Dots {
             continue;
@@ -3464,13 +3669,17 @@ fn namespace_value<'s>(
 
 /// `getNamespaceValue(ns, name, exported)`.
 fn do_get_namespace_value<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let package = arguments.value(0);
+    if package.downcast::<Environment>().is_none() {
+        colon_symbol(context, package)?;
+    }
     let name = match handles::dense::<Str>(context, arguments.value(1))? {
         Some(name) if name.len() == 1 => name,
         _ => return Err(error("invalid 'name' argument")),
     };
     let symbol = handles::install_element(context, name, 0)?;
     let exported = handles::logical_scalar(context, arguments.value(2)) == 1;
-    namespace_lookup(context, arguments.value(0), symbol, exported)
+    namespace_lookup(context, package, symbol, exported)
 }
 
 /// `package::symbol` (or `:::` when not `exported`) for a package named by a symbol, with the

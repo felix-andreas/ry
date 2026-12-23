@@ -1,0 +1,48 @@
+[stdout]
+| [1] "invalid 'times' value"
+| [1] "invalid 'times' value"
+| integer(0)
+| [1] NA NA NA
+| integer(0)
+| integer(0)
+| character(0)
+| [1] "invalid 'times' value"
+| Date of length 0
+| [1] a b a b
+| Levels: a b
+| [1] a b b
+| Levels: a b
+| [1] "invalid 'times' value"
+| [1] a a
+| Levels: a
+| Date of length 0
+| [1] "invalid 'times' argument"
+| [1] NA NA NA
+| [1] "invalid 'length.out' value"
+| [1] "invalid 'length.out' value"
+| [1] a a
+| Levels: a
+| [1] a a
+| Levels: a
+| [1] "invalid 'times' value"
+| [1] "invalid 'times' value"
+| [1] a a
+| Levels: a
+| [1] "invalid type (NULL) for 'times' (must be a vector)"
+| [1] "invalid type (NULL) for 'times' (must be a vector)"
+| [1] "invalid type (NULL) for 'times' (must be a vector)"
+| [1] "invalid type (NULL) for 'times' (must be a vector)"
+| [1] "invalid 'length.out' value"
+| [1] "invalid 'length.out' value"
+| [1] "invalid 'length.out' value"
+| [1] 1 1 1
+| [1] "invalid type (builtin) for 'times' (must be a vector)"
+| [1] "invalid type (environment) for 'times' (must be a vector)"
+| [1] 1 2 1 2
+[messages]
+[warnings]
+- NAs introduced by coercion (in rep.int(factor("a"), "b"))
+[errors]
+[value]
+integer
+| c(1L, 2L, 1L, 2L)

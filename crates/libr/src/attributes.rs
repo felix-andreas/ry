@@ -4,13 +4,16 @@ use {
     crate::{
         Rboolean, Runtime,
         boundary::{ApiResult, Reachable, direct, enter, error},
-        globals::{R_ClassSymbol, R_DimNamesSymbol, R_DimSymbol, R_NamesSymbol, R_RowNamesSymbol},
+        globals::{
+            R_ClassSymbol, R_DimNamesSymbol, R_DimSymbol, R_NamesSymbol, R_RowNamesSymbol,
+            R_TspSymbol,
+        },
         runtime,
         strings::c_bytes,
         vectors::{coerce_vector, generic_length, integers, sexp_elt, xlength},
     },
     heap::object::{NA_INTEGER, Sexp, SexpType, gp},
-    interp::subset::{set_dimnames, set_row_names},
+    interp::subset::{checked_time_series, set_dimnames, set_row_names},
     std::ffi::{c_char, c_int},
 };
 
@@ -149,6 +152,11 @@ pub unsafe fn set_attrib(object: Sexp, name: Sexp, value: Sexp) -> ApiResult<Sex
     }
     if name == R_RowNamesSymbol.get() {
         return row_names_gets(object, value);
+    }
+    if name == R_TspSymbol.get() {
+        let value = checked_time_series(object, value)?;
+        install_attribute(object, name, value)?;
+        return Ok(value);
     }
     install_attribute(object, name, value)?;
     Ok(value)

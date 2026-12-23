@@ -1,0 +1,282 @@
+[stdout]
+| [1] 1
+| E nextn(list(1), 2) 'n' must have typeof(.) "integer" or "double" 
+| E nextn(1:3, factor(c("a", "b"))) invalid factors 
+| W nextn("a", "b") NAs introduced by coercion 
+| E nextn("a", "b") invalid factors 
+| E nextn(factor(character(0)), factor(character(0))) no factors 
+| E nextn(data.frame(a = 1), 2) 'n' must have typeof(.) "integer" or "double" 
+| E nextn(1, data.frame(a = 1)) invalid factors 
+| integer(0)
+| E nextn(1, integer(0)) no factors 
+| E nextn(5, 1) invalid factors 
+| E nextn(NA, 2) 'n' must have typeof(.) "integer" or "double" 
+| E nextn(5, NA) invalid factors 
+| E nextn(5, c(2, NA)) invalid factors 
+| E nextn(as.raw(1), 2) 'n' must have typeof(.) "integer" or "double" 
+| [1] 9
+| E nextn(TRUE, 2) 'n' must have typeof(.) "integer" or "double" 
+| [1] 32768
+| [1] 8
+| W nextn(as.raw(0:3), "sum") NAs introduced by coercion 
+| E nextn(as.raw(0:3), "sum") invalid factors 
+| E nextn(as.raw(3), list(1:2)) 'list' object cannot be coerced to type 'integer' 
+| E nextn(5, NULL) no factors 
+| integer(0)
+| E nextn(5, sum) cannot coerce type 'builtin' to vector of type 'integer' 
+| [1] 1
+| [1] 1
+| [1] Inf
+| [1] Inf
+| [1] NA
+| [1]  NA  NA Inf
+| [1] Inf
+| [1] 1.144463
+| [1] NA
+| [1] NA
+| [1] NA
+| [1] 1
+| [1] NA
+| numeric(0)
+| [1] 1.6361535 0.6019072
+| [1] 0.2079104
+| [1] 1.636153
+| [1] 1.636153
+| [1] Inf
+| [1] 0
+| W besselK(-1, 0) value out of range in 'bessel_k' 
+| W besselK(-1, 0) NaNs produced 
+| [1] NaN
+| [1] 0.1079819
+| [1] NA
+| [1] NA
+| [1] 1
+| [1] 1
+| E pmatch(c("a", "a"), "a", 1, NA) invalid 'duplicates.ok' argument 
+| [1] 1 2
+| [1] 1 2 3 4 5
+| E pmatch("a", "ab", duplicates.ok = NA) invalid 'duplicates.ok' argument 
+| E pmatch("a", "ab", duplicates.ok = "x") invalid 'duplicates.ok' argument 
+| [1] 1
+| [1] NA
+| [1] 1
+| [1] 1
+| [1] 1 2
+| [1] NA
+| W pmatch("a", "b", "z") NAs introduced by coercion 
+| [1] NA
+| [1]  1 64  2
+| [1] NA
+| W charmatch("a", "b", "z") NAs introduced by coercion 
+| [1] NA
+| [1] NA
+| [1] 0
+| [1] 1 1
+| E pmatch(1:3, 1:3, duplicates.ok = NULL) invalid 'duplicates.ok' argument 
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| named numeric(0)
+| attr(,"class")
+| [1] "z"
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+|      [,1]
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| E signif(w, m) invalid second argument of length 0 
+|     
+| [1,]
+| [2,]
+| [3,]
+| [4,]
+| [5,]
+| [6,]
+| [7,]
+| [8,]
+| numeric(0)
+| numeric(0)
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| numeric(0)

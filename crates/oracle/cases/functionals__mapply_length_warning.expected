@@ -1,0 +1,28 @@
+[stdout]
+| W: longer argument not a multiple of length of shorter |  mapply(FUN = f, ..., SIMPLIFY = FALSE) 
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| [[3]]
+| [1] 3
+| 
+| W: longer argument not a multiple of length of shorter |  mapply(function(a, b) a, 1:3, 1:2) 
+| [1] 1 2 3
+| list()
+| W: longer argument not a multiple of length of shorter |  mapply(function(a, b, c) a, 1:4, 1:2, 1:3) 
+| [1] 1 2 3 4
+| W: longer argument not a multiple of length of shorter |  mapply(function(...) 1, 1:7, 1:2, 1:3, 1:7) 
+| W: longer argument not a multiple of length of shorter |  mapply(function(...) 1, 1:7, 1:2, 1:3, 1:7) 
+| [1] 1 1 1 1 1 1 1
+| list()
+| W: longer argument not a multiple of length of shorter |  mapply(function(...) 1, structure(1:3, class = "zz"), 1:2) 
+| [1] 1 1 1
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| c(1, 1, 1)

@@ -98,7 +98,8 @@ GNU R's `tests/*.R` pin behaviors that come from its machine or implementation, 
   primitive call (`c`, `list`, `quote`, `return`) and breaks inside closure calls, `[` and list
   elements; `else` after a braced consequent starts its own line.
 - **Accepted divergences**: `fisher.test` beyond FEXACT's hash computes the p-value instead of
-  erroring; `gsub("\\b", ...)` skips TRE's re-match after an empty match; a bytes string pads by
+  erroring, until the search takes 5,000 steps or stores 25 paths per unit of `workspace` (every table of a
+  random sample that GNU R solves takes at most a third of those steps and 60% of those paths); `gsub("\\b", ...)` skips TRE's re-match after an empty match; a bytes string pads by
   its escaped width; `pf(x, 1, 1, ncp = 20, lower = FALSE, log = TRUE)` is the more precise
   -17.1486 (GNU R -17.1318, `d-p-q-r-tst-2` line 302).
 - **`nlminb` control ranges** are PORT's `DPARCK` checks (`iv[1]` names the failing position, so

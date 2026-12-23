@@ -363,7 +363,7 @@ pub struct MethodCache {
     names: FxHashMap<(Sexp, Sexp), Sexp>,
     rows: Vec<MethodRow>,
     pub s4: crate::methods::S4Cache,
-    /// The `.Group` NextMethod defines when there is no group: `""`, shared and not mutable.
+    /// The `.Group` of a method frame without a group: `""`, shared and not mutable.
     blank_group: Option<Sexp>,
     /// What was stored since the last collection. An older row's objects were marked by that
     /// collection and stay marked through a minor one, so a minor collection marks what this log
@@ -573,8 +573,8 @@ unsafe fn resolve_s3(
     // otherwise the remaining classes, which carry the whole vector as their `previous`
     // attribute unless a group generic dispatched.
     let generic = name_string(generic)?;
-    let group = if group == nil() {
-        nil()
+    let group_name = if group == nil() {
+        blank_group()?
     } else {
         name_string(group)?
     };
@@ -594,11 +594,22 @@ unsafe fn resolve_s3(
     let strings = MethodStrings {
         name,
         generic,
-        group,
+        group: group_name,
         classes,
         method,
     };
     Ok(Some(S3Method { function, strings }))
+}
+
+/// The `.Group` of a method that no group generic dispatched to: `""`.
+unsafe fn blank_group() -> R<Sexp> {
+    if let Some(blank) = interp().method_cache.blank_group {
+        return Ok(blank);
+    }
+    let blank = values::scalar_string_charsxp(values::blank_string())?;
+    blank.mark_not_mutable();
+    interp().method_cache.blank_group = Some(blank);
+    Ok(blank)
 }
 
 /// The method an S3 lookup found, with the values of the dispatch variables that depend on the
@@ -613,7 +624,7 @@ struct S3Method {
 struct MethodStrings {
     /// The method's name, a symbol.
     name: Sexp,
-    /// `.Generic`, `.Group` (or `NULL`), `.Class` and `.Method`.
+    /// `.Generic`, `.Group` (`""` without a group), `.Class` and `.Method`.
     generic: Sexp,
     group: Sexp,
     classes: Sexp,
@@ -932,16 +943,14 @@ type Vars = SmallVec<[(Sexp, Sexp); 6]>;
 
 unsafe fn dispatch_vars(strings: &MethodStrings, call_env: Sexp, def_env: Sexp) -> Vars {
     let symbols = symbols();
-    let vars = [
+    Vars::from_buf([
         (symbols.dot_generic, strings.generic),
         (symbols.dot_class, strings.classes),
         (symbols.dot_method, strings.method),
         (symbols.dot_generic_call_env, call_env),
         (symbols.dot_generic_def_env, def_env),
         (symbols.dot_group, strings.group),
-    ];
-    let count = if strings.group == nil() { 5 } else { 6 };
-    Vars::from_buf_and_len(vars, count)
+    ])
 }
 
 /// The classes from `index` on, as `.Class` holds them.
@@ -1009,7 +1018,9 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
     }
     // As in GNU R, the innermost call must be the generic's own: `UseMethod` in an argument
     // that another function forces, as in `try(UseMethod("f"))`, dispatches nothing.
-    let Some(position) = innermost_frame_of(env) else {
+    let frames = &interp().frames;
+    let innermost = frames.len().checked_sub(1);
+    let Some(position) = innermost.filter(|&position| frames[position].owns(env)) else {
         return Err(call.error("'UseMethod' used in an inappropriate fashion"));
     };
     let (frame_call, function) = {
@@ -1081,13 +1092,6 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
         env,
         value: result,
     }))
-}
-
-/// The position of the innermost frame when it is the call that runs in `env`.
-unsafe fn innermost_frame_of(env: Sexp) -> Option<usize> {
-    let frames = &interp().frames;
-    let position = frames.len().checked_sub(1)?;
-    frames[position].owns(env).then_some(position)
 }
 
 /// The `UseMethod` call `site`, whose first argument is the generic's name, from the slot frame
@@ -1477,17 +1481,8 @@ unsafe fn do_nextmethod(call: &Call<'_>) -> R<Sexp> {
     }
     let generic_string = generic.element(0);
     let generic_symbol = values::install_charsxp(generic_string)?;
-    // The next method's frame always gets `.Group`, empty when there is no group.
     let group = match read(symbols.dot_group)? {
-        group if group == unbound() => match interp().method_cache.blank_group {
-            Some(blank) => blank,
-            None => {
-                let blank = values::scalar_string_charsxp(values::blank_string())?;
-                blank.mark_not_mutable();
-                interp().method_cache.blank_group = Some(blank);
-                blank
-            }
-        },
+        group if group == unbound() => blank_group()?,
         group => group,
     };
     if group.kind() != SexpType::String || length(group) != 1 {
@@ -2967,7 +2962,11 @@ unsafe fn this_generic(name: Sexp) -> R<Sexp> {
 
 unsafe fn do_set_s4_object(call: &Call<'_>) -> R<Sexp> {
     let object = call.arg(0);
-    let flag = values::as_logical_scalar(call.arg(1)) == 1;
+    let flag = values::strict_flag(call.arg(1), call.call)?;
+    // `complete` is read as an integer, 2 asking for the S3 value or nothing.
+    if values::as_integer_scalar_warning(call.arg(2))? == crate::NA_INTEGER {
+        return Err(error("invalid 'complete' argument"));
+    }
     let result = if values::maybe_shared(object) {
         values::shallow_duplicate(object)?
     } else {

@@ -1,0 +1,23 @@
+# `:` with several elements, and objects printed within lists.
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+x <- structure(c("a","b"), class="tagged"); x[c("b","b")] <- list(1, NULL)
+is.object(x); x
+list(x)
+list(a=list(x, 1))
+y <- x; y[1] <- list(2); is.object(y); list(y)
+str(x)
+z <- as.raw(rep(255,17)); w <- 1:3
+t(z:w)
+t(w:z)
+t(1:w)
+t(as.raw(1):w)
+t(w:w)
+v <- array(rep_len(c("", "a"),10),c(2,1,5))
+t(v:w)
+t(c("1","2"):w)
+t(c("1","a"):w)
+t(c("a","1"):w)
+f <- factor(1:2); t(f:w)
+t(w:"a"); t(w:"1")
+x <- 1:3; t(attr(x, "comment") <- 1); t(comment(x) <- 1); t(structure(1, comment=2)); t(attributes(x) <- list(comment=3))
+t(setattr <- 1)

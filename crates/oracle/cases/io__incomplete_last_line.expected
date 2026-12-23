@@ -1,0 +1,163 @@
+[stdout]
+| -- a,b 
+| [1] a b
+| <0 rows> (or 0-length row.names)
+|    V1
+| 1 a,b
+| [1] a b
+| <0 rows> (or 0-length row.names)
+|   V1 V2
+| 1  a  b
+| [1] "a,b"
+| [1] 2
+| -- a,b 1,2 
+|   a b
+| 1 1 2
+|    V1
+| 1 a,b
+| 2 1,2
+|   a b
+| 1 1 2
+|   V1 V2
+| 1  a  b
+| 2  1  2
+| [1] "a,b" "1,2"
+| [1] 2 2
+| -- a,b 1,"2 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+|     V1
+| 1  a,b
+| 2 1,"2
+| E read.table(text = x, header = TRUE, sep = ",") incomplete final line found by readTableHeader on 'text' 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| [1] "a,b"   "1,\"2"
+| [1]  2 NA  2
+| -- a "1 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x) incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x, header = TRUE, sep = ",") incomplete final line found by readTableHeader on 'text' 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| W scan(text = x, what = "", quiet = TRUE) EOF within quoted string 
+| [1] "a"   "1\n"
+| [1]  1 NA  1
+| --  
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| E read.table(text = x) no lines available in input 
+| E read.table(text = x, header = TRUE, sep = ",") no lines available in input 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| character(0)
+| NULL
+| --  
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| E read.table(text = x) no lines available in input 
+| E read.table(text = x, header = TRUE, sep = ",") no lines available in input 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  no lines available in input 
+| character(0)
+| NULL
+| -- a 1 "2 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x) incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x, header = TRUE, sep = ",") incomplete final line found by readTableHeader on 'text' 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| W scan(text = x, what = "", quiet = TRUE) EOF within quoted string 
+| [1] "a"   "1"   "2\n"
+| [1]  1  1 NA  1
+| -- a
+| b 
+|   a
+| 1 b
+|   V1
+| 1  a
+| 2  b
+|   a
+| 1 b
+|   V1
+| 1  a
+| 2  b
+| [1] "a" "b"
+| [1] 1 1
+| -- a 1 2 3 4 '5 
+|    a
+| 1  1
+| 2  2
+| 3  3
+| 4  4
+| 5 '5
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+|    V1
+| 1   a
+| 2   1
+| 3   2
+| 4   3
+| 5   4
+| 6 5\n
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+|   a
+| 1 1
+| 2 2
+| 3 3
+| 4 4
+| 5 5
+|   V1
+| 1  a
+| 2  1
+| 3  2
+| 4  3
+| 5  4
+| 6 '5
+| W scan(text = x, what = "", quiet = TRUE) EOF within quoted string 
+| [1] "a"   "1"   "2"   "3"   "4"   "5\n"
+| [1]  1  1  1  1  1 NA  1
+| -- "a 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x) incomplete final line found by readTableHeader on 'text' 
+| E read.table(text = x, header = TRUE, sep = ",") incomplete final line found by readTableHeader on 'text' 
+| E read.table(file = file, header = header, sep = sep, quote = quote,  incomplete final line found by readTableHeader on 'text' 
+| W scan(text = x, what = "", quiet = TRUE) EOF within quoted string 
+| [1] "a\n"
+| [1] NA  1
+| -- a,b 1,2 3,4 5,6 7,8 9,10 "11,2 
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+|        a  b
+| 1      1  2
+| 2      3  4
+| 3      5  6
+| 4      7  8
+| 5      9 10
+| 6 11,2\n NA
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+|       V1
+| 1    a,b
+| 2    1,2
+| 3    3,4
+| 4    5,6
+| 5    7,8
+| 6   9,10
+| 7 11,2\n
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  number of items read is not a multiple of the number of columns 
+|        a  b
+| 1      1  2
+| 2      3  4
+| 3      5  6
+| 4      7  8
+| 5      9 10
+| 6 11,2\n NA
+| W scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  EOF within quoted string 
+|       V1 V2
+| 1      a  b
+| 2      1  2
+| 3      3  4
+| 4      5  6
+| 5      7  8
+| 6      9 10
+| 7 11,2\n   
+| W scan(text = x, what = "", quiet = TRUE) EOF within quoted string 
+| [1] "a,b"    "1,2"    "3,4"    "5,6"    "7,8"    "9,10"   "11,2\n"
+| [1]  2  2  2  2  2  2 NA  1
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -28,7 +28,7 @@ use {
     heap::{
         Heap,
         handle::Reroot,
-        object::{NA_INTEGER, Sexp, SexpType, gp},
+        object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp},
         strings::Encoding,
     },
     smallvec::SmallVec,
@@ -230,6 +230,20 @@ pub fn first_string<'a>(_context: &'a mut Cx<'_>, value: Local<'_>) -> Option<Co
     unsafe { values::first_string(value.raw()) }
 }
 
+/// [`values::require_flag`]: an argument that must be `TRUE` or `FALSE`, named in the error.
+pub fn required_flag(context: &mut Cx<'_>, value: Local<'_>, name: &str) -> R<bool> {
+    match logical_scalar(context, value) {
+        NA_LOGICAL => Err(error(format!("invalid '{name}' argument"))),
+        flag => Ok(flag != 0),
+    }
+}
+
+/// [`values::strict_flag`] of a builtin's argument.
+pub fn strict_flag(_context: &mut Cx<'_>, arguments: &Args<'_, '_>, index: usize) -> R<bool> {
+    // SAFETY: as for `logical_scalar`, and the call is rooted for as long as its arguments.
+    unsafe { values::strict_flag(arguments.value(index).raw(), arguments.expression().raw()) }
+}
+
 /// The first element as a logical: `NA` for an empty vector or a type with no logical reading.
 #[inline]
 pub fn logical_scalar(_context: &mut Cx<'_>, value: Local<'_>) -> i32 {
@@ -338,6 +352,14 @@ pub fn integer_scalar_warning(_context: &mut Cx<'_>, value: Local<'_>) -> R<i32>
     // SAFETY: the value is rooted, and a warning may run a calling handler, which `&mut Cx`
     // permits.
     unsafe { values::as_integer_scalar_warning(value.raw()) }
+}
+
+/// GNU R's `asVecSize`: a vector length from the first element of a number or string, or -1 for
+/// any other value, which the caller refuses.
+pub fn vector_size(_context: &mut Cx<'_>, value: Local<'_>) -> R<i64> {
+    // SAFETY: the value is rooted, and a warning may run a calling handler, which `&mut Cx`
+    // permits.
+    unsafe { crate::random::vector_size(value.raw()) }
 }
 
 /// The shared `TRUE`, `FALSE` or `NA` the heap keeps for as long as it lives.
@@ -862,8 +884,11 @@ unsafe fn install_raw<'s>(_context: &mut Cx<'s>, name: Sexp) -> R<Local<'s, Symb
     let symbol = unsafe {
         if name.has_gp(gp::ASCII) && name.has_gp(gp::CACHED) && name.length() > 0 {
             crate::heap().install_char(name)?
+        } else if name == values::na_string() {
+            values::install("NA")?
         } else {
-            values::install_charsxp_text(name)?
+            values::refuse_bytes_in(name)?;
+            values::install(&values::char_str(name))?
         }
     };
     // SAFETY: both calls return a symbol, and the symbol table keeps every symbol alive.
@@ -1188,6 +1213,13 @@ pub fn is_bytes(chars: Gc<'_, Chars>) -> bool {
     chars.has_mark(gp::BYTES)
 }
 
+/// Fails as GNU R does when a builtin that needs the characters of `strings` finds one declared
+/// as bytes and not ASCII. A value that is no character vector passes.
+pub fn refuse_bytes(_context: &Cx<'_>, strings: Local<'_>) -> R<()> {
+    // SAFETY: the vector is rooted, and reading its strings allocates nothing the caller holds.
+    unsafe { values::refuse_bytes(strings.raw()) }
+}
+
 /// The truelength of `chars`, which code such as data.table's C uses to mark the strings it has
 /// seen, and `make.unique` too.
 #[inline]
@@ -1291,7 +1323,7 @@ pub fn set_attribute_named<T: Vector>(
 /// Whether `value` has no attribute and no tags that read as names, which is the common case
 /// a caller tests inline before it pays the call to [`copy_named`].
 #[inline]
-fn is_bare(context: &Cx<'_>, value: Local<'_>) -> bool {
+pub fn is_bare(context: &Cx<'_>, value: Local<'_>) -> bool {
     !matches!(value.r_type(), SexpType::Pairlist | SexpType::Language)
         && value.attributes(context).r_type() == SexpType::Nil
 }
@@ -2284,6 +2316,23 @@ pub fn clear_attributes<'s, T: Kind>(
             raw.set_gp_bits(gp::S4_OBJECT, true);
         }
     }
+}
+
+/// `value` coerced to another type `kind` for an assignment, held alone by the caller. An
+/// assignment that turns an atomic vector into a list drops its class and keeps the object bit,
+/// as in GNU R, where `is.object` of the list is true.
+pub fn coerce_target<'s>(context: &mut Cx<'s>, value: Local<'s>, kind: SexpType) -> R<Owned<'s>> {
+    let converted = coerce(context, value, kind)?;
+    let converted = match unreferenced(converted) {
+        Some(converted) if !converted.get().is(value) => converted,
+        _ => shallow_copy(context, converted)?,
+    };
+    // SAFETY: the caller owns the copy, and the write changes one flag of its header.
+    unsafe {
+        let mark = value.raw().is_object();
+        converted.get().raw().set_object(mark);
+    }
+    Ok(converted)
 }
 
 /// Sets the S4 bit of `object`, which `isS4` reads.
@@ -4652,23 +4701,14 @@ pub fn is_unbound(value: impl Pointer<Value>) -> bool {
 /// it ends.
 #[inline]
 pub fn mark_assigned(_context: &Cx<'_>, binding: impl Pointer<Binding>) {
-    // SAFETY: the cell is live, and the write changes two flags of its header.
-    unsafe {
-        binding
-            .raw()
-            .set_gp_bits(gp::BINDING_MISSING | gp::BINDING_ABSENT, false)
-    }
+    set_header_bits(binding, gp::BINDING_MISSING | gp::BINDING_ABSENT, false);
 }
 
 /// Marks `binding` as holding a missing argument, which `missing()` reports, and as absent
 /// when the call supplied nothing for it.
 pub fn mark_missing(_context: &Cx<'_>, binding: impl Pointer<Binding>, absent: bool) {
-    // SAFETY: the cell is live, and the writes change two flags of its header.
-    unsafe {
-        let raw = binding.raw();
-        raw.set_gp_bits(gp::BINDING_MISSING, true);
-        raw.set_gp_bits(gp::BINDING_ABSENT, absent);
-    }
+    set_header_bits(binding, gp::BINDING_MISSING, true);
+    set_header_bits(binding, gp::BINDING_ABSENT, absent);
 }
 
 /// `symbol <- value` in `environment`, whose own frame binds `symbol` to `binding`, or not at
@@ -4786,21 +4826,25 @@ pub fn bound_symbols(
 
 /// Locks or unlocks `binding` against assignment.
 pub fn set_binding_locked(binding: impl Pointer<Binding>, locked: bool) {
-    // SAFETY: the cell is live, and the flag is a bit of its header that no reader keeps
-    // across a change.
-    unsafe { binding.raw().set_gp_bits(gp::BINDING_LOCKED, locked) }
+    set_header_bits(binding, gp::BINDING_LOCKED, locked);
 }
 
 /// Makes reading `binding` call the function it holds.
 pub fn make_binding_active(binding: impl Pointer<Binding>) {
-    // SAFETY: as for `set_binding_locked`.
-    unsafe { binding.raw().set_gp_bits(gp::ACTIVE_BINDING, true) }
+    set_header_bits(binding, gp::ACTIVE_BINDING, true);
 }
 
 /// Locks the frame of `environment` against new bindings.
 pub fn lock_frame(environment: impl Pointer<Environment>) {
-    // SAFETY: as for `set_binding_locked`.
-    unsafe { environment.raw().set_gp_bits(gp::FRAME_LOCKED, true) }
+    set_header_bits(environment, gp::FRAME_LOCKED, true);
+}
+
+/// Sets or clears flags in the header of a binding or an environment.
+#[inline]
+fn set_header_bits<T: Kind>(object: impl Pointer<T>, bits: u16, on: bool) {
+    // SAFETY: the object is live, and the flags are bits of its header that no reader keeps
+    // across a change.
+    unsafe { object.raw().set_gp_bits(bits, on) }
 }
 
 /// Binds `symbol` to `value` in the base environment, writing through a locked binding.
@@ -7000,6 +7044,6 @@ pub fn write_stderr(context: &mut Cx<'_>, text: &[u8]) -> R<()> {
     // before the write, which may allocate too.
     unsafe {
         let file = rooted(context, connections::stderr_connection()?);
-        connections::cat_text(file.raw(), text)
+        connections::cat_pieces(file.raw(), text, &[])
     }
 }

@@ -1,0 +1,32 @@
+[stdout]
+|  [1] FALSE FALSE  TRUE FALSE FALSE  TRUE FALSE FALSE  TRUE FALSE
+|  [1] FALSE FALSE  TRUE FALSE FALSE  TRUE FALSE FALSE  TRUE FALSE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE  TRUE FALSE FALSE FALSE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE  TRUE FALSE FALSE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE
+|  [1]  TRUE  TRUE  TRUE  TRUE  TRUE  TRUE FALSE FALSE  TRUE  TRUE
+|  [1] FALSE FALSE FALSE FALSE FALSE  TRUE FALSE FALSE  TRUE FALSE
+|  [1]  TRUE  TRUE  TRUE  TRUE  TRUE  TRUE  TRUE FALSE  TRUE  TRUE
+|  [1]  TRUE  TRUE FALSE  TRUE  TRUE FALSE FALSE FALSE FALSE  TRUE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE  TRUE  TRUE FALSE FALSE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE  TRUE FALSE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE
+|          ²          ½          ٠         ㉘          ⁴          é            
+|      "ERR"      "ERR" "a٠ <- ٠1"      "ERR"      "ERR" "aé <- é1"   "a <- 1" 
+|     \u2028          ǅ           ̀ 
+|      "ERR" "aǅ <- ǅ1"      "ERR" 
+| [1] "f(1, 2)"
+| [1] "f(1, 2)"
+| [1] "f(1, 2)"
+| [1] "f(1, 2)"
+| [1] "ERR"
+| [1] "ERR"
+| [1] "ERR"
+|  [1] "a." "a." "a٠" "a." "a." "aé" "a." "a." "aǅ" "a."
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| c("a.", "a.", "a٠", "a.", "a.", "aé", "a.", "a.", "aǅ", "a."
+| )

@@ -2429,7 +2429,11 @@ unsafe fn wrapper_inspect(
     Ok(true)
 }
 
+/// GNU R writes a wrapper that vouches for nothing as the ordinary vector it wraps.
 unsafe fn wrapper_state(object: Sexp) -> ApiResult<Option<Sexp>> {
+    if !object.car().is_altrep() && wrapper_metadata(object) == (UNKNOWN_SORTEDNESS, 0) {
+        return Ok(None);
+    }
     Ok(Some(runtime().heap.cons(object.car(), object.cdr())?))
 }
 

@@ -1,0 +1,18 @@
+# What `scan()` leaves unread on an open connection, nuls included, is there for the next reader.
+setwd(tempdir()); options(warn = 1)
+writeLines(c("a b","c d","e f","g h","i j"),"f")
+con <- file("f","rt"); print(scan(con,"",nlines=1,quiet=TRUE)); print(pushBackLength(con)); print(seek(con)); print(readLines(con,1)); print(seek(con)); invisible(seek(con,0)); print(scan(con,"",nlines=1,quiet=TRUE)); print(readLines(con)); close(con)
+con <- file("f","rt"); pushBack(c("x y","z w"),con); print(scan(con,"",nlines=1,quiet=TRUE)); print(pushBackLength(con)); print(scan(con,"",nlines=2,quiet=TRUE)); print(pushBackLength(con)); print(readLines(con)); print(readLines(con)); close(con)
+writeBin(charToRaw("a\r\nb c\rd\r"),"f"); con <- file("f","rt"); print(readLines(con,1)); print(scan(con,"",quiet=TRUE,nlines=1)); print(readLines(con)); print(readLines(con)); print(scan(con,"",quiet=TRUE)); cat("new\n",file="f",append=TRUE); print(readLines(con)); close(con)
+con <- textConnection("a b\nc d\n1 2"); print(scan(con,"",nlines=1,quiet=TRUE)); print(scan(con,"",nlines=1,quiet=TRUE)); print(scan(con,1,nlines=1,quiet=TRUE)); close(con)
+con <- gzfile("g","wt"); writeLines(c("a b","c d","e f"),con); close(con)
+con <- gzfile("g","rt"); print(scan(con,"",nlines=1,quiet=TRUE)); print(seek(con)); print(readLines(con)); close(con)
+con <- pipe("printf 'a b\\nc d\\n'","r"); print(scan(con,"",nlines=1,quiet=TRUE)); print(readLines(con)); close(con)
+h <- function(b, n) { writeBin(b,"f"); con <- file("f","rt"); on.exit(close(con)); invisible(.External(utils:::C_readtablehead, con, n, "#", TRUE, "\"'", "", FALSE)); print(readLines(con)) }
+h(charToRaw("a\nb\nc"), 2L)
+h(as.raw(c(97,10,98,10,0,0,99)), 2L)
+h(as.raw(c(97,10,98,10,0,0,99,10)), 2L)
+h(as.raw(c(97,13,98,10,0,0,99,10)), 2L)
+h(as.raw(c(97,13,98,10,99,10)), 2L)
+h(as.raw(c(97,13,98,10,99,10)), 1L)
+h(as.raw(c(97,10,0,10,99,10)), 2L)

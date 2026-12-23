@@ -1,0 +1,14 @@
+[stdout]
+| [1] "invalid 'file' argument"
+| [1] "invalid filename argument"
+| [1] "invalid first filename"
+| [1] "invalid filename argument"
+| [1] "invalid 'file' argument"
+| [1] "invalid 'file' argument"
+| logical(0)
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| logical(0)

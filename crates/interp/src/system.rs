@@ -36,6 +36,20 @@ use {
     },
 };
 
+/// The builtin `$function`, which reads its strings as text, so it refuses one declared as bytes
+/// in any argument before it runs.
+macro_rules! translated {
+    ($function:path) => {{
+        unsafe fn entry(call: &Call<'_>) -> R<Sexp> {
+            for index in 0..call.args.len() {
+                values::refuse_bytes(call.arg(index))?;
+            }
+            $function(call)
+        }
+        entry
+    }};
+}
+
 pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryThreadPoolStarted", 0, safe!(do_thread_pool_started)),
     builtin(".ry_view", 2, do_ry_view).invisible(),
@@ -51,7 +65,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("setNumMathThreads", 1, |_| unsafe { scalar_integer(1) }),
     internal("setMaxNumMathThreads", 1, |_| unsafe { scalar_integer(1) }),
     internal("isatty", 1, |call| unsafe {
-        let descriptor = values::as_integer_scalar(call.arg(0));
+        let descriptor = values::as_integer_scalar_warning(call.arg(0))?;
         scalar_bool(descriptor >= 0 && libc::isatty(descriptor) == 1)
     }),
     internal("readRenviron", 1, do_read_renviron).invisible(),
@@ -90,14 +104,14 @@ pub const BUILTINS: &[BuiltinDef] = &[
         values::integer_vector(&[])
     }),
     internal("file.symlink", 2, |call| unsafe {
-        link_paths(call, |from, to| {
-            crate::platform::symlink(Path::new(from), Path::new(to)).is_ok()
+        link_paths(call, "symlink", |from, to| {
+            crate::platform::symlink(Path::new(from), Path::new(to))
         })
     }),
     internal("file.link", 2, |call| unsafe {
-        link_paths(call, |from, to| std::fs::hard_link(from, to).is_ok())
+        link_paths(call, "link", |from, to| std::fs::hard_link(from, to))
     }),
-    internal("setFileTime", 2, do_sys_set_file_time).invisible(),
+    internal("setFileTime", 2, translated!(do_sys_set_file_time)).invisible(),
     // GNU R's `R_ShowFiles` sends each header, a blank line, the file and a newline through the
     // pager; ry's console is the pager, so the same text goes to the console.
     internal("file.show", 5, |call| unsafe {
@@ -145,7 +159,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("R.home", 0, |_| unsafe { scalar_string(&r_home()) }),
     internal("Sys.getenv", 2, do_sys_getenv),
     internal("Sys.setenv", 2, do_sys_setenv).invisible(),
-    internal("Sys.unsetenv", 1, do_sys_unsetenv).invisible(),
+    internal("Sys.unsetenv", 1, translated!(do_sys_unsetenv)).invisible(),
     internal("commandArgs", 0, |_| unsafe {
         string_vector(&interp().command_args)
     }),
@@ -166,18 +180,22 @@ pub const BUILTINS: &[BuiltinDef] = &[
         scalar_string(&text)
     }),
     internal("file.exists", 1, |call| unsafe {
-        map_paths(call, |path| Path::new(path).exists())
+        map_paths(call, "invalid 'file' argument", |path| {
+            Path::new(path).exists()
+        })
     }),
     internal("dir.exists", 1, |call| unsafe {
-        map_paths(call, |path| Path::new(path).is_dir())
+        map_paths(call, "invalid filename argument", |path| {
+            Path::new(path).is_dir()
+        })
     }),
-    internal("file.info", 2, do_file_info),
-    internal("list.files", -1, do_list_files),
-    internal("list.dirs", 3, do_list_dirs),
-    internal("normalizePath", 3, do_normalize_path),
+    internal("file.info", 2, translated!(do_file_info)),
+    internal("list.files", -1, translated!(do_list_files)),
+    internal("list.dirs", 3, translated!(do_list_dirs)),
+    internal("normalizePath", 3, translated!(do_normalize_path)),
     internal("path.expand", 1, |call| unsafe {
         if call.arg(0).kind() != SexpType::String {
-            return Err(call.error("invalid 'path' argument"));
+            return Err(error("invalid 'path' argument"));
         }
         map_strings(call, crate::connections::expand_path)
     }),
@@ -189,30 +207,44 @@ pub const BUILTINS: &[BuiltinDef] = &[
             dir_name(&crate::connections::expand_path(path), cfg!(windows))
         })
     }),
-    internal("file.path", 2, do_file_path),
+    internal("file.path", 2, safe!(do_file_path)),
     internal("tempfile", 3, do_tempfile),
     internal("tempdir", 1, do_tempdir),
-    internal("unlink", 4, do_unlink).invisible(),
+    internal("unlink", 4, translated!(do_unlink)).invisible(),
     internal("file.remove", 1, |call| unsafe {
-        map_paths(call, |path| std::fs::remove_file(path).is_ok())
+        map_files(call, "invalid first filename", true, "remove", |path| {
+            // As C's `remove()`, which also removes an empty directory.
+            if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+                std::fs::remove_dir(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+        })
     }),
-    internal("file.rename", 2, do_file_rename),
+    internal("file.rename", 2, translated!(do_file_rename)),
     internal("file.create", 2, |call| unsafe {
-        map_paths(call, |path| std::fs::write(path, b"").is_ok())
+        let show_warnings = values::as_logical_scalar(call.arg(1)) == 1;
+        map_files(
+            call,
+            "invalid filename argument",
+            show_warnings,
+            "create",
+            |path| std::fs::write(path, b""),
+        )
     }),
-    internal("file.append", 2, do_file_append),
-    internal("file.copy", 6, do_file_copy),
-    internal("dir.create", 4, do_dir_create).invisible(),
-    internal("file.access", 2, do_file_access),
+    internal("file.append", 2, translated!(do_file_append)),
+    internal("file.copy", 6, translated!(do_file_copy)),
+    internal("dir.create", 4, translated!(do_dir_create)).invisible(),
+    internal("file.access", 2, translated!(do_file_access)),
     internal("getwd", 0, |_| unsafe {
         scalar_string(&working_directory())
     }),
-    internal("setwd", 1, do_setwd).invisible(),
-    internal("Sys.glob", 2, do_sys_glob),
-    internal("Sys.readlink", 1, do_sys_readlink),
+    internal("setwd", 1, translated!(do_setwd)).invisible(),
+    internal("Sys.glob", 2, translated!(do_sys_glob)),
+    internal("Sys.readlink", 1, translated!(do_sys_readlink)),
     internal("Sys.which", 1, do_sys_which),
     internal("ryOsVersion", 0, do_os_version),
-    internal("Sys.chmod", 3, do_sys_chmod).invisible(),
+    internal("Sys.chmod", 3, translated!(do_sys_chmod)).invisible(),
     internal("Sys.umask", 1, do_sys_umask).keep_visibility(),
     internal("Sys.getpid", 0, |_| unsafe {
         scalar_integer(std::process::id() as i32)
@@ -227,7 +259,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("Sys.localeconv", 0, do_sys_localeconv),
     internal("Sys.sleep", 1, |call| unsafe {
         {
-            let seconds = values::as_real_scalar(call.arg(0));
+            let seconds = values::as_real_scalar_warning(call.arg(0))?;
             if seconds.is_nan() || seconds < 0.0 {
                 return Err(error("invalid 'time' value"));
             }
@@ -261,12 +293,12 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("mem.maxVSize", 1, |_| unsafe { scalar_real(f64::INFINITY) }),
     internal("mem.maxNSize", 1, |_| unsafe { scalar_real(f64::INFINITY) }),
     internal("quit", 3, do_quit),
-    internal("system", -1, do_system).keep_visibility(),
+    internal("system", -1, translated!(do_system)).keep_visibility(),
     internal("Cstack_info", 0, |_| unsafe { cstack_info() }),
     internal("setTimeLimit", 3, |call| unsafe {
         crate::time_limits::set_time_limit(
-            values::as_real_scalar(call.arg(0)),
-            values::as_real_scalar(call.arg(1)),
+            values::as_real_scalar_warning(call.arg(0))?,
+            values::as_real_scalar_warning(call.arg(1))?,
             values::as_logical_scalar(call.arg(2)) == 1,
         );
         Ok(nil())
@@ -274,15 +306,17 @@ pub const BUILTINS: &[BuiltinDef] = &[
     .invisible(),
     internal("setSessionTimeLimit", 2, |call| unsafe {
         crate::time_limits::set_session_time_limit(
-            values::as_real_scalar(call.arg(0)),
-            values::as_real_scalar(call.arg(1)),
+            values::as_real_scalar_warning(call.arg(0))?,
+            values::as_real_scalar_warning(call.arg(1))?,
         );
         Ok(nil())
     })
     .invisible(),
     internal("reg.finalizer", 3, do_reg_finalizer),
     internal("traceback", 1, |call| unsafe {
-        crate::conditions::traceback_calls(values::as_integer_scalar(call.arg(0)).max(0) as usize)
+        crate::conditions::traceback_calls(
+            values::as_integer_scalar_warning(call.arg(0))?.max(0) as usize
+        )
     }),
     internal(".traceback", 1, |_| Ok(nil())),
     internal("Sys.setFileTime", 2, |_| unsafe { scalar_bool(true) }).invisible(),
@@ -291,34 +325,30 @@ pub const BUILTINS: &[BuiltinDef] = &[
     builtin("enc2native", 1, do_enc2native),
     builtin("enc2utf8", 1, do_enc2utf8),
     internal("iconv", 6, do_iconv),
-    internal("validUTF8", 1, do_valid_utf8),
-    internal("validEnc", 1, |call| unsafe {
-        map_strings_bool(call, |_| true)
-    }),
+    internal("validUTF8", 1, valid_strings::<0>),
+    internal(
+        "validEnc",
+        1,
+        valid_strings::<{ heap::object::gp::LATIN1 | heap::object::gp::BYTES }>,
+    ),
     internal("as.POSIXlt", 2, do_as_posixlt),
     internal("as.POSIXct", 2, safe!(do_as_posixct)),
     internal("format.POSIXlt", -1, safe!(do_format_posixlt)),
-    internal("strptime", 3, do_strptime),
+    internal("strptime", 3, translated!(do_strptime)),
     internal("Date2POSIXlt", 2, do_date_to_posixlt),
     internal("POSIXlt2Date", 1, safe!(do_posixlt_to_date)),
     internal("balancePOSIXlt", 3, |call| unsafe {
-        balance_posixlt(
-            call.arg(0),
-            values::is_true(call.arg(1)),
-            values::is_true(call.arg(2)),
-        )
+        let flag = |index: usize, name: &str| match values::as_logical_scalar(call.arg(index)) {
+            NA_LOGICAL => Err(error(format!("invalid '{name}' argument"))),
+            flag => Ok(flag != 0),
+        };
+        let fill_only = flag(1, "fill.only")?;
+        let classed = flag(2, "classed")?;
+        balance_posixlt(call.arg(0), fill_only, classed)
     }),
     builtin("unCfillPOSIXlt", 1, |call| unsafe {
-        let balanced = get_attr(call.arg(0), values::install("balanced")?);
         // The result is unclassed, which lets `lapply` iterate over the fields.
-        if balanced != nil() && values::as_logical_scalar(balanced) == 1 {
-            require_posixlt(call.arg(0))?;
-            let result = values::shallow_duplicate(call.arg(0))?;
-            values::remove_attr(result, symbols().class);
-            Ok(result)
-        } else {
-            balance_posixlt(call.arg(0), true, false)
-        }
+        balance_posixlt(call.arg(0), true, false)
     }),
     // Without an attached debug adapter, `browser()` continues as it does in a non-interactive
     // GNU R session, which `R CMD check` and testthat turn into an error.
@@ -343,7 +373,10 @@ pub const BUILTINS: &[BuiltinDef] = &[
         scalar_string(&session_zone_name())
     }),
     internal("bindtextdomain", 2, do_bindtextdomain),
-    internal("gettext", 3, |call| Ok(call.arg(1))),
+    internal("gettext", 3, |call| {
+        check_domain(call.arg(0))?;
+        Ok(call.arg(1))
+    }),
     internal("ngettext", 4, do_ngettext),
     internal("enc2native", 1, do_enc2native),
     internal("crc64", 1, |call| unsafe {
@@ -693,9 +726,10 @@ fn first_program_file(
 
 unsafe fn map_strings(call: &Call<'_>, function: impl Fn(&str) -> String) -> R<Sexp> {
     let paths = call.arg(0);
-    if paths.kind() != SexpType::String && paths != nil() {
-        return Err(call.error("a character vector argument expected"));
+    if paths.kind() != SexpType::String {
+        return Err(error("a character vector argument expected"));
     }
+    values::refuse_bytes(paths)?;
     let count = length(paths);
     let result = alloc(SexpType::String, count)?;
     for index in 0..count {
@@ -714,7 +748,7 @@ unsafe fn map_strings(call: &Call<'_>, function: impl Fn(&str) -> String) -> R<S
 unsafe fn do_sys_readlink(call: &Call<'_>) -> R<Sexp> {
     let paths = call.arg(0);
     if paths.kind() != SexpType::String {
-        return Err(call.error("invalid 'paths' argument"));
+        return Err(error("invalid 'paths' argument"));
     }
     let count = length(paths);
     let result = alloc(SexpType::String, count)?;
@@ -736,19 +770,13 @@ unsafe fn do_sys_readlink(call: &Call<'_>) -> R<Sexp> {
     Ok(result)
 }
 
-unsafe fn map_strings_bool(call: &Call<'_>, function: impl Fn(&str) -> bool) -> R<Sexp> {
-    let strings = call.arg(0);
-    let count = length(strings);
-    let result = alloc(SexpType::Logical, count)?;
-    for index in 0..count {
-        values::ints_mut(result)[index] =
-            values::string_at(strings, index).is_some_and(|text| function(&text)) as i32;
-    }
-    Ok(result)
-}
-
-unsafe fn map_paths(call: &Call<'_>, function: impl Fn(&str) -> bool) -> R<Sexp> {
+/// One logical per path of the first argument; `refusal` is the error for one that holds none.
+unsafe fn map_paths(call: &Call<'_>, refusal: &str, function: impl Fn(&str) -> bool) -> R<Sexp> {
     let paths = call.arg(0);
+    if paths.kind() != SexpType::String {
+        return Err(error(refusal));
+    }
+    values::refuse_bytes(paths)?;
     let count = length(paths);
     let result = alloc(SexpType::Logical, count)?;
     for index in 0..count {
@@ -760,15 +788,51 @@ unsafe fn map_paths(call: &Call<'_>, function: impl Fn(&str) -> bool) -> R<Sexp>
     Ok(result)
 }
 
+/// [`map_paths`] for a change to each file, warning of the ones that fail with what the change
+/// is called.
+unsafe fn map_files(
+    call: &Call<'_>,
+    refusal: &str,
+    show_warnings: bool,
+    verb: &str,
+    change: impl Fn(&str) -> std::io::Result<()>,
+) -> R<Sexp> {
+    let paths = call.arg(0);
+    if paths.kind() != SexpType::String {
+        return Err(error(refusal));
+    }
+    values::refuse_bytes(paths)?;
+    let result = alloc(SexpType::Logical, length(paths))?;
+    for index in 0..length(paths) {
+        let Some(path) = values::string_at(paths, index) else {
+            values::ints_mut(result)[index] = 0;
+            continue;
+        };
+        let changed = change(&crate::connections::expand_path(&path));
+        values::ints_mut(result)[index] = changed.is_ok() as i32;
+        if let Err(failure) = changed
+            && show_warnings
+        {
+            crate::conditions::warning(format!(
+                "cannot {verb} file '{path}', reason '{}'",
+                crate::connections::os_message(&failure)
+            ))?;
+        }
+    }
+    Ok(result)
+}
+
 /// `file.append(file1, file2)`: appends each `file2` to the recycled `file1`, reporting per pair
 /// whether it succeeded. A missing or unreadable `file2` is a failure, not an error.
 unsafe fn do_file_append(call: &Call<'_>) -> R<Sexp> {
     let (targets, sources) = (call.arg(0), call.arg(1));
-    if targets.kind() != SexpType::String || sources.kind() != SexpType::String {
-        return Err(call.error("invalid 'file' argument"));
+    for (paths, name) in [(targets, "file1"), (sources, "file2")] {
+        if paths.kind() != SexpType::String {
+            return Err(error(format!("invalid '{name}' argument")));
+        }
     }
     if length(targets) == 0 {
-        return Err(call.error("nothing to append to"));
+        return Err(error("nothing to append to"));
     }
     let count = if length(sources) == 0 {
         0
@@ -798,10 +862,10 @@ unsafe fn do_file_append(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_file_copy(call: &Call<'_>) -> R<Sexp> {
     let (sources, target) = (call.arg(0), call.arg(1));
     if sources.kind() != SexpType::String {
-        return Err(call.error("invalid 'from' argument"));
+        return Err(error("invalid 'from' argument"));
     }
     let Some(target) = values::first_string(target) else {
-        return Err(call.error("invalid 'to' argument"));
+        return Err(error("invalid 'to' argument"));
     };
     let options = CopyOptions {
         overwrite: values::as_logical_scalar(call.arg(2)) == 1,
@@ -887,8 +951,11 @@ fn append_file(target: &str, source: &str) -> std::io::Result<()> {
 }
 
 pub(crate) unsafe fn do_sys_getenv(call: &Call<'_>) -> R<Sexp> {
+    values::refuse_bytes(call.arg(0))?;
+    values::refuse_bytes(call.arg(1))?;
     let names = call.arg(0);
-    if names.kind() != SexpType::String || !values::is_string_scalar(call.arg(1)) {
+    let unset = call.arg(1);
+    if names.kind() != SexpType::String || unset.kind() != SexpType::String || length(unset) != 1 {
         return Err(error("wrong type for argument"));
     }
     if length(names) == 0 {
@@ -939,6 +1006,8 @@ unsafe fn environment_charsxp(value: &[u8]) -> R<Sexp> {
 }
 
 pub(crate) unsafe fn do_sys_setenv(call: &Call<'_>) -> R<Sexp> {
+    values::refuse_bytes(call.arg(0))?;
+    values::refuse_bytes(call.arg(1))?;
     let names = call.arg(0);
     let new_values = call.arg(1);
     if names.kind() != SexpType::String || new_values.kind() != SexpType::String {
@@ -1533,7 +1602,23 @@ fn format_broken_down(
     offset: i32,
     output: &mut String,
 ) {
-    write_pieces(time, format, &compile_format(format), zone, offset, output);
+    let midnight = days_from_civil(time.year, time.month, time.day) * 86400;
+    let clock = time.hour * 3600 + time.minute * 60 + time.second.floor() as i64;
+    let label = ZoneLabel {
+        name: Cow::from(zone),
+        offset: Some(offset),
+        instant: midnight + clock - i64::from(offset),
+    };
+    write_pieces(time, format, &compile_format(format), &label, output);
+}
+
+/// What the zone conversions of a time print: `%Z`, `%z` (nothing when it is not known whether
+/// the time is daylight time) and `%s`.
+#[derive(Default)]
+struct ZoneLabel<'t> {
+    name: Cow<'t, str>,
+    offset: Option<i32>,
+    instant: i64,
 }
 
 /// One piece of a `strftime` format: text copied as it is (a range of the format), or a
@@ -1620,10 +1705,13 @@ fn write_pieces(
     time: &BrokenDown,
     format: &str,
     pieces: &[Piece],
-    zone: &str,
-    offset: i32,
+    zone: &ZoneLabel<'_>,
     output: &mut String,
 ) {
+    let weekday = usize::try_from(time.weekday)
+        .ok()
+        .and_then(|weekday| WEEKDAYS.get(weekday));
+    let short_weekday = weekday.map_or("?", |name| &name[..3]);
     for piece in pieces {
         let (spec, pad, width) = match piece {
             Piece::Text(range) => {
@@ -1651,26 +1739,13 @@ fn write_pieces(
             'S' => push_number(output, time.second.floor() as i64, 2, b'0'),
             'p' => output.push_str(if time.hour < 12 { "AM" } else { "PM" }),
             'P' => output.push_str(if time.hour < 12 { "am" } else { "pm" }),
-            's' => {
-                let local = days_from_civil(time.year, 1, 1) + time.yearday;
-                let seconds = local * 86400
-                    + time.hour * 3600
-                    + time.minute * 60
-                    + time.second.floor() as i64
-                    - i64::from(offset);
-                push_number(output, seconds, 0, b'0');
-            }
+            's' => push_number(output, zone.instant, 0, b'0'),
             'j' => push_number(output, time.yearday + 1, 3, b'0'),
             'B' => output.push_str(MONTHS[(time.month - 1) as usize]),
             'b' | 'h' => output.push_str(&MONTHS[(time.month - 1) as usize][..3]),
-            'A' => output.push_str(WEEKDAYS[time.weekday as usize]),
-            'a' => output.push_str(&WEEKDAYS[time.weekday as usize][..3]),
-            'u' => push_number(
-                output,
-                if time.weekday == 0 { 7 } else { time.weekday },
-                0,
-                b'0',
-            ),
+            'A' => output.push_str(weekday.unwrap_or(&"?")),
+            'a' => output.push_str(short_weekday),
+            'u' => push_number(output, (time.weekday + 6) % 7 + 1, 0, b'0'),
             'w' => push_number(output, time.weekday, 0, b'0'),
             'U' => push_number(output, (time.yearday + 7 - time.weekday) / 7, 2, b'0'),
             'W' => push_number(
@@ -1698,7 +1773,7 @@ fn write_pieces(
             )),
             'c' => output.push_str(&format!(
                 "{} {} {:2} {:02}:{:02}:{:02} {}",
-                &WEEKDAYS[time.weekday as usize][..3],
+                short_weekday,
                 &MONTHS[(time.month - 1) as usize][..3],
                 time.day,
                 time.hour,
@@ -1706,8 +1781,9 @@ fn write_pieces(
                 time.second.floor() as i64,
                 time.year
             )),
-            'Z' => output.push_str(zone),
+            'Z' => output.push_str(&zone.name),
             'z' => {
+                let Some(offset) = zone.offset else { continue };
                 let sign = if offset < 0 { '-' } else { '+' };
                 let minutes = offset.unsigned_abs() / 60;
                 output.push_str(&format!("{sign}{:02}{:02}", minutes / 60, minutes % 60));
@@ -1981,11 +2057,75 @@ fn require_nonempty_components(
     Ok(())
 }
 
-/// `value` as the list of a POSIXlt's components, of which GNU R requires at least 9.
-fn posixlt_list<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, List>> {
-    handles::dense::<List>(context, value)?
+/// What a reader of a POSIXlt requires of it: the names of its first `named` components, numbers
+/// in its first `numeric` ones, and text in `zone` when `zoned`.
+#[derive(Clone, Copy)]
+struct PosixltChecks {
+    named: usize,
+    numeric: usize,
+    zoned: bool,
+}
+
+/// The checks of `format` and `balancePOSIXlt`, which read every component.
+const WHOLE_POSIXLT: PosixltChecks = PosixltChecks {
+    named: 11,
+    numeric: 9,
+    zoned: true,
+};
+
+/// `value` as the list of a POSIXlt's components, of which GNU R requires at least 9. A checked
+/// component other than `sec` that holds doubles is truncated to integers.
+fn posixlt_list<'s>(
+    context: &mut Cx<'s>,
+    value: Local<'s>,
+    checks: PosixltChecks,
+) -> R<Local<'s, List>> {
+    let mut list = handles::dense::<List>(context, value)?
         .filter(|list| list.len() >= 9)
-        .ok_or_else(|| error("a valid \"POSIXlt\" object is a list of at least 9 elements"))
+        .ok_or_else(|| error("a valid \"POSIXlt\" object is a list of at least 9 elements"))?;
+    let names = handles::names_of(context, list.value())?;
+    let names = handles::dense::<Str>(context, names)?
+        .ok_or_else(|| error("a valid \"POSIXlt\" object has names"))?;
+    for (index, &expected) in POSIXLT_NAMES
+        .iter()
+        .enumerate()
+        .take(checks.named.min(list.len()))
+    {
+        let name = handles::text(names.get(context, index));
+        if name != expected {
+            return Err(error(format!(
+                "a valid \"POSIXlt\" object has element {} with name '{name}' which should be '{expected}'",
+                index + 1
+            )));
+        }
+    }
+    for (index, name) in POSIXLT_NAMES.iter().enumerate().take(list.len()) {
+        let kind = list.get(context, index).r_type();
+        if index < checks.numeric {
+            if !matches!(kind, SexpType::Integer | SexpType::Real) {
+                return Err(error(format!(
+                    "a valid \"POSIXlt\" object has a numeric element {name}"
+                )));
+            }
+        } else if !checks.zoned {
+            break;
+        } else if index == 9 {
+            if kind != SexpType::String {
+                return Err(error(
+                    "a valid \"POSIXlt\" object has a character element zone",
+                ));
+            }
+            continue;
+        }
+        if index > 0 && kind != SexpType::Integer {
+            let field = context.root(list.get(context, index));
+            let whole = handles::coerce(context, field, SexpType::Integer)?;
+            let mut copy = handles::shallow_duplicate(context, list)?;
+            copy.set(context, index, whole);
+            list = copy.finish();
+        }
+    }
+    Ok(list)
 }
 
 /// [`posixlt_list`] for a raw caller, which reads the list itself once it passes.
@@ -1993,13 +2133,19 @@ fn posixlt_list<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, List>
 /// # Safety
 ///
 /// `value` is a live object.
-unsafe fn require_posixlt(value: Sexp) -> R<()> {
-    // SAFETY: the caller's contract.
+unsafe fn require_posixlt(value: Sexp, checks: PosixltChecks) -> R<Sexp> {
+    // SAFETY: the caller's contract, and the result is rooted before anything allocates.
     unsafe {
-        handles::with(|context| {
+        let list = handles::with(|context| {
             let value = handles::adopt(context, value);
-            posixlt_list(context, value).map(drop)
-        })
+            let list = posixlt_list(context, value, checks)?;
+            if checks.zoned {
+                require_nonempty_components(context, list, 0..list.len())?;
+            }
+            Ok(list.value().raw())
+        })?;
+        crate::heap().root(list);
+        Ok(list)
     }
 }
 
@@ -2025,14 +2171,6 @@ fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -
         *value = zone.local_to_utc(*value, flag);
     }
     Ok(seconds)
-}
-
-/// The zone a POSIXlt's `tzone` attribute names, or the session's zone.
-unsafe fn posixlt_zone(list: Sexp) -> R<String> {
-    let tzone = get_attr(list, values::install("tzone")?);
-    Ok(values::first_string(tzone)
-        .map(|text| text.into_owned())
-        .unwrap_or_default())
 }
 
 /// One numeric POSIXlt component, read as doubles with recycling; a missing or empty component
@@ -2149,7 +2287,6 @@ fn posixlt_seconds<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<Vec<f64
 /// Normalizes out-of-range POSIXlt fields, or with `fill_only` recycles every field to the
 /// longest one and marks the result `balanced = NA`, as GNU R's `balancePOSIXlt` does.
 unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp> {
-    require_posixlt(list)?;
     let balanced_symbol = values::install("balanced")?;
     let mark = get_attr(list, balanced_symbol);
     // `balanced = TRUE` covers both requests, and `NA` (filled only) satisfies a fill.
@@ -2160,6 +2297,21 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
             0 => false,
             _ => true,
         };
+    let list = require_posixlt(
+        list,
+        if already {
+            PosixltChecks {
+                named: 11,
+                numeric: 0,
+                zoned: false,
+            }
+        } else {
+            WHOLE_POSIXLT
+        },
+    )?;
+    if !already && !fill_only && !values::inherits(list, "POSIXlt") {
+        return Err(error("'x' is not a \"POSIXlt\""));
+    }
     let result = if already {
         let result = values::shallow_duplicate(list)?;
         crate::heap().root(result);
@@ -2186,59 +2338,79 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
         values::set_attr(result, balanced_symbol, values::scalar_logical(NA_LOGICAL)?)?;
         result
     } else {
-        // A POSIXlt with `zone` and `gmtoff` balances through its instants, as `as.POSIXct`
-        // reads them. One without stays without them: GNU R normalizes its wall clock as plain
-        // calendar arithmetic and keeps its `isdst` and `tzone`.
-        let tz = posixlt_zone(list)?;
-        if length(list) >= 11 {
-            let seconds = handles::with(|context| {
-                let list = handles::adopt(context, list);
-                let list = posixlt_list(context, list)?;
-                posixlt_instants(context, list, &tz)
-            })?;
-            posixlt_from_seconds(&seconds, &tz)?
-        } else {
-            let wall = handles::with(|context| {
-                let list = handles::adopt(context, list);
-                let list = posixlt_list(context, list)?;
-                posixlt_seconds(context, list)
-            })?;
-            let full = posixlt_from_seconds(&wall, "UTC")?;
-            crate::heap().root(full);
-            let fields = length(list);
-            let result = alloc(SexpType::List, fields)?;
-            crate::heap().root(result);
-            for index in 0..fields.min(8) {
-                values::set_elt(result, index, full.element(index));
-            }
-            if fields > 8 {
-                let source = list.element(8);
-                let isdst = alloc(SexpType::Integer, wall.len())?;
-                for (position, flag) in values::ints_mut(isdst).iter_mut().enumerate() {
-                    let value = if length(source) == 0 {
-                        -1.0
-                    } else {
-                        crate::arith::real_at(source, position % length(source))
-                    };
-                    *flag = if value.is_nan() { -1 } else { value as i32 };
-                }
-                values::set_elt(result, 8, isdst);
-            }
-            let names: Vec<&str> = POSIXLT_NAMES.iter().take(fields).copied().collect();
-            values::set_attr(result, symbols().names, string_vector(&names)?)?;
-            values::set_attr(
-                result,
-                symbols().class,
-                string_vector(&["POSIXlt", "POSIXt"])?,
-            )?;
-            let tzone_symbol = values::install("tzone")?;
-            let tzone = get_attr(list, tzone_symbol);
-            if tzone != nil() {
-                values::set_attr(result, tzone_symbol, tzone)?;
-            }
-            values::set_attr(result, balanced_symbol, scalar_bool(true)?)?;
-            result
+        // GNU R normalizes the wall clock as plain calendar arithmetic, without the zone's rules:
+        // `isdst`, `zone` and `gmtoff` are the given ones, and those of a time that does not
+        // exist are missing. Second 60 is a leap second, which does not carry.
+        let mut wall = handles::with(|context| {
+            let list = handles::adopt(context, list);
+            let list = posixlt_list(context, list, WHOLE_POSIXLT)?;
+            posixlt_seconds(context, list)
+        })?;
+        let seconds = list.element(0);
+        let leap: Vec<bool> = (0..wall.len())
+            .map(|position| {
+                let second = crate::arith::real_at(seconds, position % length(seconds));
+                (60.0..61.0).contains(&second) && wall[position].is_finite()
+            })
+            .collect();
+        for (instant, &leap) in wall.iter_mut().zip(&leap) {
+            *instant -= f64::from(u8::from(leap));
         }
+        let full = posixlt_from_seconds(&wall, "UTC")?;
+        crate::heap().root(full);
+        for (second, &leap) in values::reals_mut(full.element(0)).iter_mut().zip(&leap) {
+            *second += f64::from(u8::from(leap));
+        }
+        let exists = |position: usize| values::ints(full.element(1))[position] != NA_INTEGER;
+        for (field, missing) in [(8, -1), (10, NA_INTEGER)] {
+            if field < length(list) {
+                let given = values::ints(list.element(field));
+                for (position, value) in
+                    values::ints_mut(full.element(field)).iter_mut().enumerate()
+                {
+                    *value = if exists(position) {
+                        given[position % given.len()]
+                    } else {
+                        missing
+                    };
+                }
+            }
+        }
+        if length(list) > 9 {
+            let given = list.element(9);
+            for position in 0..wall.len() {
+                let known = exists(position) && values::ints(full.element(8))[position] >= 0;
+                let zone = if known {
+                    given.element(position % length(given))
+                } else {
+                    values::mkchar("")?
+                };
+                values::set_elt(full.element(9), position, zone);
+            }
+        }
+        let fields = length(list).min(POSIXLT_NAMES.len());
+        let result = alloc(SexpType::List, fields)?;
+        crate::heap().root(result);
+        for index in 0..fields {
+            values::set_elt(result, index, full.element(index));
+        }
+        values::set_attr(
+            result,
+            symbols().names,
+            string_vector(&POSIXLT_NAMES[..fields])?,
+        )?;
+        values::set_attr(
+            result,
+            symbols().class,
+            string_vector(&["POSIXlt", "POSIXt"])?,
+        )?;
+        let tzone_symbol = values::install("tzone")?;
+        let tzone = get_attr(list, tzone_symbol);
+        if tzone != nil() {
+            values::set_attr(result, tzone_symbol, tzone)?;
+        }
+        values::set_attr(result, balanced_symbol, scalar_bool(true)?)?;
+        result
     };
     if !already && length(list) > 5 && length(result) > 5 {
         // The year's names recycle with the fields, as GNU R balances them.
@@ -2262,8 +2434,13 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
 
 /// `as.POSIXct(x, tz)`: the instants a POSIXlt names in the zone `tz`.
 fn do_as_posixct<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let checks = PosixltChecks {
+        named: 9,
+        numeric: 9,
+        zoned: false,
+    };
+    let list = posixlt_list(context, arguments.value(0), checks)?;
     let tz = zone_name(context, arguments.value(1))?;
-    let list = posixlt_list(context, arguments.value(0))?;
     let seconds = posixlt_instants(context, list, &tz)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
     result.as_mut_slice().copy_from_slice(&seconds);
@@ -2332,7 +2509,18 @@ unsafe fn cstack_info() -> R<Sexp> {
 /// decimals; before R 4.4 the C code read them from `options("digits.secs")` itself.
 fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let formats = arguments.value(1);
-    let use_tz = handles::logical_scalar(context, arguments.value(2)) == 1;
+    let list = posixlt_list(context, arguments.value(0), WHOLE_POSIXLT)?;
+    require_nonempty_components(context, list, 0..list.len())?;
+    let seconds = posixlt_seconds(context, list)?;
+    let format_count = handles::length(context, formats);
+    let Some(formats) = handles::dense::<Str>(context, formats)?.filter(|_| format_count > 0)
+    else {
+        return Err(error("invalid 'format' argument"));
+    };
+    let use_tz = match handles::logical_scalar(context, arguments.value(2)) {
+        NA_LOGICAL => return Err(error("invalid 'usetz' argument")),
+        flag => flag != 0,
+    };
     let digits = if arguments.len() > 3 {
         arguments.value(3)
     } else {
@@ -2341,15 +2529,7 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
     let second_digits = if digits.r_type() == SexpType::Nil {
         0
     } else {
-        handles::integer_scalar(context, digits).clamp(0, 6)
-    };
-    let list = posixlt_list(context, arguments.value(0))?;
-    require_nonempty_components(context, list, 0..list.len())?;
-    let seconds = posixlt_seconds(context, list)?;
-    let format_count = handles::length(context, formats);
-    let Some(formats) = handles::dense::<Str>(context, formats)?.filter(|_| format_count > 0)
-    else {
-        return Err(error("invalid 'format' argument"));
+        handles::integer_scalar_warning(context, digits)?.clamp(0, 6)
     };
     // A longer `format` recycles the times, as in GNU R.
     let count = if seconds.is_empty() {
@@ -2361,7 +2541,9 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
     let tzone_symbol = handles::install_bytes(context, b"tzone")?;
     let tzone = context.root(handles::get_attribute(context, list, tzone_symbol));
     let tzone = handles::dense::<Str>(context, tzone)?;
-    let zones = if list.len() > 9 {
+    // The components of a POSIXlt with `gmtoff` name the zone of each time; any other takes the
+    // zone's own abbreviations.
+    let zones = if list.len() > 10 {
         let zones = context.root(list.get(context, 9));
         handles::dense::<Str>(context, zones)?
     } else {
@@ -2371,14 +2553,16 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
         Column::of(context, list, 8)?,
         Column::of(context, list, 10)?,
     );
+    let (weekdays, yeardays) = (Column::of(context, list, 6)?, Column::of(context, list, 7)?);
     let second_column = Column::of(context, list, 0)?;
-    let utc = match tzone
-        .filter(|tzone| !tzone.is_empty())
-        .and_then(|tzone| string_text(tzone.get(context, 0)))
-    {
-        Some(name) if !name.is_empty() => name == "UTC" || name == "GMT",
-        _ => matches!(session_zone_name().as_str(), "UTC" | "GMT"),
-    };
+    let rules = resolve_zone(
+        tzone
+            .filter(|tzone| !tzone.is_empty())
+            .and_then(|tzone| string_text(tzone.get(context, 0)))
+            .as_deref()
+            .unwrap_or(""),
+    );
+    let abbreviations = zones.is_none().then(|| rules.abbreviations());
     // The format of element `index`, `None` for `NA`.
     let format_at = |context: &Cx<'_>, index: usize| -> Option<String> {
         let chars = formats.get(context, index % formats.len());
@@ -2474,63 +2658,63 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
                     }
                 )
             });
-        let (zone, offset) = if needs_zone {
-            // The element's own zone fields win; a POSIXlt without them falls back to `tzone`.
-            let dst = match isdst {
-                Column::Missing => 0.0,
-                column => column.at(context, index),
-            };
-            let zone = match (zones, tzone) {
-                (Some(zones), _) if !zones.is_empty() => {
-                    string_text(zones.get(context, index % zones.len()))
-                }
-                (_, Some(tzone)) if !tzone.is_empty() => {
-                    let slot = if dst > 0.0 { 2 } else { 1 };
-                    string_text(tzone.get(context, slot.min(tzone.len() - 1)))
-                }
-                _ => None,
-            };
-            let known = match offsets {
-                Column::Missing => Some(0.0),
-                column => Some(column.at(context, index)).filter(|offset| !offset.is_nan()),
-            };
-            // An unknown offset (strptime leaves it NA outside UTC) comes from the zone's rules
-            // at that wall-clock time, as C's `mktime` fills it in for GNU R.
-            let offset = match known {
-                Some(offset) => offset as i32,
-                None => {
-                    let name = tzone
-                        .filter(|tzone| !tzone.is_empty())
-                        .and_then(|tzone| string_text(tzone.get(context, 0)))
-                        .map(|text| text.into_owned())
-                        .unwrap_or_default();
-                    let flag = if dst.is_nan() { -1 } else { dst as i32 };
-                    (value - resolve_zone(&name).local_to_utc(value, flag)) as i32
-                }
-            };
-            (zone, offset)
-        } else {
-            (None, 0)
+        let integer = |value: f64| {
+            if value.is_nan() {
+                NA_INTEGER
+            } else {
+                value as i32
+            }
         };
-        let zone = zone.as_deref().unwrap_or("");
-        let mut time = broken_down(value);
-        if (60.0..61.0).contains(&second_column.at(context, index)) {
-            // A leap second prints as second 60 of its minute. GNU R's own `mktime` for UTC
-            // keeps its date's weekday and day of the year, and the system `mktime` used for
-            // other zones takes them from the next minute.
-            let next = time;
-            time = broken_down(value - 1.0);
-            time.second += 1.0;
-            if !utc {
-                time.weekday = next.weekday;
-                time.yearday = next.yearday;
+        let flag = integer(isdst.at(context, index));
+        let mut label = ZoneLabel::default();
+        // What `usetz` appends.
+        let mut suffix = None;
+        if needs_zone {
+            let instant = rules.local_to_utc(value, flag);
+            label.instant = instant.floor() as i64;
+            if let Some(zones) = zones {
+                label.name = handles::text(zones.get(context, index % zones.len()));
+                suffix = Some(label.name.clone());
+            } else if let Some((standard, daylight)) = &abbreviations {
+                if flag >= 0 {
+                    label.name = Cow::from(if flag > 0 { daylight } else { standard });
+                }
+                suffix = tzone.filter(|tzone| !tzone.is_empty()).map(|tzone| {
+                    let slot = match flag {
+                        1.. => 2,
+                        0 => 1,
+                        _ => 0,
+                    };
+                    let slot = if slot < tzone.len() { slot } else { 0 };
+                    handles::text(tzone.get(context, slot))
+                });
+            }
+            if flag >= 0 {
+                // An unknown offset (strptime leaves it NA outside UTC) comes from the zone's
+                // rules at that wall-clock time, as C's `mktime` fills it in for GNU R.
+                label.offset = Some(match offsets {
+                    Column::Missing => 0,
+                    column => match integer(column.at(context, index)) {
+                        NA_INTEGER => (value - instant) as i32,
+                        offset => offset,
+                    },
+                });
             }
         }
+        let mut time = broken_down(value);
+        if (60.0..61.0).contains(&second_column.at(context, index)) {
+            // A leap second prints as second 60 of its minute.
+            time = broken_down(value - 1.0);
+            time.second += 1.0;
+        }
+        // GNU R prints the weekday and the day of the year that the POSIXlt gives.
+        time.weekday = i64::from(integer(weekdays.at(context, index)));
+        time.yearday = i64::from(integer(yeardays.at(context, index)));
         text.clear();
-        write_pieces(&time, format, pieces, zone, offset, &mut text);
-        if use_tz && !zone.is_empty() {
+        write_pieces(&time, format, pieces, &label, &mut text);
+        if let Some(suffix) = suffix.filter(|suffix| use_tz && !suffix.is_empty()) {
             text.push(' ');
-            text.push_str(zone);
+            text.push_str(&suffix);
         }
         handles::set_text(context, &mut result, index, &text)?;
     }
@@ -2948,6 +3132,16 @@ fn parse_offset(input: &mut &str) -> Result<i64, bool> {
 }
 
 unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
+    let check_time_text = |charsxp: Sexp, role: &str| -> R<()> {
+        values::refuse_bytes_in(charsxp)?;
+        if !charsxp.has_gp(gp::LATIN1) && std::str::from_utf8(charsxp.bytes()).is_err() {
+            return Err(error(format!("invalid multibyte {role} string")));
+        }
+        if values::char_str(charsxp).chars().count() > 1000 {
+            return Err(error(format!("{role} string is too long")));
+        }
+        Ok(())
+    };
     let texts = call.arg(0);
     let formats = call.arg(1);
     if texts.kind() != SexpType::String {
@@ -2975,13 +3169,21 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
     let mut parsed = Vec::with_capacity(count);
     let mut warnings = Vec::new();
     for index in 0..count {
+        let text = texts.element(index % length(texts));
+        if text == values::na_string() {
+            parsed.push(None);
+            continue;
+        }
+        let format = formats.element(index % length(formats));
+        check_time_text(text, "input")?;
         // GNU R reads an NA format as the text "NA".
-        let format = values::string_at(formats, index % length(formats))
-            .map_or_else(|| "NA".to_owned(), |text| text.into_owned());
-        parsed.push(match values::string_at(texts, index % length(texts)) {
-            Some(text) => parse_time(&text, &format, &tz, &mut warnings)?,
-            None => None,
-        });
+        check_time_text(format, "format")?;
+        parsed.push(parse_time(
+            &values::char_str(text),
+            &values::char_str(format),
+            &tz,
+            &mut warnings,
+        )?);
     }
     let seconds: Vec<f64> = parsed
         .iter()
@@ -3077,6 +3279,9 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
+    if call.arg(1).kind() != SexpType::String || length(call.arg(1)) != 1 {
+        return Err(error("invalid 'tz' value"));
+    }
     let dates = crate::coerce::coerce_vector(call.arg(0), SexpType::Real)?;
     let seconds: Vec<f64> = values::reals(dates)
         .iter()
@@ -3113,7 +3318,12 @@ unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
 }
 
 fn do_posixlt_to_date<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let list = posixlt_list(context, arguments.value(0))?;
+    let checks = PosixltChecks {
+        named: 6,
+        numeric: 6,
+        zoned: false,
+    };
+    let list = posixlt_list(context, arguments.value(0), checks)?;
     let seconds = posixlt_seconds(context, list)?;
     let second_column = Column::of(context, list, 0)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
@@ -3185,47 +3395,102 @@ fn beyond_broken_down_range(seconds: f64) -> bool {
 
 unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
     let paths = call.arg(0);
+    if paths.kind() != SexpType::String {
+        return Err(error("invalid filename argument"));
+    }
+    let extra_columns = match values::as_integer_scalar_warning(call.arg(1))? {
+        NA_INTEGER => return Err(error("invalid 'extra_cols' argument")),
+        extra => extra != 0,
+    };
     let count = length(paths);
     let size = alloc(SexpType::Real, count)?;
     let is_dir = alloc(SexpType::Logical, count)?;
     let mode = alloc(SexpType::Integer, count)?;
-    let mtime = alloc(SexpType::Real, count)?;
+    let times = [
+        alloc(SexpType::Real, count)?,
+        alloc(SexpType::Real, count)?,
+        alloc(SexpType::Real, count)?,
+    ];
+    let mut owners = Vec::with_capacity(if extra_columns { count } else { 0 });
+    let seconds = |time: std::io::Result<std::time::SystemTime>| {
+        time.ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(NA_REAL, |duration| duration.as_secs_f64())
+    };
     for index in 0..count {
         let path = values::string_at(paths, index)
             .map(|text| crate::connections::expand_path(&text))
             .unwrap_or_default();
-        match std::fs::metadata(&path) {
-            Ok(metadata) => {
-                values::reals_mut(size)[index] = metadata.len() as f64;
-                values::ints_mut(is_dir)[index] = metadata.is_dir() as i32;
-                values::ints_mut(mode)[index] =
-                    (crate::platform::file_mode(Path::new(&path), &metadata) & 0o777) as i32;
-                values::reals_mut(mtime)[index] = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(NA_REAL, |duration| duration.as_secs_f64());
-            }
-            Err(_) => {
-                values::reals_mut(size)[index] = NA_REAL;
-                values::ints_mut(is_dir)[index] = NA_INTEGER;
-                values::ints_mut(mode)[index] = NA_INTEGER;
-                values::reals_mut(mtime)[index] = NA_REAL;
-            }
+        let metadata = std::fs::metadata(&path).ok();
+        let metadata = metadata.as_ref();
+        values::reals_mut(size)[index] = metadata.map_or(NA_REAL, |file| file.len() as f64);
+        values::ints_mut(is_dir)[index] = metadata.map_or(NA_LOGICAL, |file| file.is_dir() as i32);
+        values::ints_mut(mode)[index] = metadata.map_or(NA_INTEGER, |file| {
+            (crate::platform::file_mode(Path::new(&path), file) & 0o7777) as i32
+        });
+        let stamps = metadata.map_or([NA_REAL; 3], |file| {
+            [
+                seconds(file.modified()),
+                crate::platform::status_change_time(file),
+                seconds(file.accessed()),
+            ]
+        });
+        for (column, stamp) in times.iter().zip(stamps) {
+            values::reals_mut(*column)[index] = stamp;
+        }
+        if extra_columns {
+            owners.push(metadata.and_then(crate::platform::file_owner));
         }
     }
     let octmode = scalar_string("octmode")?;
     values::set_attr(mode, symbols().class, octmode)?;
-    let times = string_vector(&["POSIXct", "POSIXt"])?;
-    values::set_attr(mtime, symbols().class, times)?;
-    values::named_list(&[
+    let [mtime, ctime, atime] = times;
+    let mut columns = vec![
         ("size", size),
         ("isdir", is_dir),
         ("mode", mode),
         ("mtime", mtime),
-        ("ctime", mtime),
-        ("atime", mtime),
-    ])
+        ("ctime", ctime),
+        ("atime", atime),
+    ];
+    // Windows has no numeric owners, and GNU R gives none there either.
+    if extra_columns && cfg!(unix) {
+        let user = alloc(SexpType::Integer, owners.len())?;
+        let group = alloc(SexpType::Integer, owners.len())?;
+        let user_name = alloc(SexpType::String, owners.len())?;
+        let group_name = alloc(SexpType::String, owners.len())?;
+        // Asking the system for an owner's names reads its user and group databases, so files of
+        // one owner share the first one's.
+        let mut named: SmallVec<[(Option<(u32, u32)>, usize); 4]> = SmallVec::new();
+        for (index, &owner) in owners.iter().enumerate() {
+            values::ints_mut(user)[index] = owner.map_or(NA_INTEGER, |(user, _)| user as i32);
+            values::ints_mut(group)[index] = owner.map_or(NA_INTEGER, |(_, group)| group as i32);
+            if let Some(&(_, first)) = named.iter().find(|(known, _)| *known == owner) {
+                for column in [user_name, group_name] {
+                    values::set_elt(column, index, values::string_elt(column, first));
+                }
+                continue;
+            }
+            named.push((owner, index));
+            let names = owner.map_or((None, None), |(user, group)| {
+                crate::platform::owner_names(user, group)
+            });
+            for (column, name) in [(user_name, names.0), (group_name, names.1)] {
+                let name = match name {
+                    Some(name) => values::mkchar(&name)?,
+                    None => values::na_string(),
+                };
+                values::set_elt(column, index, name);
+            }
+        }
+        columns.extend([
+            ("uid", user),
+            ("gid", group),
+            ("uname", user_name),
+            ("grname", group_name),
+        ]);
+    }
+    values::named_list(&columns)
 }
 
 /// The entries below `directory`, in the order the system lists them. A directory is listed
@@ -3265,15 +3530,24 @@ fn walk(
 
 unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
     let directories = call.arg(0);
-    let pattern = values::first_string(call.arg(1));
-    let all = values::as_logical_scalar(call.arg(2)) == 1;
-    let full = values::as_logical_scalar(call.arg(3)) == 1;
-    let recursive = values::as_logical_scalar(call.arg(4)) == 1;
-    let ignore_case = values::as_logical_scalar(call.arg(5)) == 1;
-    let include_dirs = values::as_logical_scalar(call.arg(6)) == 1;
-    let no_dots = values::as_logical_scalar(call.arg(7)) == 1;
+    if directories.kind() != SexpType::String {
+        return Err(error("invalid 'path' argument"));
+    }
+    let pattern = match call.arg(1) {
+        pattern if pattern.kind() == SexpType::String && length(pattern) > 0 => {
+            values::first_string(pattern)
+        }
+        pattern if pattern.kind() == SexpType::String || pattern == nil() => None,
+        _ => return Err(error("invalid 'pattern' argument")),
+    };
+    let all = values::require_flag(call.arg(2), "all.files")?;
+    let full = values::require_flag(call.arg(3), "full.names")?;
+    let recursive = values::strict_flag(call.arg(4), call.call)?;
+    let ignore_case = values::require_flag(call.arg(5), "ignore.case")?;
+    let include_dirs = values::require_flag(call.arg(6), "include.dirs")?;
+    let no_dots = values::require_flag(call.arg(7), "no..")?;
     // R 4.5 added `fixed`, which matches the pattern as a literal string.
-    let fixed = values::as_logical_scalar(call.arg(8)) == 1;
+    let fixed = values::require_flag(call.arg(8), "fixed")?;
     let pattern = match &pattern {
         Some(pattern) => Some(NamePattern::compile(pattern, ignore_case, fixed)?),
         None => None,
@@ -3342,8 +3616,11 @@ fn slashed(path: &Path) -> String {
 
 unsafe fn do_list_dirs(call: &Call<'_>) -> R<Sexp> {
     let directories = call.arg(0);
-    let full = values::as_logical_scalar(call.arg(1)) == 1;
-    let recursive = values::as_logical_scalar(call.arg(2)) == 1;
+    if directories.kind() != SexpType::String {
+        return Err(error("invalid 'directory' argument"));
+    }
+    let full = values::require_flag(call.arg(1), "full.names")?;
+    let recursive = values::strict_flag(call.arg(2), call.call)?;
     let mut names = Vec::new();
     for index in 0..length(directories) {
         let Some(directory) = values::string_at(directories, index) else {
@@ -3381,11 +3658,11 @@ unsafe fn do_normalize_path(call: &Call<'_>) -> R<Sexp> {
     let separator = if cfg!(windows) {
         let slash = call.arg(1);
         if slash.kind() != SexpType::String || length(slash) != 1 {
-            return Err(call.error("'winslash' must be a character string"));
+            return Err(error("'winslash' must be a character string"));
         }
         match values::string_at(slash, 0).as_deref() {
             Some(text @ ("/" | "\\")) => text.to_owned(),
-            _ => return Err(call.error("'winslash' must be '/' or '\\\\'")),
+            _ => return Err(error("'winslash' must be '/' or '\\\\'")),
         }
     } else {
         String::new()
@@ -3400,15 +3677,13 @@ unsafe fn do_normalize_path(call: &Call<'_>) -> R<Sexp> {
     let result = alloc(SexpType::String, count)?;
     for index in 0..count {
         let Some(path) = values::string_at(paths, index) else {
-            // NA names no file, so it fails like a missing one. GNU R reports it against the
-            // closure's call rather than the internal one.
+            // NA names no file, so it fails like a missing one.
             let message = format!("path[{}]=NA", index + 1);
-            let closure_call = crate::unwind::current_call();
             if must_work == 1 {
-                return Err(crate::unwind::error_in(closure_call, message));
+                return Err(error(message));
             }
             if must_work == NA_INTEGER {
-                crate::conditions::warning_call(closure_call, message)?;
+                crate::conditions::warning(message)?;
             }
             values::set_elt(result, index, values::na_string());
             continue;
@@ -3421,13 +3696,13 @@ unsafe fn do_normalize_path(call: &Call<'_>) -> R<Sexp> {
             Ok(canonical) => crate::platform::path_text(&canonical),
             Err(_) => {
                 if must_work == 1 {
-                    return Err(call.error(format!("path[{}]=\"{path}\": {missing}", index + 1)));
+                    return Err(error(format!("path[{}]=\"{path}\": {missing}", index + 1)));
                 }
                 if must_work == NA_INTEGER {
-                    crate::conditions::warning_call(
-                        call.call,
-                        format!("path[{}]=\"{path}\": {missing}", index + 1),
-                    )?;
+                    crate::conditions::warning(format!(
+                        "path[{}]=\"{path}\": {missing}",
+                        index + 1
+                    ))?;
                 }
                 // Windows makes a path that does not exist absolute, as GetFullPathName does;
                 // elsewhere it comes back as given, after tilde expansion.
@@ -3444,36 +3719,59 @@ unsafe fn do_normalize_path(call: &Call<'_>) -> R<Sexp> {
     Ok(result)
 }
 
-unsafe fn do_file_path(call: &Call<'_>) -> R<Sexp> {
-    let parts = call.arg(0);
-    let separator = values::first_string(call.arg(1))
-        .map(|text| text.into_owned())
-        .unwrap_or_else(|| "/".into());
-    let count = parts.length() as usize;
-    let pieces: Vec<Sexp> = (0..count)
-        .map(|index| crate::coerce::coerce_vector(parts.element(index), SexpType::String))
-        .collect::<R<_>>()?;
-    if pieces.iter().any(|piece| length(*piece) == 0) {
-        return alloc(SexpType::String, 0);
+fn do_file_path<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let Some(parts) = handles::dense::<List>(context, arguments.value(0))? else {
+        return Err(error("invalid first argument, must be a list"));
+    };
+    let separator = match handles::dense::<Str>(context, arguments.value(1))? {
+        Some(separator) if !separator.is_empty() && !handles::is_na(separator.get(context, 0)) => {
+            handles::text(separator.get(context, 0)).into_owned()
+        }
+        _ => return Err(error("invalid separator")),
+    };
+    let mut pieces: SmallVec<[Local<'s, Str>; 4]> = SmallVec::with_capacity(parts.len());
+    for index in 0..parts.len() {
+        let part = context.root(parts.get(context, index));
+        let piece = if handles::is_object(part) && part.r_type() != SexpType::String {
+            let environment = arguments.environment(context)?;
+            let argument = handles::quoted_value(context, part)?;
+            let converted =
+                handles::call_function(context, "as.character", &[argument], environment)?;
+            handles::dense::<Str>(context, converted)?
+                .ok_or_else(|| error("non-string argument to .Internal(file.path)"))?
+        } else {
+            handles::character_vector(context, part)?
+        };
+        if piece
+            .iter(context)
+            .any(|chars| handles::is_bytes(chars) && !chars.bytes().is_ascii())
+        {
+            return Err(error("strings with \"bytes\" encoding are not allowed"));
+        }
+        pieces.push(piece);
     }
-    let longest = pieces.iter().map(|piece| length(*piece)).max().unwrap_or(0);
-    let result = alloc(SexpType::String, longest)?;
+    if pieces.iter().any(|piece| piece.is_empty()) {
+        return Ok(context.alloc::<Str>(0)?.finish().value());
+    }
+    let longest = pieces.iter().map(|piece| piece.len()).max().unwrap_or(0);
+    let mut result = context.alloc::<Str>(longest)?;
     let mut path = String::new();
     for index in 0..longest {
         path.clear();
-        for (position, &piece) in pieces.iter().enumerate() {
+        for (position, piece) in pieces.iter().enumerate() {
             if position > 0 {
                 path.push_str(&separator);
             }
-            match values::string_at(piece, index % length(piece)) {
-                Some(text) => path.push_str(&text),
-                None => path.push_str("NA"),
+            let text = piece.get(context, index % piece.len());
+            if handles::is_na(text) {
+                path.push_str("NA");
+            } else {
+                path.push_str(&handles::text(text));
             }
         }
-        let charsxp = values::mkchar(&path)?;
-        crate::heap().set_element(result, index, charsxp);
+        handles::set_text(context, &mut result, index, &path)?;
     }
-    Ok(result)
+    Ok(result.finish().value())
 }
 
 /// ry translates no messages, so binding a domain to a directory changes nothing and keeps no
@@ -3486,24 +3784,29 @@ pub(crate) unsafe fn do_tempfile(call: &Call<'_>) -> R<Sexp> {
     let patterns = call.arg(0);
     let directories = call.arg(1);
     let extensions = call.arg(2);
+    for (strings, invalid, name) in [
+        (patterns, "invalid filename pattern", "pattern"),
+        (directories, "invalid 'tempdir' value", "tempdir"),
+        (extensions, "invalid file extension", "fileext"),
+    ] {
+        if strings.kind() != SexpType::String {
+            return Err(error(invalid));
+        }
+        if length(strings) == 0 {
+            return Err(error(format!("no '{name}'")));
+        }
+    }
     let count = length(patterns)
         .max(length(directories))
         .max(length(extensions));
     let mut paths = Vec::new();
     static mut COUNTER: u64 = 0;
     for index in 0..count {
-        let pattern = values::string_at(patterns, index % length(patterns).max(1))
-            .map(|text| text.into_owned())
-            .unwrap_or_default();
-        let directory = match values::string_at(directories, index % length(directories).max(1)) {
-            Some(text) => text.into_owned(),
-            None => session_temp_dir()
-                .map_err(|message| call.error(message))?
-                .to_owned(),
+        let text = |strings: Sexp| {
+            values::string_at(strings, index % length(strings))
+                .map_or_else(|| "NA".to_owned(), Cow::into_owned)
         };
-        let extension = values::string_at(extensions, index % length(extensions).max(1))
-            .map(|text| text.into_owned())
-            .unwrap_or_default();
+        let (pattern, directory, extension) = (text(patterns), text(directories), text(extensions));
         COUNTER += 1;
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3524,11 +3827,11 @@ unsafe fn do_unlink(call: &Call<'_>) -> R<Sexp> {
         return scalar_integer(0);
     }
     if paths.kind() != SexpType::String {
-        return Err(call.error("invalid 'x' argument"));
+        return Err(error("invalid 'x' argument"));
     }
     let flag = |index: usize, name: &str| -> R<bool> {
         match values::as_logical_scalar(call.arg(index)) {
-            NA_LOGICAL => Err(call.error(format!("invalid '{name}' argument"))),
+            NA_LOGICAL => Err(error(format!("invalid '{name}' argument"))),
             value => Ok(value != 0),
         }
     };
@@ -3573,14 +3876,14 @@ unsafe fn do_file_rename(call: &Call<'_>) -> R<Sexp> {
     let from = call.arg(0);
     let to = call.arg(1);
     if from.kind() != SexpType::String {
-        return Err(call.error("invalid 'from' argument"));
+        return Err(error("invalid 'from' argument"));
     }
     if to.kind() != SexpType::String {
-        return Err(call.error("invalid 'to' argument"));
+        return Err(error("invalid 'to' argument"));
     }
     let count = length(from);
     if length(to) != count {
-        return Err(call.error("'from' and 'to' are of different lengths"));
+        return Err(error("'from' and 'to' are of different lengths"));
     }
     let result = alloc(SexpType::Logical, count)?;
     for index in 0..count {
@@ -3622,7 +3925,16 @@ fn rename_path(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 unsafe fn do_dir_create(call: &Call<'_>) -> R<Sexp> {
-    let path = values::require_str(call.arg(0), "path")?;
+    let path = call.arg(0);
+    if path.kind() != SexpType::String || length(path) != 1 {
+        return Err(error("invalid 'path' argument"));
+    }
+    let Some(path) = values::string_at(path, 0) else {
+        return scalar_bool(false);
+    };
+    if path.is_empty() {
+        return Err(error("zero-length 'path' argument"));
+    }
     let show_warnings = values::as_logical_scalar(call.arg(1)) == 1;
     let recursive = values::as_logical_scalar(call.arg(2)) == 1;
     let expanded = crate::connections::expand_path(&path);
@@ -3695,10 +4007,14 @@ fn not_a_directory() -> std::io::Error {
 }
 
 unsafe fn do_setwd(call: &Call<'_>) -> R<Sexp> {
-    let path = values::require_str(call.arg(0), "dir")?;
+    let path = call.arg(0);
+    if path.kind() != SexpType::String || length(path) == 0 {
+        return Err(error("character argument expected"));
+    }
+    let path = values::string_at(path, 0).ok_or_else(|| error("missing value is invalid"))?;
     let previous = working_directory();
     std::env::set_current_dir(crate::connections::expand_path(&path))
-        .map_err(|_| call.error("cannot change working directory"))?;
+        .map_err(|_| error("cannot change working directory"))?;
     scalar_string(&previous)
 }
 
@@ -4265,7 +4581,7 @@ fn transfer_size(bytes: u64) -> String {
 unsafe fn do_curl_get_headers(call: &Call<'_>) -> R<Sexp> {
     let url = values::require_str(call.arg(0), "url")?;
     let follow = values::as_logical_scalar(call.arg(1)) != 0;
-    let seconds = values::as_real_scalar(call.arg(3));
+    let seconds = values::as_real_scalar_warning(call.arg(3))?;
     let timeout =
         (seconds > 0.0 && seconds.is_finite()).then(|| std::time::Duration::from_secs_f64(seconds));
     match crate::http::header_lines(&url, follow, timeout) {
@@ -4381,7 +4697,7 @@ unsafe fn do_gc_time(call: &Call<'_>) -> R<Sexp> {
         true
     } else {
         match values::as_logical_scalar(call.arg(0)) {
-            NA_LOGICAL => return Err(call.error("invalid 'on' argument")),
+            NA_LOGICAL => return Err(error("invalid 'on' argument")),
             on => on == 1,
         }
     };
@@ -4402,12 +4718,9 @@ unsafe fn do_gc_time(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_gctorture(call: &Call<'_>) -> R<Sexp> {
     let argument = call.arg(0);
     let gap = if argument.kind() == SexpType::Logical {
-        match values::as_logical_scalar(argument) {
-            NA_LOGICAL => NA_INTEGER,
-            on => on,
-        }
+        values::strict_flag(argument, call.call)? as i32
     } else {
-        values::as_integer_scalar(argument)
+        values::as_integer_scalar_warning(argument)?
     };
     let previous = set_gc_stress(gap, NA_INTEGER);
     scalar_bool(previous > 0)
@@ -4416,8 +4729,10 @@ unsafe fn do_gctorture(call: &Call<'_>) -> R<Sexp> {
 /// `gctorture2(step, wait, inhibit_release)`: collect before every `step`-th allocation, the
 /// first after `wait` allocations. Returns the previous step.
 unsafe fn do_gctorture2(call: &Call<'_>) -> R<Sexp> {
-    let gap = values::as_integer_scalar(call.arg(0));
-    let wait = values::as_integer_scalar(call.arg(1));
+    let gap = values::as_integer_scalar_warning(call.arg(0))?;
+    let wait = values::as_integer_scalar_warning(call.arg(1))?;
+    // ry's stress collections never hold back a freed object, so the flag is only checked.
+    values::strict_flag(call.arg(2), call.call)?;
     scalar_integer(set_gc_stress(gap, wait))
 }
 
@@ -4455,24 +4770,55 @@ unsafe fn do_reg_finalizer(call: &Call<'_>) -> R<Sexp> {
     let key = call.arg(0);
     let finalizer = call.arg(1);
     if !matches!(key.kind(), SexpType::Environment | SexpType::ExternalPtr) {
-        return Err(call.error("first argument must be environment or external pointer"));
+        return Err(error(
+            "first argument must be environment or external pointer",
+        ));
     }
     if !matches!(
         finalizer.kind(),
         SexpType::Closure | SexpType::Builtin | SexpType::Special
     ) {
-        return Err(call.error("second argument must be a function"));
+        return Err(error("second argument must be a function"));
     }
     let on_exit = values::as_logical_scalar(call.arg(2));
     if on_exit == NA_LOGICAL {
-        return Err(call.error("third argument must be 'TRUE' or 'FALSE'"));
+        return Err(error("third argument must be 'TRUE' or 'FALSE'"));
     }
     crate::heap().alloc_weak_ref(key, nil(), finalizer, 0, on_exit != 0)?;
     Ok(nil())
 }
 
 unsafe fn do_quit(call: &Call<'_>) -> R<Sexp> {
-    let status = values::as_integer_scalar(call.arg(1));
+    let save = call.arg(0);
+    if save.kind() != SexpType::String || length(save) == 0 {
+        return Err(error(
+            "one of \"yes\", \"no\", \"ask\" or \"default\" expected.",
+        ));
+    }
+    match &*values::string_at(save, 0).unwrap_or_default() {
+        "yes" | "no" | "default" => {}
+        "ask" => crate::conditions::warning(
+            "save=\"ask\" in non-interactive use: command-line default will be used",
+        )?,
+        _ => return Err(error("unrecognized value of 'save'")),
+    }
+    let status = match values::as_integer_scalar_warning(call.arg(1))? {
+        NA_INTEGER => {
+            crate::conditions::warning("invalid 'status', 0 assumed")?;
+            0
+        }
+        status => status,
+    };
+    let run_last = match values::as_logical_scalar(call.arg(2)) {
+        NA_LOGICAL => {
+            crate::conditions::warning("invalid 'runLast', FALSE assumed")?;
+            false
+        }
+        run_last => run_last != 0,
+    };
+    if run_last {
+        crate::session::run_last()?;
+    }
     // GNU R prints the warnings still deferred when it quits, such as a failed `require()`'s
     // in `if (!require(pkg)) q()`.
     crate::conditions::print_warnings("")?;
@@ -4480,50 +4826,139 @@ unsafe fn do_quit(call: &Call<'_>) -> R<Sexp> {
     crate::session::finish();
     use std::io::Write;
     drop(std::io::stdout().flush());
-    std::process::exit(if status == NA_INTEGER { 0 } else { status });
+    std::process::exit(status);
 }
 
 /// `.Internal(system())`. Base R calls it differently per platform: Unix base R passes
-/// `(command, intern, timeout)` and expects a shell to run the command line, while Windows base R
-/// passes seven arguments and expects no shell at all, so the argument count picks the contract.
+/// `(command, intern, timeout, receive.console.signals)` and expects a shell to run the command
+/// line, while Windows base R passes seven arguments and expects no shell at all, so the argument
+/// count picks the contract.
 unsafe fn do_system(call: &Call<'_>) -> R<Sexp> {
+    /// The status of a shell that did not find its command.
+    const NOT_FOUND: i32 = 127;
     if call.len() == 7 {
         return do_windows_system(call);
     }
-    use std::io::Write;
-    let command = values::require_str(call.arg(0), "command")?.into_owned();
-    let intern = values::as_logical_scalar(call.arg(1)) == 1;
-    let mut process = std::process::Command::new("sh");
-    process.arg("-c").arg(&command);
-    if intern {
-        process.stderr(std::process::Stdio::inherit());
-        let output = process
-            .output()
-            .map_err(|failure| call.error(format!("error in running command: {failure}")))?;
-        let text = values::escape_invalid_bytes(&output.stdout);
-        let lines: Vec<&str> = text.lines().collect();
-        let result = string_vector(&lines)?;
-        let status = output.status.code().unwrap_or(127);
-        if status != 0 {
-            values::set_attr(result, values::install("status")?, scalar_integer(status)?)?;
-            crate::conditions::warning_call(
-                call.call,
-                format!("running command '{command}' had status {status}"),
-            )?;
-        }
-        interp().visible = true;
-        return Ok(result);
+    let command = call.arg(0);
+    let command = (command.kind() == SexpType::String && length(command) > 0)
+        .then(|| values::string_at(command, 0).map_or_else(|| "NA".to_owned(), Cow::into_owned))
+        .filter(|command| !command.is_empty())
+        .ok_or_else(|| error("non-empty character argument expected"))?;
+    let intern = values::as_logical_scalar(call.arg(1));
+    if intern == NA_LOGICAL {
+        return Err(error("'intern' must be logical and not NA"));
+    }
+    let intern = intern != 0;
+    let timeout = values::as_integer_scalar_warning(call.arg(2))?;
+    if timeout == NA_INTEGER || timeout < 0 {
+        return Err(error("invalid 'timeout' argument"));
     }
     // The child writes straight to the terminal, as GNU R's does, so earlier output must be out
     // first to keep the order.
+    use std::io::Write;
     std::io::stdout()
         .flush()
-        .map_err(|failure| call.error(format!("cannot flush stdout: {failure}")))?;
-    let status = process
-        .status()
-        .map_err(|failure| call.error(format!("error in running command: {failure}")))?;
-    interp().visible = false;
-    scalar_integer(status.code().unwrap_or(127))
+        .map_err(|failure| error(format!("cannot flush stdout: {failure}")))?;
+    let finished = run_shell(&command, intern, timeout as u64)
+        .map_err(|failure| error(format!("error in running command: {failure}")))?;
+    if finished.timed_out {
+        crate::conditions::warning(format!("command '{command}' timed out after {timeout}s"))?;
+    }
+    if !intern {
+        if finished.status == NOT_FOUND {
+            crate::conditions::warning("error in running command")?;
+        }
+        interp().visible = false;
+        return scalar_integer(finished.status);
+    }
+    if finished.status == NOT_FOUND {
+        return Err(error("error in running command"));
+    }
+    let text = values::escape_invalid_bytes(&finished.output);
+    let lines: Vec<&str> = text.lines().collect();
+    let result = string_vector(&lines)?;
+    if finished.status != 0 && !finished.signalled {
+        if !finished.timed_out {
+            crate::conditions::warning(format!(
+                "running command '{command}' had status {}",
+                finished.status
+            ))?;
+        }
+        let status = scalar_integer(finished.status)?;
+        values::set_attr(result, values::install("status")?, status)?;
+    }
+    interp().visible = true;
+    Ok(result)
+}
+
+struct FinishedCommand {
+    /// What a captured command wrote to its standard output.
+    output: Vec<u8>,
+    /// The exit status, the signal that ended the command, or 124 when the time ran out.
+    status: i32,
+    timed_out: bool,
+    /// Whether a signal other than the one for running out of time ended the command, which a
+    /// captured command does not report.
+    signalled: bool,
+}
+
+/// Runs a command line in the shell. A `timeout` in seconds that is not 0 ends the command and
+/// everything it started.
+fn run_shell(command: &str, capture: bool, timeout: u64) -> std::io::Result<FinishedCommand> {
+    /// The signals to stop a process group with, and how long one that ignores the first gets.
+    const TERMINATE: i32 = 15;
+    const KILL: i32 = 9;
+    const GRACE: Duration = Duration::from_secs(20);
+    const POLL: Duration = Duration::from_millis(5);
+    let mut process = std::process::Command::new("/bin/sh");
+    crate::platform::program_name(&mut process, "sh");
+    process.arg("-c").arg(command);
+    if capture {
+        process.stdout(std::process::Stdio::piped());
+    }
+    if timeout > 0 {
+        crate::platform::own_process_group(&mut process);
+    }
+    let mut child = process.spawn()?;
+    let reader = child.stdout.take().map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut output = Vec::new();
+            std::io::Read::read_to_end(&mut stream, &mut output).map(|_| output)
+        })
+    });
+    let mut timed_out = false;
+    let status = if timeout == 0 {
+        child.wait()?
+    } else {
+        let group = -(child.id() as i32);
+        let mut deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                crate::platform::kill(group, if timed_out { KILL } else { TERMINATE });
+                timed_out = true;
+                deadline = std::time::Instant::now() + GRACE;
+            }
+            std::thread::sleep(POLL);
+        }
+    };
+    let output = match reader.map(std::thread::JoinHandle::join) {
+        None => Vec::new(),
+        Some(Ok(output)) => output?,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+    };
+    Ok(FinishedCommand {
+        output,
+        status: if timed_out {
+            124
+        } else {
+            crate::platform::exit_status(status)
+        },
+        timed_out,
+        signalled: !timed_out && status.code().is_none(),
+    })
 }
 
 /// `.Internal(system(command, flag, stdin, stdout, stderr, timeout, receive.console.signals))`
@@ -4540,11 +4975,11 @@ unsafe fn do_system(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_windows_system(call: &Call<'_>) -> R<Sexp> {
     let command_value = call.arg(0);
     if command_value.kind() != SexpType::String || length(command_value) != 1 {
-        return Err(call.error("character string expected as first argument"));
+        return Err(error("character string expected as first argument"));
     }
     let command =
         values::string_at(command_value, 0).map_or_else(|| "NA".to_owned(), Cow::into_owned);
-    let mut flag = values::as_integer_scalar(call.arg(1));
+    let mut flag = values::as_integer_scalar_warning(call.arg(1))?;
     if flag >= 20 {
         flag -= 20;
     } else if flag >= 10 {
@@ -4552,25 +4987,27 @@ unsafe fn do_windows_system(call: &Call<'_>) -> R<Sexp> {
     }
     let input = call.arg(2);
     if input.kind() != SexpType::String {
-        return Err(call.error("character string expected as third argument"));
+        return Err(error("character string expected as third argument"));
     }
     let input = values::string_at(input, 0).map_or_else(|| "NA".to_owned(), Cow::into_owned);
-    let timeout = values::as_integer_scalar(call.arg(5));
+    let timeout = values::as_integer_scalar_warning(call.arg(5))?;
     if timeout == NA_INTEGER || !(0..=2_000_000).contains(&timeout) {
-        return Err(call.error("invalid 'timeout' argument"));
+        return Err(error("invalid 'timeout' argument"));
     }
     if timeout > 0 && flag == 0 {
-        return Err(call.error("Timeout with background running processes is not supported."));
+        return Err(error(
+            "Timeout with background running processes is not supported.",
+        ));
     }
     if values::as_logical_scalar(call.arg(6)) == NA_LOGICAL {
-        return Err(call.error("invalid 'receive.console.signals' argument"));
+        return Err(error("invalid 'receive.console.signals' argument"));
     }
     let intern = flag == 3;
     let mut stdout = system_output(call.arg(3));
     let mut stderr = system_output(call.arg(4));
     if intern {
         if stdout != SystemOutput::Capture && stderr != SystemOutput::Capture {
-            return Err(call.error("invalid flag argument"));
+            return Err(error("invalid flag argument"));
         }
     } else {
         // Only `intern = TRUE` captures; otherwise a `TRUE` stream is the session's own.
@@ -4604,13 +5041,13 @@ unsafe fn do_windows_system(call: &Call<'_>) -> R<Sexp> {
             timed_out,
             captured,
         } => (status, timed_out, captured),
-        SystemOutcome::NotLaunched(message) if intern => return Err(call.error(message)),
+        SystemOutcome::NotLaunched(message) if intern => return Err(error(message)),
         SystemOutcome::NotLaunched(message) => {
             crate::conditions::warning_call(call.call, message)?;
             (SYSTEM_NOT_LAUNCHED, false, Vec::new())
         }
         // GNU R gives up on a file it cannot open before starting anything, with status 1.
-        SystemOutcome::NotRedirected(message) if intern => return Err(call.error(message)),
+        SystemOutcome::NotRedirected(message) if intern => return Err(error(message)),
         SystemOutcome::NotRedirected(_) => (1, false, Vec::new()),
     };
     let status = if timed_out {
@@ -4946,7 +5383,7 @@ unsafe fn do_enc2native(call: &Call<'_>) -> R<Sexp> {
 unsafe fn do_encoding(call: &Call<'_>) -> R<Sexp> {
     let strings = call.arg(0);
     if strings.kind() != SexpType::String {
-        return Err(call.error("a character vector argument expected"));
+        return Err(error("a character vector argument expected"));
     }
     let count = length(strings);
     let result = alloc(SexpType::String, count)?;
@@ -5009,10 +5446,10 @@ unsafe fn do_set_encoding(call: &Call<'_>) -> R<Sexp> {
     let strings = call.arg(0);
     let names = call.arg(1);
     if strings.kind() != SexpType::String {
-        return Err(call.error("a character vector argument expected"));
+        return Err(error("a character vector argument expected"));
     }
     if names.kind() != SexpType::String || length(names) == 0 {
-        return Err(call.error("a character vector 'value' expected"));
+        return Err(error("a character vector 'value' expected"));
     }
     let result = values::shallow_duplicate(strings)?;
     for index in 0..length(result) {
@@ -5045,15 +5482,31 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
     if input == nil() {
         return Ok(nil());
     }
-    let from = values::first_string(call.arg(1)).map_or_else(String::new, |name| name.into_owned());
-    let to = values::first_string(call.arg(2)).map_or_else(String::new, |name| name.into_owned());
-    let substitute = values::string_at(call.arg(3), 0).map(|text| text.into_owned());
-    let mark = values::as_logical_scalar(call.arg(4)) == 1;
-    let to_raw = values::as_logical_scalar(call.arg(5)) == 1;
     let from_list = input.kind() == SexpType::List;
-    if !from_list && input.kind() != SexpType::String {
-        return Err(call.error("'x' must be a character vector"));
+    let convertible = if from_list {
+        (0..length(input))
+            .all(|index| matches!(input.element(index).kind(), SexpType::Nil | SexpType::Raw))
+    } else {
+        input.kind() == SexpType::String
+    };
+    if !convertible {
+        return Err(error(
+            "'x' must be a character vector or a list of NULL or raw vectors",
+        ));
     }
+    let single = |index: usize, name: &str| match call.arg(index) {
+        value if value.kind() == SexpType::String && length(value) == 1 => Ok(value),
+        _ => Err(error(format!("invalid '{name}' argument"))),
+    };
+    let from = values::string_at(single(1, "from")?, 0)
+        .unwrap_or_default()
+        .into_owned();
+    let to = values::string_at(single(2, "to")?, 0)
+        .unwrap_or_default()
+        .into_owned();
+    let substitute = values::string_at(single(3, "sub")?, 0).map(|text| text.into_owned());
+    let mark = values::require_flag(call.arg(4), "mark")?;
+    let to_raw = values::require_flag(call.arg(5), "toRaw")?;
     // As in GNU R, "" names the codeset of the current LC_CTYPE, so text that a C locale
     // cannot represent converts to NA; packages such as utf8 probe the locale this way.
     let system_name = |name: &str| -> String {
@@ -5065,7 +5518,7 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
     let (from_name, to_name) = (system_name(&from), system_name(&to));
     let from_utf8 = matches!(from_name.to_ascii_uppercase().as_str(), "UTF-8" | "UTF8");
     let mut converter = Converter::open(&from_name, &to_name)
-        .ok_or_else(|| call.error(format!("unsupported conversion from '{from}' to '{to}'")))?;
+        .ok_or_else(|| error(format!("unsupported conversion from '{from}' to '{to}'")))?;
     let target = to_name.to_ascii_uppercase();
     let encoding = if !mark {
         Encoding::Native
@@ -5144,7 +5597,9 @@ pub fn convert_to_utf8_prefix(from: &str, bytes: &[u8]) -> Option<(Vec<u8>, bool
         match stop {
             Ok(_) => return Some((output, true)),
             Err(IconvStop::OutputFull) => {}
-            Err(_) => return Some((output, false)),
+            // GNU R waits for the rest of a character the input ends inside of, and drops it.
+            Err(IconvStop::Incomplete) => return Some((output, true)),
+            Err(IconvStop::Invalid) => return Some((output, false)),
         }
     }
 }
@@ -5224,8 +5679,26 @@ fn utf8_sequence_length(bytes: &[u8]) -> usize {
 }
 
 unsafe fn do_ngettext(call: &Call<'_>) -> R<Sexp> {
-    let count = values::as_integer_scalar(call.arg(0));
+    let count = values::as_integer_scalar_warning(call.arg(0))?;
+    check_domain(call.arg(3))?;
     Ok(if count == 1 { call.arg(1) } else { call.arg(2) })
+}
+
+/// Refuses a translation domain that is neither `NULL`, a string nor the logical `NA`.
+fn check_domain(domain: Sexp) -> R<()> {
+    // SAFETY: the domain is an argument of the running call, which roots it.
+    let valid = unsafe {
+        match domain.kind() {
+            SexpType::Nil | SexpType::String => true,
+            SexpType::Logical => values::as_logical_scalar(domain) == NA_LOGICAL,
+            _ => false,
+        }
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(error("invalid 'domain' value"))
+    }
 }
 
 /// The CRC-64 (ECMA-182, reflected) of `bytes` in lower-case hexadecimal without leading
@@ -5392,16 +5865,35 @@ fn expand_renviron_value(value: &str) -> String {
     result
 }
 
-unsafe fn link_paths(call: &Call<'_>, function: impl Fn(&str, &str) -> bool) -> R<Sexp> {
+unsafe fn link_paths(
+    call: &Call<'_>,
+    verb: &str,
+    function: impl Fn(&str, &str) -> std::io::Result<()>,
+) -> R<Sexp> {
     let from = call.arg(0);
     let to = call.arg(1);
+    for (paths, which) in [(from, "first"), (to, "second")] {
+        if paths.kind() != SexpType::String {
+            return Err(error(format!("invalid {which} filename")));
+        }
+        values::refuse_bytes(paths)?;
+    }
     let count = length(from).max(length(to));
     let result = alloc(SexpType::Logical, count)?;
     for index in 0..count {
         let source = values::string_at(from, index % length(from).max(1));
         let target = values::string_at(to, index % length(to).max(1));
         values::ints_mut(result)[index] = match (source, target) {
-            (Some(source), Some(target)) => function(&source, &target) as i32,
+            (Some(source), Some(target)) => match function(&source, &target) {
+                Ok(()) => 1,
+                Err(failure) => {
+                    crate::conditions::warning(format!(
+                        "cannot {verb} '{source}' to '{target}', reason '{}'",
+                        crate::connections::os_message(&failure)
+                    ))?;
+                    0
+                }
+            },
             _ => 0,
         };
     }
@@ -5570,7 +6062,7 @@ unsafe fn do_sys_glob(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_sys_setlocale(call: &Call<'_>) -> R<Sexp> {
-    let number = values::as_integer_scalar(call.arg(0));
+    let number = values::as_integer_scalar_warning(call.arg(0))?;
     let category = locale_category(number).ok_or_else(|| error("invalid 'category' argument"))?;
     let locale = call.arg(1);
     let Some(name) = (locale.kind() == SexpType::String && length(locale) == 1)
@@ -5610,7 +6102,7 @@ unsafe fn do_sys_setlocale(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_sys_getlocale(call: &Call<'_>) -> R<Sexp> {
-    let category = locale_category(values::as_integer_scalar(call.arg(0)))
+    let category = locale_category(values::as_integer_scalar_warning(call.arg(0))?)
         .ok_or_else(|| error("invalid 'category' argument"))?;
     scalar_string(&current_locale(category))
 }
@@ -5749,11 +6241,11 @@ unsafe fn current_locale(category: libc::c_int) -> String {
 unsafe fn do_file_access(call: &Call<'_>) -> R<Sexp> {
     let paths = call.arg(0);
     if paths.kind() != SexpType::String {
-        return Err(call.error("invalid 'names' argument"));
+        return Err(error("invalid 'names' argument"));
     }
-    let mode = values::as_integer_scalar(call.arg(1));
+    let mode = values::as_integer_scalar_warning(call.arg(1))?;
     if !(0..=7).contains(&mode) {
-        return Err(call.error("invalid 'mode' argument"));
+        return Err(error("invalid 'mode' argument"));
     }
     let result = alloc(SexpType::Integer, length(paths))?;
     for index in 0..length(paths) {
@@ -5767,7 +6259,7 @@ unsafe fn do_file_access(call: &Call<'_>) -> R<Sexp> {
 
 /// `Sys.umask(NA)` reports the mask visibly; setting a new one returns the old one invisibly.
 unsafe fn do_sys_umask(call: &Call<'_>) -> R<Sexp> {
-    let mode = values::as_integer_scalar(call.arg(0));
+    let mode = values::as_integer_scalar_warning(call.arg(0))?;
     let old = if mode == NA_INTEGER {
         interp().visible = true;
         crate::platform::umask()
@@ -5782,6 +6274,9 @@ unsafe fn do_sys_umask(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_sys_chmod(call: &Call<'_>) -> R<Sexp> {
+    if call.arg(0).kind() != SexpType::String {
+        return Err(error("invalid 'paths' argument"));
+    }
     let (paths, modes) = (
         call.arg(0),
         crate::coerce::coerce_vector(call.arg(1), SexpType::Integer)?,
@@ -5815,6 +6310,9 @@ unsafe fn do_sys_set_file_time(call: &Call<'_>) -> R<Sexp> {
         call.arg(0),
         crate::coerce::coerce_vector(call.arg(1), SexpType::Real)?,
     );
+    if length(times) == 0 {
+        return Err(error("'time' must be of length at least one"));
+    }
     let result = alloc(SexpType::Logical, length(paths))?;
     for index in 0..length(paths) {
         let time = match length(times) {
@@ -5848,15 +6346,18 @@ fn set_modified_time(path: &str, seconds: f64) -> std::io::Result<()> {
     crate::platform::set_file_times(Path::new(path), time)
 }
 
-unsafe fn do_valid_utf8(call: &Call<'_>) -> R<Sexp> {
+/// Whether each string is `NA`, valid UTF-8 or marked with an encoding in the `EXEMPT` bits.
+unsafe fn valid_strings<const EXEMPT: u16>(call: &Call<'_>) -> R<Sexp> {
     let strings = call.arg(0);
     if strings.kind() != SexpType::String {
-        return Err(call.error("invalid 'x' argument"));
+        return Err(error("invalid 'x' argument"));
     }
     let result = alloc(SexpType::Logical, length(strings))?;
     for index in 0..length(strings) {
         let charsxp = strings.element(index);
-        let valid = charsxp == values::na_string() || std::str::from_utf8(charsxp.bytes()).is_ok();
+        let valid = charsxp == values::na_string()
+            || charsxp.gp() & EXEMPT != 0
+            || std::str::from_utf8(charsxp.bytes()).is_ok();
         values::ints_mut(result)[index] = valid as i32;
     }
     Ok(result)

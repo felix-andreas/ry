@@ -1773,6 +1773,7 @@ impl Parser<'_> {
     /// The postfix and infix operators applying to the operand that starts at
     /// `checkpoint`.
     fn operators(&mut self, checkpoint: Checkpoint, min_bp: u8) {
+        let mut after_comparison = false;
         loop {
             self.eat_trivia(false);
             let Some(kind) = self.current() else { break };
@@ -1818,6 +1819,15 @@ impl Parser<'_> {
                     self.start_at(checkpoint, BINARY_EXPR);
                     let operator_range = self.token_range(self.pos);
                     let operator = self.describe_current();
+                    // Comparisons are R's only operators without an associativity.
+                    if after_comparison && left_bp == COMPARE_BP {
+                        self.error_at(
+                            operator_range,
+                            "comparisons can't be chained; join them with `&&` or put \
+                             parentheses around one",
+                        );
+                    }
+                    after_comparison = left_bp == COMPARE_BP;
                     self.bump();
                     self.eat_trivia(true);
                     if !self.expression(right_bp) {

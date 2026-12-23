@@ -456,7 +456,7 @@ unsafe fn page(
                 if value.kind() == SexpType::String {
                     Ok(value)
                 } else {
-                    coerce::as_vector(value, "character")
+                    coerce::coerce_vector(value, SexpType::String)
                 }
             });
             for (row, line) in cells.iter_mut().enumerate() {

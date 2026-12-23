@@ -1,0 +1,7 @@
+t <- function(e) print(tryCatch(e, error = function(e) conditionMessage(e)))
+t(rep.int(factor(character(0)), c(1L, 1L))); t(rep.int(integer(0), c(1L,1L))); t(rep.int(integer(0), 3)); t(rep_len(integer(0), 3)); t(rep(integer(0), 2)); t(rep(integer(0), times=c(1,2)))
+t(rep.int(character(0), integer(0)))
+t(rep.int(factor("a"), c(1, 2))); t(rep.int(as.Date(character()), c(1L,1L))); t(rep.int(factor(c(x="a",y="b")), 2)); t(rep.int(factor(c(x="a",y="b")), 1:2)); t(rep.int(factor("a", labels="q"), -1)); t(rep.int(ordered("a"), 2)); t(rep.int(Sys.Date()[0], c(1,1))); t(rep.int(as.Date("2024-01-01"), 1:2))
+t(rep_len(factor(character()), 3)); t(rep_len(factor("a"), -1)); t(rep_len(factor("a"), c(1,2))); t(rep.int(structure(factor("a"), z=1), 2)); t(rep_len(structure(factor("a"), z=1), 2))
+t(rep.int(factor("a"), "b")); t(rep.int(factor("a"), NA)); t(rep.int(factor("a"), list(2)));t(rep.int(factor("a"), NULL)); t(rep.int(factor(character()), NULL)); t(rep.int(1, NULL)); t(rep.int(integer(), NULL))
+t(rep_len(1,NULL)); t(rep_len(1,sum)); t(rep_len(1,list(3))); t(rep.int(1,list(3))); t(rep.int(1,sum)); t(rep.int(1,globalenv())); t(rep.int(structure(1:2,names=c("a","b")),2))

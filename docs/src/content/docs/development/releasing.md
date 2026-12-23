@@ -37,7 +37,7 @@ two kinds of job:
 | Job | Recipe | What must pass |
 | --- | --- | --- |
 | `gate`, in three parallel parts | `just ci-lint`, `just ci-oracle` and `just ci-tests`, together `just ci` | Formatting, clippy, and every test of the workspace, with the oracle compared against the pinned GNU R. |
-| `stress`, once for each of three seeds | `just ci-stress SEED` | Every oracle case run twice in one process under seeded collection stress with the collector's checks on, and the generated programs under the same stress ([Robustness](/development/robustness#running-the-long-harnesses)). |
+| `stress`, once for each of three seeds | `just ci-stress SEED` | Every oracle case run twice in one process under seeded collection stress with the collector's checks on, the generated grammar programs under the same stress, and the other program kinds that agree with GNU R ([Robustness](/development/robustness#running-the-long-harnesses)). |
 
 A red job blocks the release whatever its cause, a flaky test included: fix the cause or revert the
 change that brought it, then run the gate again on the new commit. A gate that ran on an earlier

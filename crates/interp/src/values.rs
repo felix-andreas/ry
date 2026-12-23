@@ -503,6 +503,15 @@ pub unsafe fn mkchar(text: &str) -> R<Sexp> {
     }
 }
 
+/// [`mkchar`] without the UTF-8 mark, for deparsed text, which GNU R leaves in the native encoding.
+pub unsafe fn mkchar_native(text: &str) -> R<Sexp> {
+    let bytes = unescape_invalid_bytes(text);
+    mkchar_bytes(
+        bytes.as_deref().unwrap_or(text.as_bytes()),
+        Encoding::Native,
+    )
+}
+
 pub unsafe fn mkchar_bytes(bytes: &[u8], encoding: Encoding) -> R<Sexp> {
     let heap = crate::heap();
     let object = heap.mk_char(bytes, encoding)?;
@@ -612,20 +621,8 @@ pub unsafe fn install_charsxp(name: Sexp) -> R<Sexp> {
     if name.has_gp(gp::LATIN1) {
         return install(&char_str(name));
     }
+    refuse_bytes_in(name)?;
     install_bytes(name.bytes())
-}
-
-/// The symbol whose name is the text of the `CHARSXP` `name`, as GNU R's `installTrChar`
-/// gives: a string in another encoding installs under its UTF-8 text, and `NA_STRING` installs
-/// as `NA`, as GNU R's `installTrChar` does.
-pub unsafe fn install_charsxp_text(name: Sexp) -> R<Sexp> {
-    if name == na_string() {
-        return install("NA");
-    }
-    if name.has_gp(gp::ASCII) {
-        return install_charsxp(name);
-    }
-    install(&char_str(name))
 }
 
 pub unsafe fn scalar_logical(value: i32) -> R<Sexp> {
@@ -817,7 +814,7 @@ unsafe fn other_length(object: Sexp) -> usize {
     match object.kind() {
         SexpType::Nil => 0,
         SexpType::Pairlist | SexpType::Language | SexpType::Dots => pairlist_length(object),
-        SexpType::Environment => env_length(object),
+        SexpType::Environment => crate::heap().bound_symbols(object).len(),
         SexpType::Record => match records::native_kind(object) {
             NativeKind::Dict | NativeKind::Set => standard_library::entry_count(object),
             NativeKind::Record | NativeKind::Tuple | NativeKind::Tag => object.record_slot_count(),
@@ -843,10 +840,6 @@ pub unsafe fn pairlist_length(mut list: Sexp) -> usize {
         list = list.cdr();
     }
     count
-}
-
-pub unsafe fn env_length(env: Sexp) -> usize {
-    crate::heap().bound_symbols(env).len()
 }
 
 /// Asks the class's `Length` method, without materializing the elements. `length` cannot
@@ -1097,12 +1090,17 @@ pub unsafe fn refuse_bytes(strings: Sexp) -> R<()> {
         return Ok(());
     }
     for index in 0..length(strings) {
-        let charsxp = strings.element(index);
-        if charsxp.has_gp(gp::BYTES) && !charsxp.bytes().is_ascii() {
-            return Err(crate::unwind::error(
-                "translating strings with \"bytes\" encoding is not allowed",
-            ));
-        }
+        refuse_bytes_in(strings.element(index))?;
+    }
+    Ok(())
+}
+
+/// [`refuse_bytes`] for the one string `charsxp`.
+pub unsafe fn refuse_bytes_in(charsxp: Sexp) -> R<()> {
+    if charsxp.has_gp(gp::BYTES) && !charsxp.bytes().is_ascii() {
+        return Err(crate::unwind::error(
+            "translating strings with \"bytes\" encoding is not allowed",
+        ));
     }
     Ok(())
 }
@@ -1363,10 +1361,6 @@ pub unsafe fn strings(object: Sexp) -> Vec<Option<String>> {
     (0..length(object))
         .map(|index| string_at(object, index).map(Cow::into_owned))
         .collect()
-}
-
-pub unsafe fn is_string_scalar(object: Sexp) -> bool {
-    object.kind() == SexpType::String && length(object) == 1
 }
 
 /// The first element of a character vector as text.
@@ -1821,6 +1815,21 @@ pub unsafe fn require_string(object: Sexp, what: &str) -> R<String> {
 pub unsafe fn require_flag(object: Sexp, what: &str) -> R<bool> {
     match as_logical_scalar(object) {
         NA_LOGICAL => Err(error(format!("invalid '{what}' argument"))),
+        value => Ok(value != 0),
+    }
+}
+
+/// A flag that GNU R reads with `asRbool`: more than one element, or a value that is neither
+/// `TRUE` nor `FALSE`, is an error against `call`.
+pub unsafe fn strict_flag(object: Sexp, call: Sexp) -> R<bool> {
+    if object.kind().is_atomic() && length(object) > 1 {
+        return Err(crate::unwind::error_in(
+            call,
+            format!("'length = {}' in coercion to 'logical(1)'", length(object)),
+        ));
+    }
+    match as_logical_scalar(object) {
+        NA_LOGICAL => Err(crate::unwind::error_in(call, "NA in coercion to boolean")),
         value => Ok(value != 0),
     }
 }

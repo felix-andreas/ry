@@ -1,0 +1,20 @@
+# Raw variables in models, and qr() and ts() of unusual values.
+t <- function(e) withCallingHandlers(tryCatch(print(e), error=function(e) cat("E", deparse(conditionCall(e))[1], conditionMessage(e),"\n")), warning=function(w) {cat("W", deparse(conditionCall(w))[1], conditionMessage(w),"\n"); invokeRestart("muffleWarning")})
+y <- as.raw(1:9); x <- 1:9; f <- gl(3,3)
+t(model.frame(y ~ x)); t(lm(y ~ x)); t(PP.test(y)); t(ar.burg(y))
+t(model.frame(x ~ y)); t(lm(x ~ y)); t(lm(x ~ y+f))
+t(model.matrix(~ y)); L <- as.list(1:9); t(model.frame(x ~ L)); t(model.matrix(~L))
+t(lm(cbind(y,y) ~ x))
+t(qr(f, LAPACK=TRUE)); t(qr("a", LAPACK=TRUE)); t(qr("a")); t(qr(matrix("a",2,2), LAPACK=TRUE))
+t(qr(list(1), LAPACK=TRUE)); t(qr(array(list(1L, sum), c(2,1)), LAPACK=TRUE)); t(qr(matrix(list(1L, 2),2), LAPACK=TRUE));  t(qr(as.raw(1), LAPACK=TRUE)); t(qr(quote(a), LAPACK=TRUE)); t(qr(1:3, LAPACK=TRUE)); t(qr(c(TRUE,FALSE), LAPACK=TRUE))
+t(qr(matrix("a",2,2)))
+t(ts(sum)); t(ts(function(x) x, 1:17)); t(ts(quote(a))); t(ts(NULL)); t(ts(globalenv())); t(ts(list(1,2), names="a"))
+t(ts(as.name("a"), 1))
+d <- data.frame(b=1:30)
+t(na.contiguous(d)); t(na.contiguous(data.frame(val=c(TRUE,NA,FALSE))))
+t(na.contiguous(1:3)); t(na.contiguous(list(1,2)))
+t(ts(d, 1, 30)); t(ts(data.frame(val=TRUE)))
+x <- 1:3; t(tsp(x) <- c(1,3,1)); t(tsp(x) <- c(1,4,1)); t(tsp(x) <- 1:2);t(tsp(x) <- c(1,3,NA)); t(tsp(x) <- c(1,3,-1)); t(tsp(x) <- "a"); t(tsp(x) <- c("1","3","1"))
+t(attr(d, "tsp") <- c(1,3,1)); z <- list(1,2,3); t(tsp(z) <- c(1,3,1)); z
+t(tsp(d) <- c(1,30,1)); t(tsp(d) <- c(1,1,1)); t(attr(sum,"tsp")); 
+v <- complex(real=1:3, imaginary=-(1:3)); t(pmatch(v,v,64)); t(pmatch(v,v,NA)); t(pmatch(v, rev(v), 0, TRUE)); t(pmatch(c(1.5,2),c(1.5,2),7)); t(charmatch(v,v,64))

@@ -1,0 +1,60 @@
+[stdout]
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 6L, 
+|     year = 124L, wday = 2L, yday = 183L, isdst = 0L, zone = "CET", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 6L, 
+|     year = 125L, wday = 3L, yday = 182L, isdst = 0L, zone = "CET", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 6L, 
+|     year = 125L, wday = 3L, yday = 182L, isdst = -1L, zone = "", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 6L, 
+|     year = 125L, wday = 3L, yday = 182L, isdst = 1L, zone = "CET", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 5, min = 4L, hour = 3L, mday = 2L, mon = 0L, 
+|     year = 124L, wday = 2L, yday = 1L, isdst = 0L, zone = "zz", 
+|     gmtoff = 77L), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = c(1, 39, NA, Inf), min = c(4L, 5L, NA, NA
+| ), hour = c(3L, 3L, NA, NA), mday = c(2L, 2L, NA, NA), mon = c(0L, 
+| 0L, NA, NA), year = c(124L, 124L, NA, NA), wday = c(2L, 2L, NA, 
+| NA), yday = c(1L, 1L, NA, NA), isdst = c(0L, 0L, -1L, -1L), zone = c("zz", 
+| "zz", "", ""), gmtoff = c(77L, 77L, NA, NA)), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = c(1, 39, NA, Inf), min = c(4L, 5L, NA, NA
+| ), hour = c(3L, 3L, NA, NA), mday = c(2L, 2L, NA, NA), mon = c(0L, 
+| 0L, NA, NA), year = c(124L, 124L, NA, NA), wday = c(2L, 2L, NA, 
+| NA), yday = c(1L, 1L, NA, NA), isdst = c(0L, 0L, -1L, -1L), zone = c("a", 
+| "b", "", ""), gmtoff = c(NA, 4L, NA, NA)), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 0, min = 30L, hour = 2L, mday = 31L, mon = 2L, 
+|     year = 124L, wday = 0L, yday = 90L, isdst = 0L, zone = "CET", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| structure(list(sec = 0, min = 30L, hour = 2L, mday = 1L, mon = 3L, 
+|     year = 124L, wday = 1L, yday = 91L, isdst = 0L, zone = "CET", 
+|     gmtoff = NA_integer_), tzone = "Europe/Berlin", balanced = TRUE)
+| E balancePOSIXlt(q) a valid "POSIXlt" object has a numeric element mday 
+| structure(list(sec = 0, min = 39L, hour = 2L, mday = 31L, mon = 2L, 
+|     year = 124L, wday = 0L, yday = 90L, isdst = 0L, zone = "CET", 
+|     gmtoff = NA_integer_), balanced = TRUE)
+| structure(list(sec = 0, min = 39L, hour = 2L, mday = 31L, mon = 2L, 
+|     year = 124L, wday = 0L, yday = 90L, isdst = 0L, zone = "CET"), balanced = TRUE)
+| structure(list(sec = 0, min = 39L, hour = 2L, mday = 31L, mon = 2L, 
+|     year = 124L, wday = 0L, yday = 90L, isdst = 0L), balanced = TRUE)
+| structure(list(sec = c(57, -Inf, NaN), min = c(38L, NA, NA), 
+|     hour = c(2L, NA, NA), mday = c(31L, NA, NA), mon = c(2L, 
+|     NA, NA), year = c(124L, NA, NA), wday = c(0L, NA, NA), yday = c(90L, 
+|     NA, NA), isdst = c(0L, -1L, -1L)), balanced = TRUE)
+| structure(list(sec = c(1.5, 60, 1.25, NA), min = c(3L, 4L, 4L, 
+| NA), hour = c(1L, 1L, 1L, NA), mday = c(31L, 31L, 31L, NA), mon = c(2L, 
+| 2L, 2L, NA), year = c(124L, 124L, 124L, NA), wday = c(0L, 0L, 
+| 0L, NA), yday = c(90L, 90L, 90L, NA), isdst = c(0L, 0L, 0L, -1L
+| )), balanced = TRUE)
+| structure(list(sec = c(1.5, 60, 61.25, NA), min = c(3L, 4L, 3L, 
+| 4L), hour = c(1L, 1L, 1L, 1L), mday = c(31L, 31L, 31L, 31L), 
+|     mon = c(2L, 2L, 2L, 2L), year = c(124L, 124L, 124L, 124L), 
+|     wday = c(0L, 0L, 0L, 0L), yday = c(90L, 90L, 90L, 90L), isdst = c(0L, 
+|     0L, 0L, 0L)), foo = 1, balanced = NA)
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -1,0 +1,8 @@
+t <- function(s) print(tryCatch(parse(text=s)[[1]], error=function(e) conditionMessage(e)))
+t("-1 < 2 %in% 3 != 4"); t("1 < 2 < 3"); t("a == b != c"); t("quote(-1 < 1 %in% (function(p) p)(1e5) != 3)")
+t("quote(-1 < 1 %in% (function(p) p)(1e5) !=\n 3)")
+t("-1 < (2) != 4")
+t("f(1 < 2 != 4)")
+t("f(1 < 2 != if (a) 4)")
+t("1 < 2 != function(x) 4")
+t("1 < -2 != 4");t("1 < !2 != 4");t("1 < ~2 != 4")

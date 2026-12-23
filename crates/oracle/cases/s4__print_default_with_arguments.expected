@@ -1,0 +1,152 @@
+[stdout]
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| class generator function for class “A1” from package ‘.GlobalEnv’
+| function (...) 
+| new("A1", ...)
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = structure("A1", package = ".GlobalEnv"), 
+|     package = ".GlobalEnv")
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = structure("A1", package = ".GlobalEnv"), 
+|     package = ".GlobalEnv")
+| new("F", .Data = function (x) 
+| x + 1, a = 2)
+| attr(,"a")
+| [1] 2
+| attr(,"class")
+| [1] "F"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| new("F", .Data = function (x) 
+| x + 1, a = 2)
+| attr(,"a")
+| [1] 2
+| attr(,"class")
+| [1] "F"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| new("F", .Data = function (x) 
+| x + 1, a = 2)
+| attr(,"a")
+| [1] 2
+| attr(,"class")
+| [1] "F"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| An object of class "F"
+| function (x) 
+| x + 1
+| Slot "a":
+| [1] 2
+| 
+| An object of class "G"
+| Slot "a":
+| [1] 1
+| 
+| An object of class "G"
+| Slot "a":
+| [1] 1
+| 
+| <S4 Type Object>
+| attr(,"a")
+| [1] 1
+| function (x) 
+| x
+| attr(,"class")
+| [1] "foo"
+| attr(,"note")
+| [1] 1
+| function (x) 
+| x
+| attr(,"class")
+| [1] "foo"
+| attr(,"note")
+| [1] 1
+| function (x) 
+| x
+| attr(,"class")
+| [1] "foo"
+| attr(,"note")
+| [1] 1
+| getClass("S4")@prototype
+| getClass("S4")@prototype
+| <S4 Type Object>
+| attr(,"a")
+| [1] 1
+| attr(,"class")
+| [1] "G"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| <S4 Type Object>
+| attr(,"a")
+| [1] 1
+| attr(,"class")
+| [1] G
+| attr(,"class")attr(,"package")
+| [1] .GlobalEnv
+| new("classGeneratorFunction", .Data = function (...) 
+| new("A1", ...), className = "A1", package = ".GlobalEnv")
+| attr(,"className")
+| [1] "A1"
+| attr(,"className")attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| attr(,"class")
+| [1] "classGeneratorFunction"
+| attr(,"class")attr(,"package")
+| [1] "methods"
+| [[1]]
+| class generator function for class “A1” from package ‘.GlobalEnv’
+| function (...) 
+| new("A1", ...)
+| 
+| [[2]]
+| An object of class "G"
+| Slot "a":
+| [1] 1
+| 
+| 
+| [1] 1.23 2.00
+| attr(,"class")
+| [1] "N"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| [1] 1.23 2.00
+| attr(,"class")
+| [1] "N"
+| attr(,"class")attr(,"package")
+| [1] ".GlobalEnv"
+| An object of class "N"
+| [1] 1.23456 2.00000
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| new("N", .Data = c(1.23456, 2))

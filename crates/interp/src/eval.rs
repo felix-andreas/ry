@@ -2944,7 +2944,22 @@ unsafe fn call_builtin_checked(
     };
     let checks = definition.checks;
     if checks.arity && args.len() != definition.arity as usize {
-        let name = if matches!(definition.kind, Kind::Builtin) {
+        match definition.name {
+            "&&" | "||" => {
+                return Err(error(format!(
+                    "'{}' operator requires 2 arguments",
+                    definition.name
+                )));
+            }
+            "<-" | "<<-" | "=" => {
+                return Err(error(format!(
+                    "incorrect number of arguments to \"{}\"",
+                    definition.name
+                )));
+            }
+            _ => {}
+        }
+        let name = if matches!(definition.kind, Kind::Builtin | Kind::Special) {
             format!("'{}'", definition.name)
         } else {
             format!(".Internal({})", definition.name)
@@ -3114,9 +3129,9 @@ unsafe fn check_argument_names(definition: &BuiltinDef, call: Sexp, args: &[Arg]
         "+", "-", "*", "/", "^", "%%", "%/%", "%*%", "==", "!=", "<", ">", "<=", ">=", "&", "|",
         "!",
     ];
-    // `round` and `signif` count and match their own arguments, as GNU R's do.
+    // `round`, `signif` and `anyNA` count and match their own arguments, as GNU R's do.
     if OPERATORS.contains(&definition.name)
-        || matches!(definition.name, "round" | "signif")
+        || matches!(definition.name, "round" | "signif" | "anyNA")
         || (definition.arity >= 0 && args.len() != definition.arity as usize)
     {
         return Ok(());
@@ -7656,9 +7671,9 @@ pub const BUILTINS: &[BuiltinDef] = &[
     special("{", -1, safe!(do_begin)).keep_visibility(),
     special("(", 1, safe!(do_paren)),
     special("if", -1, safe!(do_if)).keep_visibility(),
-    special("for", -1, safe!(do_for)).invisible(),
-    special("while", -1, safe!(do_while)).invisible(),
-    special("repeat", -1, safe!(do_repeat)).invisible(),
+    special("for", 3, safe!(do_for)).invisible(),
+    special("while", 2, safe!(do_while)).invisible(),
+    special("repeat", 1, safe!(do_repeat)).invisible(),
     special("break", 0, safe!(do_break)),
     special("next", 0, safe!(do_next)),
     special("return", -1, safe!(do_return)),
@@ -8286,6 +8301,9 @@ fn do_return<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<L
 }
 
 fn do_function<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
+    if arguments.len() < 2 {
+        return Err(error("incorrect number of arguments to \"function\""));
+    }
     let environment = arguments.environment(context)?;
     handles::closure(
         context,
@@ -8670,12 +8688,17 @@ fn do_nargs<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Lo
 fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
     let environment = arguments.environment(context)?;
     let count = handles::evaluate(context, arguments.value(0), environment)?;
-    let count = handles::integer_scalar(context, count).max(0) as usize;
-    let function = handles::evaluate(context, arguments.value(1), environment)?;
+    let count = handles::integer_scalar_warning(context, count)?.max(0) as usize;
+    let function = match arguments.value(1).downcast::<Symbol>() {
+        Some(name) => function_value(context, name, environment, None)?,
+        None => handles::evaluate(context, arguments.value(1), environment)?,
+    };
+    if !values::is_function_type(function.r_type()) {
+        return Err(error("attempt to apply non-function"));
+    }
     // The callee's arguments are the call's own cells after `n` and `FUN` whenever the special
     // received them unchanged, which is every call written in source, so `Reduce` and the
     // apply family pay no pairlist per call. GNU R conses the same tail into one new call.
-    // A call without `FUN` reaches the "attempt to apply non-function" error below, as in GNU R.
     let rest = match call_tail(context, arguments) {
         Some(rest) => rest,
         None => {
@@ -9807,9 +9830,6 @@ fn substitute_list<'s>(
 // Assignment.
 
 fn do_assign<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
-    if arguments.len() != 2 {
-        return Err(arguments.error("invalid assignment"));
-    }
     let whole = arguments.expression();
     let superassign = whole
         .downcast::<Language>()
@@ -10276,6 +10296,12 @@ pub fn complex_assign<'s>(
         true => enclosure_of(context, environment)?,
         false => environment,
     };
+    if let Some(index) = dot_dot_position(inner.read(context).name().bytes()) {
+        return Err(handles::error_in(
+            whole,
+            format!("..{index} used in an incorrect context, no ... to look in"),
+        ));
+    }
     let Some(mut base) = variable(context, inner, lookup_environment)? else {
         // GNU R evaluates the name in the enclosure and names the call whose frame that is, or
         // no call when the enclosure is not a frame's.

@@ -1,0 +1,54 @@
+[stdout]
+| W: NaNs produced in function "log2" |  withCallingHandlers(e, warning = function(w) { 
+| [1] -Inf+NaNi
+| W: NaNs produced in function "log10" |  withCallingHandlers(e, warning = function(w) { 
+| [1] -Inf+NaNi
+| W: NaNs produced |  log1p(-2) 
+| [1] NaN
+| [1] -Inf+0i
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1] NaN
+| W: NaNs produced in function "log" |  withCallingHandlers(e, warning = function(w) { 
+| [1] -Inf+NaNi
+| [1] 0+3.141593i
+| W: NaNs produced in function "log2" |  withCallingHandlers(e, warning = function(w) { 
+| [1] -Inf+NaNi  NaN+NaNi
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1] NaN
+| W: NaNs produced |  f(-1) 
+| [1] NaN
+| W: NaNs produced in function "log2" |  f(0+0i) 
+| [1] -Inf+NaNi
+| W: NaNs produced |  log(x) 
+| [1] NaN
+| W: NaNs produced |  log(-1) 
+| [1] NaN
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1] NaN
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1]   0 NaN
+| [1] NaN
+| W: NaNs produced |  sqrt(-1) 
+| [1] NaN
+| [1] 0+1i
+| W: NaNs produced |  gamma(-1) 
+| [1] NaN
+| [1] Inf
+| [1] NaN
+| [1] -0.4400506
+| W: NaNs produced |  f(-1L) 
+| [1] NaN
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1] NaN
+| W: NaNs produced |  lapply(X = X, FUN = FUN, ...) 
+| [1] NaN
+| W: NaNs produced |  withCallingHandlers(e, warning = function(w) { 
+| [1] NaN
+| W: NaNs produced in function "log10" |  lapply(X = X, FUN = FUN, ...) 
+| [1] -Inf+NaNi
+[messages]
+[warnings]
+[errors]
+[value]
+complex
+| complex(real=-Inf, imaginary=NaN)

@@ -1,0 +1,47 @@
+[stdout]
+| [1] "a" "b"
+| [1] 0
+| [1] 4
+| [1] "c d"
+| [1] 8
+| [1] "a" "b"
+| [1] "c d" "e f" "g h" "i j"
+| [1] "x" "y"
+| [1] 1
+| [1] "z" "w" "a" "b"
+| [1] 0
+| [1] "c d" "e f" "g h" "i j"
+| character(0)
+| [1] "a"
+| [1] "b" "c"
+| [1] "d"
+| character(0)
+| character(0)
+| [1] "new"
+| [1] "a" "b"
+| [1] "c" "d"
+| [1] 1 2
+| [1] "a" "b"
+| [1] 4
+| [1] "c d" "e f"
+| [1] "a" "b"
+| [1] "c d"
+| [1] "c"
+| [1] ""
+| [1] ""
+| [1] ""
+| [1] "c"
+| [1] "b" "c"
+| [1] "c"
+[messages]
+[warnings]
+- incomplete final line found on 'f' (in readLines(con))
+- line 1 appears to contain an embedded nul (in readLines(con))
+- incomplete final line found on 'f' (in readLines(con))
+- line 1 appears to contain an embedded nul (in readLines(con))
+- line 1 appears to contain an embedded nul (in readLines(con))
+- line 2 appears to contain embedded nulls (in h(as.raw(c(97, 10, 0, 10, 99, 10)), 2L))
+[errors]
+[value]
+character
+| "c"

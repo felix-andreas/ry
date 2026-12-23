@@ -1508,7 +1508,7 @@ fn inflate_into(input: &[u8], output: &mut Vec<u8>, limit: usize) -> Result<(), 
 unsafe fn do_lazy_load_fetch(call: &Call<'_>) -> R<Sexp> {
     let database = code_image::database(database_name(call.arg(1), "file")?);
     let key = call.arg(0);
-    let compressed = values::as_integer_scalar(call.arg(2));
+    let compressed = values::as_integer_scalar_warning(call.arg(2))?;
     let hook = call.arg(3);
     let (offset, size) = record_key(key);
     // A record is decoded (or copied) out of the mapped database before `unserialize` runs,
@@ -1840,7 +1840,7 @@ pub unsafe fn saved_bindings(
 /// writes), bzip2, xz and zstd. Base R offers zstd from R 4.5 on.
 unsafe fn do_mem_compress(call: &Call<'_>) -> R<Sexp> {
     let from = values::raws(call.arg(0));
-    let compressed = match values::as_integer_scalar(call.arg(1)) {
+    let compressed = match values::as_integer_scalar_warning(call.arg(1))? {
         1 => from.to_vec(),
         2 => {
             let mut encoder =
@@ -1886,7 +1886,7 @@ unsafe fn do_mem_decompress(call: &Call<'_>) -> R<Sexp> {
     // An LZMA-alone stream, the format `xz --format=lzma` writes, which GNU R's xz decoder
     // reads beside xz's own.
     let lzma_alone = from.starts_with(&[b']', 0, 0, 0x80, 0]);
-    let mut kind = values::as_integer_scalar(call.arg(1));
+    let mut kind = values::as_integer_scalar_warning(call.arg(1))?;
     if kind == 5 {
         kind = if gzip_header || from.starts_with(&[0x78, 0x9c]) {
             2
@@ -1954,6 +1954,11 @@ unsafe fn do_unserialize(call: &Call<'_>) -> R<Sexp> {
     if source.kind() == SexpType::Raw {
         let bytes = values::raws(source).to_vec();
         return unserialize(&bytes, call.arg(1));
+    }
+    if source.kind() == SexpType::String {
+        return Err(error(
+            "character vectors are no longer accepted by unserialize()",
+        ));
     }
     let hook = call.arg(1);
     crate::connections::with_binary_input(source, |con| unserialize_connection(con, hook))

@@ -123,8 +123,10 @@ ci-runtime:
 # CI's collection-stress job (ci.yml, job `stress`, once per seed), which the release gate requires
 # next to the gate's jobs (docs: development/releasing.md, "The release gate"). It runs in the same
 # shell with the same variables. Every oracle case runs twice in one process under stress seeded
-# with `seed` with the heap checked, and 300 generated programs of their own per seed run under GNU
-# R, tier 0, the JIT and the same repeated stress.
+# with `seed` with the heap checked, and generated programs of their own per seed run against GNU R:
+# 300 of the grammar under tier 0, the JIT and the same repeated stress, and 40 of each other kind
+# on which ry agrees with GNU R under tier 0 and the JIT. The seeds are fixed, so a commit's gate
+# always gives the same answer; the Fuzz workflow (`fuzz-ci`) is the one that tries fresh seeds.
 ci-stress seed="0": ci-runtime
     #!/usr/bin/env bash
     set -euo pipefail
@@ -133,6 +135,9 @@ ci-stress seed="0": ci-runtime
     export R_HOME
     FUZZ_SEED={{ seed }} just gc-torture repeat
     just fuzz-differential $(({{ seed }} * 300)) 300 ry-tier0,ry-jit,ry-repeat-gctorture-seeded
+    for kind in metamorphic language perturbed parser frame; do
+        just fuzz-kind "$kind" $(({{ seed }} * 40)) 40
+    done
 
 # Workspace tests. They build with the dev profile, not `[profile.fuzz]`, because the runtime
 # suites run `target/debug/ry` and its `libR`.

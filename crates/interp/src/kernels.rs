@@ -299,7 +299,7 @@ pub unsafe fn unary(
             arith::math_value(function, value)
         };
         if result.is_nan() && !value.is_nan() {
-            conditions::warning_call(call, "NaNs produced")?;
+            arith::warn_of_nan(function, call)?;
         }
         return Ok(Some(values::scalar_real(result)?));
     }
@@ -316,7 +316,7 @@ pub unsafe fn unary(
         (!in_place).then(|| reals(operand)),
         values::reals_mut(result),
     ) {
-        conditions::warning_call(call, "NaNs produced")?;
+        arith::warn_of_nan(function, call)?;
     }
     Ok(Some(result))
 }

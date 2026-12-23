@@ -1,0 +1,6 @@
+t <- function(e) print(tryCatch(e, error = function(e) conditionMessage(e)))
+w <- function(e) t(withCallingHandlers(e, warning = function(w) { cat("W:", conditionMessage(w), "| ", deparse(conditionCall(w))[1], "\n"); invokeRestart("muffleWarning") }))
+w(Map(function(a, b) a, 1:3, 1:2)); w(mapply(function(a, b) a, 1:3, 1:2)); w(mapply(function(a, b) a, 1:3, integer()))
+w(mapply(function(a, b, c) a, 1:4, 1:2, 1:3))
+w(mapply(function(...) 1, 1:7, 1:2, 1:3, 1:7)); w(mapply(function(...) 1, 1:7, integer(), 1:3, 1:7))
+w(mapply(function(...) 1, structure(1:3,class="zz"), 1:2))

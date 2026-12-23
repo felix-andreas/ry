@@ -1,0 +1,62 @@
+[stdout]
+| dweibull(m, w, 1) : dim 8,0 | k m 
+| dweibull(m, w, 1, log = character(0)) : dim 8,0 | k m 
+| dweibull(m, 1:9, 1) : dim 8,0 | k m 
+| dnorm(m) : dim 8,0 | k m 
+| dnorm(w, m) :  
+| dnorm(m, w, w) : dim 8,0 | k m 
+| dnorm(m, m2) : dim 8,0 | k m 
+| dnorm(m2, m) : dim 0,3 
+| dnorm(w, m2, m) :  
+| pnorm(1, m) :  
+| dbinom(m, 1, 0.5) : dim 8,0 | k m 
+| dexp(m) : dim 8,0 | k m 
+| dexp(m, w) : dim 8,0 | k m 
+| dexp(w, m) :  
+| pt(m, 3) : dim 8,0 | k m 
+| pt(m, m2) : dim 8,0 | k m 
+| ptukey(m, 3, 4) : dim 8,0 | k m 
+| ptukey(w, 3, m) :  
+| phyper(m, 1, 1, 1) : dim 8,0 | k m 
+| phyper(w, 1, 1, m) :  
+| beta(m, 1) : dim 8,0 | k m 
+| beta(w, m) :  
+| choose(m, 2) : dim 8,0 | k m 
+| besselJ(m, 1) : dim 8,0 | k m 
+| besselK(m, w) : dim 8,0 | k m 
+| besselI(w, m) :  
+| dnbinom(m, 1, 0.4) : dim 8,0 | k m 
+| dweibull(n, 1) : names  | class z 
+| dweibull(1, n) :  
+| dweibull(1, 1, n) :  
+| dt(m, 3, 2) : dim 8,0 | k m 
+| dnt <- dbeta(m, 1, 2, 3) : dim 8,0 | k m 
+| dbeta(1, 1, m, 3) :  
+| atan2(m, w) : dim 8,0 | k m 
+| atan2(w, m) :  
+| round(m, w) : dim 8,0 | k m 
+| round(m) : dim 8,0 | k m 
+| signif(w, m) : invalid second argument of length 0  
+| log(m, w) : dim 8,0 | k m 
+| log(w, m) :  
+| dunif(w, w, m) :  
+| pnorm(m, lower.tail = character(0)) : dim 8,0 | k m 
+| qsignrank(m, 3) : dim 8,0 | k m 
+| psignrank(w, m) :  
+| dwilcox(m, 1, 1) : dim 8,0 | k m 
+| dchisq(m, w) : dim 8,0 | k m 
+| dchisq(w, m) :  
+| dpois(w, m) :  
+| psigamma(m, w) : dim 8,0 | k m 
+| psigamma(w, m) :  
+| qtukey(m, 3, 4) : dim 8,0 | k m 
+| dexp(n) : names  | class z 
+| dmultinom :  
+| lchoose(w, n) :  
+| rnorm(0) :  
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

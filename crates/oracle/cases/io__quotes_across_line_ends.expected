@@ -1,0 +1,136 @@
+[stdout]
+| # 1 
+| 1  
+| 'data.frame':	5 obs. of  1 variable:
+|  $ V1: chr  "A" "X" "q" "w,'e" ...
+|  chr [1:5] "A" "X" "q" "w,'e" "f#"
+|  int [1:5] 1 1 1 1 1
+| 1 , 
+| 'data.frame':	0 obs. of  1 variable:
+|  $ A: logi 
+|  chr [1:5] "A" "X" "q" "w" "e\nf#\n"
+|  int [1:6] 1 1 1 NA NA 2
+|  chr [1:5] "A" "X" "q" "w,'e" "f#"
+| # 2 
+| 2  
+| 'data.frame':	3 obs. of  1 variable:
+|  $ V1: chr  "a" "b" "c"
+|  chr [1:3] "a" "b" "c"
+|  int [1:3] 1 1 1
+| 2 , 
+| 'data.frame':	3 obs. of  1 variable:
+|  $ V1: chr  "a" "b" "c"
+|  chr [1:3] "a" "b" "c"
+|  int [1:3] 1 1 1
+|  chr [1:3] "a" "b" "c"
+| # 3 
+| 3  
+| 'data.frame':	3 obs. of  1 variable:
+|  $ V1: chr  "a,'b" "c'" "d,e"
+|  chr [1:3] "a,'b" "c'" "d,e"
+|  int [1:3] 1 1 1
+| 3 , 
+| 'data.frame':	2 obs. of  2 variables:
+|  $ V1: chr  "a" "d"
+|  $ V2: chr  "b\nc" "e"
+|  chr [1:4] "a" "b\nc" "d" "e"
+|  int [1:3] NA 2 2
+|  chr [1:3] "a,'b" "c'" "d,e"
+| # 4 
+| 4  
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "a,'b" "c"
+|  chr [1:2] "a,'b" "c"
+|  int [1:2] 1 1
+| 4 , 
+|  'try-error' chr "Error in scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  : \n  line 1 did not have 2 elements\n"
+|  - attr(*, "condition")=List of 2
+|   ..$ message: chr "line 1 did not have 2 elements"
+|   ..$ call   : language scan(file = file, what = what, sep = sep, quote = quote, dec = dec, nmax = nrows,      skip = 0, na.strings = na.| __truncated__ ...
+|   ..- attr(*, "class")= chr [1:3] "simpleError" "error" "condition"
+|  chr [1:2] "a" "b\nc"
+|  int [1:2] NA 2
+|  chr [1:2] "a,'b" "c"
+| # 5 
+| 5  
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "a,'b" "c"
+|  chr [1:2] "a,'b" "c"
+|  int [1:2] 1 1
+| 5 , 
+|  'try-error' chr "Error in scan(file = file, what = what, sep = sep, quote = quote, dec = dec,  : \n  line 1 did not have 2 elements\n"
+|  - attr(*, "condition")=List of 2
+|   ..$ message: chr "line 1 did not have 2 elements"
+|   ..$ call   : language scan(file = file, what = what, sep = sep, quote = quote, dec = dec, nmax = nrows,      skip = 0, na.strings = na.| __truncated__ ...
+|   ..- attr(*, "class")= chr [1:3] "simpleError" "error" "condition"
+|  chr [1:2] "a" "b\nc"
+|  int [1:2] NA 2
+|  chr [1:2] "a,'b" "c"
+| # 6 
+| 6  
+| 'data.frame':	1 obs. of  1 variable:
+|  $ V1: chr "a,'b"
+|  chr "a,'b"
+|  int 1
+| 6 , 
+| 'data.frame':	0 obs. of  2 variables:
+|  $ V1: logi 
+|  $ V2: logi 
+|  chr [1:2] "a" "b\n"
+|  int [1:2] NA 2
+|  chr "a,'b"
+| # 7 
+| 7  
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "a" "b"
+|  chr [1:3] "a" "b" "'\n"
+|  int [1:4] 1 1 NA 1
+| 7 , 
+| 'data.frame':	2 obs. of  1 variable:
+|  $ V1: chr  "a" "b"
+|  chr [1:2] "a" "b"
+|  int [1:4] 1 1 NA 1
+|  chr [1:4] "a" "b" "" ""
+| # 8 
+| 8  
+| 'data.frame':	3 obs. of  1 variable:
+|  $ V1: chr  "a" "b" "c'"
+|  chr [1:3] "a" "b" "c'"
+[messages]
+[warnings]
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found on 'f' (in readLines("f"))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found on 'f' (in readLines("f"))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- incomplete final line found on 'f' (in readLines("f"))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- incomplete final line found on 'f' (in readLines("f"))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+- line 3 appears to contain an embedded nul (in readLines("f"))
+- line 4 appears to contain an embedded nul (in readLines("f"))
+- incomplete final line found on 'f' (in readLines("f"))
+- line 3 appears to contain embedded nulls (in read.table("f", sep = s))
+- line 4 appears to contain embedded nulls (in read.table("f", sep = s))
+- incomplete final line found by readTableHeader on 'f' (in read.table("f", sep = s))
+- EOF within quoted string (in scan("f", "", sep = s))
+- embedded nul(s) found in input (in scan("f", "", sep = s))
+[errors]
+- quoted string on line 4 terminated by EOF (in count.fields("f", sep = s))
+[value]

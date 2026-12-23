@@ -8,11 +8,11 @@
 use {
     crate::{
         builtins::{BuiltinDef, Call, internal},
-        coerce::{
-            CoercionWarnings, coerce_vector, factor_as_character, integer_from_string, real_to_int,
-        },
+        coerce::{coerce_vector, factor_as_character},
         conditions::warning,
-        eval, records, standard_library,
+        eval,
+        handles::{Args, Cx, Local, safe, text_vector},
+        records, standard_library,
         subset::select_elements,
         unwind::{R, error},
         values::{
@@ -64,7 +64,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("identical", 9, do_identical),
     internal("sorted_fpass", 3, do_sorted_fpass),
     internal("icuSetCollate", -1, do_icu_set_collate).invisible(),
-    internal("icuGetCollate", 1, do_icu_get_collate),
+    internal("icuGetCollate", 1, safe!(do_icu_get_collate)),
     // The libR host replaces this with a real wrapper for package code.
     internal("wrap_meta", 3, |call| Ok(call.arg(0))),
 ];
@@ -563,16 +563,6 @@ unsafe fn do_icu_set_collate(call: &Call<'_>) -> R<Sexp> {
     Ok(nil())
 }
 
-/// `icuGetCollate(type)`: the locale of the open collator, `"ASCII"`, or `"ICU not in use"`.
-unsafe fn do_icu_get_collate(_call: &Call<'_>) -> R<Sexp> {
-    let label = match &*collator().0 {
-        Collation::CodePoint { ascii: true } => "ASCII".to_owned(),
-        Collation::CodePoint { ascii: false } | Collation::Strcoll => "ICU not in use".to_owned(),
-        Collation::Icu(icu) => icu.locale.clone(),
-    };
-    values::scalar_string(&label)
-}
-
 /// GNU R's `ATtable`: the names and values `icuSetCollate` accepts. Its `"default "` entry is
 /// left out because `UCOL_DEFAULT` is negative, which `do_ICUset` treats as not found.
 #[derive(Clone, Copy)]
@@ -646,6 +636,16 @@ impl Default for IdenticalFlags {
 /// Whether `x` and `y` are identical in the sense of R's `identical()`.
 pub unsafe fn identical(x: Sexp, y: Sexp, flags: &IdenticalFlags) -> bool {
     identical_skipping(x, y, flags, &[])
+}
+
+/// `icuGetCollate(type)`: the locale of the open collator, `"ASCII"`, or `"ICU not in use"`.
+fn do_icu_get_collate<'s>(context: &mut Cx<'s>, _arguments: &Args<'_, 's>) -> R<Local<'s>> {
+    let label = match &*collator().0 {
+        Collation::CodePoint { ascii: true } => "ASCII".to_owned(),
+        Collation::CodePoint { ascii: false } | Collation::Strcoll => "ICU not in use".to_owned(),
+        Collation::Icu(icu) => icu.locale.clone(),
+    };
+    Ok(text_vector(context, &[label])?.value())
 }
 
 pub(crate) unsafe fn do_sort(call: &Call<'_>) -> R<Sexp> {
@@ -834,26 +834,8 @@ unsafe fn do_qsort(call: &Call<'_>) -> R<Sexp> {
 /// vectors too, but only for strict order: with distinct values every sorting method gives the
 /// identity permutation, where a tie could come out of `method = "quick"` permuted.
 unsafe fn do_sorted_fpass(call: &Call<'_>) -> R<Sexp> {
-    for flag in [call.arg(1), call.arg(2)] {
-        let mut warnings = CoercionWarnings::default();
-        if length(flag) > 0 {
-            match flag.kind() {
-                SexpType::String => {
-                    integer_from_string(heap::handle::Gc::adopt(flag.element(0)), &mut warnings)?;
-                }
-                SexpType::Real => warnings.integer_range = real_to_int(values::reals(flag)[0]).1,
-                SexpType::Complex => {
-                    let value = values::complexes(flag)[0];
-                    warnings.integer_range = real_to_int(value.r).1;
-                    warnings.imaginary = !is_na_real(value.r) && value.i != 0.0;
-                }
-                _ => {}
-            }
-        }
-        warnings.report()?;
-    }
-    let decreasing = values::as_integer_scalar(call.arg(1));
-    let na_last = values::as_integer_scalar(call.arg(2));
+    let decreasing = values::as_integer_scalar_warning(call.arg(1))?;
+    let na_last = values::as_integer_scalar_warning(call.arg(2))?;
     let wanted = match (decreasing, na_last) {
         (NA_INTEGER, _) => return values::scalar_bool(false),
         (0, 0) => SORTED_INCR_NA_FIRST,
@@ -956,14 +938,16 @@ pub(crate) unsafe fn do_order(call: &Call<'_>) -> R<Sexp> {
             return Err(error("argument lengths differ"));
         }
     }
+    // Fewer than two rows are never compared, so any type is in order.
+    if count < 2 {
+        return one_based(&[0][..count]);
+    }
     let keys = keys
         .iter()
         .map(|&key| values::materialize(key))
         .collect::<R<Vec<Sexp>>>()?;
-    if count > 1 {
-        for &key in &keys {
-            values::refuse_bytes(key)?;
-        }
+    for &key in &keys {
+        values::refuse_bytes(key)?;
     }
     // GNU R's `orderVector1` and `listgreater` have no raw case. Strings become their ranks
     // in collation order, so every key but a complex one sorts as integers by the radix sort.
@@ -1229,7 +1213,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
     if x.kind() == SexpType::Raw && !x.is_object() {
         return Err(error("raw vectors cannot be sorted"));
     }
-    if !matches!(
+    let sortable = matches!(
         x.kind(),
         SexpType::Logical
             | SexpType::Integer
@@ -1237,10 +1221,8 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
             | SexpType::Complex
             | SexpType::Raw
             | SexpType::String
-    ) {
-        return Err(unimplemented_type(x, "greater"));
-    }
-    let requested = values::as_real_scalar(call.arg(1));
+    );
+    let requested = values::as_real_scalar_warning(call.arg(1))?;
     if requested.is_nan() || requested < 0.0 {
         return Err(error("invalid 'length(xx)' value"));
     }
@@ -1261,7 +1243,7 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
         Ties::Min => (start + 1) as f64,
         Ties::Max => (end + 1) as f64,
     };
-    let mut ranks = vec![0.0; count];
+    let mut ranks = vec![1.0; count];
     let rank_column = match x.kind() {
         SexpType::Logical | SexpType::Integer | SexpType::Real => column(x),
         SexpType::String if count == length(x) => {
@@ -1274,7 +1256,8 @@ unsafe fn do_rank(call: &Call<'_>) -> R<Sexp> {
         .and_then(|column| sort_keys(&column, false, true));
     if let Some(keys) = keys {
         rank_by_keys(keys, &rank_of, &mut ranks);
-    } else {
+    } else if sortable || count > 1 {
+        // GNU R compares nothing below two elements, so it does not look at their type either.
         let column = column(x).ok_or_else(|| unimplemented_type(x, "greater"))?;
         let mut order: Vec<usize> = (0..count).collect();
         order.sort_by(|&left, &right| column.compare(left, right, true));
@@ -1378,10 +1361,10 @@ enum Ties {
 
 pub(crate) unsafe fn do_unique(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return Ok(nil());
     }
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
     let duplicated = duplicated_elements(x, call.arg(1), from_last, false, "unique")?;
     let kept = duplicated.len - duplicated.count();
     crate::subset::select_positions(x, duplicated.clear_positions(), kept)
@@ -1389,7 +1372,7 @@ pub(crate) unsafe fn do_unique(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn do_duplicated(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return alloc(SexpType::Logical, 0);
     }
@@ -1406,7 +1389,7 @@ unsafe fn do_duplicated(call: &Call<'_>) -> R<Sexp> {
 
 unsafe fn do_any_duplicated(call: &Call<'_>) -> R<Sexp> {
     let x = call.arg(0);
-    let from_last = flag(call.arg(2), "'fromLast' must be TRUE or FALSE")?;
+    let from_last = from_last_flag(call.arg(2))?;
     if x == nil() {
         return values::scalar_integer(0);
     }
@@ -1422,10 +1405,27 @@ unsafe fn do_any_duplicated(call: &Call<'_>) -> R<Sexp> {
 /// `match(x, table, nomatch, incomparables)`. Both sides are converted to a common type first:
 /// character when either is character or of a later type (lists and raw vectors included),
 /// otherwise the higher of the two numeric types. Factors match by their labels, and other
-/// classed objects by what `mtfrm()` makes of them.
+/// classed objects by what `mtfrm()` makes of them. Strings match a Date as the dates they spell.
 pub(crate) unsafe fn do_match(call: &Call<'_>) -> R<Sexp> {
-    let x = match_operand(call.arg(0), call)?;
-    let table = match_operand(call.arg(1), call)?;
+    let (mut x, mut table) = (call.arg(0), call.arg(1));
+    let spells_dates = |text: Sexp, dates: Sexp| {
+        text.kind() == SexpType::String && values::inherits(dates, "Date")
+    };
+    let dates_of_strings = |strings: Sexp| -> R<Sexp> {
+        let convert = values::install("as.Date.character")?;
+        let format = values::scalar_string("%Y-%m-%d")?;
+        eval::eval(
+            values::call(convert, &[strings, format])?,
+            values::base_env(),
+        )
+    };
+    if spells_dates(x, table) {
+        x = dates_of_strings(x)?;
+    } else if spells_dates(table, x) {
+        table = dates_of_strings(table)?;
+    }
+    let x = match_operand(x, call)?;
+    let table = match_operand(table, call)?;
     let nomatch = values::as_integer_scalar_warning(call.arg(2))?;
     let count = length(x);
     if count == 0 {
@@ -1525,15 +1525,13 @@ unsafe fn do_rowsum_data_frame(call: &Call<'_>) -> R<Sexp> {
             SexpType::Logical | SexpType::Integer | SexpType::Real
         ) || values::inherits(column, "factor")
         {
-            return Err(call.error("non-numeric data frame in rowsum"));
+            return Err(error("non-numeric data frame in rowsum"));
         }
-        let kind = if column.kind() == SexpType::Real {
-            SexpType::Real
-        } else {
-            SexpType::Integer
-        };
-        let column = coerce_vector(column, kind)?;
-        let sums = alloc(kind, groups.count)?;
+        // GNU R's `isNumeric` accepts a logical column, which its sums have no case for.
+        if column.kind() == SexpType::Logical {
+            return Err(error("this cannot happen"));
+        }
+        let sums = alloc(column.kind(), groups.count)?;
         values::set_elt(result, index, sums);
         group_sums(
             call,
@@ -1814,6 +1812,14 @@ unsafe fn do_identical(call: &Call<'_>) -> R<Sexp> {
         external_pointer_as_reference: settings[6],
     };
     values::scalar_bool(identical(call.arg(0), call.arg(1), &flags))
+}
+
+/// The `fromLast` argument of `unique`, `duplicated` and `anyDuplicated`.
+unsafe fn from_last_flag(value: Sexp) -> R<bool> {
+    if length(value) == 0 {
+        return Err(error("'fromLast' must be length 1"));
+    }
+    flag(value, "'fromLast' must be TRUE or FALSE")
 }
 
 /// A single `TRUE` or `FALSE`, as GNU R's `asLogical` reads it; anything else is `message`.
@@ -3278,6 +3284,9 @@ pub(crate) unsafe fn duplicated_elements(
     }
     let x = values::materialize(x)?;
     let count = length(x);
+    if count == 0 {
+        return Ok(Bits::new(0));
+    }
     let list = matches!(x.kind(), SexpType::List | SexpType::Expression);
     // A list's incomparables are elements compared with `identical()`, as GNU R coerces them to
     // the type of `x`.

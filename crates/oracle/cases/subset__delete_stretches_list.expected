@@ -1,0 +1,83 @@
+[stdout]
+| FALSE 1 : 1 
+| TRUE 0 : 0 
+| logical(0) 0 : 0 
+| NA 1 : 1 
+| c(FALSE, FALSE) 2 : 2 
+| c(TRUE, FALSE) 1 : 1 
+| c(FALSE, FALSE, FALSE) 3 : 3 
+| c(FALSE, FALSE, FALSE, TRUE) 3 : 3 
+| 0 0 : 0 
+| -1 0 : 0 
+| 1 0 : 0 
+| 5 4 : 4 
+| integer(0) 0 : 0 
+| c(FALSE, FALSE, FALSE, FALSE, FALSE) 5 : 5 
+| "a" 0 : 0 
+| c(FALSE, FALSE, FALSE, TRUE, FALSE) 4 : 4 
+| c(0, 5) 4 : 4 
+| c(0, 0) 0 : 0 
+| NA_integer_ 0 : 0 
+| FALSE 1 : 1 
+| TRUE 0 : 0 
+| logical(0) 1 : 1 
+| NA 1 : 1 
+| c(FALSE, FALSE) 2 : 2 
+| c(TRUE, FALSE) 1 : 1 
+| c(FALSE, FALSE, FALSE) 3 : 3 
+| c(FALSE, FALSE, FALSE, TRUE) 3 : 3 
+| 0 1 : 1 
+| -1 1 : 1 
+| 1 0 : 0 
+| 5 4 : 4 
+| integer(0) 1 : 1 
+| c(FALSE, FALSE, FALSE, FALSE, FALSE) 5 : 5 
+| "a" 1 : 1 
+| c(FALSE, FALSE, FALSE, TRUE, FALSE) 4 : 4 
+| c(0, 5) 4 : 4 
+| c(0, 0) 1 : 1 
+| NA_integer_ 1 : 1 
+| FALSE 2 : 2 
+| TRUE 0 : 0 
+| logical(0) 2 : 2 
+| NA 2 : 2 
+| c(FALSE, FALSE) 2 : 2 
+| c(TRUE, FALSE) 1 : 1 
+| c(FALSE, FALSE, FALSE) 3 : 3 
+| c(FALSE, FALSE, FALSE, TRUE) 3 : 3 
+| 0 2 : 2 
+| -1 1 : 1 
+| 1 1 : 1 
+| 5 4 : 4 
+| integer(0) 2 : 2 
+| c(FALSE, FALSE, FALSE, FALSE, FALSE) 5 : 5 
+| "a" 2 : 2 
+| c(FALSE, FALSE, FALSE, TRUE, FALSE) 4 : 4 
+| c(0, 5) 4 : 4 
+| c(0, 0) 2 : 2 
+| NA_integer_ 2 : 2 
+| FALSE 3 : 3 
+| TRUE 0 : 0 
+| logical(0) 3 : 3 
+| NA 3 : 3 
+| c(FALSE, FALSE) 3 : 3 
+| c(TRUE, FALSE) 1 : 1 
+| c(FALSE, FALSE, FALSE) 3 : 3 
+| c(FALSE, FALSE, FALSE, TRUE) 3 : 3 
+| 0 3 : 3 
+| -1 1 : 1 
+| 1 2 : 2 
+| 5 4 : 4 
+| integer(0) 3 : 3 
+| c(FALSE, FALSE, FALSE, FALSE, FALSE) 5 : 5 
+| "a" 3 : 3 
+| c(FALSE, FALSE, FALSE, TRUE, FALSE) 4 : 4 
+| c(0, 5) 4 : 4 
+| c(0, 0) 3 : 3 
+| NA_integer_ 3 : 3 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

@@ -1,0 +1,217 @@
+[stdout]
+| list2 : E invalid type/length (symbol/2) in vector allocation .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name) 
+| list1 : E invalid type/length (symbol/1) in vector allocation .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name) 
+| l3 : E invalid type/length (symbol/2) in vector allocation isNamespaceLoaded(list("stats", version = "1")) 
+| chr2 : TRUE 
+| chr2v : TRUE 
+| lst : E invalid type/length (symbol/1) in vector allocation isNamespaceLoaded(list("stats")) 
+| lst0 : E invalid type/length (symbol/0) in vector allocation isNamespaceLoaded(list()) 
+| lang : E 'language' object cannot be coerced to type 'symbol' isNamespaceLoaded(quote(stats())) 
+| s : TRUE 
+| l : E attempt to use zero-length variable name isNamespaceLoaded(c(a = "", b = "b")) 
+| env : E environments cannot be coerced to other types isNamespaceLoaded(globalenv()) 
+| lg : FALSE 
+| lgg : E invalid type/length (symbol/2) in vector allocation as.symbol(list("stats", "b")) 
+| lgg : E invalid type/length (symbol/1) in vector allocation as.symbol(list("stats")) 
+| lgg : E 'list' object cannot be coerced to type 'symbol' as.symbol(list(quote(a + b))) 
+| n : E invalid type/length (symbol/0) in vector allocation as.symbol(NULL) 
+| n1 : 3 
+| n1 : NA 
+| n1 : E invalid data of mode 'character' (too short) as.symbol(character()) 
+| n1 : E invalid type/length (symbol/0) in vector allocation as.symbol(list()) 
+| e : E attempt to use zero-length variable name as.symbol("") 
+| e : E 'language' object cannot be coerced to type 'symbol' as.symbol(quote(a + b)) 
+| e : E invalid type/length (symbol/1) in vector allocation as.symbol(pairlist(1)) 
+| e : E 'list' object cannot be coerced to type 'symbol' as.symbol(expression(a)) 
+| e : E cannot coerce type 'builtin' to vector of type 'symbol' as.vector(x, "symbol") 
+| e : E cannot coerce type 'environment' to vector of type 'symbol' as.vector(x, "symbol") 
+| c : 0+3i 
+| r : 01 
+| integer builtin 1 : E cannot coerce type 'builtin' to vector of type 'integer' as.vector(x, mode) 
+| integer environment 3 : E cannot coerce type 'environment' to vector of type 'integer' as.vector(x, mode) 
+| integer symbol 1 : E cannot coerce type 'symbol' to vector of type 'integer' as.vector(x, mode) 
+| integer language 3 : E 'language' object cannot be coerced to type 'integer' as.vector(v, m) 
+| integer closure 1 : E cannot coerce type 'closure' to vector of type 'integer' as.vector(x, mode) 
+| integer NULL 0 :  
+| integer list 2 :  1 NA 
+| integer list 1 : E 'list' object cannot be coerced to type 'integer' as.vector(v, m) 
+| integer pairlist 1 : 1 
+| integer expression 1 : E 'list' object cannot be coerced to type 'integer' as.vector(v, m) 
+| integer double 0 :  
+| integer symbol 1 : E cannot coerce type 'symbol' to vector of type 'integer' as.vector(x, mode) 
+| symbol builtin 1 : E cannot coerce type 'builtin' to vector of type 'symbol' as.vector(x, mode) 
+| symbol environment 3 : E cannot coerce type 'environment' to vector of type 'symbol' as.vector(x, mode) 
+| symbol symbol 1 : a 
+| symbol language 3 : E 'language' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| symbol closure 1 : E cannot coerce type 'closure' to vector of type 'symbol' as.vector(x, mode) 
+| symbol NULL 0 : E invalid type/length (symbol/0) in vector allocation as.vector(v, m) 
+| symbol list 2 : E invalid type/length (symbol/2) in vector allocation as.vector(v, m) 
+| symbol list 1 : E 'list' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| symbol pairlist 1 : E invalid type/length (symbol/1) in vector allocation as.vector(v, m) 
+| symbol expression 1 : E 'list' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| symbol double 0 : E invalid data of mode 'double' (too short) as.vector(v, m) 
+| symbol symbol 1 : f 
+| list builtin 1 : E cannot coerce type 'builtin' to vector of type 'list' as.vector(x, mode) 
+| list environment 3 : E cannot coerce type 'environment' to vector of type 'list' as.vector(x, mode) 
+| list symbol 1 : a 
+| list language 3 : + a b 
+| list closure 1 : E cannot coerce type 'closure' to vector of type 'list' as.vector(x, mode) 
+| list NULL 0 :  
+| list list 2 : 1 b 
+| list list 1 : a + b 
+| list pairlist 1 : 1 
+| list expression 1 : a 
+| list double 0 :  
+| list symbol 1 : f 
+| character builtin 1 : E cannot coerce type 'builtin' to vector of type 'character' as.vector(x, mode) 
+| character environment 3 : E cannot coerce type 'environment' to vector of type 'character' as.vector(x, mode) 
+| character symbol 1 : a 
+| character language 3 : + a b 
+| character closure 1 : E cannot coerce type 'closure' to vector of type 'character' as.vector(x, mode) 
+| character NULL 0 :  
+| character list 2 : 1 b 
+| character list 1 : a + b 
+| character pairlist 1 : 1 
+| character expression 1 : a 
+| character double 0 :  
+| character symbol 1 : f 
+| pairlist builtin 1 : E cannot coerce type 'builtin' to vector of type 'pairlist' as.vector(x, mode) 
+| pairlist environment 3 : E cannot coerce type 'environment' to vector of type 'pairlist' as.vector(x, mode) 
+| pairlist symbol 1 : E cannot coerce type 'symbol' to vector of type 'pairlist' as.vector(x, mode) 
+| pairlist language 3 : E 'language' object cannot be coerced to type 'pairlist' as.vector(v, m) 
+| pairlist closure 1 : E cannot coerce type 'closure' to vector of type 'pairlist' as.vector(x, mode) 
+| pairlist NULL 0 : NULL 
+| pairlist list 2 : 1 b 
+| pairlist list 1 : a + b 
+| pairlist pairlist 1 : 1 
+| pairlist expression 1 : a 
+| pairlist double 0 : NULL 
+| pairlist symbol 1 : E cannot coerce type 'symbol' to vector of type 'pairlist' as.vector(x, mode) 
+| expression builtin 1 : E cannot coerce type 'builtin' to vector of type 'expression' as.vector(x, mode) 
+| expression environment 3 : E cannot coerce type 'environment' to vector of type 'expression' as.vector(x, mode) 
+| expression symbol 1 : expression(a) 
+| expression language 3 : expression(a + b) 
+| expression closure 1 : E cannot coerce type 'closure' to vector of type 'expression' as.vector(x, mode) 
+| expression NULL 0 : expression(NULL) 
+| expression list 2 : expression(1, "b") 
+| expression list 1 : expression(a + b) 
+| expression pairlist 1 : expression(pairlist(a = 1)) 
+| expression expression 1 : expression(a) 
+| expression double 0 : expression() 
+| expression symbol 1 : expression(f) 
+| any builtin 1 : E cannot coerce type 'builtin' to vector of type 'any' as.vector(x, mode) 
+| any environment 3 : E cannot coerce type 'environment' to vector of type 'any' as.vector(x, mode) 
+| any symbol 1 : E cannot coerce type 'symbol' to vector of type 'any' as.vector(x, mode) 
+| any language 3 : a + b 
+| any closure 1 : E cannot coerce type 'closure' to vector of type 'any' as.vector(x, mode) 
+| any NULL 0 : NULL 
+| any list 2 : 1 b 
+| any list 1 : a + b 
+| any pairlist 1 : 1 
+| any expression 1 : expression(a) 
+| any double 0 :  
+| any symbol 1 : E cannot coerce type 'symbol' to vector of type 'any' as.vector(x, mode) 
+| double builtin 1 : E cannot coerce type 'builtin' to vector of type 'double' as.vector(x, mode) 
+| double environment 3 : E cannot coerce type 'environment' to vector of type 'double' as.vector(x, mode) 
+| double symbol 1 : E cannot coerce type 'symbol' to vector of type 'double' as.vector(x, mode) 
+| double language 3 : E 'language' object cannot be coerced to type 'double' as.vector(v, m) 
+| double closure 1 : E cannot coerce type 'closure' to vector of type 'double' as.vector(x, mode) 
+| double NULL 0 :  
+| double list 2 :  1 NA 
+| double list 1 : E 'list' object cannot be coerced to type 'double' as.vector(v, m) 
+| double pairlist 1 : 1 
+| double expression 1 : E 'list' object cannot be coerced to type 'double' as.vector(v, m) 
+| double double 0 :  
+| double symbol 1 : E cannot coerce type 'symbol' to vector of type 'double' as.vector(x, mode) 
+| complex builtin 1 : E cannot coerce type 'builtin' to vector of type 'complex' as.vector(x, mode) 
+| complex environment 3 : E cannot coerce type 'environment' to vector of type 'complex' as.vector(x, mode) 
+| complex symbol 1 : E cannot coerce type 'symbol' to vector of type 'complex' as.vector(x, mode) 
+| complex language 3 : E 'language' object cannot be coerced to type 'complex' as.vector(v, m) 
+| complex closure 1 : E cannot coerce type 'closure' to vector of type 'complex' as.vector(x, mode) 
+| complex NULL 0 :  
+| complex list 2 : 1+0i   NA 
+| complex list 1 : E 'list' object cannot be coerced to type 'complex' as.vector(v, m) 
+| complex pairlist 1 : 1+0i 
+| complex expression 1 : E 'list' object cannot be coerced to type 'complex' as.vector(v, m) 
+| complex double 0 :  
+| complex symbol 1 : E cannot coerce type 'symbol' to vector of type 'complex' as.vector(x, mode) 
+| raw builtin 1 : E cannot coerce type 'builtin' to vector of type 'raw' as.vector(x, mode) 
+| raw environment 3 : E cannot coerce type 'environment' to vector of type 'raw' as.vector(x, mode) 
+| raw symbol 1 : E cannot coerce type 'symbol' to vector of type 'raw' as.vector(x, mode) 
+| raw language 3 : E 'language' object cannot be coerced to type 'raw' as.vector(v, m) 
+| raw closure 1 : E cannot coerce type 'closure' to vector of type 'raw' as.vector(x, mode) 
+| raw NULL 0 :  
+| raw list 2 : 01 00 
+| raw list 1 : E 'list' object cannot be coerced to type 'raw' as.vector(v, m) 
+| raw pairlist 1 : 01 
+| raw expression 1 : E 'list' object cannot be coerced to type 'raw' as.vector(v, m) 
+| raw double 0 :  
+| raw symbol 1 : E cannot coerce type 'symbol' to vector of type 'raw' as.vector(x, mode) 
+| logical builtin 1 : E cannot coerce type 'builtin' to vector of type 'logical' as.vector(x, mode) 
+| logical environment 3 : E cannot coerce type 'environment' to vector of type 'logical' as.vector(x, mode) 
+| logical symbol 1 : E cannot coerce type 'symbol' to vector of type 'logical' as.vector(x, mode) 
+| logical language 3 : E 'language' object cannot be coerced to type 'logical' as.vector(v, m) 
+| logical closure 1 : E cannot coerce type 'closure' to vector of type 'logical' as.vector(x, mode) 
+| logical NULL 0 :  
+| logical list 2 : TRUE   NA 
+| logical list 1 : E 'list' object cannot be coerced to type 'logical' as.vector(v, m) 
+| logical pairlist 1 : TRUE 
+| logical expression 1 : E 'list' object cannot be coerced to type 'logical' as.vector(v, m) 
+| logical double 0 :  
+| logical symbol 1 : E cannot coerce type 'symbol' to vector of type 'logical' as.vector(x, mode) 
+| function builtin 1 : .Primitive("sum") 
+| function environment 3 : function ()  <environment> 
+| function symbol 1 : function ()  a 
+| function language 3 : function ()  a + b 
+| function closure 1 : function (x)  x 
+| function NULL 0 : function ()  NULL 
+| function list 2 : function ()  list(1, "b") 
+| function list 1 : function ()  list(a + b) 
+| function pairlist 1 : function ()  1 
+| function expression 1 : function ()  expression(a) 
+| function double 0 : function ()  numeric(0) 
+| function symbol 1 : function ()  f 
+| numeric builtin 1 : E cannot coerce type 'builtin' to vector of type 'double' as.vector(x, mode) 
+| numeric environment 3 : E cannot coerce type 'environment' to vector of type 'double' as.vector(x, mode) 
+| numeric symbol 1 : E cannot coerce type 'symbol' to vector of type 'double' as.vector(x, mode) 
+| numeric language 3 : E 'language' object cannot be coerced to type 'double' as.vector(v, m) 
+| numeric closure 1 : E cannot coerce type 'closure' to vector of type 'double' as.vector(x, mode) 
+| numeric NULL 0 :  
+| numeric list 2 :  1 NA 
+| numeric list 1 : E 'list' object cannot be coerced to type 'double' as.vector(v, m) 
+| numeric pairlist 1 : 1 
+| numeric expression 1 : E 'list' object cannot be coerced to type 'double' as.vector(v, m) 
+| numeric double 0 :  
+| numeric symbol 1 : E cannot coerce type 'symbol' to vector of type 'double' as.vector(x, mode) 
+| name builtin 1 : E cannot coerce type 'builtin' to vector of type 'symbol' as.vector(x, mode) 
+| name environment 3 : E cannot coerce type 'environment' to vector of type 'symbol' as.vector(x, mode) 
+| name symbol 1 : a 
+| name language 3 : E 'language' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| name closure 1 : E cannot coerce type 'closure' to vector of type 'symbol' as.vector(x, mode) 
+| name NULL 0 : E invalid type/length (symbol/0) in vector allocation as.vector(v, m) 
+| name list 2 : E invalid type/length (symbol/2) in vector allocation as.vector(v, m) 
+| name list 1 : E 'list' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| name pairlist 1 : E invalid type/length (symbol/1) in vector allocation as.vector(v, m) 
+| name expression 1 : E 'list' object cannot be coerced to type 'symbol' as.vector(v, m) 
+| name double 0 : E invalid data of mode 'double' (too short) as.vector(v, m) 
+| name symbol 1 : f 
+| function (a = 1, b) 
+| a + b
+| function (z, x = 2) 
+| 3
+| function () 
+| f(x)
+| function () 
+| 3
+[messages]
+[warnings]
+- NAs introduced by coercion (in as.vector(v, m))
+- NAs introduced by coercion (in as.vector(v, m))
+- NAs introduced by coercion (in as.vector(v, m))
+- NAs introduced by coercion (in as.vector(v, m))
+- out-of-range values treated as 0 in coercion to raw (in as.vector(v, m))
+- NAs introduced by coercion (in as.vector(v, m))
+[errors]
+[value]
+NULL
+| NULL

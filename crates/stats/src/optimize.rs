@@ -49,21 +49,21 @@ use {
 /// `do_fmin(f, lower, upper, tol)`: the minimum of `f` on `[lower, upper]` by Brent's method.
 pub unsafe fn do_fmin(call: &NativeCall<'_>) -> R<Sexp> {
     let function = call.arg(0);
-    let lower = values::as_real_scalar(call.arg(1));
-    let upper = values::as_real_scalar(call.arg(2));
-    let tolerance = values::as_real_scalar(call.arg(3));
     if !values::is_function(function) {
         return Err(call.error("attempt to minimize non-function"));
     }
+    let lower = values::as_real_scalar_warning(call.arg(1))?;
     if !lower.is_finite() {
         return Err(call.error("invalid 'xmin' value"));
     }
+    let upper = values::as_real_scalar_warning(call.arg(2))?;
     if !upper.is_finite() {
         return Err(call.error("invalid 'xmax' value"));
     }
     if lower >= upper {
         return Err(call.error("'xmin' not less than 'xmax'"));
     }
+    let tolerance = values::as_real_scalar_warning(call.arg(3))?;
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(call.error("invalid 'tol' value"));
     }
@@ -142,7 +142,7 @@ unsafe fn scalar_objective(
         let expression = values::call(function, &[argument])?;
         let value = eval::eval(expression, call.env()?)?;
         match value.kind() {
-            SexpType::Integer | SexpType::Logical if length(value) == 1 => {
+            SexpType::Integer if length(value) == 1 => {
                 let entry = values::ints(value)[0];
                 Ok((entry != NA_INTEGER).then_some(entry as f64))
             }
@@ -479,18 +479,8 @@ impl Problem<'_> {
             }
             parameters[i] = forward * self.par_scale[i];
             let high = self.evaluate_function(&parameters)? / self.fn_scale;
-            if !high.is_finite() {
-                return Err(self
-                    .call
-                    .error(format!("non-finite finite-difference value [{}]", i + 1)));
-            }
             parameters[i] = backward * self.par_scale[i];
             let low = self.evaluate_function(&parameters)? / self.fn_scale;
-            if !low.is_finite() {
-                return Err(self
-                    .call
-                    .error(format!("non-finite finite-difference value [{}]", i + 1)));
-            }
             result[i] = if self.bounds.is_some() {
                 (high - low) / (forward_step + backward_step)
             } else {

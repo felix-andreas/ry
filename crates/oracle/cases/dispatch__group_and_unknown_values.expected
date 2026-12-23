@@ -1,0 +1,104 @@
+[stdout]
+| E print(e) could not find function "w" 
+| E print(e) could not find function "zz" 
+| E print(e) attempt to apply non-function 
+| E print(e) attempt to apply non-function 
+| E print(e) attempt to apply non-function 
+| E print(e) attempt to apply non-function 
+| E print(e) could not find function "w" 
+| E print(e) attempt to apply non-function 
+| E print(e) attempt to apply non-function 
+| W print(e) NAs introduced by coercion 
+| [1] 2
+| E print(e) attempt to apply non-function 
+| [1] 2
+| E print(e) attempt to apply non-function 
+| logical(0)
+| logical(0)
+| E duplicated.default(TRUE, list(1, 2:3)) 'list' object cannot be coerced to type 'logical' 
+| [1] 0
+| integer(0)
+| E duplicated.default(1:2, sum) cannot coerce type 'builtin' to vector of type 'integer' 
+| logical(0)
+| logical(0)
+| [1] FALSE FALSE
+| [1] FALSE FALSE FALSE
+| logical(0)
+| E complete.cases(list(e)) invalid 'type' (unknown) of argument 
+| E complete.cases(e) no input has determined the number of cases 
+| [1] TRUE TRUE TRUE
+| E complete.cases(list(e)) invalid 'type' (unknown) of argument 
+| E complete.cases(e) invalid 'type' (builtin) of argument 
+| E complete.cases(1:3, e) invalid 'type' (builtin) of argument 
+| E complete.cases(list(e)) invalid 'type' (unknown) of argument 
+| E complete.cases(e) invalid 'type' (symbol) of argument 
+| E complete.cases(1:3, e) invalid 'type' (symbol) of argument 
+| E complete.cases(list(e)) invalid 'type' (unknown) of argument 
+| E complete.cases(e) invalid 'type' (closure) of argument 
+| E complete.cases(1:3, e) invalid 'type' (closure) of argument 
+| E complete.cases(list(e)) invalid 'type' (unknown) of argument 
+| E complete.cases(e) invalid 'type' (language) of argument 
+| E complete.cases(1:3, e) invalid 'type' (language) of argument 
+| [1] TRUE TRUE TRUE
+| [1] TRUE TRUE TRUE
+| [1] TRUE TRUE TRUE
+| E complete.cases(list(e)) invalid 'type' (expression) of argument 
+| E complete.cases(e) invalid 'type' (expression) of argument 
+| E complete.cases(1:3, e) not all arguments have the same length 
+| E complete.cases(list(e)) invalid 'type' (raw) of argument 
+| E complete.cases(e) invalid 'type' (raw) of argument 
+| E complete.cases(1:3, e) not all arguments have the same length 
+| [1] TRUE
+| [1] TRUE
+| E complete.cases(1:3, e) not all arguments have the same length 
+| E complete.cases() no input has determined the number of cases 
+| E complete.cases(list()) no input has determined the number of cases 
+| E complete.cases(data.frame(a = I(list(1, 2)))) invalid 'type' (list) of argument 
+| E complete.cases(vector("list", 3)) invalid 'type' (unknown) of argument 
+| E complete.cases(list(1:3, 1:2)) not all arguments have the same length 
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| E NextMethod() generic function not specified 
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "x"              
+| [1] ".Class"          ".Generic"        ".GenericCallEnv" ".GenericDefEnv" 
+| [5] ".Group"          ".Method"         "e1"              "e2"             
+| .Class .Generic .GenericCallEnv .GenericDefEnv .Group .Method x 
+| [1] 1
+| [1] "..."             ".Class"          ".Generic"        ".GenericCallEnv"
+| [5] ".GenericDefEnv"  ".Group"          ".Method"         "na.rm"          
+| ... .Class .Generic .GenericCallEnv .GenericDefEnv .Group .Method x 
+| [1] 1
+| attr(,"class")
+| [1] "zz"
+| .Class .Generic .GenericCallEnv .GenericDefEnv .Group .Method i x 
+| [1] 2
+| .Class .Generic .GenericCallEnv .GenericDefEnv .Group .Method i x 
+| .Class .Generic .GenericCallEnv .GenericDefEnv .Group .Method i x 
+| [1] 1
+|  [1] ".Class"          ".Generic"        ".GenericCallEnv" ".GenericDefEnv" 
+|  [5] ".Group"          ".Method"         "initial"         "model"          
+|  [9] "parameters"      "template"       
+|  [1] ".Class"          ".Generic"        ".GenericCallEnv" ".GenericDefEnv" 
+|  [5] ".Group"          ".Method"         "argNams"         "args"           
+|  [9] "initial"         "model"           "msng"            "nm"             
+| [13] "parameters"      "template"       
+| [1] ""
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| ""

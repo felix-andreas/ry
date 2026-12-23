@@ -1,0 +1,54 @@
+[stdout]
+| [1] 0+1i
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: invalid second argument of length 0"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] 0+1i
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] 1.5
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] "error: non-numeric argument to mathematical function"
+| [1] 0-0.4412712i
+| [1] "error: invalid second argument of length 0"
+| warning: NAs introduced by coercion to integer range 
+| [1] "error: invalid 'nrow' value (too large or NA)"
+| [1] "error: invalid 'nrow' value (too large or NA)"
+| [1] "error: invalid 'ncol' value (too large or NA)"
+| [1] "error: invalid 'nrow' value (< 0)"
+| [1] "error: invalid 'ncol' value (< 0)"
+| warning: NAs introduced by coercion to integer range 
+| [1] "error: invalid 'nrow' value (too large or NA)"
+| [1] "error: 'x' must have positive length"
+| <0 x 0 matrix>
+| warning: NAs introduced by coercion 
+| [1] "error: invalid 'nrow' value (too large or NA)"
+|      [,1] [,2] [,3]
+| [1,]    1    0    0
+| [2,]    0    1    0
+|      [,1] [,2]
+| [1,]    1    0
+| [2,]    0    1
+| [1] "error: invalid 'nrow' value (too large or NA)"
+| [1] "error: invalid 'ncol' value (too large or NA)"
+| warning: NAs introduced by coercion 
+|      [,1] [,2]
+| [1,]   NA    0
+| [2,]    0   NA
+|      [,1] [,2]
+| [1,]    1    0
+| [2,]    0    1
+|      [,1] [,2]
+| [1,] 0+1i 0+0i
+| [2,] 0+0i 0+1i
+| [1] "error: invalid 'ncol' value (too large or NA)"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "error: invalid 'ncol' value (too large or NA)"

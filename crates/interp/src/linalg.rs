@@ -867,7 +867,7 @@ unsafe fn la_solve<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let (a, b, tol) = (
         call.arg(0),
         call.arg(1),
-        values::as_real_scalar(call.arg(2)),
+        values::as_real_scalar_warning(call.arg(2))?,
     );
     if (T::KIND == SexpType::Real && !values::is_numeric_type(a.kind())) || matrix_dims(a).is_none()
     {
@@ -1094,7 +1094,7 @@ unsafe fn la_chol(call: &Call<'_>) -> R<Sexp> {
 /// `chol2inv(x, size)`: the inverse from the Cholesky factor in `x`'s leading `size` columns.
 unsafe fn la_chol2inv(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
-    let (a, size) = (call.arg(0), values::as_integer_scalar(call.arg(1)));
+    let (a, size) = (call.arg(0), values::as_integer_scalar_warning(call.arg(1))?);
     if values::is_na_int(size) || size < 1 {
         return Err(error("'size' argument must be a positive integer"));
     }
@@ -1148,9 +1148,7 @@ unsafe fn la_chol2inv(call: &Call<'_>) -> R<Sexp> {
 unsafe fn la_qr<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     let lapack = lapack()?;
     let a = call.arg(0);
-    let Some((rows, cols)) = matrix_dims(a)
-        .filter(|_| T::KIND == SexpType::Complex || values::is_numeric_type(a.kind()))
-    else {
+    let Some((rows, cols)) = matrix_dims(a) else {
         return Err(error(format!("'a' must be a {} matrix", T::TYPE_NAME)));
     };
     let result = fresh_copy(a, T::KIND)?;
@@ -1787,7 +1785,7 @@ unsafe fn backsolve(call: &Call<'_>) -> R<Sexp> {
     let (r, x) = (call.arg(0), call.arg(1));
     let (r_rows, r_cols) = matrix_dims(r).unwrap_or((length(r), 1));
     let (x_rows, x_cols) = matrix_dims(x).unwrap_or((length(x), 1));
-    let k = values::as_integer_scalar(call.arg(2));
+    let k = values::as_integer_scalar_warning(call.arg(2))?;
     if values::is_na_int(k)
         || k <= 0
         || k as usize > r_rows
