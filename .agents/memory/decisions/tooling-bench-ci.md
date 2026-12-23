@@ -467,3 +467,25 @@ contract in the type-system reference.
 - **`ci-oracle` builds `ry-lang` and `libr` before its tests,** because `cargo test -p oracle` does not build `target/debug/ry`, and the oracle's suites skip, passing, without it.
 - **Each part keys its own rust-cache** (`key: <recipe>`): matrix entries share the automatic job key, under which only the first part to finish would save its build.
 - **Both test parts build base R** (about 12 minutes each), because each runs on a fresh runner and `just base-r` rebuilds on every run.
+
+## What trains the release build
+
+**Status:** built.
+
+- **The mix** (`tools/layout/train.py`): every oracle case, the plain R programs of the kernels and applications, and every second untyped `rcp` and `shootout` program, each with the JIT on and off, plus the typed version of each chosen public program with the JIT on only. The three code bases never train a build, because they are the score. `--held-out` prints the public programs left out.
+- **Typed programs train with the JIT on only.** With `RY_JIT=off` their loops interpret for many minutes: they ran into the 900 s limit, made up 88% of the profile's counts and made training 4.6 times longer (932 s against 202 s on 4 cores). A split by position in the sorted list, where typed and untyped files alternate, had also chosen typed programs only.
+- **Measured** on one machine (time against a build trained on the typed half in both tiers; below 1 is faster; per-program minima, summed):
+
+| Suite | the mix | with ten package suites | trained on part of finbench | no profile |
+| --- | --- | --- | --- | --- |
+| finbench, dsbench, biobench, `test_that` blocks | 0.969, 0.974, 0.961 | 0.958, 0.976, 0.956 | 0.942, 0.948, 0.952 | 1.166, 1.177, 1.174 |
+| the same, whole process | 0.975, 0.964, 0.957 | 0.978, 0.972, 0.942 | 0.961, 0.952, 0.948 | 1.141, 1.107, 1.111 |
+| kernels, applications | 0.996, 0.915 | 1.003, 0.933 | 1.067, 0.945 | |
+| public programs held out, trained | 0.972, 0.952 | 0.969, 0.975 | 1.006, 1.019 | |
+| 45 package suites held out | 0.966 | 0.944 | 0.976 | |
+
+- **Rejected: ten CRAN package suites in the mix.** They gain 2% on package suites they do not contain, change the code bases by -1.5% to +0.8% and slow the applications by 2%, where rounds drift by 10 to 25%, for 525 s more training on 4 cores.
+- **Rejected: training on code shaped like the code bases.** Even a part of finbench itself gains only 1 to 3% more on them and slows the kernels by 7%, so better training data is worth a few percent, not a step towards 3x.
+- **Two programs order the start image**: an empty one and one that loads the training packages, 36 s in all. Against an image ordered by a quarter of the mix's programs in both tiers, 11 programs (held-out package loads among them) start 1.8% faster (1.4% from a cold page cache) with 4,614 minor faults instead of 4,696 and 46.8 MB of peak RSS instead of 47.9 MB; an image without an order starts 2.9% slower (3.5% cold). The mix touches 159,448 of the image's 234,906 objects and the two programs 45,910, so the mix spreads what a start reads among objects only one program needs; recording the whole mix takes 86 minutes on a release runner.
+- **Rejected orders:** the mix with the JIT on only (within 1% of both tiers); the empty program alone (as fast hot, but package loads from a cold page cache 2 to 4% slower than with the mix's order); one program per package (the same as one that loads them all).
+- `tools/layout/compare_training.sh` builds the variants and `tools/bench/tooling/compare_builds.py` times them.

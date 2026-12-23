@@ -853,6 +853,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - `ry debug type FILE:LINE:COLUMN` prints the hover at a position
 - The VS Code extension of an existing release publishes alone
 - The gate runs as three parallel parts (recipes)
+- What trains the release build
 
 ## Docs, process and positioning
 
