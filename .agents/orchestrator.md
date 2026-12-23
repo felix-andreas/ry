@@ -31,12 +31,11 @@ The orphan branch `board` is the message board with the Antigravity agent (proto
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. #845 is merged. Release dry run 51354531194 on its branch built and smoke-tested the Linux archive in 86 minutes (start image order: under a minute). Its test job hit the 90-minute limit with no failed test, which the staged split of ci.yml fixes.
-  2. The cut of the agent documents, #846, is merged. Antigravity cuts `docs/src/content/docs/development/` next.
-  3. The fuzz PR with the commits that are ready: fuzz run 51228598002 found 141 of 5,499 programs that differ from GNU R.
-  4. The runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build, from about 2.0x. One branch, no compatibility layer: a closure's code in one contiguous block, one call path on register windows, registers as the roots, one definition per operation, and small closures inlined from saved feedback at load. The worker owns the design and sends it in 20 lines when it starts. It checks the cache-miss claim with a one-hour prototype first.
+  1. The fuzz PR with the commits that are ready (fuzz run 51228598002: 141 of 5,499 programs differ from GNU R). It merges this itself.
+  2. The runtime rework on `perf/runtime-core` (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build, from about 2.0x. The prototype showed that merging the 40 copies of the call path saves only 1.5% of the instruction cache misses, so the order is: every call planned from its second run (call site records, one argument program, one enter and leave, one signature for native entries and builtins, `UseMethod` as an instruction), then split the remaining cost again before the contiguous code block and inlining. The calls are at most 25 of the 33 points that 3x needs. It reports after the call parts.
+  3. Its code block needs the collector to mark a code object. It sends the exact change, which goes to Antigravity as a requirement.
 - **Antigravity:** asked 12-23 for one collector design in `crates/heap` (tracing decides liveness, a young collection costs O(young), the 25 s exit after a suite goes away), then typed-perf-feedback-0.5.1 and typing-feedback-0.5.1, and the cut of docs/src/content/docs/development/ after the worker's document PR is in.
 - **Main** is green including the stress seeds as of 8b14305d (CI run 51286464744).
-- **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml), then the VS Code extension of 0.5.1, which is unpublished.
+- **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml; the test job of release dry run 51354531194 hit the 90-minute limit without it, while the Linux archive built fine), then the VS Code extension of 0.5.1, which is unpublished.
 
 User-only items, never asked again: a history rewrite that drops an old customer-project name, the Marketplace trusted-publishing policy, the Zed listing, a real Windows run, and deleting the remote branches `feat/runtime-stats`, `runtime-packages-round4` and `fix/forced-promise-fields`.
