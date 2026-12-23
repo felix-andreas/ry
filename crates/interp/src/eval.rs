@@ -2257,7 +2257,7 @@ fn reference_is_missing(context: &Cx<'_>, reference: Gc<'_, Promise>) -> R<bool>
 /// A reference is reused once the call
 /// returns, so the paths that hand a frame's arguments on as promises run this first: S4
 /// dispatch, `NextMethod`, and `UseMethod` when the method does not take over the generic's
-/// slots ([`crate::dispatch::use_method_in_slots`]).
+/// slots ([`crate::dispatch::slot_dispatch`]).
 pub unsafe fn materialize_references(index: usize) -> R<()> {
     handles::with(|context| detach_frame_references(context, index))
 }
@@ -5060,11 +5060,13 @@ pub unsafe fn bind_plan(
     sources: &[i32],
     args: &[Arg],
     sys_parent: Sexp,
+    method_vars: &[(Sexp, Sexp)],
 ) -> R<Entered> {
     if activity::hooks() & (activity::DEBUGGER | activity::MOVES) != 0
         || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP)
     {
-        let value = apply_closure(call, function, args, sys_parent, None)?;
+        let supplied = (!method_vars.is_empty()).then_some(method_vars);
+        let value = apply_closure(call, function, args, sys_parent, supplied)?;
         return Ok(Entered {
             value,
             header: crate::NO_SLOTS,
@@ -5087,7 +5089,7 @@ pub unsafe fn bind_plan(
         function,
         sys_parent,
         args,
-        &[],
+        method_vars,
         header,
         missing,
         promised,

@@ -4006,6 +4006,14 @@ impl Compiler {
                 CallForm::Positional => POSITIONAL_CALL_BUILTIN_WORD,
                 CallForm::General => op_word(op),
             }
+        } else if op == Op::CallGeneric
+            && let Some(&call) = (operands[2] as usize)
+                .checked_sub(FIRST_CONSTANT)
+                .and_then(|index| self.constants.get(index))
+            // SAFETY: as above.
+            && unsafe { use_method_form(call) }
+        {
+            USE_METHOD_CALL_WORD
         } else {
             op_word(op)
         };
@@ -6646,6 +6654,7 @@ pub fn op_of(word: u32) -> Option<Op> {
         None if index == POSITIONAL_CALL_BUILTIN || index == STANDARD_GENERIC_CALL => {
             Op::CallBuiltin
         }
+        None if index == USE_METHOD_CALL => Op::CallGeneric,
         None if index < HANDLER_COUNT => Op::Arithmetic,
         None => return None,
     };
@@ -6771,8 +6780,17 @@ const STANDARD_GENERIC_CALL: usize = POSITIONAL_CALL_BUILTIN + 1;
 const STANDARD_GENERIC_CALL_WORD: u32 =
     (op_word(Op::CallBuiltin) & !OP_MASK) | STANDARD_GENERIC_CALL as u32;
 
+/// Tier 0's form of [`Op::CallGeneric`] for a site whose call is `UseMethod("name")` or
+/// `UseMethod("name", object)` ([`use_method_form`]), which the compiler emits. The handler
+/// runs the method in place on a slot frame of its own above the generic's
+/// ([`use_method_in_place`]), and is the generic call wherever it declines.
+const USE_METHOD_CALL: usize = STANDARD_GENERIC_CALL + 1;
+
+/// The code word of [`USE_METHOD_CALL`].
+const USE_METHOD_CALL_WORD: u32 = (op_word(Op::CallGeneric) & !OP_MASK) | USE_METHOD_CALL as u32;
+
 /// The size of tier 0's handler tables: every generic and specialized opcode.
-const HANDLER_COUNT: usize = STANDARD_GENERIC_CALL + 1;
+const HANDLER_COUNT: usize = USE_METHOD_CALL + 1;
 
 // The interpreter turns a code word's low byte back into an `Op` by its discriminant.
 const _: () = {
@@ -6973,9 +6991,12 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
     while pc < words.len() {
         let op = op_of(words[pc] as u32).ok_or("an invalid instruction")?;
         // Specialized forms trust what tier 0 saw when it wrote them, which a file cannot show.
-        // The forms of a builtin call are the exception: its call constant shows them, and
-        // the operand pass below checks that.
-        if words[pc] as u32 != op_word(op) && !positional_word(words[pc] as u32) {
+        // The forms of a call are the exception: its call constant shows them, and the operand
+        // pass below checks that.
+        if words[pc] as u32 != op_word(op)
+            && !positional_word(words[pc] as u32)
+            && words[pc] as u32 != USE_METHOD_CALL_WORD
+        {
             return Err("a specialized instruction".to_owned());
         }
         operands(op).ok_or("a record instruction")?;
@@ -7083,6 +7104,9 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
                     "a positional builtin call with other arguments at {pc}"
                 ));
             }
+        }
+        if words[pc] as u32 == USE_METHOD_CALL_WORD && !use_method_form(constant(operand(2))?) {
+            return Err(format!("a `UseMethod` call of another form at {pc}"));
         }
         pc += 1 + operand_count(op);
     }
@@ -7916,8 +7940,8 @@ unsafe fn loop_target(loops: Sexp, pc: usize, is_break: bool) -> Option<usize> {
 #[inline(always)]
 pub unsafe fn step_one(stepper: &mut Stepper, machine: &mut Machine<'_>, pc: usize) -> StepEnd {
     let state = stepper.state(machine);
-    // Tier 0 specializes no closure call's word, so the opcode byte alone names one.
-    if *state.code.add(pc) as u32 & OP_MASK == Op::CallGeneric as u32 {
+    let index = *state.code.add(pc) as u32 & OP_MASK;
+    if index == Op::CallGeneric as u32 || index == USE_METHOD_CALL as u32 {
         return step_call(stepper, pc);
     }
     (*STEP_HANDLERS.as_ptr().add(op_index(state.code, pc)))(state, pc);
@@ -8048,7 +8072,18 @@ unsafe fn step_call(stepper: &mut Stepper, pc: usize) -> StepEnd {
     state.resume_base = (*state.interp).bytecode.resumes.len();
     state.stepping = true;
     state.stepped = STOP;
-    let entered = if *state.header == (*state.heap).known().nil {
+    let entered = if *state.code.add(pc) as u32 == USE_METHOD_CALL_WORD {
+        match use_method_in_place(state, pc) {
+            // The method ran whole, or was a builtin.
+            Some(next)
+                if next != STOP && (*state.interp).bytecode.resumes.len() == state.resume_base =>
+            {
+                state.stepped = next;
+                Some(STOP)
+            }
+            entered => entered,
+        }
+    } else if *state.header == (*state.heap).known().nil {
         match call_fast::<false, false, false, GUARDING, GENERIC_SITE>(state, pc) {
             None => call_fast::<false, true, false, GUARDING, GENERIC_SITE>(state, pc),
             taken => taken,
@@ -9016,8 +9051,11 @@ unsafe fn forced(state: &mut Activation<'_, '_>, result: R<Sexp>) -> R<usize> {
                 (*state.heap).settle_promise(promise, value);
             }
             release(state);
-            // `Argument` passes on an empty argument, which `GetVar` reports.
-            if value == (*state.heap).known().missing_arg {
+            // `Argument` passes on an empty argument, which `GetVar` reports, and `UseMethod`
+            // dispatches on the value once it is there.
+            if value == (*state.heap).known().missing_arg
+                || *state.code.add(at) as u32 == USE_METHOD_CALL_WORD
+            {
                 return Ok(at);
             }
             state.record(at, value);
@@ -9104,6 +9142,7 @@ macro_rules! handlers {
             }
             table[POSITIONAL_CALL_BUILTIN] = table[Op::CallBuiltin as usize];
             table[STANDARD_GENERIC_CALL] = table[Op::CallBuiltin as usize];
+            table[USE_METHOD_CALL] = table[Op::CallGeneric as usize];
             table
         }
     };
@@ -9345,27 +9384,62 @@ unsafe fn get_var_declined(state: &mut Activation<'_, '_>, at: usize) {
         true => -1,
         false => *state.slot_map.add(*state.code.add(at + 3) as usize),
     };
-    if slot >= 0 && *state.header == (*state.heap).known().nil {
-        let promise = *state.header.add(1 + slot as usize);
-        if promise.kind() == SexpType::Promise
-            && promise.gp() & UNFORCEABLE == gp::ARGUMENT_REFERENCE
-            && promise.car() == (*state.heap).known().unbound
-            && promise.tag().kind() == SexpType::Bytecode
-        {
-            become force_code_reference(state, at);
-        }
+    if slot >= 0
+        && *state.header == (*state.heap).known().nil
+        && is_code_reference(state, *state.header.add(1 + slot as usize))
+    {
+        become force_code_reference(state, at);
     }
     become GENERIC_HANDLERS[op_index(state.code, at)](state, at)
 }
 
-/// Forces the code reference [`get_var_declined`] found in a slot of the running frame as the
-/// next activation of the dispatch loop: on the slots of the frame that made the reference, as
-/// [`run_promise_on_slots`] runs it on a nested loop, and the activation's `Return` ends it
-/// ([`forced`]). The generic handler takes a read while stepping or observed, below a nested
-/// loop that keeps no resume records, under a tracked move, or with no room for the code's
-/// registers.
+/// Whether `value` is an unforced argument reference to compiled code that
+/// [`force_in_place`] may run.
+#[inline(always)]
+unsafe fn is_code_reference(state: &Activation<'_, '_>, value: Sexp) -> bool {
+    value.kind() == SexpType::Promise
+        && value.gp() & UNFORCEABLE == gp::ARGUMENT_REFERENCE
+        && value.car() == (*state.heap).known().unbound
+        && value.tag().kind() == SexpType::Bytecode
+}
+
+/// Forces the code reference [`get_var_declined`] found in a slot of the running frame, or
+/// leaves it to the generic handler.
 #[inline(never)]
 unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
+    let slot = *state.slot_map.add(*state.code.add(at + 3) as usize);
+    match force_in_place(state, at, *state.header.add(1 + slot as usize)) {
+        Some(ForcedInPlace::Settled(value)) => {
+            (*state.interp).visible = true;
+            state.record(at, value);
+            *state.registers.add(*state.code.add(at + 1) as usize) = value;
+            dispatch!(state, at + const { 1 + operand_count(Op::GetVar) });
+        }
+        Some(ForcedInPlace::Entered) => dispatch!(state, 0),
+        None => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
+    }
+}
+
+/// How [`force_in_place`] forced a promise.
+enum ForcedInPlace {
+    /// Its code was simple, and the promise holds this value.
+    Settled(Sexp),
+    /// Its code is the running activation from its first instruction on.
+    Entered,
+}
+
+/// Forces the unforced code reference `promise` ([`is_code_reference`]) for the instruction at
+/// `at` as the next activation of the dispatch loop: on the slots of the frame that made the
+/// reference, as [`run_promise_on_slots`] runs it on a nested loop, and the activation's
+/// `Return` ends it ([`forced`]). `None` leaves the promise to a nested loop: while stepping or
+/// observed, below a nested loop that keeps no resume records, under a tracked move, or with no
+/// room for the code's registers.
+#[inline(always)]
+unsafe fn force_in_place(
+    state: &mut Activation<'_, '_>,
+    at: usize,
+    promise: Sexp,
+) -> Option<ForcedInPlace> {
     let interp = &mut *state.interp;
     let known = (*state.heap).known();
     if state.stepping
@@ -9373,28 +9447,23 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
         || activity::observers() != 0
         || crate::moves::tracking()
     {
-        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+        return None;
     }
-    let slot = *state.slot_map.add(*state.code.add(at + 3) as usize);
-    let promise = *state.header.add(1 + slot as usize);
     let code = promise.tag();
     let target = promise.attrib().data().cast::<i32>();
     let (owner, header) = (*target as usize, *target.add(2) as usize);
     let function = match interp.frames.get(owner) {
         Some(frame) if frame.slots as usize == header => frame.function.raw(),
-        _ => become GENERIC_HANDLERS[op_index(state.code, at)](state, at),
+        _ => return None,
     };
     if let Some(value) = settle_simple_reference(promise, code, function, header) {
-        (*state.interp).visible = true;
-        state.record(at, value);
-        *state.registers.add(*state.code.add(at + 1) as usize) = value;
-        dispatch!(state, at + const { 1 + operand_count(Op::GetVar) });
+        return Some(ForcedInPlace::Settled(value));
     }
     let bytecode = &mut interp.bytecode;
     let base = bytecode.registers.len();
     let end = base + *pool_ints(code.cdr(), REGISTERS) as usize;
     if end > bytecode.registers.capacity() {
-        become GENERIC_HANDLERS[op_index(state.code, at)](state, at);
+        return None;
     }
     if activity::enabled() {
         activity::record(Counter::PromisesForced);
@@ -9434,7 +9503,7 @@ unsafe fn force_code_reference(state: &mut Activation<'_, '_>, at: usize) {
     machine.base = base;
     machine.mark = (*state.heap).handle_mark();
     reload(state);
-    dispatch!(state, 0);
+    Some(ForcedInPlace::Entered)
 }
 
 /// Settles the unforced argument reference `promise` to its compiled argument `code` run by
@@ -11451,6 +11520,7 @@ const fn specialized_table(mut table: [Handler; HANDLER_COUNT]) -> [Handler; HAN
     );
     table[POSITIONAL_CALL_BUILTIN] = positional_call_builtin;
     table[STANDARD_GENERIC_CALL] = standard_generic_call;
+    table[USE_METHOD_CALL] = use_method_call;
     table
 }
 
@@ -11538,6 +11608,196 @@ unsafe fn standard_generic_in_place(state: &mut Activation<'_, '_>, at: usize) -
             Some(failed::<false>(state, at, unwind))
         }
     }
+}
+
+/// The handler of [`USE_METHOD_CALL`]: the method in place where the generic runs on its slots,
+/// and the special's call otherwise.
+unsafe fn use_method_call(state: &mut Activation<'_, '_>, at: usize) {
+    if let Some(next) = use_method_in_place(state, at) {
+        if next == STOP {
+            return;
+        }
+        release(state);
+        dispatch!(state, next);
+    }
+    become GENERIC_HANDLERS[Op::CallGeneric as usize](state, at)
+}
+
+/// Whether `call` is `UseMethod("name")` or `UseMethod("name", object)`, untagged, with an
+/// object that is a constant or a variable.
+unsafe fn use_method_form(call: Sexp) -> bool {
+    let name = call.cdr();
+    if call.car() != symbols().use_method || name.kind() != SexpType::Pairlist {
+        return false;
+    }
+    let generic = name.car();
+    let object = name.cdr();
+    name.tag() == nil()
+        && generic.kind() == SexpType::String
+        && length(generic) == 1
+        && (object == nil()
+            || object.tag() == nil()
+                && object.cdr() == nil()
+                && !matches!(
+                    object.car().kind(),
+                    SexpType::Language | SexpType::Promise | SexpType::Bytecode | SexpType::Dots
+                ))
+}
+
+/// The call of `UseMethod` at `at` in a generic that runs on its slots, when the body returns
+/// its value at once: the method runs in place on a slot frame of its own above the generic's,
+/// so an S3 generic call makes no environment and recurses into no interpreter loop. The
+/// object's promise is forced in place too, after which the instruction runs again. Answers
+/// where the loop goes on, and `None` when the special answers the call: the function is
+/// another one, the body goes on after the call, which `UseMethod` does not return to, or the
+/// loop cannot run the method in place.
+#[inline(never)]
+unsafe fn use_method_in_place(state: &mut Activation<'_, '_>, at: usize) -> Option<usize> {
+    let instruction = Instruction {
+        code: state.code,
+        at,
+        registers: state.registers,
+    };
+    let next = at + 1 + operand_count(Op::CallGeneric);
+    let function = instruction.input(1);
+    let interp = &mut *state.interp;
+    let position = interp.slot_owner as usize;
+    if !state.in_slots()
+        || state.resume_base == NO_RESUMES
+        || function.kind() != SexpType::Special
+        || position + 1 != interp.frames.len()
+        || *state.code.add(next) as u32 != const { op_word(Op::Return) }
+        || *state.code.add(next + 1) as usize != instruction.operand(0)
+    {
+        return None;
+    }
+    let definition = interp.builtins.get(function.primitive_index() as usize)?;
+    if definition.symbol != Some(symbols().use_method) {
+        return None;
+    }
+    // Through R 4.3 the method sees the generic's locals, which only an environment can show.
+    if !crate::system::r_at_least(4, 4) {
+        let names = state.constants.element(SLOTS).element(1);
+        let formals = length(state.machine.function.car());
+        if (formals..length(names)).any(|index| *state.header.add(1 + index) != unbound()) {
+            return None;
+        }
+    }
+    let references = interp.references_used;
+    match enter_s3_method(state, instruction, position, references) {
+        Ok(None) => None,
+        Ok(Some(next)) => {
+            if activity::enabled() {
+                activity::record_builtin(eval::builtin_index(definition));
+            }
+            Some(next)
+        }
+        Err(unwind) => {
+            if (*state.interp).references_used != references {
+                eval::release_references(references);
+            }
+            Some(failed::<false>(state, at, unwind))
+        }
+    }
+}
+
+/// [`use_method_in_place`] past its checks, for the generic's frame at `position`.
+#[inline(always)]
+unsafe fn enter_s3_method(
+    state: &mut Activation<'_, '_>,
+    instruction: Instruction,
+    position: usize,
+    references: u32,
+) -> R<Option<usize>> {
+    let site = state.constant(instruction, 2);
+    let named = site.cdr().cdr();
+    let operand = if named == nil() {
+        let interp = &*state.interp;
+        dispatch::dispatch_operand(state.machine.function, crate::frame_args(interp, position))?
+    } else if named.car().kind() == SexpType::Symbol
+        && let Some(slot) = slot_named(state, named.car())
+    {
+        *slot
+    } else {
+        unbound()
+    };
+    let object = if is_code_reference(state, operand)
+        && let Some(forced) = force_in_place(state, instruction.at, operand)
+    {
+        match forced {
+            ForcedInPlace::Settled(value) => value,
+            ForcedInPlace::Entered => return Ok(Some(0)),
+        }
+    } else if named == nil() {
+        eval::value_of(operand)?
+    } else {
+        match slot_operand(state, named.car())? {
+            Some(object) => object,
+            None => return Ok(None),
+        }
+    };
+    let found = dispatch::slot_dispatch(site, position, object)?;
+    let compiled = found.plan.is_some()
+        || (found.method.kind() == SexpType::Closure
+            && (found.method.cdr().kind() == SexpType::Bytecode
+                || compile_before_call(found.method)?.kind() == SexpType::Bytecode));
+    // The method sees the generic's caller as its own, and returns to the generic's frame.
+    (*state.interp).slot_owner = found.caller.unwrap_or(position as u32);
+    let entered = if compiled && in_place(state, found.method) {
+        match &found.plan {
+            Some((shape, sources)) => eval::bind_plan(
+                found.call,
+                found.method,
+                *shape,
+                sources,
+                &found.args,
+                found.sys_parent,
+                &found.vars,
+            ),
+            None => eval::apply_closure_entering(
+                found.call,
+                found.method,
+                &found.args,
+                found.sys_parent,
+                Some(&found.vars),
+            ),
+        }
+    } else {
+        dispatch::apply_method(
+            found.call,
+            found.method,
+            &found.args,
+            found.sys_parent,
+            &found.vars,
+            false,
+        )
+        .map(|value| eval::Entered {
+            value,
+            header: crate::NO_SLOTS,
+            depth: 0,
+        })
+    };
+    let interp = &mut *state.interp;
+    let entered = match entered {
+        Ok(entered) if entered.header != crate::NO_SLOTS => entered,
+        ended => {
+            interp.slot_owner = position as u32;
+            let value = ended?.value;
+            state.record(instruction.at, value);
+            instruction.output(0, value);
+            return Ok(Some(after_instruction(state.code, instruction.at)));
+        }
+    };
+    interp.frames[entered.depth as usize - 1].previous_owner = position as u32;
+    let slots = slot_count(entered.value);
+    Ok(Some(enter_in_place(
+        state,
+        instruction.at,
+        found.method,
+        entered,
+        slots,
+        references,
+    )))
 }
 
 /// The handler of [`POSITIONAL_CALL_BUILTIN`]: the element read of `[` and `[[` first, as for the
@@ -12476,7 +12736,15 @@ fn generic_closure_call<'s>(
         };
         let entered = match (plan, planned) {
             (Some(_), Some((shape, sources))) if in_place(state, function) => Some((
-                eval::bind_plan(call, function, shape, sources, raw_args, sys_parent.raw()),
+                eval::bind_plan(
+                    call,
+                    function,
+                    shape,
+                    sources,
+                    raw_args,
+                    sys_parent.raw(),
+                    &[],
+                ),
                 Some(shape.slots as usize),
             )),
             (None, _)
@@ -12689,6 +12957,8 @@ static INSTRUCTION_LENGTHS: [u8; 1 << OP_BITS] = {
             OPS[index]
         } else if index == POSITIONAL_CALL_BUILTIN || index == STANDARD_GENERIC_CALL {
             Op::CallBuiltin
+        } else if index == USE_METHOD_CALL {
+            Op::CallGeneric
         } else {
             Op::Arithmetic
         };
@@ -13575,12 +13845,11 @@ unsafe fn slot_substitute(
 
 /// A call of a special from a slot frame that the slots answer, so the frame keeps going without
 /// an environment. Base wrappers call these on hot paths: `.Internal(f(x, ...))` (the internals
-/// the compiler leaves to the special because they dispatch or take `...`), a generic's
-/// `UseMethod("name")`, and `quote()` of an empty argument.
+/// the compiler leaves to the special because they dispatch or take `...`) and `quote()` of an
+/// empty argument.
 ///
 /// A call answered here never reaches the evaluator's builtin call, so the activity record counts
-/// and times it here: otherwise a profile would show every S3 dispatch from a slot frame with no
-/// `UseMethod` call.
+/// and times it here.
 unsafe fn slot_special_call(
     state: &Activation<'_, '_>,
     instruction: Instruction,
@@ -13620,13 +13889,6 @@ unsafe fn slot_special_answer(
             return Ok(None);
         }
         return match name {
-            // `UseMethod("generic", object)` dispatches on a local's value.
-            "UseMethod" if argument.kind() == SexpType::String && length(argument) == 1 => {
-                match slot_operand(state, rest.car())? {
-                    Some(object) => slot_use_method(state, instruction, call, Some(object)),
-                    None => Ok(None),
-                }
-            }
             // `name <<- value` assigns from the enclosure outwards, so only the value reads the
             // frame.
             "<<-"
@@ -13657,13 +13919,6 @@ unsafe fn slot_special_answer(
                 }
                 _ => Ok(None),
             }
-        }
-        "UseMethod"
-            if arguments.tag() == nil()
-                && argument.kind() == SexpType::String
-                && length(argument) == 1 =>
-        {
-            slot_use_method(state, instruction, call, None)
         }
         "quote" if arguments.tag() == nil() || values::symbol_name(arguments.tag()) == "expr" => {
             interp().visible = true;
@@ -13831,34 +14086,6 @@ unsafe fn slot_operand(state: &Activation<'_, '_>, expression: Sexp) -> R<Option
     }
     let value = eval::force_promise(value)?;
     Ok(state.in_slots().then_some(value))
-}
-
-/// `UseMethod("generic")` or `UseMethod("generic", object)` from a slot frame, when the body returns its value at once (a generic
-/// whose body is the call), dispatched without giving the frame an environment.
-unsafe fn slot_use_method(
-    state: &Activation<'_, '_>,
-    instruction: Instruction,
-    call: Sexp,
-    object: Option<Sexp>,
-) -> R<Option<Sexp>> {
-    // `UseMethod` does not return to the body, so the path is only exact when the body would
-    // return the call's value anyway.
-    let next = instruction.at + 1 + operand_count(Op::CallGeneric);
-    if op_of(*state.code.add(next) as u32) != Some(Op::Return)
-        || *state.code.add(next + 1) as usize != instruction.operand(0)
-    {
-        return Ok(None);
-    }
-    // Through R 4.3 the method sees the generic's locals, which only an environment can show.
-    let formals = state.machine.function.car();
-    let names = state.constants.element(SLOTS).element(1);
-    let locals =
-        (length(formals)..length(names)).any(|index| *state.header.add(1 + index) != unbound());
-    if locals && !crate::system::r_at_least(4, 4) {
-        return Ok(None);
-    }
-    let owner = (*state.interp).slot_owner as usize;
-    dispatch::use_method_in_slots(call, owner, object)
 }
 
 /// A builtin call from a slot frame whose arguments the slots answer: `...`, a constant, or a

@@ -112,6 +112,7 @@ symbol_table! {
     value = "value",
     dot_generic = ".Generic",
     standard_generic = "standardGeneric",
+    use_method = "UseMethod",
     dot_class = ".Class",
     dot_method = ".Method",
     dot_group = ".Group",

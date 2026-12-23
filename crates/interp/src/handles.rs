@@ -6311,6 +6311,7 @@ pub fn call_with_plan<'s>(
             sources,
             raw_arguments(closure_call.args),
             closure_call.sys_parent.raw(),
+            &[],
         )?;
         if entered.header == crate::NO_SLOTS {
             return Ok(rooted(context, entered.value));

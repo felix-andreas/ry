@@ -362,6 +362,8 @@ pub struct MethodCache {
     /// freed and the table keeps its strings alive, so it needs no invalidation.
     names: FxHashMap<(Sexp, Sexp), Sexp>,
     rows: Vec<MethodRow>,
+    /// The dispatches [`remembered_dispatch`] answers from, by [`DispatchKey::slot`].
+    dispatches: Vec<Option<Box<DispatchRow>>>,
     pub s4: crate::methods::S4Cache,
     /// The `.Group` of a method frame without a group: `""`, shared and not mutable.
     blank_group: Option<Sexp>,
@@ -385,6 +387,7 @@ const WRITTEN_LIMIT: usize = 1 << 16;
 pub(crate) enum Written {
     Row(u32),
     Name((Sexp, Sexp)),
+    Dispatch(u32),
     S4Site(Sexp),
 }
 
@@ -441,6 +444,11 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
                         marker.mark(key.1);
                     }
                 }
+                Written::Dispatch(slot) => {
+                    if let Some(Some(row)) = cache.dispatches.get(slot as usize) {
+                        row.mark(marker);
+                    }
+                }
                 Written::S4Site(generic) => {
                     crate::methods::trace_s4_site(&cache.s4, generic, marker)
                 }
@@ -465,6 +473,9 @@ unsafe fn trace_every_entry(cache: &MethodCache, marker: &mut heap::Marker<'_>) 
     }
     for row in &cache.rows {
         mark_row(row, marker);
+    }
+    for row in cache.dispatches.iter().flatten() {
+        row.mark(marker);
     }
 }
 
@@ -1094,87 +1105,435 @@ unsafe fn do_usemethod(call: &Call<'_>) -> R<Sexp> {
     }))
 }
 
-/// The `UseMethod` call `site`, whose first argument is the generic's name, from the slot frame
-/// at `position`, as the call its body returns, without giving the frame an environment: GNU
-/// R's dispatch reads only the frame's arguments and its call. `explicit` is the object
-/// `UseMethod(generic, object)` names. Through R 4.3 the
-/// method sees the generic's locals, so the caller checks there are none. `None` when the frame
-/// is not the innermost call, which the generic path reports as an error.
-pub(crate) unsafe fn use_method_in_slots(
-    site: Sexp,
-    position: usize,
-    explicit: Option<Sexp>,
-) -> R<Option<Sexp>> {
-    if position + 1 != interp().frames.len() {
-        return Ok(None);
-    }
+/// The call `UseMethod` makes from a slot frame ([`slot_dispatch`]).
+pub(crate) struct SlotDispatch {
+    /// The generic's call under the method's name.
+    pub call: Sexp,
+    pub method: Sexp,
+    /// The arguments the generic was called with.
+    pub args: eval::Args,
+    pub vars: Vars,
+    /// How `args` bind to the method's formals, when the dispatch was kept.
+    pub plan: Option<eval::CallPlan>,
+    /// The environment the generic was called from, or `NULL` when `caller` stands for it.
+    pub sys_parent: Sexp,
+    /// The position of the generic's caller when that is a slot frame without an environment.
+    pub caller: Option<u32>,
+}
+
+/// The call that the `UseMethod` call `site`, whose first argument is the generic's name, makes
+/// from the slot frame at `position` for `object`, without giving the frame an environment: GNU
+/// R's dispatch reads only the frame's arguments and its call. Through R 4.3 the method sees the
+/// generic's locals, so the caller checks there are none.
+pub(crate) unsafe fn slot_dispatch(site: Sexp, position: usize, object: Sexp) -> R<SlotDispatch> {
     let generic = site.cdr().car();
     activity::count(Counter::S3Dispatches);
-    let dispatching = activity::enter(Activity::S3Dispatch, 0);
+    let _dispatching = activity::enter(Activity::S3Dispatch, 0);
     let (frame_call, function) = {
         let frame: &Frame = &interp().frames[position];
         (frame.call.raw(), frame.function.raw())
     };
-    let caller = lazy_caller(position, generic)?;
-    let sys_parent = match caller {
-        Some(_) => nil(),
-        None => eval::frame_sys_parent(position, eval::Reify::Site(eval::Site::MethodDispatch))?,
-    };
-    // The argument references the generic was called with go to the method as they are: the
-    // calling instruction releases them only after the generic's call returns, and a method
-    // that gets a heap frame turns them into promises itself (`eval::run_on_heap_frame`).
-    let promargs: eval::Args = crate::frame_args(interp(), position).into();
-    let object = match explicit {
-        Some(object) => object,
-        None => dispatch_argument(function, &promargs)?,
-    };
-    let Some((owner, enclosure)) = caller else {
-        let found = generic_method(
-            site,
-            generic,
-            object,
-            function.tag(),
-            sys_parent,
-            sys_parent,
-        )?;
-        let new_call = renamed_call(frame_call, found.method_name)?;
-        drop(dispatching);
-        return apply_method(
-            new_call,
-            found.method,
-            &promargs,
-            sys_parent,
-            &found.vars,
-            false,
-        )
-        .map(Some);
-    };
-    // The caller is a slot frame without an environment. Methods are looked up from its
-    // enclosure (`lazy_caller` checked that its own slots bind none of the names probed), the
+    // A caller that is a slot frame without an environment stays one. Methods are looked up from
+    // its enclosure (`lazy_caller` checked that its own slots bind none of the names probed), the
     // method finds it as its caller by position, and `.GenericCallEnv` is recorded as unbound:
-    // whoever reads the variable asks the caller for its environment
-    // (`eval::method_variable`).
-    let found = generic_method(site, generic, object, function.tag(), enclosure, unbound())?;
-    let new_call = renamed_call(frame_call, found.method_name)?;
-    drop(dispatching);
-    if found.method.kind() != SexpType::Closure {
-        let sys_parent = eval::frame_env(owner, eval::Reify::Site(eval::Site::MethodDispatch))?;
-        return apply_method(
-            new_call,
-            found.method,
-            &promargs,
-            sys_parent,
-            &found.vars,
-            false,
-        )
-        .map(Some);
+    // whoever reads the variable asks the caller for its environment (`eval::method_variable`).
+    let caller = lazy_caller(position, generic)?;
+    let (mut sys_parent, lookup, call_env) = match caller {
+        Some((_, enclosure)) => (nil(), enclosure, unbound()),
+        None => {
+            let env =
+                eval::frame_sys_parent(position, eval::Reify::Site(eval::Site::MethodDispatch))?;
+            (env, env, env)
+        }
+    };
+    let args: Args = crate::frame_args(interp(), position).into();
+    let name = generic.element(0);
+    let key = DispatchKey::of(name, function.tag(), lookup, object, &args);
+    let kept = key.as_ref().and_then(|key| {
+        let row = interp()
+            .method_cache
+            .dispatches
+            .get_mut(key.slot())?
+            .as_mut()?;
+        if row.key != *key {
+            return None;
+        }
+        let epoch = crate::heap().binding_epoch();
+        if row.epoch != epoch {
+            if lookup_stamps(&row.names) != row.stamps {
+                return None;
+            }
+            row.epoch = epoch;
+        }
+        let mut vars = row.vars.clone();
+        for (symbol, value) in vars.iter_mut() {
+            if *symbol == symbols().dot_generic_call_env {
+                *value = call_env;
+            }
+        }
+        let found = Found {
+            method: row.method,
+            method_name: row.method_name,
+            vars,
+        };
+        let planned = row.body == row.method.cdr() && row.formals == row.method.car();
+        Some((found, row.plan.clone().filter(|_| planned)))
+    });
+    let (found, plan) = match kept {
+        Some((found, plan)) => {
+            if syntax::testing::invariants_enabled() {
+                let fresh =
+                    generic_method(site, generic, object, function.tag(), lookup, call_env)?;
+                let same = |left: Sexp, right: Sexp| {
+                    left == right
+                        || (left.kind() == SexpType::String
+                            && right.kind() == SexpType::String
+                            && length(left) == length(right)
+                            && (0..length(left))
+                                .all(|index| left.element(index) == right.element(index)))
+                };
+                assert!(
+                    fresh.method == found.method
+                        && fresh.method_name == found.method_name
+                        && fresh.vars.len() == found.vars.len()
+                        && fresh
+                            .vars
+                            .iter()
+                            .zip(&found.vars)
+                            .all(|(left, right)| left.0 == right.0 && same(left.1, right.1)),
+                    "a kept S3 dispatch of `{}` disagrees with a fresh lookup",
+                    char_str(name)
+                );
+                if let Some((_, sources)) = &plan {
+                    assert!(
+                        matches!(
+                            eval::matched_sources(found.method, &args, frame_call),
+                            Ok(Some((_, fresh))) if fresh == *sources
+                        ),
+                        "a kept S3 dispatch of `{}` disagrees with matching the call's arguments",
+                        char_str(name)
+                    );
+                }
+            }
+            (found, plan)
+        }
+        None => {
+            let found = generic_method(site, generic, object, function.tag(), lookup, call_env)?;
+            if let Some(key) = key {
+                keep_dispatch(key, object, &found, frame_call, &args)?;
+            }
+            (found, None)
+        }
+    };
+    let call = renamed_call(frame_call, found.method_name)?;
+    let mut caller = caller.map(|(owner, _)| owner as u32);
+    if found.method.kind() != SexpType::Closure
+        && let Some(owner) = caller.take()
+    {
+        sys_parent = eval::frame_env(
+            owner as usize,
+            eval::Reify::Site(eval::Site::MethodDispatch),
+        )?;
     }
-    let state = interp();
-    let previous_owner = state.slot_owner;
-    state.slot_owner = owner as u32;
-    let result = apply_method(new_call, found.method, &promargs, nil(), &found.vars, false);
-    interp().slot_owner = previous_owner;
-    result.map(Some)
+    Ok(SlotDispatch {
+        call,
+        method: found.method,
+        // The argument references the generic was called with go to the method as they are: the
+        // calling instruction releases them only after the generic's call returns, and a method
+        // that gets a heap frame turns them into promises itself (`eval::run_on_heap_frame`).
+        args,
+        vars: found.vars,
+        plan,
+        sys_parent,
+        caller,
+    })
+}
+
+/// The dispatches [`MethodCache::dispatches`] holds. A dispatch has one place in the table, and
+/// the last one stored there wins.
+const DISPATCHES: usize = 256;
+
+/// What decides a `UseMethod` dispatch, apart from the bindings its lookup reads.
+#[derive(Clone, PartialEq, Eq)]
+struct DispatchKey {
+    /// The generic's name, interned, and its enclosure, where its definition is looked up.
+    generic: Sexp,
+    enclosure: Sexp,
+    /// The environment methods are looked up from.
+    lookup: Sexp,
+    /// How many classes the object's class attribute names, or for an object without one its
+    /// type and whether it is a matrix or an array, from [`IMPLICIT_CLASS`] up.
+    class: u32,
+    /// The names in the class attribute, interned, and then `NULL`.
+    classes: [Sexp; KEPT_CLASSES],
+    /// The tags of the generic's arguments, and which of them are empty: with the method's
+    /// formals they decide how the arguments match.
+    tags: SmallVec<[Sexp; 8]>,
+    empty: u64,
+}
+
+const KEPT_CLASSES: usize = 6;
+const IMPLICIT_CLASS: u32 = 1 << 16;
+
+/// A `UseMethod` dispatch and its answer, which holds while the bindings its lookup read stay as
+/// they were. A changed binding epoch says some binding changed; the lookup stamps of `names`,
+/// which only grow, say whether one of those did.
+struct DispatchRow {
+    key: DispatchKey,
+    epoch: u64,
+    /// The sum of the lookup stamps of `names`.
+    stamps: u64,
+    names: SmallVec<[Sexp; 8]>,
+    method: Sexp,
+    method_name: Sexp,
+    /// The dispatch variables, with another caller's environment in `.GenericCallEnv`.
+    vars: Vars,
+    /// The method's body and formals `plan` was made for.
+    body: Sexp,
+    formals: Sexp,
+    /// How the generic's arguments bind to the method's formals. `None` when they go through the
+    /// general path, which reports a mismatch.
+    plan: Option<eval::CallPlan>,
+}
+
+impl DispatchKey {
+    /// The key of `UseMethod(generic)` for `object`, or `None` for a dispatch the table does not
+    /// keep: for an S4 object, a call (whose class depends on its head) or an unusual class vector.
+    unsafe fn of(
+        generic: Sexp,
+        enclosure: Sexp,
+        lookup: Sexp,
+        object: Sexp,
+        args: &[Arg],
+    ) -> Option<DispatchKey> {
+        let nil = nil();
+        if args.len() > 64 {
+            return None;
+        }
+        let mut classes = [nil; KEPT_CLASSES];
+        let class = if object.is_object() {
+            let names = get_attr(object, symbols().class);
+            if object.has_gp(gp::S4_OBJECT)
+                || names.kind() != SexpType::String
+                || names.is_altrep()
+                || names.attrib() != nil
+                || !(1..=KEPT_CLASSES).contains(&length(names))
+            {
+                return None;
+            }
+            for (index, slot) in classes[..length(names)].iter_mut().enumerate() {
+                let name = names.element(index);
+                if !name.has_gp(gp::CACHED) || name == values::na_string() || name.length() == 0 {
+                    return None;
+                }
+                *slot = name;
+            }
+            length(names) as u32
+        } else {
+            let kind = object.kind();
+            if matches!(
+                kind,
+                SexpType::Language | SexpType::Record | SexpType::I64 | SexpType::Promise
+            ) {
+                return None;
+            }
+            let dim = if object.attrib() == nil {
+                nil
+            } else {
+                get_attr(object, symbols().dim)
+            };
+            let shape = match dim.kind() {
+                SexpType::Nil => 0,
+                SexpType::Integer if !dim.is_altrep() => 1 + u32::from(length(dim) == 2),
+                _ => return None,
+            };
+            IMPLICIT_CLASS + ((kind as u32) << 2) + shape
+        };
+        let mut empty = 0;
+        let missing = missing_arg();
+        for (index, arg) in args.iter().enumerate() {
+            empty |= u64::from(arg.value == missing) << index;
+        }
+        Some(DispatchKey {
+            generic,
+            enclosure,
+            lookup,
+            class,
+            classes,
+            tags: args.iter().map(|arg| arg.tag).collect(),
+            empty,
+        })
+    }
+
+    /// The key's place in the table.
+    fn slot(&self) -> usize {
+        let mut hash = 0u64;
+        let words = [self.generic, self.lookup, self.classes[0], self.classes[1]];
+        for word in words.into_iter().chain(self.tags.iter().copied()) {
+            hash = (hash.rotate_left(5) ^ word.as_ptr() as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        hash ^= u64::from(self.class)
+            .wrapping_add(self.empty << 20)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (hash >> (64 - DISPATCHES.trailing_zeros())) as usize
+    }
+}
+
+impl DispatchRow {
+    unsafe fn mark(&self, marker: &mut heap::Marker<'_>) {
+        let key = &self.key;
+        for object in [
+            key.generic,
+            key.enclosure,
+            key.lookup,
+            self.method,
+            self.body,
+            self.formals,
+        ] {
+            marker.mark(object);
+        }
+        for &class in &key.classes {
+            marker.mark(class);
+        }
+        for &(_, value) in &self.vars {
+            marker.mark(value);
+        }
+    }
+}
+
+/// The sum of the lookup stamps of `names`: each only grows, so an unchanged sum says none
+/// moved.
+unsafe fn lookup_stamps(names: &[Sexp]) -> u64 {
+    let heap = crate::heap();
+    names.iter().map(|&name| heap.lookup_stamp(name)).sum()
+}
+
+/// Whether dispatches from `env` are kept: it is and stays its own top environment, so that no
+/// frame of a running function takes part in the lookup.
+unsafe fn kept_scope(env: Sexp) -> bool {
+    env == values::global_env()
+        || env == values::base_env()
+        || env == values::base_namespace()
+        || crate::envir::is_namespace(env)
+}
+
+/// Keeps the dispatch `key` describes, which found `found` for `object`, unless its lookup read
+/// something whose change moves no lookup stamp (`method_cell_from`). `call` is the generic's
+/// call with the arguments `args`.
+unsafe fn keep_dispatch(
+    key: DispatchKey,
+    object: Sexp,
+    found: &Found,
+    call: Sexp,
+    args: &[Arg],
+) -> R<()> {
+    if found.method.kind() != SexpType::Closure
+        || !kept_scope(key.lookup)
+        || !kept_scope(key.enclosure)
+    {
+        return Ok(());
+    }
+    let generic = values::install_charsxp(key.generic)?;
+    let classes = implicit_class_raw(object)?;
+    let mut names: SmallVec<[Sexp; 8]> =
+        SmallVec::from_slice(&[generic, symbols().dot_s3_methods_table]);
+    let first = names.len();
+    for index in 0..length(classes) {
+        names.push(method_name(generic, classes.element(index))?);
+    }
+    names.push(default_name(generic)?);
+    let stamps = lookup_stamps(&names);
+
+    let mut cacheable = true;
+    let mut watched: SmallVec<[Sexp; 3]> = SmallVec::new();
+    let mut def_env = values::base_namespace();
+    'definition: for start in [key.enclosure, key.lookup] {
+        let mut env = start;
+        while env != values::empty_env() {
+            if let Some((cell, function)) = method_cell_in_frame(generic, env, &mut cacheable)? {
+                watched.push(cell);
+                if function.kind() == SexpType::Closure {
+                    def_env = function.tag();
+                }
+                break 'definition;
+            }
+            env = env.enclosure();
+        }
+    }
+    if !kept_scope(def_env) {
+        return Ok(());
+    }
+    if let Some(cell) = crate::heap().frame_cell(def_env, symbols().dot_s3_methods_table) {
+        if cell.has_gp(gp::ACTIVE_BINDING) {
+            return Ok(());
+        }
+        watched.push(cell);
+    }
+    let scope = method_scope(key.lookup, def_env)?;
+    let mut answer = None;
+    for index in first..names.len() {
+        let found = method_cell_from(names[index], key.lookup, true, scope.table, &mut cacheable)?;
+        if let Some((cell, function)) = found {
+            watched.push(cell);
+            answer = Some((index, function));
+            break;
+        }
+    }
+    let Some((last, function)) = answer else {
+        return Ok(());
+    };
+    // Forcing a lazily loaded binding can run code that defines bindings.
+    if !cacheable
+        || function != found.method
+        || names[last] != found.method_name
+        || lookup_stamps(&names) != stamps
+    {
+        return Ok(());
+    }
+    names.truncate(last + 1);
+    let plan = if crate::bytecode::compile_before_call(function)?.kind() == SexpType::Bytecode {
+        eval::matched_sources(function, args, call)?
+    } else {
+        None
+    };
+    let heap = crate::heap();
+    for cell in watched {
+        cell.set_gp_bits(gp::WATCHED, true);
+    }
+    heap.observe_environment(key.lookup);
+    heap.observe_environment(key.enclosure);
+    for &(_, value) in &found.vars {
+        if value.kind() == SexpType::String {
+            value.mark_not_mutable();
+        }
+    }
+    let row = DispatchRow {
+        epoch: heap.binding_epoch(),
+        stamps: lookup_stamps(&names),
+        names,
+        method: function,
+        method_name: found.method_name,
+        vars: found
+            .vars
+            .iter()
+            .map(|&(symbol, value)| {
+                let caller = symbol == symbols().dot_generic_call_env;
+                (symbol, if caller { nil() } else { value })
+            })
+            .collect(),
+        body: function.cdr(),
+        formals: function.car(),
+        plan,
+        key,
+    };
+    let slot = row.key.slot();
+    let cache = &mut interp().method_cache;
+    if cache.dispatches.is_empty() {
+        cache.dispatches.resize_with(DISPATCHES, || None);
+    }
+    cache.dispatches[slot] = Some(Box::new(row));
+    cache.note_written(Written::Dispatch(slot as u32));
+    Ok(())
 }
 
 /// The enclosure of the slot frame whose pending environment is `env`, when methods may be
@@ -1299,12 +1658,18 @@ unsafe fn lookup_generic_definition(
     Ok(None)
 }
 
-/// The object `UseMethod` and `NextMethod` dispatch on when the call names none, found as GNU
+/// The object `UseMethod` and `NextMethod` dispatch on when the call names none: the value of
+/// [`dispatch_operand`].
+unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
+    value_of(dispatch_operand(function, args)?)
+}
+
+/// The argument whose value `UseMethod` and `NextMethod` dispatch on, unforced, found as GNU
 /// R's `GetObject` finds it: among the arguments as the call passed them, the one tagged with
 /// the first formal's name (exactly, then partially), else the first untagged one, else the
 /// first; for a generic whose first formal is `...`, the first. The generic's own variable is
 /// never read, so a generic that assigns its first formal still dispatches on its argument.
-unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
+pub(crate) unsafe fn dispatch_operand(function: Sexp, args: &[Arg]) -> R<Sexp> {
     if function.kind() != SexpType::Closure {
         return Err(error("generic 'function' is not a function"));
     }
@@ -1352,16 +1717,16 @@ unsafe fn dispatch_argument(function: Sexp, args: &[Arg]) -> R<Sexp> {
     }
     // GNU R takes the first argument even when it was left empty, and dispatches on the empty
     // argument marker itself, a symbol, so on class "name".
-    match chosen.or_else(|| args.first().map(|arg| arg.value)) {
-        None => Ok(nil()),
-        Some(value) if value.kind() == SexpType::Dots => value_of(value.car()),
-        Some(value) => value_of(value),
-    }
+    Ok(match chosen.or_else(|| args.first().map(|arg| arg.value)) {
+        None => nil(),
+        Some(value) if value.kind() == SexpType::Dots => value.car(),
+        Some(value) => value,
+    })
 }
 
 /// `owned` says the promises in `args` were made for this call alone and are not read again,
 /// so a builtin method releases them once it returns.
-unsafe fn apply_method(
+pub(crate) unsafe fn apply_method(
     call: Sexp,
     method: Sexp,
     args: &[Arg],

@@ -66,6 +66,7 @@
 
 ## Measured and not taken
 
+- Merging the 40 copies of the call path: 1.5% fewer L1 instruction misses and 0.2% fewer instructions; one out-of-line push and pop costs 1.7% more instructions. The misses are spread over all code.
 - Constant-time `Sys.getenv` and `options`: 1.5 to 1.9% of a testthat run at best.
 - A leaner `format()`: 2.5% of one workload, already about 7x faster than GNU R.
 - A builtin path for `Rf_eval` and a cheaper protect stack: about 1.8%.
