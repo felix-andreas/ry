@@ -31,8 +31,8 @@ The orphan branch `board` is the message board with the Antigravity agent (proto
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. PR #845 (release training mix, start image order): diff approved, merge when the worker's battery is in. Release dry run 51354531194 on its branch is the first full run of `optimize.sh` with it.
-  2. Cut the agent documents (user, 12-23): AGENTS.md to 7 KB, decisions to 60 KB in all, backlog to 25 KB.
+  1. #845 is merged. Release dry run 51354531194 on its branch built and smoke-tested the Linux archive in 86 minutes (start image order: under a minute). Its test job hit the 90-minute limit with no failed test, which the staged split of ci.yml fixes.
+  2. The cut of the agent documents, #846, is approved, and the worker merges it.
   3. The fuzz PR with the commits that are ready: fuzz run 51228598002 found 141 of 5,499 programs that differ from GNU R.
   4. The runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build, from about 2.0x. One branch, no compatibility layer: a closure's code in one contiguous block, one call path on register windows, registers as the roots, one definition per operation, and small closures inlined from saved feedback at load. The worker owns the design and sends it in 20 lines when it starts. It checks the cache-miss claim with a one-hour prototype first.
 - **Antigravity:** asked 12-23 for one collector design in `crates/heap` (tracing decides liveness, a young collection costs O(young), the 25 s exit after a suite goes away), then typed-perf-feedback-0.5.1 and typing-feedback-0.5.1, and the cut of docs/src/content/docs/development/ after the worker's document PR is in.
