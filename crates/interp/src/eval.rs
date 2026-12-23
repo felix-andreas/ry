@@ -552,7 +552,7 @@ pub fn find_variable<'a>(
 
 /// What `...` holds in `env`, for a call that passes its arguments on or evaluates them: the raw
 /// entry of [`dots_value`].
-unsafe fn dots_binding(env: Sexp) -> R<Sexp> {
+pub unsafe fn dots_binding(env: Sexp) -> R<Sexp> {
     // The caller holds the environment, and releases the handle stack after it.
     handles::in_caller_scope(|context| {
         let environment = Local::<Environment>::adopt(env);
@@ -2600,12 +2600,8 @@ fn apply_closure_cells<'s>(
         .is_some_and(|call| call.rest().is(arguments));
     if own_cells && let Some((shape, sources)) = call_plan(context, function, call)? {
         let mark = interp().references_used;
-        let collected = collect_arguments::<EVALUATOR_REFERENCES, _>(
-            context,
-            arguments,
-            environment,
-            &mut args,
-        );
+        let collected =
+            collect_arguments::<REFERENCES, _>(context, arguments, environment, &mut args);
         let result = collected.and_then(|()| {
             let closure_call = ClosureCall {
                 call,
@@ -3376,17 +3372,14 @@ pub const COMPILED: u8 = 1;
 /// variable argument is bound to its value, or to the caller's own promise for it, instead of
 /// a new promise.
 pub const EAGER: u8 = 2;
-/// [`COMPILED`] for a callee that takes its arguments straight into slots
-/// ([`handles::call_with_plan`]): a variable is passed as an argument reference
-/// ([`environment_reference`]), which the calling instruction releases when the call returns.
+/// [`PROMISES`] for a callee that takes its arguments straight into slots
+/// ([`handles::call_with_plan`]): a variable, code or a constant is passed as an argument
+/// reference ([`environment_reference`]), which the caller releases when the call returns.
 pub const REFERENCES: u8 = 3;
-/// [`REFERENCES`] for the AST evaluator, which also passes a constant as a reference, so that
-/// the callee sees a promise for it as it does from GNU R's AST evaluator.
-pub const EVALUATOR_REFERENCES: u8 = 4;
 /// [`PROMISES`] for a callee that takes argument references ([`call_seeded`]): one that a slot
 /// frame's `...` holds passes on as it is. The modes below [`REFERENCES`] turn it into the
 /// promise it stands for, since their callees may keep an argument past the call.
-pub const PROMISES_PASSING_REFERENCES: u8 = 5;
+pub const PROMISES_PASSING_REFERENCES: u8 = 4;
 
 /// Appends the arguments of a closure call from `environment` with the argument cells
 /// `arguments` to `args`, as `MODE` passes them, with `...` expanded into what it holds. The
@@ -3432,12 +3425,12 @@ pub fn collect_arguments<'s, const MODE: u8, A: ArgumentSink<'s>>(
             context.root(value)
         } else if missing
             || (MODE != PROMISES
-                && MODE != EVALUATOR_REFERENCES
+                && MODE != REFERENCES
                 && MODE != PROMISES_PASSING_REFERENCES
                 && constant)
         {
             handles::root_unless_permanent(context, expression)
-        } else if (MODE == REFERENCES || MODE == EVALUATOR_REFERENCES)
+        } else if MODE == REFERENCES
             && match expression.downcast::<Symbol>() {
                 Some(symbol) => dot_dot_position(symbol.name().bytes()).is_none(),
                 None => kind != SexpType::Promise,

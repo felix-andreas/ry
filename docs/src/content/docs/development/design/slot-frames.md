@@ -111,33 +111,28 @@ it.
 - **Release.** A frame whose environment took no variable drops its slots' references on return
   instead of `release_frame` and `clear_frame`, and an environment that nothing outside the frame
   holds is discarded with it (`finish_frame`, `outliving_cause`).
-- **Direct calls.** A call site keeps a plan for the closure it calls (`direct_plan` in
-  `bytecode.rs`): which argument fills each formal's slot. The site marks itself seen on its first
-  call, builds the plan on the second, and from then on `handles::call_with_plan` writes the arguments
-  into the slots without matching. A site stops planning after eight misses (a closure with other
-  formals or body than its plan's, or one it cannot plan for). Plans live outside the heap, in
-  `CallPlans`, columns indexed by plan id; the site keeps the id in the unused feedback word of its
-  call instruction's first operand, so a site without a plan costs nothing. The table holds its
-  keys (the site's code, the closure's formals and body) weakly: after marking, the collector calls
-  `RootSource::clear_dead`, which frees every plan with a dead key before its address can be
-  reused. A closure without formals has a plan without sources. The plan is refused for a `..N`
-  argument or a left-out formal whose default is not a literal, and those calls bind through
-  `bind_slots`. `call_with_plan` checks per call what can change after planning (machine code
-  for the body, the debugger, move tracking), and takes the generic path when any holds.
-- **Spread plans.** Which argument of a call that passes `...` fills which slot depends on
-  what `...` holds, so the plan such a site is given first has one entry, `MATCH_PER_CALL`. The
-  call that makes it goes on to match its arguments with `...` spread out (`matched_sources`),
-  and the site keeps the result as a spread plan (`spread_plan`, `PLAN_SPREAD`) together with
-  how many arguments `...` held and their names. Matching reads only the formals, the
-  arguments' count and names, and which arguments are empty, so the plan holds for every call
-  whose `...` holds as many arguments with the same names and that passes no empty argument
-  (which would take a formal's default). A call checks that and then binds like any planned
-  call. A call whose `...` holds something else replans, which counts as a miss, on the same
-  count as a miss for a closure with other formals or body. After eight misses the site keeps
-  its last plan, and a call it does not hold for matches per call (`call_matching`), as does
-  every call of a site that passes `...` twice, a call with an empty argument, and a call
-  whose `...` holds an argument named by something other than a symbol. With invariants on,
-  each use of a spread plan is compared with matching the call afresh.
+- **Call plans.** A call site keeps a plan for each closure it calls (`plan_call` in `bytecode.rs`):
+  which argument fills each formal's slot. Nothing is matched on a call that a plan holds for. The
+  site marks itself seen on its first call of a closure and plans from the second on, because most
+  sites run once. A plan's key is the closure's formals and body, so the closures one `function`
+  expression makes on each run share it. The site has up to eight plans in a ring, and its
+  instruction's feedback word names the first, which is the only one a call compares. A call it
+  does not hold for looks through the ring, moves the word to the plan that holds, or makes one,
+  which replaces the oldest in a full ring. A plan can record that calls like this one take the
+  generic path, because their arguments do not match, so that they are not matched again to find
+  that out.
+- **Where plans live.** Outside the heap, in `CallPlans`, columns indexed by plan id. The table
+  holds its keys (the site's code, the closure's formals and body) weakly: after marking, the
+  collector calls `RootSource::clear_dead`, which takes every plan with a dead key out of its
+  ring before its address can be reused.
+- **Plans over `...`.** Which argument of a call that passes `...` fills which slot depends on
+  what `...` holds. Matching reads only the formals, the arguments' count and names, and which
+  arguments are empty, so a spread plan (`PLAN_SPREAD`) also keeps how many arguments `...` held
+  and their names, and holds for every call whose `...` holds as many with the same names and
+  none empty. `site_dots` finds the `...`: in the frame's slot, in the environment the frame
+  reads by name, or in the enclosing function's frame. No plan is made for a site that passes
+  `...` twice, for an empty argument in `...`, or for one named by something other than a symbol;
+  those calls match each time.
 - **Call shape.** Each plan row also holds the callee's `CallShape`: its formal count and its
   slot and register counts, 6 bytes. A formal the site leaves out gets `LITERAL_DEFAULT` or
   `PROMISED_DEFAULT` as its source when it has a default, so the sources say which defaults the
@@ -145,9 +140,7 @@ it.
   left-out formal's default by walking the formals only as far as the last one left out, and
   makes default promises only for the `PROMISED_DEFAULT` formals. The shape lives in the
   plan, not in the compiled body, because a closure whose formals were replaced keeps its body:
-  the defaults are a fact of the formals and body together, which is the plan's key. The site
-  reads its row after collecting the arguments, which runs no R code; a generation counter that
-  every store and free moves confirms the row is unchanged with one compare.
+  the defaults are a fact of the formals and body together, which is the plan's key.
 - **Forwarding `...`.** A call that passes `...` appends the items the frame's `...` slot holds,
   to a closure (`collect_slot_dots`) or, forced, to a builtin (`slot_builtin_call`, when every other
   argument is a constant or a slotted local), so `f(x, ...)`, `list(...)` and `c(x, ...)` leave the
@@ -289,7 +282,7 @@ heap frame.
 ## Promises over a slot frame
 
 Most arguments are argument references (see below) and need no promise. A call from a slot frame
-makes real promises when the callee has no direct-call plan or takes a heap frame (`frame_promise`
+makes real promises when no plan of its site holds or the callee takes a heap frame (`frame_promise`
 in `eval.rs`, `collect_slot_arguments` in `bytecode.rs`).
 
 - **Which calls.** Every argument is a constant, the missing marker, a symbol, or code the compiler
@@ -450,14 +443,13 @@ The element call is evaluated in the frame's environment instead in these cases:
 A variable passed to a callee that takes its arguments straight into slots needs neither a promise
 allocation nor the caller's environment, because the callee's frame is above the caller's for as
 long as the callee runs. A slot frame passes such a variable as an argument reference to its slot
-(`eval::slot_reference`, from `collect_slot_arguments`), and a caller that has an environment
+(`eval::slot_reference`, from `push_planned_frame`), and a caller that has an environment
 passes a reference to the name in that environment (`eval::environment_reference`, from
 `collect_arguments`), so calls from test code and from frames with an environment allocate no
 promise either. Compiled argument code is passed the same way, as a code reference
 (`eval::code_reference` from a slot frame, `eval::env_code_reference` from a caller with an
 environment). The AST evaluator plans its calls too: `apply_call` asks `call_plan` for the
-callee's plan at each call and binds the references it builds with `call_with_plan`, as the
-bytecode call instruction does. It passes constants as references as well, because lazyeval-style
+callee's plan at each call and binds the references it builds with `call_with_plan`. It passes constants as references as well, because lazyeval-style
 native code reads a promise's environment and the AST evaluator is what runs uncompiled package
 code.
 
@@ -549,27 +541,21 @@ A closure call from compiled code that needs nothing but its arguments written a
 pushed stays in the dispatch loop (`call_fast` and `leave_fast` in `bytecode.rs`). It enters no
 Rust frame, matches nothing, and allocates nothing unless the argument reference pool grows.
 
-- **Which sites.** A site whose plan is prepared (`prepare_plan`). The site prepares on a call
-  after the one that stored its plan, because the compiled form of its arguments is settled only
-  once the site has run for a function. Preparing records how each argument binds: a constant or
-  the empty argument, a variable in one of the caller's slots, a variable outside them, code
-  compiled against the caller's slots, or code that needs an environment. The `...` of a
-  spread plan passes from a frame on its slots: the call compares the chain in the frame's `...`
-  slot with the plan's count and names, then writes the chain's items, which are the frame's
-  caller's promises and values, where the site has `...`. An argument that is `..N` or a
-  promise leaves the site to the generic path, and so does `...` without a spread plan that
-  holds, or passed from a frame that reads its variables by name. A `...` slot that was never
-  set is not an empty `...`: it is the local of a function without the formal, whose `...` is
-  an enclosing function's, so the call goes to the generic path, which looks it up.
+- **Which sites.** A site with a plan that holds (`plan_call`). The plan records how each argument
+  binds: a constant or the empty argument, a variable in one of the caller's slots, a variable
+  outside them, code compiled against the caller's slots, or code that reads by name (a call the
+  compiler left to the evaluator, or `..N`), which passes as a promise over the frame's
+  environment. The `...` of a spread plan is compared with the plan's count and names, and then
+  its items, which are the frame's caller's promises and values, are written where the site has
+  `...`.
 - **Which callers.** A frame whose code runs on its slots passes its arguments as references to
   the slots or to code compiled against them, and the callee finds its caller as the frame below
   its own (`PLAN_FAST`). A frame that reads its variables by name passes references over its
   environment, and that environment is the callee's caller (`PLAN_FAST_BY_NAME`): a slot frame
-  that left its slots, a body compiled without a slot table, top-level code. Only a frame that
-  reads by name can pass code the compiler did not compile against slots, so a site with such
-  an argument is fast from those frames alone. A site settles how its arguments bind when it
-  first runs for a function, so a top-level site is fast only when every argument is a
-  variable or a constant: one with an argument that is a call never settles.
+  that left its slots, a body compiled without a slot table, top-level code. A site with an
+  argument compiled without a slot table is fast from those frames alone. A site settles how its
+  arguments bind when it first runs for a function, so a top-level site is fast only when every
+  argument is a variable or a constant: one with an argument that is a call never settles.
 - **Which callees.** Any closure with a compiled body whose formals and body are the plan's. A
   body compiles when it is a call, one variable or one constant (`compilable`), so
   `function(x) x` and `function() NULL` take the path, and so does a closure without formals.
@@ -584,8 +570,7 @@ Rust frame, matches nothing, and allocates nothing unless the argument reference
 - **What leaves the path.** A debugger, an `Rprof` sample that is due, the boundary-call recorder, a
   tracked move or a refused object system (`activity::hooks`), a closure flagged for debugging,
   stepping or tracing, the namespace loader, `do.call`, a full frame stack or register file, and
-  a site's first calls, before its plan is stored and prepared. A site that met `PLAN_MISSES`
-  closures it could not plan for stays on the generic path for good.
+  a site's first call.
 - **Under a profile summary.** The path is the same code, which also counts the closure call,
   the package call and the body's entry. A summarized run therefore binds, runs and returns a
   call exactly as an unsummarized run does. Any other hook flag leaves the call to the generic
