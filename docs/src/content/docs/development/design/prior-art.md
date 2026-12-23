@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Prior art from new language implementations
-description: "What Roc, Bend, goose, Vx and Bun's compiler, the production JITs of JavaScriptCore (Bun), LuaJIT and V8, and Julia, Ř, Truffle, YJIT, Deegen, HHVM, Java's Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR do best (with CPython, PyPy, HotSpot and .NET in the verdict table), and which of their ideas ry's R runtime adopts, defers or rejects"
+description: "What Roc, Bend, goose, Vx, Rattle and Bun's compiler, the production JITs of JavaScriptCore (Bun), LuaJIT and V8, and Julia, Ř, Truffle, YJIT, Deegen, HHVM, Java's Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR do best (with CPython, PyPy, HotSpot and .NET in the verdict table), and which of their ideas ry's R runtime adopts, defers or rejects"
 tags: [runtime, memory-management, compilation, jit, type-system, ffi]
 status: draft
 generated: { by: ry-research-agent/1, at: 2026-10-31T16:00:00Z }
@@ -32,6 +32,10 @@ sources:
     resource: https://github.com/vx-lang/Vx
     title: "Vx repository: README.md, ROADMAP.md, docs/language_rules_for_a_parallel_compiler.md, www/book/src/quick-reference.md"
     last_modified: 2026-10-31T07:28:21-07:00
+  - id: rattle
+    resource: https://github.com/anthropics/rattle
+    title: "Rattle repository: rattle/README.md, rattle/docs/GUIDE.md, rattle/compiler/backend, rattle/compiler/interpreter, skills/rattle/SKILL.md"
+    last_modified: 2026-12-17T10:59:25-08:00
   - id: bun-aot
     resource: https://bun.sh/docs/compiler/aot
     title: "Bun documentation: the ahead-of-time compiler, and its internals page"
@@ -152,7 +156,7 @@ sources:
     last_modified: 2026-08-21T13:08:36-07:00
 ---
 
-This page studies four recent language implementations, one new compiler, the production JITs of
+This page studies five recent language implementations, one new compiler, the production JITs of
 JavaScriptCore, LuaJIT and V8, and a set of narrower reference points (Julia, Ř, Truffle, YJIT,
 Deegen, HHVM, Project Leyden, Static Python, Sorbet, LXR, Riposte and pqR, plus CPython, PyPy,
 HotSpot and .NET in the table only) for ideas that ry's R runtime can use, and decides which ones it
@@ -194,6 +198,10 @@ refers to its steps.
 | Content-hashed identifiers | Vx | **Reject** | Bytecode and runtime summaries are install-time build output, so no cache needs a key |
 | LLVM and MLIR as the JIT backend | Vx | **Reject** | Compile latency; Cranelift is the choice |
 | Macros | Vx (`macro_rules`), Bend (templates) | **Reject** | ry has no macros, for checking speed; R's own non-standard evaluation keeps working |
+| Find the optimizer pass that broke a program: run the same function before and after each pass | Rattle | **Adopt, planned** | The typed core's passes, in the fuzz tests of typed closures |
+| A budget per function for copies and inlining, spent on callees in loops and small ones first, independent of threads and of other functions | Rattle | **Adopt, planned** | The typed core's inlining and specialization |
+| A guide written for coding agents, shipped with the language | Rattle | **Adopt, planned** | A skill for writing typed ry |
+| Contracts and machine-checked proofs | Rattle | **Reject** | Typed ry stays small, and `I64` overflow and list bounds keep their run-time checks |
 | Types as facts (free) or guesses (one check), with a second compiled copy that reads a guess in place | Bun | **Adopt, keeping errors for non-conforming values** | Typed entry stubs (`typed-runtime.md`, "Facts and guesses") |
 | Whole-program value tracking | Bun | **Adopt per namespace** | The typed core of a locked namespace or strict file; untyped code keeps profiles |
 | Closed bindings per locked namespace: the bindings are closed though their values are not | Bun | **Adopt** (step 2) | Direct calls to sibling namespace functions and imports, invalidated by `unlockBinding` and `assignInNamespace` |
@@ -542,6 +550,38 @@ compiles the module with `llc` to an object file, links it with `clang` and runs
   bytecode comes from"), so no on-disk cache needs a key derived from content.
 - **MLIR and LLVM as the JIT backend,** for the compile-latency reasons in the runtime design.
 - **Placement types as a language feature,** because no benchmark code base targets accelerators.
+
+## Rattle
+
+**What it is.** Rattle ([anthropics/rattle](https://github.com/anthropics/rattle)) is a Rust-like
+systems language whose functions carry contracts (`requires`, `ensures`) that a proof assistant
+checks. Its proofs reach from the compiler's intermediate representation down to the bytes of the
+executable. Its README calls the language incomplete, and it supports x86-64 Linux only.[^rattle]
+
+**What it does best for ry.** Its compiler has an interpreter for its own intermediate
+representation, used as a reference for the code generators.[^rattle] Its fast build specializes and
+inlines generic code in one walk, on a budget proportional to each function's own size, so a
+function's code depends only on what the function reaches and not on thread timing.[^rattle] An
+optimized build names each function that a pass gave up on, with the pass and its reason.[^rattle]
+The repository ships a guide for coding agents that states the edit loop, the common errors and a
+complete small crate.[^rattle]
+
+**What ry adopts.**
+
+- **Finding the broken pass.** ry's fuzz tests compare compiled code with the interpreter, which
+  shows that a result is wrong but not which optimizer pass made it wrong. Compiling the same
+  function with only the first *n* passes finds the pass without a second evaluator for the typed IR.
+- **A budget for copies.** Inlining is where the typed core's compile time grows, so a budget per
+  function, spent on callees in loops and on small callees first, bounds that time.
+- **A guide for coding agents.** Typed ry is new, so no model has learned it from existing code.
+
+**What ry rejects.**
+
+- **Contracts and proofs.** Typed ry adds nothing until it earns its place, and the speed argument is
+  weak: proving checks away with range analysis cut 13% of the instructions of the `orders` program
+  and 7% of `fib`'s, and the run times moved less than the spread between runs.
+- **Linear types by default.** Typed ry counts references, so a program never has to consume a value.
+- **A panic that aborts the process.** R code must be able to catch every error.
 
 ## Bun's compiler
 
@@ -1122,6 +1162,7 @@ footnote also carries the source's link.
 [^bend]: Bend repository: README.md, guide/EFFECTS.md, <https://github.com/HigherOrderCO/Bend>
 [^goose]: goose repository: README.md, docs/implementation.md, docs/reference.md, <https://github.com/aardappel/goose>
 [^goose-lang]: goose-lang/goose: a Go subset with a semantics in Coq, <https://github.com/goose-lang/goose>
+[^rattle]: Rattle repository: rattle/README.md, rattle/docs/GUIDE.md, rattle/compiler/backend, rattle/compiler/interpreter, skills/rattle/SKILL.md, <https://github.com/anthropics/rattle>
 [^vx]: Vx repository: README.md, ROADMAP.md, docs/language_rules_for_a_parallel_compiler.md, www/book/src/quick-reference.md, <https://github.com/vx-lang/Vx>
 [^jsc-speculation]: Pizlo: Speculation in JavaScriptCore (WebKit blog, 2020), <https://webkit.org/blog/10308/speculation-in-javascriptcore/>
 [^jsc-b3]: Pizlo: Introducing the B3 JIT Compiler (WebKit blog, 2016), <https://webkit.org/blog/5852/introducing-the-b3-jit-compiler/>
