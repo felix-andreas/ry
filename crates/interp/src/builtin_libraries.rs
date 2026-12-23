@@ -12,12 +12,18 @@ use {
     crate::{
         builtins::{Arg, Call},
         interp,
-        unwind::{R, error_in},
+        unwind::{R, error_in, panic_message},
         values::{self, length, nil, symbols},
     },
     heap::{
+        HeapError,
         activity::{self, Activity, Counter},
         object::{Sexp, SexpType},
+    },
+    std::{
+        alloc::set_alloc_error_hook,
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     },
 };
 
@@ -271,12 +277,53 @@ pub unsafe fn try_call(foreign: &Call<'_>) -> R<Option<Sexp>> {
         activity::enter(Activity::Native, 0)
     };
     match implementation_of(routine) {
-        Some(function) => function(&native).map(Some),
+        Some(function) => run_routine(function, &native, routine.2).map(Some),
         None => Err(native.error(format!(
             "the native routine '{}' of package '{}' is not implemented in ry yet",
             routine.2, routine.0
         ))),
     }
+}
+
+thread_local! {
+    /// The frame count at the innermost routine call that catches panics on this thread.
+    static CAUGHT_AT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Runs a routine, and turns a panic of its own code or an allocation that fails there into an
+/// R error, so that an argument the routine doesn't check for can't end the session. A panic in
+/// R code the routine called leaves that code's frames behind, so it carries on unwinding.
+unsafe fn run_routine(function: NativeFn, native: &NativeCall<'_>, name: &str) -> R<Sexp> {
+    let depth = interp().frames.len();
+    let outer = CAUGHT_AT.replace(Some(depth));
+    let result = catch_unwind(AssertUnwindSafe(|| function(native)));
+    CAUGHT_AT.set(outer);
+    match result {
+        Ok(result) => result,
+        Err(payload) if interp().frames.len() != depth => resume_unwind(payload),
+        Err(payload) => match payload.downcast_ref::<HeapError>() {
+            Some(failure) => Err(error_in(nil(), failure.to_string())),
+            None => Err(native.error(format!(
+                "internal error in ry's '{name}' routine: {}",
+                panic_message(&*payload)
+            ))),
+        },
+    }
+}
+
+/// Makes a failed allocation in a routine's own code unwind to [`run_routine`]. Anywhere else it
+/// aborts the process, as Rust's default does.
+pub(crate) fn install_allocation_hook() {
+    set_alloc_error_hook(|layout| {
+        let bytes = layout.size();
+        // Only the thread that runs R code sets the count, so no other thread reads the frames.
+        if let Some(depth) = CAUGHT_AT.get()
+            && interp().frames.len() == depth
+        {
+            resume_unwind(Box::new(HeapError::CannotAllocate { bytes }));
+        }
+        eprintln!("memory allocation of {bytes} bytes failed");
+    });
 }
 
 /// The result of a `.C` or `.Fortran` routine: its arguments, with the values it wrote, named by

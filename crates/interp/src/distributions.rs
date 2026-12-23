@@ -77,6 +77,7 @@ use {
         vector_math,
     },
     heap::object::{NA_INTEGER, NA_REAL, Sexp, SexpType, is_na_real},
+    numeric::c_format::format_g,
 };
 
 /// Generates the `.Internal` table and the stats routine table from one list, so that both
@@ -2495,6 +2496,10 @@ pub fn rsignrank(deviates: &mut impl Deviates, n: f64) -> R<f64> {
     if n < 0.0 {
         return Ok(f64::NAN);
     }
+    // GNU R counts the ranks in an `int`, and a count above its range converts to a negative one.
+    if n > f64::from(i32::MAX) {
+        return Ok(0.0);
+    }
     // Each rank joins the positive ranks with probability 1/2. Below 2^26 ranks every partial
     // sum is a whole number below 2^52, so an integer sum has the bits of GNU R's double one,
     // and for a deviate inside (0, 1) `floor(u + 0.5)` is the comparison `u + 0.5 >= 1`.
@@ -2543,6 +2548,10 @@ pub struct Wilcoxon {
 
 enum WilcoxonOutcome {
     Constant(f64),
+    /// More ranks than an `int` counts, which is an error at the first draw.
+    TooMany {
+        ranks: f64,
+    },
     /// The sum of a sample of `sample` ranks drawn without replacement from the pool.
     Draw {
         sample: usize,
@@ -2565,6 +2574,12 @@ impl Wilcoxon {
         if m == 0.0 || n == 0.0 {
             return constant(0.0);
         }
+        if m + n > f64::from(i32::MAX) {
+            return Self {
+                outcome: WilcoxonOutcome::TooMany { ranks: m + n },
+                pool: Vec::new(),
+            };
+        }
         Self {
             outcome: WilcoxonOutcome::Draw { sample: n as usize },
             pool: vec![0; (m + n) as usize],
@@ -2575,6 +2590,9 @@ impl Wilcoxon {
     pub fn draw(&mut self, deviates: &mut impl Deviates) -> R<f64> {
         let sample = match self.outcome {
             WilcoxonOutcome::Constant(value) => return Ok(value),
+            WilcoxonOutcome::TooMany { ranks } => {
+                return Err(error(format!("m+n({}) > INT_MAX", format_g(ranks))));
+            }
             WilcoxonOutcome::Draw { sample } => sample,
         };
         for (rank, slot) in (0u32..).zip(self.pool.iter_mut()) {
