@@ -32,7 +32,8 @@ use {
     crate::routines::{integer_values, real_values},
     heap::object::{NA_REAL, Sexp, SexpType},
     interp::{builtin_libraries::NativeCall, eval, random, unwind::R, values},
-    std::{collections::HashMap, mem},
+    rustc_hash::FxHashMap,
+    std::mem,
 };
 
 /// Calls the stats function `name` (as the calling R code sees it) on numeric arguments and
@@ -781,11 +782,13 @@ pub unsafe fn fexact(call: &NativeCall<'_>) -> R<Sexp> {
     let mut steps = workspace.saturating_mul(5_000);
     let most_paths = workspace.saturating_mul(25);
     let mut p_value = Neumaier::default();
-    let mut stage: HashMap<Vec<usize>, PastPaths> = HashMap::new();
+    // `FxHashMap` iterates in the same order in every process, and the order decides how the
+    // probabilities round as they add up and which of two nearly equal paths' values is kept.
+    let mut stage: FxHashMap<Vec<usize>, PastPaths> = FxHashMap::default();
     stage.insert(row_sums, PastPaths::start());
     for (index, &column_sum) in column_sums.iter().enumerate() {
         let remaining = &column_sums[index..];
-        let mut next: HashMap<Vec<usize>, PastPaths> = HashMap::new();
+        let mut next: FxHashMap<Vec<usize>, PastPaths> = FxHashMap::default();
         let mut stored = 0;
         for (node, paths) in stage {
             if index + 1 == column_sums.len() {
@@ -853,7 +856,7 @@ const NODE_COST: usize = 16;
 /// entry with the number of paths behind it.
 #[derive(Default)]
 struct PastPaths {
-    values: HashMap<i64, (f64, f64)>,
+    values: FxHashMap<i64, (f64, f64)>,
 }
 
 impl PastPaths {
