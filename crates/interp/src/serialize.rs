@@ -97,6 +97,8 @@ enum Input<'a> {
     },
     Connection {
         con: Rconnection,
+        /// Whether the connection is in text mode.
+        text: bool,
         buffer: Vec<u8>,
         /// The bytes the connection has read ahead (see [`crate::connections::peek`]), of which
         /// the first `used` are taken but not yet consumed. Serving small reads from it skips a
@@ -158,6 +160,7 @@ impl Reader<'_> {
             buffer,
             window,
             used,
+            ..
         } = &mut self.input
         else {
             return Err(error(MEMORY_END));
@@ -213,10 +216,7 @@ impl Reader<'_> {
     /// GNU R's error for a stream that ends too early, which depends on where it is read from.
     fn end_of_input(&self) -> Unwind {
         match &self.input {
-            // SAFETY: the connection stays open while the reader runs.
-            Input::Connection { con, .. } if unsafe { (**con).text } == 0 => {
-                error("error reading from connection")
-            }
+            Input::Connection { text: false, .. } => error("error reading from connection"),
             _ => error(MEMORY_END),
         }
     }
@@ -1272,9 +1272,12 @@ pub unsafe fn unserialize_connection(con: Rconnection, hook: Sexp) -> R<Sexp> {
 /// A reader positioned after the format code of the stream on `con`, which follows the magic
 /// number of a `save()` file when `saved` is set.
 unsafe fn connection_reader(con: Rconnection, hook: Sexp, saved: bool) -> R<Reader<'static>> {
+    // SAFETY: the caller holds `con` open for the whole read.
+    let text = unsafe { (*con).text } != 0;
     let mut reader = Reader {
         input: Input::Connection {
             con,
+            text,
             buffer: Vec::new(),
             window: &[],
             used: 0,
@@ -1300,8 +1303,6 @@ unsafe fn connection_reader(con: Rconnection, hook: Sexp, saved: bool) -> R<Read
             ));
         }
     }
-    // SAFETY: the caller holds `con` open for the whole read.
-    let text = unsafe { (*con).text } != 0;
     let mut start = [0u8; 2];
     for byte in &mut start {
         // The end of a text connection reads as a character that starts no format.
