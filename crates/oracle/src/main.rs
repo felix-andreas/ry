@@ -108,6 +108,10 @@ enum Command {
         /// Print the program for `--seed` and exit, without running anything.
         #[arg(long)]
         print: bool,
+        /// Print this corpus snippet unmutated and exit, named as in `base-differs.txt`
+        /// (`rd/base/get.R#1`).
+        #[arg(long)]
+        snippet: Option<String>,
         /// The programs to run: `grammar` (generated blocks of language features), `metamorphic`
         /// (one value, one body, and the forms that must agree), `builtins` (builtins on a
         /// zoo of values), `api` (calls drawn from every function of base, stats and utils),
@@ -245,6 +249,13 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Fuzz {
+        snippet: Some(name),
+        ..
+    } = &cli.command
+    {
+        return print_corpus_snippet(name);
+    }
     if let Command::Fuzz {
         seed,
         print: true,
@@ -384,6 +395,7 @@ fn main() -> ExitCode {
             findings,
             reduce,
             coverage,
+            snippet: _,
         } => run_fuzz(FuzzRun {
             first: seed,
             count,
@@ -958,7 +970,7 @@ fn run_case(gnu_r: Option<&ProcessEngine>, engines: &[Box<dyn Engine>], case: &P
             if sets_stress && engine.stresses_collection() {
                 return Err(Skip::SetsStress);
             }
-            match engine.run(case) {
+            match engine.run_after(case, &expected) {
                 Ok(actual) => Ok(match diff("GNU R", &expected, &engine.name(), &actual) {
                     Some(difference) => (
                         CaseRun::Failed,
@@ -1470,6 +1482,26 @@ fn print_corpus_program(seed: u64) -> ExitCode {
         }
         None => {
             eprintln!("the fuzz corpus is empty");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_corpus_snippet(name: &str) -> ExitCode {
+    let corpus = match oracle::corpus::load_corpus(true) {
+        Ok(corpus) => corpus,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match corpus.snippets.iter().find(|snippet| snippet.name == name) {
+        Some(snippet) => {
+            print!("{}", snippet.text);
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("the fuzz corpus has no snippet `{name}`");
             ExitCode::FAILURE
         }
     }

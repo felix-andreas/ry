@@ -48,6 +48,13 @@ pub trait Engine: Sync {
     fn name(&self) -> String;
     fn run(&self, script: &Path) -> Result<Outcome, EngineError>;
 
+    /// [`Self::run`] on a script the reference finished with `reference`. An engine with a
+    /// timeout allows a script the reference was slow on more time, so that a loud or heavy
+    /// program does not read as a hang.
+    fn run_after(&self, script: &Path, _reference: &Outcome) -> Result<Outcome, EngineError> {
+        self.run(script)
+    }
+
     /// Whether the engine runs under collection stress, where a case that reads or sets the
     /// stress itself ([`sets_collection_stress`]) prints a different setting by design.
     fn stresses_collection(&self) -> bool {
@@ -87,6 +94,8 @@ pub struct Outcome {
     /// [`library_environment`] gives every engine the same value, so only a wrapper that sets
     /// `R_LIBS` itself trips it.
     pub libraries: Option<String>,
+    /// The process's wall time. It is not part of the behavior either.
+    pub duration: Duration,
 }
 
 impl PartialEq for Outcome {
@@ -559,6 +568,14 @@ impl Engine for ProcessEngine {
             .any(|(name, _)| name == "RY_GC_STRESS")
     }
 
+    fn run_after(&self, script: &Path, reference: &Outcome) -> Result<Outcome, EngineError> {
+        let mut engine = self.clone();
+        engine.timeout = self
+            .timeout
+            .map(|timeout| timeout_beside(timeout, reference.duration));
+        engine.run(script)
+    }
+
     fn run(&self, script: &Path) -> Result<Outcome, EngineError> {
         let scratch = Scratch::new(script).map_err(EngineError::Failed)?;
         let report_path = scratch.path().join("report.json");
@@ -607,6 +624,7 @@ impl Engine for ProcessEngine {
             .envs(self.environment.iter().map(|(name, value)| (name, value)));
 
         let timeout = self.timeout.map(|timeout| timeout * passes);
+        let started = Instant::now();
         let output =
             run_command(command, timeout, self.memory_limit).map_err(|error| {
                 match error.kind() {
@@ -616,6 +634,7 @@ impl Engine for ProcessEngine {
                     _ => EngineError::Failed(format!("`{}`: {error}", self.program)),
                 }
             })?;
+        let duration = started.elapsed();
         if output.timed_out {
             return Err(EngineError::Failed(format!(
                 "{} was killed after {} seconds",
@@ -677,8 +696,16 @@ impl Engine for ProcessEngine {
             value: report.value,
             observed: report.observed,
             libraries: report.libraries,
+            duration,
         })
     }
+}
+
+/// How long an engine may take on a script that took the reference `reference`: `timeout`, or
+/// 40 times the reference's time when that is more, because a debug build under collection stress
+/// runs 20 to 30 times slower than GNU R. A hang costs at most five timeouts.
+fn timeout_beside(timeout: Duration, reference: Duration) -> Duration {
+    (reference * 40).clamp(timeout, timeout * 5)
 }
 
 struct CommandOutput {

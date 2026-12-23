@@ -814,6 +814,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - The bench templates are inline-typed
 - Seeded batteries replay through one loop
 - Every seeded harness rotates through `FUZZ_SEED`
+- An engine's time limit follows GNU R's own time
 - CI runs `just gate` against GNU R 4.6.2, and nothing ignored (built, with exceptions)
 - The tests that need no GNU R run by hand and gate a release, never on push (planned)
 - Optimized tests build with the bench profile, not fat LTO (superseded by "Build profiles: release for numbers, iterate for loops")

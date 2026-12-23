@@ -818,7 +818,9 @@ Every fuzzed engine runs with at most 2 GiB of writable memory (`oracle::fuzz::M
 `RLIMIT_DATA`), so a call that asks for a huge vector gets R's "cannot allocate" error in GNU R
 and in ry instead of taking the machine's memory. The harness holds what an engine prints in
 memory, so it kills an engine that prints more than 256 MiB to one stream (`OUTPUT_LIMIT` in
-`oracle.rs`), and a program that prints in a loop fails at once instead of at its timeout.
+`oracle.rs`), and a program that prints in a loop fails at once instead of at its timeout. An
+engine may take `--timeout` seconds, or 40 times what GNU R took on the program when that is more
+(at most five timeouts), so a program that is slow in GNU R does not read as a hang.
 `just fuzz-differential` runs the grammar,
 `just fuzz-kind KIND` any kind, and `just fuzz-long HOURS BASE` all ten for a time budget, under
 tier 0, the forced JIT and seeded collection stress.
@@ -888,7 +890,8 @@ runs under the deep observer. The unmutated snippet runs first: an engine that a
 it is a plain compatibility gap, listed in `target/fuzz-corpus/base-differs.txt`, and only a
 mutant that diverges while its snippet agrees is a finding. A diverging mutant runs under GNU R a
 second time and is dropped when GNU R disagrees with itself. `just fuzz-corpus SEED COUNT ENGINES`
-runs a range of seeds. The bounded pass, `fuzz_corpus_mutants_never_crash`, fails only when a
+runs a range of seeds, and `oracle fuzz --snippet NAME` prints the unmutated snippet
+that `base-differs.txt` lists under that name. The bounded pass, `fuzz_corpus_mutants_never_crash`, fails only when a
 mutant crashes ry or runs until the harness kills it for its time or its output, and prints the
 other divergences, because the snippet a seed picks depends on
 the corpus on disk: it changes whenever an oracle case is added, and with the R source and the

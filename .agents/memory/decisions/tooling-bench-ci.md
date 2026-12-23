@@ -88,6 +88,15 @@ Build profiles, releases, platforms, the dev shell, CI, fuzzing harnesses and be
 - Each case is one seed of `for_each_seed`; a shared generator is `SplitMix64(CONST ^ seed)`, because one stream drawn across iterations neither replays a case nor reaches new inputs in a deep run.
 - `tools/fuzz-deep.py` discovers harnesses from the sources (so a new one joins without registration) and runs each with a fresh `FUZZ_SEED` and `FUZZ_DEPTH`, which scales each loop's own default and so keeps the proportions of a test with several loops.
 
+## An engine's time limit follows GNU R's own time
+
+**Status:** built.
+
+- `oracle::Engine::run_after` gives an engine 40 times the time GNU R took on the same program, at least the engine's base limit and at most five times it (`timeout_beside`), so a program that is slow everywhere is not reported as a difference. GNU R runs first, under the base limit.
+- **Why:** the fuzz engines are debug builds, about 27 times slower than a release build when a program signals warnings in a loop (38,400 warnings: 16 s in debug, 0.59 s in release, 1.1 s in GNU R), and seeded collection stress adds to that.
+- **The report itself is linear.** `crates/oracle/src/driver.R` collects conditions in lists and escapes each distinct text once, because growing a character vector per condition took most of the time of such programs under ry's debug build.
+- **Rejected:** a higher fixed limit, which makes a real hang cost as much as the slowest honest program.
+
 ## CI runs `just gate` against GNU R 4.6.2, and nothing ignored
 
 **Status:** built, except that the job sets up GNU R itself, which "CI runs in the flake's dev shell" supersedes: the job runs `just ci` in that shell.
