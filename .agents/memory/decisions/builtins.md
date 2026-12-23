@@ -669,3 +669,13 @@ Each kernel below matched or trailed GNU R in the builtins sweep (`tools/bench/b
 **Status:** built.
 
 - `r_pow` in `crates/stats/src/spline.rs` passes its base through `std::hint::black_box`. Inlined with the constant 16 of `sbart`'s `ratio * 16^(6 * spar - 2)`, LLVM rewrites `pow(16, y)` to `exp2(4 * y)`, which differs from glibc's `pow` in the last bit, and `smooth.spline` and `ppr` (whose `supsmu` with `bass` and `spline` smoothers runs `sbart`) amplify that bit through Brent's search into visibly different fits.
+
+## A native routine's panic or failed allocation is an R error
+
+**Status:** built.
+
+- `builtin_libraries::try_call` runs every Rust routine behind `.Call`, `.C`, `.External` and `.Fortran` under `catch_unwind`. A panic of the routine's own code is the error "internal error in ry's '<routine>' routine: ...", and an allocation that fails there is GNU R's "cannot allocate vector of size ...". Without it, an argument that a port does not check would end the session: `loglin(x, list(1, 3))` on a matrix, `kmeans(x, 0, algorithm = "Lloyd")`, or `B = .Machine$integer.max` in `fisher.test(simulate.p.value = TRUE)`.
+- **The allocation failure unwinds from Rust's allocation error hook** (`alloc_error_hook`), only while `CAUGHT_AT` says the innermost code is a routine on this thread. Fallible allocation in each port (`try_reserve`) would have to be repeated at hundreds of places and forgotten at the next one.
+- **Frames decide what is caught.** When a routine evaluates R code that panics, the frame stack is deeper than at the routine's entry and nothing restores it, so that panic carries on and ends the process.
+- **The boundary is a net, not the contract.** A port still raises GNU R's own error for arguments GNU R rejects (`stats__loglin_checks`, `stats__native_argument_checks`); an "internal error" that a user sees is a bug.
+- It covers routines, not builtins (`run_builtin`): those are the hot path, and they allocate through the heap, whose failures are errors already.

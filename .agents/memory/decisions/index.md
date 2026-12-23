@@ -394,6 +394,7 @@ An entry listed here without a status is built. `check` fails on an entry withou
 - Base and stats kernels: exact shortcuts, GNU R's quirks kept, and one prepared state per call
 - Approximate repetitions expand as TRE's do
 - Fortran-style ports keep C's `pow` call for constant bases
+- A native routine's panic or failed allocation is an R error
 
 ## R compatibility
 

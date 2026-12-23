@@ -28,6 +28,8 @@ raw <- function(margins, room = 50L, iterations = 3L, eps = 0.1, table = c(1, 7,
     .Call(stats:::C_LogLin, dims, matrix(margins, length(dims)), table, start, room, eps, iterations),
     error = function(e) conditionMessage(e), warning = function(w) conditionMessage(w)
   )
+  # GNU R leaves the deviations after the last iteration uninitialized.
+  if (is.list(result)) result$dev <- result$dev[seq_len(result$nlast)]
   print(if (is.list(result)) lapply(result, signif, 6) else result)
 }
 raw(c(1L, 0L, 2L, 0L), room = 5L)
