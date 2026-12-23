@@ -72,8 +72,7 @@ pub struct Record {
     files: Vec<RecordedFile>,
     namespace: Option<Vec<RecordedDiagnostic>>,
     /// The packages the analysed files attach, which every recorded finding was computed under,
-    /// because attach calls reach findings across files (`decisions/libr-rcmd.md`, "The strict
-    /// load check analyses only the package").
+    /// because attach calls reach findings across files.
     attached: Vec<String>,
 }
 

@@ -68,7 +68,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
 /// passes `sys.call()` so an error names the call the user wrote, not the internal one. A verb
 /// that takes columns through `...` has no formal before them and takes its table (or group, or
 /// expression) as the first argument by position, so no column name, not even `df`, can match a
-/// formal (`.agents/memory/decisions/frames-table.md`).
+/// formal.
 pub const PACKAGE: &str = r#"
 Expr.col <- function(name) .expr_column(name)
 Expr.lit <- function(value) .expr_literal(value)

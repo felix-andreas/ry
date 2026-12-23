@@ -212,7 +212,7 @@ library, set `R_LIBS` yourself; `R_LIBS=` (empty) turns the default off.
 ## Each layer
 
 The table lists what drives each layer and what checks its answers. A layer marked as a gap has no
-harness of that kind yet; the gap is filed in the backlog.
+harness of that kind yet.
 
 | Layer | Driven by | Checked against |
 | --- | --- | --- |

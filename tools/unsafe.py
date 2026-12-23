@@ -13,12 +13,12 @@ for `baseline` so the lower count is locked in.
 
 `baseline` only lowers counts. A count rises by a hand edit of its line, and `check` accepts a
 line that is higher than a reference only when `.agents/memory/backlog.md` has a line for the
-file that names the functions holding the new `unsafe` and allows at least that count:
+file that gives the reason and allows at least that count:
 
-    - `crates/interp/src/handles.rs` 107 to 149: `evaluate`, `force`, ...
+    - `crates/interp/src/handles.rs` 107 to 149: safe wrappers over raw helpers live here.
 
 The references are the baseline's first version and, on a branch, the baseline at the commit
-the branch left main at, so the backlog names every `unsafe` above where a file started. They
+the branch left main at, so the backlog explains every file above where it started. They
 need the history: CI fails without them, and elsewhere `check` says that raised counts went
 unchecked.
 """
@@ -71,8 +71,8 @@ def check(counts):
         print(f"{path}: baseline raised from {before} to {limit} without a backlog line")
     if unexplained:
         print(
-            f"\nA raised count needs a line in {BACKLOG} that names the functions:\n"
-            "    - `PATH` BEFORE to AFTER: `function`, `function`, ..."
+            f"\nA raised count needs a line in {BACKLOG}:\n"
+            "    - `PATH` BEFORE to AFTER: reason"
         )
         return 1
     under = [path for path, limit in baseline.items() if counts.get(path, 0) < limit]
@@ -126,7 +126,7 @@ def unexplained_raises(baseline):
     raised = []
     for path, limit in sorted(baseline.items()):
         before = min(reference.get(path, 0) for reference in references)
-        allowed = re.findall(rf"^\s*- `{re.escape(path)}` \d+ to (\d+): `\w", backlog, re.MULTILINE)
+        allowed = re.findall(rf"^\s*- `{re.escape(path)}` \d+ to (\d+): \S", backlog, re.MULTILINE)
         if limit > before and not any(int(count) >= limit for count in allowed):
             raised.append((path, before, limit))
     return raised

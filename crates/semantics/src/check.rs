@@ -15226,9 +15226,8 @@ impl<'db, 'a> Checker<'db, 'a> {
 
     /// The accumulators a call to `callee_ty` may leave generic under a callback's arithmetic:
     /// the `A` of each callback parameter `fn(A, T) -> A` that no other function type among the
-    /// parameters mentions, because the call reads `A` as `Promoted<A>` only in its result
-    /// (`.agents/memory/decisions/type-checker.md`, "A fold over an open accumulator gives
-    /// `Promoted<T>`"). An overloaded or wrapped callee has none, and its fold settles `A`.
+    /// parameters mentions, because the call reads `A` as `Promoted<A>` only in its result.
+    /// An overloaded or wrapped callee has none, and its fold settles `A`.
     fn fold_targets(&self, callee_ty: Ty<'db>) -> FoldTargets {
         let db = self.db;
         let mut scope = FoldTargets::default();

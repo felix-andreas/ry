@@ -59,7 +59,7 @@ test *args:
     cargo test {{ args }}
 
 # The pre-landing check: tests, clippy at -D warnings, fmt, the licence notices, the memory layout and comment length.
-gate: base-r-source battery clippy fmt-check (notices "--check") (readme "--check") (memory "check") comments unsafe
+gate: base-r-source battery clippy fmt-check (notices "--check") (readme "--check") memory comments unsafe
 
 # Fetch GNU R's pinned source release into the download cache, over the network when it is not
 # there. The battery's check that the base packages build on this checkout's runtime
@@ -311,10 +311,9 @@ climb *args:
     cargo build --release -p ry-lang -p libr
     python3 -I tools/climb/run.py {{ args }}
 
-# Keeps .agents/memory navigable: `split` moves a legacy decisions.md into decisions/<area>.md,
-# `index` regenerates decisions/index.md, and `check` fails on a stale index or an over-budget file.
-memory *args="check":
-    python3 -I tools/memory.py {{ args }}
+# Fails when the agent documents outgrow their size limits.
+memory:
+    python3 -I tools/memory.py
 
 # Fails when a Rust file has more over-long, banner or process-history comments than its baseline,
 # e.g. `just comments report 20` for the worst blocks or `just comments baseline` after shortening some.
@@ -323,7 +322,7 @@ comments *args="check":
 
 # Fails when a file outside heap, libr, jit, typed and ssa has more `unsafe` than its baseline, e.g.
 # `just unsafe stats` for the counts per crate or `just unsafe baseline` after removing some.
-# `baseline` never raises a count: a raise is a hand edit plus a backlog line naming the functions,
+# `baseline` never raises a count: a raise is a hand edit plus a backlog line with the reason,
 # which `check` asks for wherever a count is above the baseline's first version.
 unsafe *args="check":
     python3 -I tools/unsafe.py {{ args }}
@@ -536,9 +535,8 @@ package version target="":
     	*) library=libR.so executable=ry ;;
     esac
     # The runtime and base R are built first, because `ry` embeds both (crates/repl/build.rs). On
-    # x86_64 Linux the build is profile-guided and libR is laid out by BOLT (tools/layout/optimize.sh,
-    # decisions/heap-gc.md, "The runtime's object model, collector and native boundary", item "The
-    # Linux release build is profile-guided"); RY_LAYOUT=off builds it plainly.
+    # x86_64 Linux the build is profile-guided and libR is laid out by BOLT
+    # (tools/layout/optimize.sh); RY_LAYOUT=off builds it plainly.
     if [ "$target" = x86_64-unknown-linux-gnu ] && [ "${RY_LAYOUT:-}" != off ]; then
     	tools/layout/optimize.sh "$target"
     else

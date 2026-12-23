@@ -101,8 +101,8 @@ fn ry_extension(text: &str) -> Option<bool> {
     (erase_inline_annotations(&parsed) == text).then_some(extension)
 }
 
-/// Whether `text` holds a construct ry and GNU R are known to read differently, each listed in
-/// the backlog under "Differences the fuzz kinds report". Such a fragment is not generated, so
+/// Whether `text` holds a construct ry and GNU R are known to read differently, which
+/// the backlog lists under "R compatibility". Such a fragment is not generated, so
 /// the kind reports only differences nobody has seen; an entry leaves this function with its fix.
 fn known_difference(text: &str) -> bool {
     let parsed = parse(text);

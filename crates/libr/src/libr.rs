@@ -75,8 +75,7 @@ const GLIBC_TRIM_THRESHOLD: std::ffi::c_int = 64 << 20;
 /// R its own vectors fill the same heap, so this rarely happens. ry therefore fixes both of
 /// glibc's thresholds at the values its dynamic tuning converges to ([`GLIBC_MMAP_THRESHOLD`],
 /// [`GLIBC_TRIM_THRESHOLD`]), unless `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` or
-/// `GLIBC_TUNABLES` set them (`.agents/memory/decisions/heap-gc.md`, "glibc's malloc keeps freed
-/// package buffers").
+/// `GLIBC_TUNABLES` set them.
 #[cfg(target_os = "linux")]
 #[used]
 #[unsafe(link_section = ".init_array")]

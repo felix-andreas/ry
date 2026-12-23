@@ -74,8 +74,7 @@ tools. `tools/env.sh` loads the `default` shell for agents.
 ## Build and test
 
 The workspace builds on the dated nightly that `rust-toolchain.toml` pins, because std's allocator
-API and other unstable features are worth having before they stabilize (the policy is in
-`.agents/memory/decisions/docs-process.md`, "Data-oriented design and explicit allocators").
+API and other unstable features are worth having before they stabilize.
 With rustup, cargo downloads that toolchain, with clippy and rustfmt, on the first build. The Zed extension is the
 exception: `editors/zed/rust-toolchain.toml` pins a stable toolchain, because the nightly's
 `wasm32-wasip2` std imports a WASI function that Zed's host does not provide yet. Stable cargo
@@ -288,21 +287,12 @@ measured cost.
 
 ## Agent memory layout
 
-The agent knowledge base is `.agents/memory/`, indexed by `MEMORY.md`. Settled decisions live in
-`.agents/memory/decisions/`, one file per area (`syntax-semantics.md`, `interp.md`, `jit-ssa.md`
-and the rest), and `decisions/index.md` lists every entry with a link and its status. A new
-decision is an H2 section with a `**Status:**` line, appended to the area file it belongs to, after
-which `python3 tools/memory.py index` regenerates the index. A crate's own traps live in
-`crates/<crate>/AGENTS.md`.
-
-`python3 tools/memory.py check`, part of `just gate`, fails when a single `decisions.md` reappears,
-when the index is stale, when one entry heading appears in two area files, when a file outgrows its
-byte budget in `tools/memory.py` (`AGENTS.md`, `MEMORY.md`, `backlog.md`, `worklog.md` and
-`.agents/orchestrator.md`, each about 5% above its size when the budget was set, and pruned rather
-than given more room), when a decisions area file passes the shared 260 KB cap (settled decisions are
-not pruned, so the area is split into two files), or when a line outgrows its file's line limit (400
-bytes in `worklog.md`, 2 KB in the orchestrator file). `python3 tools/memory.py split` moves the
-entries of a stray `decisions.md` into the area files.
+`AGENTS.md` holds the rules every agent session loads, `crates/<crate>/AGENTS.md` a crate's own traps,
+and `.agents/memory/` the project's memory: `MEMORY.md` (priorities and traps that cross crates),
+`backlog.md` (open work) and `decisions/` (one file per area). They hold only what the code cannot say:
+user directives, traps, rejected options with the measurement that rejected them, and open work. An item
+that ships is deleted. `python3 tools/memory.py`, part of `just gate`, fails when a file outgrows its
+size limit. Remove entries then; do not raise the limit.
 
 ## References
 

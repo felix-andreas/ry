@@ -1,8 +1,8 @@
 //! Starting an R session and running scripts. Startup follows GNU R's: the system `Renviron`,
 //! the C-level options, base R's own loader (`library/base/R/base`, which lazy-loads base from
 //! its database), the system profile, `methods`, then `.First.sys` for the default packages.
-//! Base R's R code is read from the user's GNU R installation, never vendored (see
-//! `decisions/docs-process.md`, "Licensing").
+//! Base R's R code is read from the user's GNU R installation, never vendored, because
+//! it is under the GPL.
 
 use {
     crate::{
@@ -185,7 +185,7 @@ unsafe fn start_from_image(
     } else {
         // GNU R's order: the profiles and `.First()` run with only `methods`, `Autoloads` and base
         // attached, then `.First.sys()` attaches the default packages in front of what they
-        // attached (`decisions/heap-gc.md`, "Profiles run over the start-up image").
+        // attached.
         let methods = crate::envir::search_path()
             .find(|&env| crate::envir::search_name(env) == "package:methods")
             .ok_or_else(|| error("no item called \"package:methods\" on the search list"))?;
