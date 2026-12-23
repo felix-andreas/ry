@@ -69,15 +69,15 @@ profile_pgo() {
 }
 
 codebases() {
-	local domain kept
+	local codebase kept
 	rm -rf "${work:?}/codebases"
 	mkdir -p "$work/codebases/temporary" "$work/codebases/prepared" "$work/codebases/finbench-only"
 	python3 -I tools/bench/tooling/generate.py --out "$work/codebases/generated" \
 		--lines 300000 --files 500 --seed 1 --ry "$ry" > /dev/null
 	# The filter matches no test file: this only leaves the copies `oracle bench` prepares.
-	for domain in finance datascience biostatistics; do
+	for codebase in finbench dsbench biobench; do
 		TMPDIR=$work/codebases/temporary "$plain/oracle" bench --ry "$ry" --ry-only --keep \
-			--filter NOMATCH "$work/codebases/generated/$domain" >&2 || true
+			--filter NOMATCH "$work/codebases/generated/$codebase" >&2 || true
 	done
 	for kept in "$work"/codebases/temporary/ry-bench-*/*bench; do
 		mv "$kept" "$work/codebases/prepared/"

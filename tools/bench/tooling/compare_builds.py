@@ -112,14 +112,15 @@ def time_codebases(engines, args, times, notes):
     loader = next((build.command[0] for name, build in engines if name != "gnu_r"), None)
     if loader is None:
         sys.exit("error: the codebases suite needs a ry build beside gnu_r")
+    present = [name for name in CODEBASES if (args.codebases / name).is_dir()]
+    if not present:
+        sys.exit(f"error: no prepared code base in {args.codebases}")
     native = bench.codebase_environment(args.rscript)
     with tempfile.TemporaryDirectory(prefix="ry-compare-builds-") as scratch:
         report_file = pathlib.Path(scratch) / "report.jsonl"
         for order in rounds(engines, args.rounds):
-            for codebase in CODEBASES:
+            for codebase in present:
                 package = args.codebases.resolve() / codebase
-                if not package.is_dir():
-                    sys.exit(f"error: no {package}")
                 for name, build in order:
                     env = dict(build.env, RY_BENCH_PACKAGE=codebase, RY_BENCH_TESTS=str(package / "tests/testthat"),
                                RY_BENCH_REPORT=str(report_file), RY_BENCH_FILTER=args.files, NOT_CRAN="true",
