@@ -4464,6 +4464,7 @@ dependencies = [
  "interp",
  "libc",
  "numeric",
+ "rustc-hash",
 ]
 
 [[package]]
