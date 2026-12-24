@@ -1,6 +1,6 @@
 # expect: ok
-# Outside every function a string is R's, so the annotation makes `name` a ry string.
-name: Str <- "ry"
+# In a typed file a top-level string literal is a Str.
+name <- "ry"
 greet <- function(who: Str) -> Str Str.concat("hello ", who)
 print(greet(name))
 #> [1] "hello ry"
