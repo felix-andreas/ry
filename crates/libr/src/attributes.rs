@@ -915,11 +915,15 @@ pub unsafe extern "C" fn LEVELS(object: Sexp) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn SETLEVELS(object: Sexp, value: c_int) -> c_int {
-    if object.kind() == SexpType::Promise {
-        object.set_gp((value as u16 & PROMISE_LEVELS) | (object.gp() & !PROMISE_LEVELS));
-    } else {
-        object.set_gp(value as u16);
-    }
+    // Lookups and compiled code rely on ry's own marks, which share the word with GNU R's bits.
+    let settable = match object.kind() {
+        SexpType::Promise => PROMISE_LEVELS,
+        SexpType::Symbol => !(gp::WATCHED | gp::BOUND_ELSEWHERE | gp::DISPATCH_VARIABLE),
+        SexpType::Pairlist => !(gp::WATCHED | gp::TYPED_DEFINITION),
+        SexpType::Environment => gp::FRAME_LOCKED,
+        _ => u16::MAX,
+    };
+    object.set_gp((value as u16 & settable) | (object.gp() & !settable));
     value
 }
 

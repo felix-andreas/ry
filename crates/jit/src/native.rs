@@ -137,19 +137,21 @@ impl Helper {
 type Key = (Sexp, SmallVec<[Ty; 4]>);
 
 thread_local! {
-    /// Native functions compiled or refused, by closure and argument types.
-    static NATIVES: RefCell<FxHashMap<Key, Option<&'static Native>>> =
-        RefCell::new(FxHashMap::default());
+    /// The native function in use, by closure and argument types.
+    static NATIVES: RefCell<FxHashMap<Key, &'static Native>> = RefCell::new(FxHashMap::default());
+    /// The closures and argument types that have no native function.
+    static REFUSALS: RefCell<FxHashSet<Key>> = RefCell::new(FxHashSet::default());
     /// The functions being compiled, so a cycle through other specializations stops.
     static COMPILING: RefCell<FxHashSet<Key>> = RefCell::new(FxHashSet::default());
-    /// How many native functions exist, which refusals in `NATIVES` do not count toward.
+    /// How many functions the session has compiled. One that a newer one replaced in `NATIVES`
+    /// counts too, because its code stays: a frame may be running it.
     static COMPILED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many native functions a session compiles at most, since each keeps its closure alive.
 const MAX_NATIVES: usize = 4096;
 
-/// How many refusals the cache keeps before it forgets them. A refusal is keyed by a closure
+/// How many refusals are kept before they are forgotten. A refusal is keyed by a closure
 /// that is not rooted, so its address may be reused by another closure that deserves a try.
 const MAX_REFUSALS: usize = 65536;
 
@@ -164,10 +166,11 @@ const MAX_INLINE_DEPTH: usize = 3;
 /// compiling it on first use. `None` when the closure is not a scalar function of them.
 pub unsafe fn native_for(function: Sexp, params: &[Ty]) -> Option<&'static Native> {
     let key: Key = (function, SmallVec::from_slice(params));
-    match NATIVES.with(|natives| natives.borrow().get(&key).copied()) {
+    match NATIVES.with_borrow(|natives| natives.get(&key).copied()) {
+        Some(native) if still_resolves(native) => return Some(native),
         // A function the code calls was rebound since it compiled: compile it again.
-        Some(Some(native)) if !still_resolves(native) => {}
-        Some(found) => return found,
+        Some(_) => {}
+        None if REFUSALS.with_borrow(|refusals| refusals.contains(&key)) => return None,
         None => {}
     }
     if COMPILED.with(Cell::get) >= MAX_NATIVES
@@ -177,36 +180,33 @@ pub unsafe fn native_for(function: Sexp, params: &[Ty]) -> Option<&'static Nativ
     }
     let compiled = compile(function, params);
     COMPILING.with(|compiling| compiling.borrow_mut().remove(&key));
-    let compiled = match compiled {
+    match compiled {
         Ok(native) => {
             interp::heap().add_global_root(function);
             COMPILED.with(|count| count.set(count.get() + 1));
-            Some(&*Box::leak(Box::new(native)))
+            let native: &'static Native = Box::leak(Box::new(native));
+            NATIVES.with_borrow_mut(|natives| natives.insert(key, native));
+            Some(native)
         }
         Err(Refusal(why)) => {
             if crate::logging() {
                 eprintln!("jit: no native function for {params:?}: {why}");
             }
+            NATIVES.with_borrow_mut(|natives| natives.remove(&key));
+            REFUSALS.with_borrow_mut(|refusals| {
+                if refusals.len() >= MAX_REFUSALS {
+                    refusals.clear();
+                }
+                refusals.insert(key);
+            });
             None
         }
-    };
-    NATIVES.with(|natives| {
-        let mut natives = natives.borrow_mut();
-        if compiled.is_none() && natives.len() - COMPILED.with(Cell::get) >= MAX_REFUSALS {
-            natives.retain(|_, native| native.is_some());
-        }
-        natives.insert(key, compiled);
-    });
-    compiled
+    }
 }
 
 /// Whether `function` has a native function for some argument types.
 pub unsafe fn has_native(function: Sexp) -> bool {
-    NATIVES.with_borrow(|natives| {
-        natives
-            .iter()
-            .any(|((closure, _), native)| *closure == function && native.is_some())
-    })
+    NATIVES.with_borrow(|natives| natives.keys().any(|(closure, _)| *closure == function))
 }
 
 /// Whether every function lookup `native` assumes still finds the same function.

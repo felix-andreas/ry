@@ -133,6 +133,7 @@ Each has a pinned fixture that shows the wrong output.
   - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix, `print(max = 0)`.
   - Messages: `KalmanForecast()`, `.difftime()` and `.POSIXlt()` without an argument, `strptime(<bytes>, NA)`, `[.numeric_version`.
   - `ar(method = "burg")` of several series needs the routine `multi_burg`.
+- `substitute()` through `sys.frame()` into `tryCatchList`'s `names` gives `"error"` where GNU R gives `classes`. With active bindings, `af(av) + af(1)` reads them 3 times on its first call where GNU R reads 6 times.
 - A native stats routine that runs out of memory ends the session (`fisher.test(simulate.p.value = TRUE, B = .Machine$integer.max)`).
 - `arima0` differs around the 11th digit (`stats__arima0`), and `pt(ncp =)` by a few ulp. `pgamma` loses up to 200 ulp for a large shape far above `x`.
 - A package's own calls into BLAS get buffers at other addresses modulo 16 than under GNU R, which moves last digits.

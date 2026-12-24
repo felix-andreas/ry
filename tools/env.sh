@@ -54,6 +54,15 @@ if [ -n "${BASH_VERSION:-}" ] && [ -z "${IN_NIX_SHELL:-}" ] && [ "${RY_ENV:-}" !
 	fi
 fi
 
+# ry finds the base R of a build through the tag that marks a cargo target directory, and cargo
+# writes the tag only when it creates the directory itself.
+if [ ! -e "$ry_env_root/target/CACHEDIR.TAG" ]; then
+	mkdir -p "$ry_env_root/target"
+	printf '%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
+		'# This file marks a cargo target directory. See https://bford.info/cachedir/' \
+		>"$ry_env_root/target/CACHEDIR.TAG"
+fi
+
 if ! command -v R >/dev/null 2>&1; then
 	ry_env_r_bin=/opt/R/$(cat "$ry_env_root/tools/base-r/VERSION")/bin
 	if [ -x "$ry_env_r_bin/R" ]; then
