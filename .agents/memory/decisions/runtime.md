@@ -65,6 +65,44 @@
 - **`interp` stays one crate.** 58 of its 69 modules form one dependency cycle, and a split would save an estimated 1 to 2 s of a 10 to 15 s loop. Putting the engine behind a table of function pointers would recreate R's C API in Rust.
 - **Incremental compilation for the `iterate` profile was rejected**: its code runs tier 0 at 2x to 3.6x the time, which defeats a profile meant for performance work.
 
+## Side by side with GNU R
+
+Both engines run the whole test suites under one native sampler (a stack every 2 ms of wall time, four cores, nothing else running). ry is the release build with PGO and BOLT, GNU R is 4.6.2. A builtin holds everything below it that is not R code or package code, and the seconds are scaled to runs without the sampler. "To go" is the time ry has to lose for that row to reach 3x.
+
+| | dsbench: GNU R s | ry s | ratio | to go | finbench: GNU R s | ry s | ratio | to go |
+|---|---|---|---|---|---|---|---|---|
+| **tests** | **143.9** | **68.5** | **2.1** | **20.5** | **251.5** | **128.6** | **2.0** | **44.7** |
+| closures and interpretation | 91.7 | 44.5 | 2.1 | 14.0 | 152.3 | 80.5 | 1.9 | 29.8 |
+| native code of packages | 8.5 | 6.2 | 1.4 | 3.3 | 16.8 | 11.7 | 1.4 | 6.1 |
+| files and connections | 2.6 | 2.2 | 1.2 | 1.3 | 4.3 | 4.8 | 0.9 | 3.4 |
+| entry of `.Call` | 0.5 | 1.1 | 0.4 | 0.9 | 0.9 | 2.2 | 0.4 | 1.9 |
+| matching and sorting | 1.0 | 0.9 | 1.1 | 0.6 | 1.5 | 2.3 | 0.7 | 1.8 |
+| attributes and classes | 1.8 | 1.5 | 1.2 | 0.9 | 4.0 | 2.7 | 1.5 | 1.4 |
+| building and converting vectors | 3.4 | 1.4 | 2.4 | 0.3 | 7.5 | 4.1 | 1.8 | 1.6 |
+| subsetting | 7.3 | 2.3 | 3.2 | | 9.5 | 3.8 | 2.5 | 0.7 |
+| deparse, print, parse | 2.6 | 0.8 | 3.3 | | 2.6 | 1.5 | 1.7 | 0.6 |
+| strings | 2.2 | 0.7 | 3.1 | | 5.0 | 2.0 | 2.6 | 0.3 |
+| regex | 3.7 | 0.9 | 4.1 | | 4.9 | 1.1 | 4.3 | |
+| arithmetic and comparison | 4.3 | 0.9 | 4.9 | | 8.4 | 2.4 | 3.4 | |
+| dates | 0.2 | 0.1 | 3.1 | | 12.8 | 2.3 | 5.6 | |
+| collector | 8.2 | 2.1 | 4.0 | | 14.6 | 3.1 | 4.7 | |
+| all other builtins | 5.8 | 2.9 | 2.0 | 0.9 | 6.3 | 3.9 | 1.6 | 1.8 |
+
+GNU R's bytecode does `[`, `names` and the entry of `.Call` inline, so a single builtin's row says less than its family's. Below the families, no unit but these has more than 1.2 s to go: `unlink` (1.2 and 2.7 s, system calls), `match` (0.6 and 1.6), `highs` (1.5), data.table (1.3 on dsbench).
+
+| the whole session, s | dsbench: GNU R | ry | ratio | finbench: GNU R | ry | ratio |
+|---|---|---|---|---|---|---|
+| all | 293.8 | 107.9 | 2.7 | 353.2 | 161.5 | 2.2 |
+| tests | 143.9 | 68.5 | 2.1 | 251.5 | 128.6 | 2.0 |
+| exit | 150 | 37 | 4.0 | 114 | 36 | 3.1 |
+
+Inside the tests, by R-level profiles: test bodies hold 70 and 81% of ry's time (1.7x and 2.0x), testthat and waldo 28 and 18% (2.3x and 2.4x), and loading packages 3 and 1% (2.2x and 2.5x).
+
+- **The floor is not the limit.** System calls and the machine code of packages take 6.7 s of ry's time on dsbench and 13.4 s on finbench, which allows about 21x and 19x.
+- **Closures and interpretation are the only family that is worth 10% of the tests.** They hold 65 and 63% of ry's time. 3x for the suite from them alone needs them 1.9x and 2.3x as fast as they are. A contiguous layout of hot bodies gives nothing, and splicing small callees into them 4 to 5%. Time inside them is spread over calls (30%), the bytecode loop (18%), variable lookup (12%), allocation (10%), entry of builtins (9%), promises (7%) and environments (4%).
+- **The other families together have 12 and 15% to go**, no one of them more than 5%, and they share no cause: package code and files are mostly work that no engine can save, and strings, regex, deparse and conditions, the families of interned strings and attribute lists, are at 2 to 4x already.
+- **The exit is one cause and outside the tests.** It is 34 and 22% of the session, nearly all of it in full collections: lgr registers an exit finalizer per logger, and each calls `gc()` once per appender. All of it gone would make the sessions 4.1x and 2.8x.
+
 ## Where the time goes
 
 A cost per event fitted to native samples (50 files of each code base, release build with PGO and BOLT, events from callgrind), because an assumed cost names the wrong lever. Data misses come first, and instructions second.
