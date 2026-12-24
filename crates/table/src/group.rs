@@ -30,7 +30,7 @@ use {
             CHUNK_ROWS, CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and,
             chunks, fill, fill_rows, gather_column, sort, tasks, update_chunks,
         },
-        numbering::{key_column, mix, number, row_keys},
+        numbering::{key_column, mix, number},
         ops::order_digits,
         query::{Aggregate, Expr, Query, Rows, Select, SortKey, UnaryOp},
     },
@@ -91,19 +91,14 @@ pub(crate) fn aggregate(
         schema,
         rows: None,
     };
-    let keys = if query.by.is_empty() {
-        None
-    } else {
-        match group_keys(frame, schema, &query.by, query.keyed)? {
-            Some(keys) => Some(keys),
-            None => return Ok(None),
-        }
-    };
-    if let (Some((sort, top)), Some(keys)) = (order, &keys) {
+    if let Some((sort, top)) = order {
+        let Some(keys) = group_keys(frame, schema, &query.by, query.keyed)? else {
+            return Ok(None);
+        };
         return top_k(
             frame,
             &evaluator,
-            keys,
+            &keys,
             &query.by,
             query.keyed,
             sort,
@@ -127,18 +122,20 @@ pub(crate) fn aggregate(
         };
         aggregations.push(aggregation);
     }
-    let grouping = match &keys {
-        // A query without `by` has one group, which needs no row codes.
-        None => whole(height, &aggregations),
-        Some(keys) => {
-            let Some((codes, radix)) = row_codes(keys, height) else {
-                return Ok(None);
-            };
-            // With nearly one group per row, every per-row and per-group buffer is as large as
-            // a column of the input, so each is released as soon as the next step no longer
-            // needs it.
-            group(&codes, radix, &aggregations, None)
-        }
+    let grouping = if query.by.is_empty() {
+        // One group needs no row codes.
+        whole(height, &aggregations)
+    } else {
+        let Some(keys) = group_keys(frame, schema, &query.by, query.keyed)? else {
+            return Ok(None);
+        };
+        let Some((codes, radix)) = row_codes(&keys, height) else {
+            return Ok(None);
+        };
+        drop(keys);
+        // With nearly one group per row, every per-row and per-group buffer is as large as a
+        // column of the input, so each is released as soon as the next step no longer needs it.
+        group(&codes, radix, &aggregations, None)
     };
     let order = output_order(&grouping, query.keyed, height);
     let first_rows: Vec<u32> = order
@@ -1135,8 +1132,8 @@ fn distinct_numbers(evaluator: &Evaluator, arg: &Expr, height: usize) -> Option<
 /// The column's values numbered, equal values sharing a number below the returned count.
 fn numbered(column: &Column) -> Result<Option<(Vec<u32>, u32)>> {
     Ok(key_column(column)?.map(|values| {
-        let keys = row_keys(vec![values], column.len());
-        let (numbers, index) = number(&keys);
+        let columns = [values];
+        let (numbers, index) = number(&columns, column.len());
         (numbers, index.distinct)
     }))
 }

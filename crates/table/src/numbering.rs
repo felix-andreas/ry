@@ -8,14 +8,18 @@
 
 use {
     crate::{
-        Result, factor, join,
-        kernel::{CodeValues, Codes, PARALLEL_ROWS, fill_rows, tasks, update_chunks},
-        ops::inline_mask,
+        Result, factor,
+        kernel::{Codes, PARALLEL_ROWS, Vector, fill, fill_rows, tasks, update_chunks},
+        ops::{code_at, inline_mask},
     },
     foldhash::fast::FixedState,
     hashbrown::HashTable,
     polars::prelude::{Column, DataType},
-    polars_arrow::array::{Array, Utf8ViewArray, View},
+    polars_arrow::{
+        array::{Array, Utf8ViewArray, View},
+        bitmap::Bitmap,
+    },
+    polars_buffer::Buffer,
     polars_core::runtime::THREAD_POOL,
     std::{
         hash::BuildHasher,
@@ -23,19 +27,23 @@ use {
     },
 };
 
-/// The word of an `NA` in a column of integers or date-times, which hold no such value.
+/// The word of an `NA`. No value of a column has it: an integer or a date-time is never the least
+/// 64-bit integer, whose bits are also those of `-0.0`, and a double's word reads that as `0.0`.
 const NA_WORD: u64 = i64::MIN as u64;
+/// How many rows are hashed at a time before they are looked up.
+const BATCH: usize = 1024;
 
-/// A key column. Two rows have equal keys exactly when their values here are equal.
+/// A key column, sharing the column's buffers. Two rows of columns of one variant have equal keys
+/// exactly when their words, or their texts, are equal.
 pub(crate) enum KeyColumn {
-    Words(Vec<u64>),
+    Logical(Bitmap, Option<Bitmap>),
+    Integer(Buffer<i32>, Option<Bitmap>),
+    Datetime(Buffer<i64>, Option<Bitmap>),
+    Double(Buffer<f64>, Option<Bitmap>),
+    Factor(Codes),
+    /// Codes without an `NA` of their own.
+    Codes(Vec<u32>),
     Text(Utf8ViewArray),
-}
-
-/// The rows of one frame by their key columns.
-pub(crate) struct RowKeys {
-    columns: Vec<KeyColumn>,
-    hashes: Vec<u64>,
 }
 
 /// One distinct key in a partition's table.
@@ -48,7 +56,7 @@ struct Entry {
 
 /// The distinct keys of some rows, each with its number.
 pub(crate) struct Index<'a> {
-    keys: &'a RowKeys,
+    columns: &'a [KeyColumn],
     partitions: Vec<HashTable<Entry>>,
     /// The number of each partition's first key.
     firsts: Vec<u32>,
@@ -56,91 +64,103 @@ pub(crate) struct Index<'a> {
     pub(crate) distinct: u32,
 }
 
-/// The column's values as key values, or `None` for a type that cannot be a key. Columns of the
-/// same type compare with each other, except factors, whose codes belong to their own levels.
+/// The column as a key, or `None` for a type that cannot be one. Columns of the same type compare
+/// with each other, except factors, whose codes belong to their own levels.
 pub(crate) fn key_column(column: &Column) -> Result<Option<KeyColumn>> {
-    if let DataType::String = column.dtype() {
-        let strings = column.as_materialized_series().str()?.rechunk();
-        let array = strings.downcast_iter().next().cloned();
-        return Ok(Some(match array {
-            Some(array) => KeyColumn::Text(array),
-            None => KeyColumn::Words(Vec::new()),
-        }));
-    }
     if factor::is_factor(column.dtype()) {
-        let Some(codes) = Codes::of(column) else {
-            return Ok(None);
-        };
-        return Ok(Some(KeyColumn::Words(fill_rows(column.len(), |row| {
-            let valid = codes.validity.as_ref().is_none_or(|bits| bits.get_bit(row));
-            match &codes.values {
-                _ if !valid => NA_WORD,
-                CodeValues::U8(values) => u64::from(values[row]),
-                CodeValues::U16(values) => u64::from(values[row]),
-                CodeValues::U32(values) => u64::from(values[row]),
-            }
-        }))));
+        return Ok(Codes::of(column).map(KeyColumn::Factor));
     }
-    let words = match column.dtype() {
-        DataType::Float64 => join::order_keys(column)?,
-        DataType::Boolean | DataType::Int32 | DataType::Date | DataType::Datetime(..) => {
-            let numbers = column.to_physical_repr().cast(&DataType::Int64)?;
-            let numbers = numbers.as_materialized_series().i64()?.rechunk();
-            match numbers.downcast_iter().next() {
-                Some(array) => {
-                    let (values, validity) = (array.values().as_slice(), array.validity());
-                    fill_rows(values.len(), |row| {
-                        if validity.is_none_or(|bits| bits.get_bit(row)) {
-                            values[row] as u64
-                        } else {
-                            NA_WORD
-                        }
-                    })
-                }
-                None => Vec::new(),
+    let physical = column.to_physical_repr();
+    Ok(match (Vector::of(&physical), physical.dtype()) {
+        (Some(Vector::Logical { values, validity }), _) => {
+            Some(KeyColumn::Logical(values, validity))
+        }
+        (Some(Vector::Integer { values, validity }), _) => {
+            Some(KeyColumn::Integer(values, validity))
+        }
+        (Some(Vector::Double { values, validity }), _) => Some(KeyColumn::Double(values, validity)),
+        (None, DataType::Int64) => {
+            let times = physical.as_materialized_series().i64()?.rechunk();
+            let array = times.downcast_iter().next();
+            array
+                .map(|array| KeyColumn::Datetime(array.values().clone(), array.validity().cloned()))
+        }
+        (None, DataType::String) => {
+            let strings = physical.as_materialized_series().str()?.rechunk();
+            strings.downcast_iter().next().cloned().map(KeyColumn::Text)
+        }
+        _ => None,
+    })
+}
+
+/// The hashes of the rows from `start` on.
+fn hash_rows(columns: &[KeyColumn], start: usize, out: &mut [u64]) {
+    fn append(out: &mut [u64], start: usize, word: impl Fn(usize) -> u64) {
+        for (offset, hash) in out.iter_mut().enumerate() {
+            *hash = mix(hash.rotate_left(32) ^ word(start + offset));
+        }
+    }
+    out.fill(0);
+    let state = FixedState::default();
+    for column in columns {
+        match column {
+            KeyColumn::Logical(values, validity) => append(out, start, |row| {
+                word(validity, row, || u64::from(values.get_bit(row)))
+            }),
+            KeyColumn::Integer(values, validity) => append(out, start, |row| {
+                word(validity, row, || i64::from(values[row]) as u64)
+            }),
+            KeyColumn::Datetime(values, validity) => {
+                append(out, start, |row| word(validity, row, || values[row] as u64));
+            }
+            KeyColumn::Double(values, validity) => append(out, start, |row| {
+                word(validity, row, || double_word(values[row]))
+            }),
+            KeyColumn::Factor(codes) => append(out, start, |row| {
+                word(&codes.validity, row, || code_at(&codes.values, row).into())
+            }),
+            KeyColumn::Codes(codes) => append(out, start, |row| codes[row].into()),
+            KeyColumn::Text(array) => {
+                let views = array.views();
+                append(out, start, |row| {
+                    let view = views[row];
+                    if !array.is_valid(row) {
+                        NA_WORD
+                    } else if view.length <= View::MAX_INLINE_SIZE {
+                        let bits = view.as_u128() & inline_mask(view.length);
+                        mix(bits as u64) ^ (bits >> 64) as u64
+                    } else {
+                        state.hash_one(array.value(row))
+                    }
+                });
             }
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(KeyColumn::Words(words)))
-}
-
-/// Hashes the keys of `height` rows.
-pub(crate) fn row_keys(columns: Vec<KeyColumn>, height: usize) -> RowKeys {
-    let mut hashes = vec![0u64; height];
-    let state = FixedState::default();
-    for column in &columns {
-        update_chunks(&mut hashes, |start, out| match column {
-            KeyColumn::Words(words) => {
-                for (hash, word) in out.iter_mut().zip(&words[start..]) {
-                    *hash = mix(hash.rotate_left(32) ^ word);
-                }
-            }
-            KeyColumn::Text(array) => {
-                for (offset, hash) in out.iter_mut().enumerate() {
-                    let row = start + offset;
-                    let word = if !array.is_valid(row) {
-                        NA_WORD
-                    } else {
-                        let view = array.views()[row];
-                        if view.length <= View::MAX_INLINE_SIZE {
-                            let bits = view.as_u128() & inline_mask(view.length);
-                            mix(bits as u64) ^ (bits >> 64) as u64
-                        } else {
-                            state.hash_one(array.value(row))
-                        }
-                    };
-                    *hash = mix(hash.rotate_left(32) ^ word);
-                }
-            }
-        });
     }
-    RowKeys { columns, hashes }
 }
 
-/// Numbers the distinct keys, and gives each row's number with the index of the keys.
-pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
-    let height = keys.hashes.len();
+/// The value's word, or [`NA_WORD`] where the row is missing.
+fn word(validity: &Option<Bitmap>, row: usize, value: impl Fn() -> u64) -> u64 {
+    if validity.as_ref().is_none_or(|bits| bits.get_bit(row)) {
+        value()
+    } else {
+        NA_WORD
+    }
+}
+
+/// Every `NaN` has one word, and adding zero turns `-0.0` into `0.0`.
+fn double_word(value: f64) -> u64 {
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        (value + 0.0).to_bits()
+    }
+}
+
+/// Numbers the distinct keys of `height` rows, and gives each row's number with the index of the
+/// keys.
+pub(crate) fn number(columns: &[KeyColumn], height: usize) -> (Vec<u32>, Index<'_>) {
+    let mut hashes = vec![0u64; height];
+    update_chunks(&mut hashes, |start, out| hash_rows(columns, start, out));
     let count = if height < PARALLEL_ROWS {
         1
     } else {
@@ -150,14 +170,14 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
     let within: Vec<AtomicU32> = fill_rows(height, |_| AtomicU32::new(0));
     let partitions: Vec<HashTable<Entry>> = tasks(height, count, |partition| {
         let mut table: HashTable<Entry> = HashTable::new();
-        for (row, hash) in keys.hashes.iter().enumerate() {
+        for (row, hash) in hashes.iter().enumerate() {
             if partition_of(*hash, count) != partition {
                 continue;
             }
             let distinct = table.len() as u32;
             let entry = table.entry(
                 *hash,
-                |entry| entry.hash == *hash && keys.equal(entry.row as usize, keys, row),
+                |entry| entry.hash == *hash && equal(columns, entry.row as usize, columns, row),
                 |entry| entry.hash,
             );
             let number = entry
@@ -179,10 +199,10 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
         distinct += table.len() as u32;
     }
     let numbers = fill_rows(height, |row| {
-        firsts[partition_of(keys.hashes[row], count)] + within[row].load(Relaxed)
+        firsts[partition_of(hashes[row], count)] + within[row].load(Relaxed)
     });
     let index = Index {
-        keys,
+        columns,
         partitions,
         firsts,
         distinct,
@@ -190,43 +210,68 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
     (numbers, index)
 }
 
-/// Each row's number in `index`, or [`Index::distinct`] for a key the index lacks.
-pub(crate) fn look_up(index: &Index, keys: &RowKeys) -> Vec<u32> {
+/// The number in `index` of each of `height` rows, or [`Index::distinct`] for a key the index
+/// lacks.
+pub(crate) fn look_up(index: &Index, columns: &[KeyColumn], height: usize) -> Vec<u32> {
     let count = index.partitions.len();
-    fill_rows(keys.hashes.len(), |row| {
-        let hash = keys.hashes[row];
-        let partition = partition_of(hash, count);
-        index.partitions[partition]
-            .find(hash, |entry| {
-                entry.hash == hash && index.keys.equal(entry.row as usize, keys, row)
-            })
-            .map_or(index.distinct, |entry| {
-                index.firsts[partition] + entry.number
-            })
+    fill(height, |start, out| {
+        let mut hashes = [0u64; BATCH];
+        for (batch, out) in out.chunks_mut(BATCH).enumerate() {
+            let start = start + batch * BATCH;
+            let hashes = &mut hashes[..out.len()];
+            hash_rows(columns, start, hashes);
+            for (offset, (slot, hash)) in out.iter_mut().zip(hashes).enumerate() {
+                let (hash, row) = (*hash, start + offset);
+                let partition = partition_of(hash, count);
+                let found = index.partitions[partition].find(hash, |entry| {
+                    entry.hash == hash && equal(index.columns, entry.row as usize, columns, row)
+                });
+                slot.write(found.map_or(index.distinct, |entry| {
+                    index.firsts[partition] + entry.number
+                }));
+            }
+        }
     })
 }
 
-impl RowKeys {
-    /// Whether two rows whose hashes are equal have equal keys.
-    fn equal(&self, row: usize, other: &RowKeys, other_row: usize) -> bool {
-        if let [KeyColumn::Words(_)] = self.columns.as_slice() {
-            // `mix` maps one word to one hash.
-            return true;
-        }
-        self.columns
-            .iter()
-            .zip(&other.columns)
-            .all(|(left, right)| match (left, right) {
-                (KeyColumn::Words(left), KeyColumn::Words(right)) => left[row] == right[other_row],
-                (KeyColumn::Text(left), KeyColumn::Text(right)) => {
-                    match (left.is_valid(row), right.is_valid(other_row)) {
-                        (true, true) => left.value(row) == right.value(other_row),
-                        (left_valid, right_valid) => left_valid == right_valid,
-                    }
-                }
-                _ => false,
-            })
+/// Whether two rows whose hashes are equal have equal keys.
+fn equal(left: &[KeyColumn], left_row: usize, right: &[KeyColumn], right_row: usize) -> bool {
+    match left {
+        [KeyColumn::Text(_)] => {}
+        // `mix` maps one word to one hash.
+        [_] => return true,
+        _ => {}
     }
+    left.iter()
+        .zip(right)
+        .all(|(left, right)| match (left, right) {
+            (KeyColumn::Text(left), KeyColumn::Text(right)) => {
+                match (left.is_valid(left_row), right.is_valid(right_row)) {
+                    (true, true) => {
+                        let (left_view, right_view) =
+                            (left.views()[left_row], right.views()[right_row]);
+                        if left_view.length != right_view.length {
+                            false
+                        } else if left_view.length <= View::MAX_INLINE_SIZE {
+                            (left_view.as_u128() ^ right_view.as_u128())
+                                & inline_mask(left_view.length)
+                                == 0
+                        } else {
+                            left.value(left_row) == right.value(right_row)
+                        }
+                    }
+                    (left_valid, right_valid) => left_valid == right_valid,
+                }
+            }
+            (left, right) => word_hash(left, left_row) == word_hash(right, right_row),
+        })
+}
+
+/// The hash of one value of a column that is not text, which only that value has.
+fn word_hash(column: &KeyColumn, row: usize) -> u64 {
+    let mut hash = [0];
+    hash_rows(std::slice::from_ref(column), row, &mut hash);
+    hash[0]
 }
 
 /// The partition of a hash, by its high bits scaled to `count`. A table picks its slot by the low

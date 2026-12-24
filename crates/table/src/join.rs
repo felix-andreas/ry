@@ -23,9 +23,9 @@ use {
         Error, Result, Table, factor,
         kernel::{
             Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
-            fill_rows, gather_column, integer_range, pack_map, sort, tasks, update_chunks,
+            gather_column, integer_range, pack_map, sort, tasks, update_chunks,
         },
-        numbering::{KeyColumn, key_column, look_up, number, row_keys},
+        numbering::{KeyColumn, key_column, look_up, number},
         query::{Comparison, Join, Mult, On, Roll, Side, join_layout},
     },
     polars::prelude::{Column, DataFrame, DataType},
@@ -861,11 +861,8 @@ fn numbered_keys<'a>(
             let Some(codes) = factor_codes(x, i) else {
                 return Ok(None);
             };
-            let words = |codes: &[u32]| {
-                KeyColumn::Words(fill_rows(codes.len(), |row| u64::from(codes[row])))
-            };
-            x_columns.push(words(&codes.x));
-            i_columns.push(words(&codes.i));
+            x_columns.push(KeyColumn::Codes(codes.x));
+            i_columns.push(KeyColumn::Codes(codes.i));
             continue;
         }
         let side = |column: &Column| match common {
@@ -881,16 +878,13 @@ fn numbered_keys<'a>(
         x_columns.push(x_column);
         i_columns.push(i_column);
     }
-    let (x, i) = (
-        row_keys(x_columns, x.height()),
-        row_keys(i_columns, i.height()),
-    );
-    let (numbered_keys, other_keys) = match numbered {
-        Side::X => (&x, &i),
-        Side::I => (&i, &x),
+    let (x, i) = ((&x_columns[..], x.height()), (&i_columns[..], i.height()));
+    let (covered, other) = match numbered {
+        Side::X => (x, i),
+        Side::I => (i, x),
     };
-    let (numbers, index) = number(numbered_keys);
-    let others = look_up(&index, other_keys);
+    let (numbers, index) = number(covered.0, covered.1);
+    let others = look_up(&index, other.0, other.1);
     let Some(radix) = index.distinct.checked_add(1) else {
         return Ok(None);
     };
@@ -917,7 +911,7 @@ const NAN_KEY: u64 = 1;
 /// [`NAN_KEY`], then the numbers. A number's key flips its sign bit when it is positive and all of
 /// its bits when it is negative, which orders the bit patterns as the numbers, and keeps every
 /// number's key above [`NAN_KEY`].
-pub(crate) fn order_keys(column: &Column) -> Result<Vec<u64>> {
+fn order_keys(column: &Column) -> Result<Vec<u64>> {
     let doubles = column.cast(&DataType::Float64)?;
     let doubles = doubles.as_materialized_series().rechunk();
     let array = doubles

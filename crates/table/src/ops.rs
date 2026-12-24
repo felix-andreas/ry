@@ -1177,7 +1177,7 @@ fn mark_changes(column: &Column, changed: &mut [bool]) -> Result<()> {
     Ok(())
 }
 
-fn code_at(values: &CodeValues, row: usize) -> u32 {
+pub(crate) fn code_at(values: &CodeValues, row: usize) -> u32 {
     match values {
         CodeValues::U8(values) => u32::from(values[row]),
         CodeValues::U16(values) => u32::from(values[row]),
