@@ -457,13 +457,21 @@ pub unsafe fn valid(compiled: &Compiled, machine: &Machine<'_>, thorough: bool) 
 #[inline(never)]
 unsafe fn prove(compiled: &Compiled, machine: &Machine<'_>, thorough: bool) -> bool {
     let heap = heap();
+    if syntax::testing::invariants_enabled() {
+        assert!(
+            compiled.speculations.iter().all(|speculation| {
+                speculation.symbol.has_gp(gp::WATCHED) && speculation.cell.has_gp(gp::WATCHED)
+            }),
+            "compiled code relies on a lookup that does not move the binding epoch"
+        );
+    }
     let epoch = heap.binding_epoch();
     let enclosure = machine.enclosure();
     let checked = unsafe { proven_for(compiled, enclosure) };
     let sibling = !checked && sibling_of_checked(compiled, enclosure);
     if !thorough && (checked || sibling) {
-        // The epoch moves on any binding outside a function frame, which a test suite or a
-        // package load makes all the time, so most moves concern names no speculation uses.
+        // The epoch moves for every watched name, and most of those moves concern names no
+        // speculation of this body uses.
         let proven =
             epoch == compiled.epoch.get()
                 || compiled.speculations.iter().zip(&compiled.stamps).all(
@@ -888,16 +896,7 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// The call signals as it goes, and a body's own frame has no call marker to set, so the guard
 /// is [`checked`]'s without [`guarded`]'s marker: each direct call is one closure call, and
 /// every layer the guard adds is paid by every recursion.
-///
-/// `given` holds `count` argument values the compiled caller computed for the site's
-/// arguments by position, `NULL` where it computed none ([`bytecode::simple_steps`]), or is
-/// null when it computed none at all.
-pub unsafe extern "C" fn jit_direct_call(
-    activation: *mut Activation,
-    pc: i64,
-    given: *const Option<Sexp>,
-    count: i64,
-) -> i32 {
+pub unsafe extern "C" fn jit_direct_call(activation: *mut Activation, pc: i64) -> i32 {
     unsafe {
         if layout(&*activation).inlined.is_some() {
             return step_validated(activation, pc, stepping::VALIDATED);
@@ -906,9 +905,8 @@ pub unsafe extern "C" fn jit_direct_call(
         if (*parked).pending.is_some() || (*parked).panic.is_some() {
             return outcome::FAILED;
         }
-        let given = (!given.is_null()).then(|| std::slice::from_raw_parts(given, count as usize));
         match catch_unwind(AssertUnwindSafe(|| {
-            direct_call(&mut *activation, pc as usize, given)
+            direct_call(&mut *activation, pc as usize)
         })) {
             Ok(outcome) => outcome,
             Err(payload) => {
@@ -920,26 +918,17 @@ pub unsafe extern "C" fn jit_direct_call(
 }
 
 #[inline(always)]
-unsafe fn direct_call(
-    activation: &mut Activation,
-    pc: usize,
-    given: Option<&[Option<Sexp>]>,
-) -> i32 {
+unsafe fn direct_call(activation: &mut Activation, pc: usize) -> i32 {
     unsafe {
         let machine = machine(activation);
         let heap = heap();
         let epoch = heap.binding_epoch();
         let mark = heap.handle_mark();
-        // Boxed by compiled code without a root, and the push allocates before it reads them.
-        for value in given.into_iter().flatten().flatten() {
-            heap.root(*value);
-        }
         let caller: *mut Activation = activation;
         let stepped = bytecode::call_compiled(
             &mut (*caller).stepper,
             machine,
             pc,
-            given,
             |function, header, base| crate::enter_direct(caller, function, header, base),
         );
         if heap.handle_mark() < mark {
@@ -3239,21 +3228,6 @@ unsafe fn boxed(activation: *mut Activation, make: impl FnOnce() -> R<Sexp>) -> 
                 }
             },
         )
-    }
-}
-
-/// A scalar of type code `kind` holding `bits`, allocated without collecting, or null when the
-/// heap has no room: compiled code holds the simple arguments it computed unrooted until the
-/// call's frame push roots them ([`bytecode::call_compiled`]).
-pub unsafe extern "C" fn jit_scalar_uncollected(kind: i32, bits: i64) -> *mut Header {
-    let kind = if kind == SexpType::Integer as i32 {
-        SexpType::Integer
-    } else {
-        SexpType::Real
-    };
-    match unsafe { heap().alloc_scalar_uncollected(kind, [bits as u64, 0]) } {
-        Ok(value) => value.as_ptr(),
-        Err(_) => std::ptr::null_mut(),
     }
 }
 

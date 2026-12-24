@@ -1214,6 +1214,12 @@ pub(crate) unsafe fn slot_dispatch(site: Sexp, position: usize, object: Sexp) ->
                 return None;
             }
             row.epoch = epoch;
+        } else if syntax::testing::invariants_enabled() {
+            assert_eq!(
+                lookup_stamps(&row.names),
+                row.stamps,
+                "a kept dispatch depends on a name nothing watches"
+            );
         }
         let mut vars = row.vars.clone();
         for (symbol, value) in vars.iter_mut() {
@@ -1554,6 +1560,9 @@ unsafe fn keep_dispatch(
     let heap = crate::heap();
     for cell in watched {
         cell.set_gp_bits(gp::WATCHED, true);
+    }
+    for name in &names {
+        name.set_gp_bits(gp::WATCHED, true);
     }
     heap.observe_environment(key.lookup);
     heap.observe_environment(key.enclosure);

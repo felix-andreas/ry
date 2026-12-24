@@ -2,7 +2,7 @@
 
 ## Settled by the user
 
-- **One thread first, ready for more.** Performance work targets one thread, and the parallel runtime is deferred. Keep parallelism possible: state in an explicit context rather than globals, allocation through a per-context bump buffer, safepoints at allocation and back edges, room in the reference count for a "shared across threads" mark (atomic counts only for marked objects), inline caches and feedback that only move forward, symbol and string tables readable concurrently, and warnings, conditions and the random stream collected per task and merged in a fixed order. A parallel task runs only code ry owns, because packages assume R's C API is single-threaded. Whether a function is free of effects is one stored fact, which promise elision and a parallel apply both read.
+- **One thread first, ready for more.** Performance work targets one thread, and the parallel runtime is deferred. Keep parallelism possible: state in an explicit context rather than globals, allocation through a per-context bump buffer, safepoints at allocation and back edges, room in the reference count for a "shared across threads" mark (atomic counts only for marked objects), inline caches and feedback that only move forward, symbol and string tables readable concurrently, and warnings, conditions and the random stream collected per task and merged in a fixed order. A parallel task runs only code ry owns, because packages assume R's C API is single-threaded. A parallel apply needs a proof that a function is free of effects. Nothing in the runtime computes one: the only other use for it, evaluating arguments early, does not pay ("Calls, promises and frames").
 - **Resident memory per worker must not grow.** Test suites run several processes, so each pays warm-up, package loading and memory again. Judge anonymous memory, image memory and the size of `.text` separately (`tools/bench/bench.py`): resident library text moves with link order and page-cache state by as much as a real change.
 
 ## Object model and collector
@@ -16,7 +16,7 @@
 - **ry allocates for native code only where GNU R does**, so code that is correct under GNU R never needs an older result kept alive. A view of something GNU R stores inside the argument is pinned to the call instead.
 - **`UNPROTECT` below a call's own base is an error**, and an imbalance on return warns and cuts the region back.
 - **The pool of kept large mappings may grow to the whole vector limit.** A quarter of the heap limit made an 8 MB temporary fault fresh pages on every call (0.6x of GNU R against 1.2x), and a sixteenth cost a subset loop 4.2 s of system time against 2.2 s. `MADV_HUGEPAGE` for them cost 9.9 s of system time.
-- **A nursery that grows with survival was rejected**: 0.6% fewer instructions, and peak memory rose from 111 to 141 MB. A 32 MB nursery was slower than 8 MB because of first touches.
+- **The nursery is half of the old small objects, and at least 8 MB** (`small_budget`), which lets it reach 57 MB on dsbench and 109 MB on finbench. The 8 MB floor was chosen because a 32 MB floor was slower on small programs from first touches. Growing with what survives was rejected: 0.6% fewer instructions, and peak memory rose from 111 to 141 MB. A cap is under "Measured and not taken".
 - **Splitting the small size class by type was rejected**: a call allocates promises, cells and pairs interleaved, and one cursor keeps them adjacent.
 - **Emptying every cache per collection was rejected**: each site would pay a full lookup afterwards.
 - **Prefetching while marking and a bitmap layout without `locate` were rejected**: `locate` is about 1.2% of an allocation-heavy program. Reopen with a wall-clock target.
@@ -42,10 +42,11 @@
   - evaluating argument code at the call, which measured 6.9% faster on one program, for the same reasons;
   - forcing a promise before the call, because handlers then see `sys.calls()` without the callee;
   - passing the caller's own promise for a forwarded formal, because `substitute()` shows the caller's expression;
-  - binding values in a frame that forwards its formals to a builtin, because a warning handler can `substitute()` them;
-  - giving the function of `lapply` or `mapply` the element as a plain value unless it is effect-free, because `substitute()` and `sys.call()` see `X[[i]]`. In `mapply`, a pooled argument reference instead cost more than a new promise (2,540 against 2,320 instructions per element, 1,980 with values).
+  - giving the function of `lapply` or `mapply` the element as a plain value, because `substitute()` and `sys.call()` see `X[[i]]`. In `mapply`, a pooled argument reference instead cost more than a new promise (2,540 against 2,320 instructions per element, 1,980 with values).
 
   An early read needs a proof that nothing writes the variable first. Start every value as unknown, so that a missing case costs speed and never correctness. A purely static check demotes too much, since `x + y` may dispatch on `x`, and testing that arguments are plain is not enough, since forcing a promise runs code without dispatch.
+- **Binding arguments to values for callees proven free of effects was rejected.** It took a proof per closure, an order of first reads per formal and a check per call (1,241 lines and a second path in every binder), and still got a calling handler and a `parent.frame()` reader wrong. On a call it applies to it saves about 500 instructions. Without it 52 package suites take 322 s instead of 341 s, finbench and dsbench run 1.3% fewer instructions, kernels and benchmark programs are level (1.00x, 1.01x), and only two tiny recursive programs lose (1.21x to 1.26x).
+- **An inlined `do.call` frame holds values where GNU R holds promises**, and gives them their code back when something asks for the frame's environment (`elided_codes`).
 - **`GetFun` looks in the local frame first.** Frames gain bindings the compiler cannot see (`assign(envir = parent.frame())`, `<-` in a default), and those move no epoch.
 - **Pooling frames or argument lists needs care**: compiled watches need stable cell addresses, and dead frames are held by uncounted references. A reused reference must name its frame, because a stale shared one silently reads the wrong frame. A forced reference's tag is nil whatever its kind, so compare its attribute with the target every time.
 - **Making promises cheaper is not a lever by itself.** They are 1.4 of the 7.4 objects freed per call, below binding cells (2.8).
@@ -64,11 +65,26 @@
 - **`interp` stays one crate.** 58 of its 69 modules form one dependency cycle, and a split would save an estimated 1 to 2 s of a 10 to 15 s loop. Putting the engine behind a table of function pointers would recreate R's C API in Rust.
 - **Incremental compilation for the `iterate` profile was rejected**: its code runs tier 0 at 2x to 3.6x the time, which defeats a profile meant for performance work.
 
+## Where the time goes
+
+A cost per event fitted to native samples (50 files of each code base, release build with PGO and BOLT, events from callgrind), because an assumed cost names the wrong lever. Data misses come first, and instructions second.
+
+| | dsbench | finbench | one event costs |
+|---|---|---|---|
+| data misses | 43% | 34% | L1 13 to 17 ns, L2 15 to 27 ns |
+| instructions | 22 to 27% | 30% | 0.12 to 0.16 ns |
+| code misses | 21% | 17% | L1 2 to 3 ns, L2 40 to 56 ns |
+| mispredicted branches | 7 to 10% | 6% | 2 to 3 ns |
+| not explained | the rest | 14% | |
+
+The data misses have no single owner. Reads of long-lived objects are 35% of them, and what a function body owns (code words, constants, profiles, plans, lookup cells) is 12% on finbench and 22% on dsbench. Compare a design by the native time of a build, and use the table only to choose what to try.
+
 ## Measured and not taken
 
 - Specializing the call path by site class (40 copies): 0.1% fewer instructions, and 2.0% more L1 instruction misses and 5.7% more L2 instruction misses than one copy (finbench sample).
 - Rust bodies for base R closures (`identical`, `match`, `inherits`, `getOption` and ten more): no change on finbench (12,407M and 12,409M instructions), because the compiler already inlines the safe internals and planned calls are cheap.
-- Another nursery size: 1 MB to 32 MB is level with the default at best and 23% slower at worst on the finbench sample.
+- Another nursery size. Moving the floor between 1 MB and 32 MB is level at best and 23% slower at worst on the finbench sample. A cap that keeps the nursery in the 2 MB L2 cache loses as well (tier 0, median seconds for 50 files, the collector's own time in brackets): dsbench 8.81 (0.79) at 1 MB, 8.28 (0.54) at 2 MB, 7.70 (0.22) at 8 MB and 8.09 (0.13) without a cap; finbench 18.57 (2.24), 17.07 (1.46), 17.02 (0.76) and 16.13 (0.22). The time outside the collector does not fall with a smaller nursery either, so stores to cold cells cost far less than their misses suggest, and reusing a freed cell at once promises little. An 8 MB cap is worth about 100 MB per process if memory matters more than time.
+- Large pages for mimalloc's heap: no change (11.60 against 11.76 s, 50 files).
 - Constant-time `Sys.getenv` and `options`: 1.5 to 1.9% of a testthat run at best.
 - A leaner `format()`: 2.5% of one workload, already about 7x faster than GNU R.
 - A builtin path for `Rf_eval` and a cheaper protect stack: about 1.8%.

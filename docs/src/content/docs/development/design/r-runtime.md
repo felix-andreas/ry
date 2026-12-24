@@ -864,11 +864,10 @@ The IR represents environments, promises and boxed values explicitly, so they ca
 - **Environment elision.** A function whose body never reflects on its frame needs no environment
   object. Reflection is visible statically (`environment()`, `sys.function`, `eval`, `assign`,
   `parent.frame` in a callee that the compiler cannot see) and dynamically through the callee check.
-- **Promise elision.** An argument whose expression has no effects is evaluated eagerly, which
-  removes the promise, when no R code can run before its formal's first read. A walk of the callee
-  proves that order and fails closed: a value counts as plain only by proof, so a construct the walk
-  does not model keeps the promise. This is where ry's static analysis helps most, because effects
-  and strictness are facts the checker can compute per function.
+- **Promises only where a frame survives.** An inlined call reads its arguments where the callee
+  first reads them, so it makes no promise. Every other call binds an argument that is not a
+  constant to a promise or a pooled reference that stands for one. Binding values for callees
+  proven free of effects makes package suites slower (`.agents/memory/decisions/runtime.md`).
 - **Unboxing and scalar replacement.** Length-one vectors without attributes become machine
   integers and doubles. `NA_integer_` is `INT_MIN`, so integer NA checks are a compare and overflow
   checks are the hardware flag.
@@ -1150,7 +1149,7 @@ native code are small. The lowest per-suite ceilings are `lgr`'s 7.7x (its `Sys.
 | Frames cleared in place, without copying the cell list | ry | built | `clear_frame`; 139.7k to 136.6k per `seq()` call, with the two rows below | `Heap::clear_frame` in `crates/heap/src/heap.rs` |
 | Untyped closures skip the signature lookup; `on.exit` handling only when an exit expression exists | ry | built | part of the 3.1k above | `signature_of` in `crates/interp/src/annotations.rs`, `run_closure` in `eval.rs` |
 | Frames as slot arrays, with an environment that binds a variable only when a lookup asks for it | Ř, V8 | built | binding cells, promises and environments per call (`slot-frames.md`, "Measured") | `bind_slots`, `pending_env`, `box_variable`, `lift_frame` in `eval.rs`; `slot-frames.md` |
-| Promise elision for strict, effect-free arguments | Ř | done in tier 0 (`crates/interp/src/effects.rs`) | the closure argument collector 3.8% of a call microbenchmark | `f(i, 1)` 3,968 to 3,411 instructions per call; `seq()` unchanged, its helpers are not effect-free |
+| Promise elision for strict, effect-free arguments | Ř | rejected, measured | the closure argument collector 3.8% of a call microbenchmark | saves about 500 instructions on a call it applies to, and makes 52 package suites 5% slower in total (341 s against 322 s) |
 | Cheaper promises: created lazily, held inline in the frame slot, or allocated from a per-call arena | Ř, GNU R | rejected, measured | a closure call on the testthat workload costs about 8,100 instructions with 1.2 promises; allocating a promise is a nursery bump, and promises are 1.4 of the 7.4 objects freed per call. None of the three designs saves more than that allocation, and each changes what `PRCODE`, `PRENV`, `substitute` and `delayedAssign` see | |
 | Formals bound in one pass; a forced promise settled with one barrier; the stack check against a cached floor | ry | built | defining formals 270, settling 87 and `stacker`'s thread-local lookup per call; 8,174 to 8,140 instructions per closure call on the testthat workload | `Frame::insert_formals` in `crates/heap/src/env.rs`, `Heap::settle_promise`, `on_large_stack` in `eval.rs` |
 | The promargs pairlist built only when asked for | GNU R | planned | `args_pairlist` 2.7% of a call microbenchmark | |
@@ -1313,14 +1312,9 @@ into the callee's slots (`handles::call_with_plan`); a site that has seen eight 
 planning. A plan exists only when matching cannot depend on the values: the callee has no `...`
 formal, the site passes no `...` or `..N`, and every formal the site leaves out has a literal
 default. Everything else binds through the matcher (`bind_slots`, with its per-body match cache),
-still into a slot frame. Arguments go in as values when they are constants, or variables passed
-to an effect-free callee whose formal's first read no R code can precede; otherwise as argument
-references, which name the caller's slot or the argument's compiled code and come from a pool, so
-they allocate nothing and need no environment. R code can run before a first read when the body
-first forces another formal's promise or a builtin dispatches on an object or environment
-argument (`$` calling an S3 method or an active binding), so each summary records, per formal,
-which formals the body reads and dispatches on before its first read (`effects::order`), and the
-call checks those against the arguments it was given (`effects::demoted`).
+still into a slot frame. Arguments go in as values when they are constants,
+and otherwise as argument references, which name the caller's slot or the argument's compiled code
+and come from a pool, so they allocate nothing and need no environment.
 A reference becomes a promise object only when something keeps the argument past the call. A call
 that passes `...` on appends the arguments the caller's `...` slot collected.
 
@@ -2056,8 +2050,8 @@ Each step ends with something real running, and each one is a large, whole chang
    exists it applies the same plans.
 6. **Inline syntax, agreement warnings and strict mode (done),** in the parser, the checker and the
    runtime, with the runtime type summary and body facts.
-7. **The JIT (loops and scalar functions done, general calls next).** The SSA IR, speculation, deoptimization and Cranelift backend, then environment and
-   promise elision, then vector fusion, driven by the benchmark code bases and a microbenchmark set
+7. **The JIT (loops and scalar functions done, general calls next).** The SSA IR, speculation, deoptimization and Cranelift backend, then environment
+   elision, then vector fusion, driven by the benchmark code bases and a microbenchmark set
    (the Ř benchmark suite is a good public start).
 8. **The table type,** on Polars, with its own benchmark against data.table. The engine, its query
    IR, ALTREP exposure and the checker's `DataFrame` type exist (section 7); the interpreter now

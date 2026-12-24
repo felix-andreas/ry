@@ -3038,7 +3038,7 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     indexes.reverse();
     element_calls.reverse();
     // A closure can see the code of its arguments, as `substitute()` and the column names of
-    // `data.frame()` do, so it takes promises unless it is effect-free. The release of a frame
+    // `data.frame()` do, so it takes promises. The release of a frame
     // that alone held a promise empties it, and the next element then fills the same one.
     let mut promises: SmallVec<[Local<'s, Promise>; 4]> = SmallVec::new();
     if function.r_type() == SexpType::Closure {
@@ -3048,21 +3048,11 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     }
     let applied = handles::language(context, function, tail)?.value();
     let mut result = context.alloc::<List>(longest)?;
-    let mut effect_free = false;
-    let mut proven_at = 0;
     for index in 0..longest {
         for (position, element_index) in indexes.iter_mut().enumerate() {
             let at = index % lengths[position];
             element_index.write(context).split().0[0] = i32::try_from(at + 1).unwrap_or(i32::MAX);
         }
-        // The proof needs a compiled body, which a closure has only after some calls.
-        let ask =
-            proven_at != crate::heap().binding_epoch() || (!effect_free && index.is_power_of_two());
-        if !promises.is_empty() && ask {
-            effect_free = handles::effect_free(context, &function)?.is_some();
-            proven_at = crate::heap().binding_epoch();
-        }
-        let shows_code = !effect_free || crate::effects::calling_handler_established();
         let value = context.scope_enclosed(|context, outer| {
             let caller = outer.pass(caller);
             let mut items: SmallVec<[Tagged<'_>; 4]> = SmallVec::new();
@@ -3086,11 +3076,7 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                 } else {
                     list_element(context, list, at)?
                 };
-                // A method that an object is dispatched to can look at the frame.
-                let promise = promises.get(position).filter(|_| {
-                    shows_code || handles::is_object(value) || handles::is_missing_argument(value)
-                });
-                let value = match promise {
+                let value = match promises.get(position) {
                     None => value,
                     Some(&promise) if handles::is_unbound(promise.read(context).result()) => {
                         let promise = outer.pass(promise);

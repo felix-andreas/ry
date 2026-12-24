@@ -2,5 +2,5 @@
 
 - **Root a handle nothing else roots before allocating** (`heap.root`, or the `keep` list of `Heap::allocate`). Only collection stress shows a miss: run `test_fuzz_native.rs` with a large `FUZZ_ITERS`.
 - **Any pointer native code gets into a list's or character vector's elements must escape the vector** (`Heap::escape`), read-only ones included: packages permute through `DATAPTR_RO`, and per-card remembering loses a moved young element. Never inline such an accessor in `Rinternals.h`. Check a barrier change with `RY_GC_STRESS=seed:N RY_GC_VERIFY=1`.
-- **Create a binding outside a function frame through `Heap::define`** (remove with `remove_binding`, re-parent with `set_enclosure`): they move the binding epoch that bytecode inline caches trust.
+- **Create a binding outside a function frame through `Heap::define`** (remove with `remove_binding`, re-parent with `set_enclosure`): they move the lookup stamps that inline caches trust, and the binding epoch for a watched symbol. A proof that trusts the epoch marks every symbol it looked up `gp::WATCHED` before it records a stamp.
 - **Environment listing order is derived, not stored** (`heap::env::Frame::listed_cells`): newest first, a closure's formals last, hashed frames in GNU R's bucket order, which depends on removals too.

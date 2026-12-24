@@ -258,7 +258,7 @@ pub mod gp {
     /// Live slot frame with some variables moved into cells while others stay in slots.
     pub const PARTIAL_FRAME: u16 = 1 << 6;
     pub const SLOT_FRAME: u16 = PENDING_FRAME | PARTIAL_FRAME;
-    /// Cell or symbol depended on by a compiled lookup; rebinding bumps both epoch and symbol stamp.
+    /// Cell or symbol that compiled code or a proof looked up; rebinding bumps both epoch and symbol stamp.
     pub const WATCHED: u16 = 1 << 10;
     /// Set (never cleared) when bound in any attached non-base frame or slot frame; absence lets
     /// base-function guards skip walking the search path.

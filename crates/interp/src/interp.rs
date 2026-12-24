@@ -66,7 +66,6 @@ pub mod debugger;
 pub mod deparse;
 pub mod dispatch;
 pub mod distributions;
-pub mod effects;
 pub mod element_access;
 pub mod envir;
 pub mod eval;

@@ -22,7 +22,7 @@
 //! to date before anything that can observe it runs, and slots are forgotten after anything that
 //! can change it, so code outside the compiled body never sees the difference.
 
-pub use interp::effects::{Speculation, base_builtin, resolve_function};
+pub use interp::bytecode::{Speculation, base_builtin, resolve_function};
 use {
     crate::{
         native::{self, Native},

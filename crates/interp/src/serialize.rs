@@ -2249,7 +2249,7 @@ impl Encoder<'_> {
     unsafe fn code(&mut self, code: Sexp, depth: u32) -> Result<(), Unencodable> {
         use crate::bytecode::{
             EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, SLOTS, SOURCE,
-            SUMMARY, profile,
+            profile,
         };
         if depth > MAX_DEPTH {
             return Err(Unencodable("code nested too deeply"));
@@ -2293,7 +2293,6 @@ impl Encoder<'_> {
                 .first()
                 .map_or(0, |&count| count as u32 as u64),
         );
-        self.value(constants.element(SUMMARY), depth + 1)?;
         // The slot table's third element caches compiled defaults against the closure's
         // formals, so only the map and the names belong in the image.
         let slots = constants.element(SLOTS);
@@ -2635,7 +2634,7 @@ impl Decoder<'_, '_> {
     unsafe fn code(&mut self, depth: u32) -> R<Sexp> {
         use crate::bytecode::{
             EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, SLOTS, SOURCE,
-            SUMMARY, TIER1, profile, tier,
+            TIER1, profile, tier,
         };
         if depth > MAX_DEPTH {
             return Err(error("the code image nests too deeply"));
@@ -2664,8 +2663,6 @@ impl Decoder<'_, '_> {
             i32::try_from(self.input.u32_value()?)
                 .map_err(|_| error("the code image holds an overlong number"))?,
         )?;
-        let summary = self.value(depth + 1)?;
-        heap.root(summary);
         let slots = match self.input.byte()? {
             0 => nil(),
             1 => {
@@ -2732,7 +2729,6 @@ impl Decoder<'_, '_> {
         heap.set_element(constants, PROFILE, counters);
         heap.set_element(constants, TIER1, nil());
         heap.set_element(constants, HINTS, hints);
-        heap.set_element(constants, SUMMARY, summary);
         heap.set_element(constants, SLOTS, slots);
         for index in 0..constant_count {
             let constant = self.value(depth + 1)?;

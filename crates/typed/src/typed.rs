@@ -916,8 +916,8 @@ unsafe fn still_resolves(compiled: &Compiled) -> bool {
     let proof = &compiled.proof;
     let ahead = ahead::compiling_ahead();
     if !ahead && let Some(proven) = proof.epoch.get() {
-        // The epoch moves on any binding outside a function frame, which a package load or a
-        // test suite makes all the time, so most moves concern names no speculation uses.
+        // The epoch moves for every watched name, and most of those moves concern names no
+        // speculation of this body uses.
         if proven == epoch
             || compiled
                 .speculations

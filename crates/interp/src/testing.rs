@@ -11,10 +11,9 @@ use {
         values::{self, holds_stand_in},
     },
     heap::{
-        Heap,
+        GcStress, Heap,
         object::{CARD_ELEMENTS, LARGEST_SMALL_BYTES, Sexp, SexpType, VECTOR_DATA_OFFSET},
     },
-    smallvec::SmallVec,
     std::sync::{Mutex, Once},
     syntax::testing::Entropy,
 };
@@ -774,431 +773,6 @@ pub fn check_shadowing_agreement(entropy: &mut impl Entropy) {
     });
 }
 
-/// A call of a generated closure answers the same, and leaves the same state, whether calls
-/// bind arguments to their values where the callee's order of evaluation allows
-/// ([`crate::effects::demoted`]) or bind every argument to a promise. The callee reads its
-/// formals around `$`, `[` and `[[` on S3 objects whose methods assign what other arguments
-/// read, a plain list holding such an object, an environment with an active binding, branches,
-/// loops and assignments to formals; the caller passes variables, objects and code that assigns.
-/// Each program runs its caller through the AST evaluator first and tier 0 afterwards.
-pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
-    const FORMALS: [&str; 3] = ["p", "q", "w"];
-    const NUMBERS: [&str; 8] = [
-        "a1",
-        "a2",
-        "a3",
-        "g1",
-        "3",
-        "{ g1 <<- g1 + 7; g1 }",
-        "{ cnt <<- cnt + 1; cnt }",
-        "{ a3 <- a3 + 1; a3 }",
-    ];
-    // `nl` holds an object as an element, the one shape only element reads reach, so it comes twice.
-    const OBJECTS: [&str; 5] = ["o", "pl", "e", "nl", "nl"];
-    // Each formal is a number or an object for the whole program, so most reads succeed.
-    let objects: [bool; 3] = std::array::from_fn(|_| entropy.chance(1, 3));
-    fn read(entropy: &mut impl Entropy, objects: &[bool; 3], assigned: bool) -> String {
-        let index = entropy.below(FORMALS.len());
-        let formal = FORMALS[index];
-        if !objects[index] || assigned {
-            return match entropy.below(6) {
-                0 => format!("length({formal})"),
-                _ => formal.to_owned(),
-            };
-        }
-        match entropy.below(7) {
-            0 => format!("{formal}$f"),
-            1 => format!("{formal}[[\"f\"]]"),
-            2 => format!("{formal}[[1]]"),
-            3 => format!("length({formal})"),
-            4 => format!("length({formal}[[1]][[1]])"),
-            5 => format!("{{ for (v in {formal}) s <- s + length(v); 0 }}"),
-            _ => format!("{formal}$f + {formal}[[\"f\"]]"),
-        }
-    }
-    fn statement(entropy: &mut impl Entropy, objects: &[bool; 3], depth: usize) -> String {
-        match entropy.below(if depth == 0 { 3 } else { 7 }) {
-            0 | 1 => format!("s <- s + {}", read(entropy, objects, false)),
-            2 => {
-                let numbers: SmallVec<[&str; 3]> = (0..FORMALS.len())
-                    .filter(|&index| !objects[index])
-                    .map(|index| FORMALS[index])
-                    .collect();
-                match numbers.get(entropy.below(numbers.len().max(1))) {
-                    Some(formal) => format!("{formal} <- {}", read(entropy, objects, true)),
-                    None => format!("s <- s + {}", read(entropy, objects, false)),
-                }
-            }
-            3 => format!(
-                "if (s > {}) {{ {} }} else {{ {} }}",
-                entropy.below(4),
-                statement(entropy, objects, depth - 1),
-                statement(entropy, objects, depth - 1)
-            ),
-            4 => format!(
-                "for (k in 1:2) {{ {} }}",
-                statement(entropy, objects, depth - 1)
-            ),
-            5 => format!(
-                "if (s > 500) return(s); {}",
-                statement(entropy, objects, depth - 1)
-            ),
-            _ => format!(
-                "{}; {}",
-                statement(entropy, objects, depth - 1),
-                statement(entropy, objects, depth - 1)
-            ),
-        }
-    }
-    let statements: Vec<String> = (0..entropy.below(3) + 1)
-        .map(|_| statement(entropy, &objects, 2))
-        .collect();
-    let defaulted = !objects[2] && entropy.chance(1, 2);
-    let default = if defaulted {
-        [" = 5", " = g1"][entropy.below(2)]
-    } else {
-        ""
-    };
-    let mut passed: Vec<&str> = objects
-        .iter()
-        .map(|&object| {
-            if object {
-                OBJECTS[entropy.below(OBJECTS.len())]
-            } else {
-                NUMBERS[entropy.below(NUMBERS.len())]
-            }
-        })
-        .collect();
-    if defaulted && entropy.chance(1, 2) {
-        passed.pop();
-    }
-    let program = format!(
-        "g1 <- 1; g2 <- 2; cnt <- 0
-         touch <- function(value) {{
-           frame <- .Internal(parent.frame(2L))
-           for (name in c(\"a1\", \"a2\", \"a3\")) .Internal(assign(name, value, frame, FALSE))
-         }}
-         `$.spy` <- function(x, name) {{ g1 <<- g1 + 100; touch(-7); 1 }}
-         `[[.spy` <- function(x, i) {{ g2 <<- g2 + 1000; touch(-9); 3 }}
-         length.spy <- function(x) {{ g1 <<- -g1; touch(50); 4L }}
-         o <- list(f = 1); class(o) <- \"spy\"
-         pl <- list(f = 10)
-         nl <- list(f = o)
-         e <- .Internal(new.env(TRUE, globalenv(), 29L))
-         .Internal(makeActiveBinding(quote(f), function() {{ cnt <<- cnt + 1; 0 }}, e))
-         callee <- function(p, q, w{default}) {{ s <- 0; {}; s }}
-         caller <- function(n) {{
-           r <- 0
-           for (i in 1:n) {{ g2 <<- g2 + i; a1 <- g1; a2 <- i; a3 <- cnt; r <- c(r, callee({})) }}
-           r
-         }}
-         list(caller(1), caller(3), caller(6), caller(2), g1, g2, cnt)",
-        statements.join("; "),
-        passed.join(", ")
-    );
-    let (eager, lazy) = eager_and_lazy(&program);
-    assert_eq!(
-        eager, lazy,
-        "eager binding changes the answer of\n{program}"
-    );
-}
-
-/// A generated callee answers the same, and leaves the same state, whether calls bind arguments
-/// to their values where its order of evaluation allows or bind every argument to a promise.
-/// Its body and defaults come from a grammar over what the order check follows (`list`, `rep`,
-/// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, `repeat`, `while`, `break`, `next`, `switch`,
-/// defaults that read other formals, an inner closure) applied to formals whose arguments are
-/// numbers the caller reads from `a`, an S3
-/// object whose `+`, `$` and `[[` methods assign `a`, an environment whose active binding
-/// assigns it, or lists of those.
-pub fn check_eager_binding_grammar(entropy: &mut impl Entropy) {
-    const FORMALS: [&str; 3] = ["x", "y", "z"];
-    // A focused callee dispatches on `x` first and passes `y` the caller's `a`, the order a wrong
-    // eager binding shows in; the rest of the grammar would hit that order only rarely.
-    let focused = entropy.chance(1, 2);
-    let mut scope: Vec<(String, Shape)> = Vec::new();
-    let mut formals = Vec::new();
-    let mut arguments = Vec::new();
-    for name in FORMALS {
-        let defaulted = !scope.is_empty() && !(focused && name == "y") && entropy.chance(1, 2);
-        let shape = if defaulted {
-            let (default, shape) = grammar_value(entropy, &scope, 3);
-            formals.push(format!("{name} = {default}"));
-            shape
-        } else {
-            formals.push(name.to_owned());
-            let leaf = match (focused, name) {
-                (true, "x") => [Leaf::Object, Leaf::Object, Leaf::Environment][entropy.below(3)],
-                (true, "y") => Leaf::Number,
-                _ => {
-                    [Leaf::Number, Leaf::Number, Leaf::Object, Leaf::Environment][entropy.below(4)]
-                }
-            };
-            Shape {
-                depth: u8::from(entropy.chance(1, 3)) * u8::from(!(focused && name == "y")),
-                leaf,
-            }
-        };
-        if !defaulted || entropy.chance(1, 2) {
-            let leaf = match shape.leaf {
-                Leaf::Number if focused && name == "y" => "a",
-                Leaf::Number => ["a", "a", "a", "3", "{ cnt <<- cnt + 1; a }"][entropy.below(5)],
-                Leaf::Object => "o",
-                Leaf::Environment => "e",
-            };
-            let argument = match (shape.depth, shape.leaf) {
-                (0, _) => leaf.to_owned(),
-                (1, Leaf::Number) => "pn".to_owned(),
-                (1, Leaf::Object) => "pl".to_owned(),
-                (1, Leaf::Environment) => "pe".to_owned(),
-                (depth, _) => format!(
-                    "{}{leaf}{}",
-                    "list(".repeat(depth.into()),
-                    ")".repeat(depth.into())
-                ),
-            };
-            arguments.push(format!("{name} = {argument}"));
-        }
-        scope.push((name.to_owned(), shape));
-    }
-    let mut locals = 0;
-    let mut statements = Vec::new();
-    if focused {
-        let mut first = vec![scope[0].clone()];
-        statements.push(grammar_statement(entropy, &mut first, 2, &mut locals));
-        scope.extend(first.into_iter().skip(1));
-    }
-    for _ in 0..entropy.below(4) + usize::from(!focused) {
-        statements.push(grammar_statement(entropy, &mut scope, 2, &mut locals));
-    }
-    // A formal left out of the result is read only where the body or a default reads it.
-    let mut returned: Vec<&str> = FORMALS
-        .into_iter()
-        .filter(|name| (focused && *name == "y") || entropy.chance(2, 3))
-        .collect();
-    if entropy.chance(1, 2) {
-        returned.reverse();
-    }
-    returned.insert(0, "s");
-    let program = format!(
-        "a <- 1; cnt <- 0
-         `+.bump` <- function(e1, e2) {{ a <<- a + 100; cnt <<- cnt + 1; 1 }}
-         `$.bump` <- function(x, name) {{ a <<- a + 200; cnt <<- cnt + 1; 1 }}
-         `[[.bump` <- function(x, i) {{ a <<- a + 300; cnt <<- cnt + 1; 1 }}
-         o <- list(f = 1); class(o) <- \"bump\"
-         e <- .Internal(new.env(TRUE, globalenv(), 29L))
-         .Internal(makeActiveBinding(quote(z), function() {{ a <<- a + 1000; cnt <<- cnt + 1; 1 }}, e))
-         pl <- list(o); pe <- list(e); pn <- list(5)
-         callee <- function({}) {{ s <- 0; {}; list({}) }}
-         caller <- function(n) {{
-           r <- list()
-           for (i in 1:n) {{ a <<- i; r <- c(r, list(callee({}))) }}
-           r
-         }}
-         list(caller(1), caller(3), caller(6), caller(2), a, cnt)",
-        formals.join(", "),
-        statements.join("; "),
-        returned.join(", "),
-        arguments.join(", ")
-    );
-    let (eager, lazy) = eager_and_lazy(&program);
-    assert_eq!(
-        eager, lazy,
-        "eager binding changes the answer of\n{program}"
-    );
-}
-
-/// What a value of [`check_eager_binding_grammar`] is: `depth` lists around a leaf.
-#[derive(Clone, Copy)]
-struct Shape {
-    depth: u8,
-    leaf: Leaf,
-}
-
-#[derive(Clone, Copy)]
-enum Leaf {
-    Number,
-    Object,
-    Environment,
-}
-
-/// A statement of [`check_eager_binding_grammar`]'s callee over the variables in `scope`, to
-/// which an assignment at the top level (`depth` 2) adds a local.
-fn grammar_statement(
-    entropy: &mut impl Entropy,
-    scope: &mut Vec<(String, Shape)>,
-    depth: usize,
-    locals: &mut usize,
-) -> String {
-    let top = depth == 2;
-    match entropy.below(if depth == 0 { 2 } else { 8 }) {
-        0 | 1 => {
-            let (value, shape) = grammar_value(entropy, scope, 3);
-            match (shape.depth, shape.leaf) {
-                (0, Leaf::Number) => format!("s <- s + {value}[[1]]"),
-                _ => format!("s <- s + length({value})"),
-            }
-        }
-        2 | 3 if top => {
-            let (value, shape) = grammar_value(entropy, scope, 3);
-            let local = format!("t{locals}");
-            *locals += 1;
-            let (text, shape) = if entropy.chance(1, 2) {
-                (format!("{local} <- {value}"), shape)
-            } else {
-                let stored = Shape {
-                    depth: shape.depth + 1,
-                    ..shape
-                };
-                (
-                    format!("{local} <- list(1); {local}[[1]] <- {value}"),
-                    stored,
-                )
-            };
-            scope.push((local, shape));
-            text
-        }
-        // The local holds the value only where the loop exits: past a `break`, at its head after
-        // a `next`, or after a `while` condition. `s` is never negative, so the jump is taken.
-        7 if top => {
-            let (value, shape) = grammar_value(entropy, scope, 3);
-            let local = format!("t{locals}");
-            let text = match entropy.below(4) {
-                0 => format!(
-                    "{local} <- 1; repeat {{ {local} <- {value}; if (s > -1) break; {local} <- 1; break }}"
-                ),
-                1 => format!(
-                    "for (k{locals} in 1:2) {{ {local} <- {value}; if (s > -1) next; {local} <- 1 }}"
-                ),
-                2 => format!(
-                    "w{locals} <- 0; while ({{ {local} <- {value}; w{locals} < 1 }}) {{ w{locals} <- w{locals} + 1; {local} <- 1 }}"
-                ),
-                _ => format!(
-                    "repeat {{ {local} <- {value}; switch(if (s > -1) \"one\" else \"two\", one = break, two = NULL); {local} <- 1; break }}"
-                ),
-            };
-            *locals += 1;
-            scope.push((local, shape));
-            text
-        }
-        4 => {
-            let (value, shape) = grammar_value(entropy, scope, 2);
-            let element = match (shape.depth, shape.leaf) {
-                (0, Leaf::Environment) => return format!("s <- s + length({value})"),
-                (0, _) => Shape {
-                    depth: 0,
-                    leaf: Leaf::Number,
-                },
-                (depth, leaf) => Shape {
-                    depth: depth - 1,
-                    leaf,
-                },
-            };
-            // The body reads the element first, the one read its order of evaluation hinges on.
-            let body = match entropy.chance(1, 2) {
-                true => {
-                    grammar_statement(entropy, &mut vec![("el".to_owned(), element)], 0, locals)
-                }
-                false => {
-                    let mut inner = scope.clone();
-                    inner.push(("el".to_owned(), element));
-                    grammar_statement(entropy, &mut inner, depth - 1, locals)
-                }
-            };
-            format!("for (el in {value}) {{ {body} }}")
-        }
-        _ => format!(
-            "if (s > {}) {{ {} }} else {{ {} }}",
-            entropy.below(3),
-            grammar_statement(entropy, &mut scope.clone(), depth - 1, locals),
-            grammar_statement(entropy, &mut scope.clone(), depth - 1, locals)
-        ),
-    }
-}
-
-/// A value of [`check_eager_binding_grammar`]'s callee: a variable from `scope` under up to
-/// `steps` builtins, and the shape of the result.
-fn grammar_value(
-    entropy: &mut impl Entropy,
-    scope: &[(String, Shape)],
-    steps: usize,
-) -> (String, Shape) {
-    let (mut text, mut shape) = scope[entropy.below(scope.len())].clone();
-    for _ in 0..entropy.below(steps + 1) {
-        // An inner closure makes the callee lazy for every argument, so it stays rare.
-        let choice = if entropy.chance(1, 30) {
-            7
-        } else {
-            entropy.below(7)
-        };
-        let number = Shape {
-            depth: 0,
-            leaf: Leaf::Number,
-        };
-        (text, shape) = match (shape.depth, shape.leaf, choice) {
-            (_, _, 0) => (
-                format!("list({text})"),
-                Shape {
-                    depth: shape.depth + 1,
-                    ..shape
-                },
-            ),
-            (_, _, 7) => (format!("(function(v) v)({text})"), shape),
-            (1.., _, 1..=3) => (
-                format!("{text}[[1]]"),
-                Shape {
-                    depth: shape.depth - 1,
-                    ..shape
-                },
-            ),
-            (1.., _, _) => (
-                [
-                    format!("rep({text}, 2)"),
-                    format!("c({text}, {text})"),
-                    format!("{text}[1]"),
-                ][entropy.below(3)]
-                .clone(),
-                shape,
-            ),
-            (0, Leaf::Number, _) => (
-                [
-                    format!("({text} + 1)"),
-                    format!("rep({text}, 2)[[2]]"),
-                    format!("c({text}, 1)[1]"),
-                    format!("{text}[[1]]"),
-                ][entropy.below(4)]
-                .clone(),
-                number,
-            ),
-            (0, Leaf::Object, _) => (
-                [
-                    format!("{text}$f"),
-                    format!("{text}[[\"f\"]]"),
-                    format!("({text} + 1)"),
-                ][entropy.below(3)]
-                .clone(),
-                number,
-            ),
-            (0, Leaf::Environment, _) => (
-                [format!("{text}$z"), format!("{text}[[\"z\"]]")][entropy.below(2)].clone(),
-                number,
-            ),
-        };
-    }
-    (text, shape)
-}
-
-/// `program` answers `expected`, GNU R's answer, both when calls bind arguments to their values
-/// where the callee's order of evaluation allows and when they bind every argument to a promise.
-pub fn check_eager_binding_program(program: &str, expected: &str) {
-    let (eager, lazy) = eager_and_lazy(program);
-    assert_eq!(lazy, expected, "promises answer wrongly for\n{program}");
-    assert_eq!(
-        eager, expected,
-        "eager binding changes the answer of\n{program}"
-    );
-}
-
 /// A recursive function that passes on expressions of its own formals answers the same, and
 /// leaves the same count of effects, whether a read at the end of a chain of argument
 /// references settles the whole chain on its callers' slots or forces each reference by running
@@ -1267,32 +841,34 @@ pub fn check_reference_chains(entropy: &mut impl Entropy) {
          list({}, cnt)",
         calls.join(", ")
     );
-    let (settled, forced) = with_and_without(&program, crate::bytecode::set_chain_settling);
+    check_reference_program(&program, entropy.chance(1, 8));
+}
+
+/// The check behind [`check_reference_chains`] on one program, with a collection before every
+/// allocation when `stressed`.
+pub fn check_reference_program(program: &str, stressed: bool) {
+    syntax::testing::enable_invariants();
+    let (settled, forced) = with_interpreter(|| {
+        // SAFETY: the interpreter is installed.
+        unsafe {
+            let set_stress = |stress| crate::heap().update_policy(|policy| policy.stress = stress);
+            if stressed {
+                set_stress(GcStress::EveryAllocation);
+            }
+            let settled = run(program);
+            crate::bytecode::set_chain_settling(false);
+            let forced = run(program);
+            crate::bytecode::set_chain_settling(true);
+            if stressed {
+                set_stress(GcStress::Off);
+            }
+            (settled, forced)
+        }
+    });
     assert_eq!(
         settled, forced,
         "settling a chain of references changes the answer of\n{program}"
     );
-}
-
-/// `program`'s answers with eager binding and with every argument a promise, with the order
-/// check's shortcut cross-checked against its fixpoint.
-fn eager_and_lazy(program: &str) -> (String, String) {
-    with_and_without(program, crate::effects::set_summaries)
-}
-
-/// `program`'s answers under invariants with a shortcut on and with it turned off by `switch`.
-fn with_and_without(program: &str, switch: fn(bool)) -> (String, String) {
-    syntax::testing::enable_invariants();
-    with_interpreter(|| {
-        // SAFETY: the interpreter is installed.
-        unsafe {
-            let on = run(program);
-            switch(false);
-            let off = run(program);
-            switch(true);
-            (on, off)
-        }
-    })
 }
 
 /// S3 dispatch finds the method a full walk of the scope finds while the method names are bound,

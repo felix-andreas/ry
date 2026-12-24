@@ -23,9 +23,9 @@
 //!   the loop table (an integer vector of `start, end, exit, step` quadruples), the fifth the
 //!   number of registers the code uses, the sixth the profile counters (an integer vector, see
 //!   [`profile`]) the seventh the optimizing tier's compiled code, `NULL` until it exists, the eighth the
-//!   slot hints (an integer vector, one per lookup site), the ninth the stored half of the
-//!   effect-free fact (see [`crate::effects`]), the tenth the last argument-match plan of a
-//!   closure body (see `eval::match_args_cached`), and the eleventh the slot table (see [`SLOTS`]).
+//!   slot hints (an integer vector, one per lookup site), the ninth the last
+//!   argument-match plan of a closure body (see `eval::match_args_cached`), and the tenth the
+//!   slot table (see [`SLOTS`]).
 //! - `tag`: the inline caches, a list with two slots per cache: the enclosure the lookup started
 //!   from and the binding cell it found. The list holds them weakly, because closures that share
 //!   a body share its code, and a strong cache would keep the last caller's environment alive.
@@ -49,7 +49,7 @@ use {
         builtins::{Arg, BuiltinDef, Call, DirectNames, Generic, Replacement, internal},
         conditions, deparse,
         dispatch::{self, Caller},
-        effects, element_access,
+        element_access,
         envir::namespace_binding,
         eval::{self, Reify, Site, SwitchSelector, as_condition},
         handles::{
@@ -1569,13 +1569,12 @@ pub const REGISTERS: usize = 4;
 pub const PROFILE: usize = 5;
 pub const TIER1: usize = 6;
 pub const HINTS: usize = 7;
-pub const SUMMARY: usize = 8;
-pub const MATCHES: usize = 9;
+pub const MATCHES: usize = 8;
 /// `NULL`, or for a closure body whose call frames keep their variables in slots, a list of the
 /// slot table (per inline cache, the slot of the symbol a `GetVar`, `SetVar` or `GetFun` with
 /// that cache reads, or -1) and the slots' symbols, the formals first in order.
-pub const SLOTS: usize = 10;
-pub const FIRST_CONSTANT: usize = 11;
+pub const SLOTS: usize = 9;
+pub const FIRST_CONSTANT: usize = 10;
 
 /// The most formals a slot frame takes: [`crate::Frame::missing`] has a bit per formal.
 pub const MAX_SLOT_FORMALS: usize = 64;
@@ -2025,7 +2024,6 @@ unsafe fn compile_promise_arguments(function: Sexp, arguments: Sexp) -> R<Sexp> 
         assigning: None,
         tail_updates: (Vec::new(), nil()),
         argument: true,
-        summary: nil(),
         // Promise code runs on the slots of the frame that made it, so it shares that frame's
         // slot table instead of building its own.
         slot_formals: slot_names(function.cdr()),
@@ -2231,7 +2229,7 @@ unsafe fn slot_names(body: Sexp) -> Option<Vec<Sexp>> {
 /// The gp bit of argument code that [`simple_value`] computes when the argument is forced,
 /// without an activation: code that reads variables from its frame's slots, applies the base
 /// arithmetic and comparison operators to them and takes a list's element by name.
-pub const SIMPLE_ARGUMENT: u16 = 1 << 1;
+const SIMPLE_ARGUMENT: u16 = 1 << 1;
 
 /// The most registers argument code [`simple_value`] computes may use.
 const SIMPLE_REGISTERS: usize = 8;
@@ -2752,8 +2750,6 @@ struct Compiler {
     /// Guard fallbacks waiting to be laid out after the body's `Return` or the innermost open
     /// loop's back edge (see [`Compiler::cold_fallback`]).
     cold: Vec<Cold>,
-    /// The stored half of the effect-free fact, `NULL` for an argument's code.
-    summary: Sexp,
     /// Whether the code is an argument's rather than a closure's body, which an instruction
     /// returning from the activation would return from the wrong frame.
     argument: bool,
@@ -2954,7 +2950,6 @@ unsafe fn compile_unreported(
         tail_updates: tail_updates(body, function),
         cold: Vec::new(),
         argument: false,
-        summary: nil(),
         slot_formals: None,
         slots_fixed: false,
         element_index: false,
@@ -2978,9 +2973,6 @@ unsafe fn compile_unreported(
             compiler.slot_formals = Some(formals);
         }
     }
-    let slot = compiler.cache();
-    compiler.summary =
-        effects::summarize(function.car(), body, compiler.local_symbols.as_ref(), slot)?;
     let code = compiler.assemble(body)?;
     if binds {
         code.set_gp_bits(gp::BINDING_CODE, true);
@@ -3833,7 +3825,6 @@ impl Compiler {
         values::ints_mut(profile)[profile::NEXT] = i32::MIN;
         heap.set_element(constants, PROFILE, profile);
         heap.set_element(constants, TIER1, nil());
-        heap.set_element(constants, SUMMARY, compiler.summary);
         heap.set_element(constants, SLOTS, compiler.slot_table()?);
         let loops = values::alloc(SexpType::Integer, compiler.loops.len() * 4)?;
         for (index, entry) in compiler.loops.iter().enumerate() {
@@ -3946,10 +3937,8 @@ impl Compiler {
     /// The constant for a call that may call a closure, followed by the arguments its promises
     /// are made from: the unbound marker when an argument is worth compiling, which
     /// [`Op::CallGeneric`] replaces with the compiled arguments the first time it calls a
-    /// closure here, or `NULL` when none is. A third constant is `TRUE` when an argument reads a
-    /// variable, which a call of an effect-free closure may bind to its value instead of a
-    /// promise when the callee's order of evaluation allows ([`effects::demoted`]). The
-    /// site's direct-call plan lives outside the code ([`CallPlans`]).
+    /// closure here, or `NULL` when none is. The site's direct-call plan lives outside the code
+    /// ([`CallPlans`]).
     unsafe fn call_site(&mut self, call: Sexp) -> R<u32> {
         let index = self.constant(call);
         let arguments = values::pairlist_items(call.cdr());
@@ -3957,15 +3946,6 @@ impl Compiler {
             .iter()
             .any(|(_, value)| compiles_as_promise(*value));
         self.constant(if worth_compiling { unbound() } else { nil() });
-        let eager = arguments
-            .iter()
-            .any(|(_, value)| matches!(value.kind(), SexpType::Symbol | SexpType::Language));
-        let flag = if eager {
-            values::scalar_logical(1)?
-        } else {
-            nil()
-        };
-        self.constant(flag);
         Ok(index)
     }
 
@@ -6953,18 +6933,6 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
         return Err("a code object whose tables disagree".to_owned());
     }
     let registers = values::ints(registers)[0] as usize;
-    let summary = constants.element(SUMMARY);
-    if summary != nil()
-        && (summary.kind() != SexpType::List
-            || length(summary) == 0
-            || summary.element(0).kind() != SexpType::Integer
-            || length(summary.element(0)) < 3
-            || length(summary.element(0)) % 3 != 0
-            || !(0..caches as i64).contains(&i64::from(values::ints(summary.element(0))[0]))
-            || (1..length(summary)).any(|index| summary.element(index).kind() != SexpType::Symbol))
-    {
-        return Err("a malformed effect summary".to_owned());
-    }
     let slots = constants.element(SLOTS);
     if slots != nil() {
         let well_formed = slots.kind() == SexpType::List
@@ -7048,11 +7016,9 @@ pub unsafe fn verify(code: Sexp) -> Result<(), String> {
                 Call => constant(value)?.kind() == SexpType::Language,
                 CallSite => {
                     let arguments = constant(value + 1)?;
-                    let eager = constant(value + 2)?;
                     constant(value)?.kind() == SexpType::Language
                         && (arguments == unbound()
                             || matches!(arguments.kind(), SexpType::Nil | SexpType::Pairlist))
-                        && (eager == nil() || eager.kind() == SexpType::Logical)
                 }
                 Formals => matches!(constant(value)?.kind(), SexpType::Nil | SexpType::Pairlist),
                 Shape => {
@@ -7379,7 +7345,7 @@ pub unsafe fn run_promise_on_slots(
     if code.has_gp(SIMPLE_ARGUMENT)
         && *register_address(header) == heap.known().nil
         && activity::observers() == 0
-        && let Some(value) = simple_value::<true>(code, function, header)
+        && let Some(value) = simple_value(code, function, header)
     {
         interp().visible = true;
         return Ok(value);
@@ -7419,21 +7385,14 @@ pub unsafe fn run_promise_on_slots(
 /// `function`. A forced argument otherwise costs an activation: a resume record, the code's
 /// registers and a return, several times what the code computes. `None` when running the code
 /// could do more than compute its value: a variable is unset, missing or an unforced promise
-/// (one `SETTLE` cannot settle), a guarded name finds another function, an operator has
+/// that is no reference to simple code, a guarded name finds another function, an operator has
 /// operands other than plain numbers (which may dispatch or warn), or a name is not exactly one
 /// of a plain list's. The code runs as usual then, and nothing here was observable. Results are
 /// allocated without collecting, so the registers need no roots. Operands or a name that refuse
 /// once usually refuse again, so they take the mark off the code.
 ///
-/// With `SETTLE`, a variable bound to an unforced reference to simple code settles it first.
-/// Only a read of the argument settles: a call that computes its arguments ahead of the callee
-/// demotes most such values back to references when the callee runs R code before reading
-/// them, which would discard the chain it settled.
-unsafe fn simple_value<const SETTLE: bool>(
-    code: Sexp,
-    function: Sexp,
-    header: usize,
-) -> Option<Sexp> {
+/// A variable bound to an unforced reference to simple code settles it first.
+unsafe fn simple_value(code: Sexp, function: Sexp, header: usize) -> Option<Sexp> {
     let heap = crate::heap();
     let known = *heap.known();
     let words = code.car().data().cast::<i32>().cast_const();
@@ -7464,8 +7423,7 @@ unsafe fn simple_value<const SETTLE: bool>(
                     // chain of them. A guard precedes its operands, so settling one here forces it
                     // where running the code would. The chain settles in one walk while the stack
                     // has room, and the read that runs out of room forces it as usual.
-                    if SETTLE
-                        && value == known.unbound
+                    if value == known.unbound
                         && SETTLES_CHAINS.load(Ordering::Relaxed)
                         && eval::stack_has_room()
                     {
@@ -7542,104 +7500,6 @@ unsafe fn simple_value<const SETTLE: bool>(
         }
         at += INSTRUCTION_LENGTHS[index] as usize;
     }
-}
-
-/// One instruction of argument code that [`SIMPLE_ARGUMENT`] marks, as compiled code that
-/// computes the argument itself reads it ([`simple_steps`]). Registers are below
-/// [`SIMPLE_REGISTERS`].
-#[derive(Clone, Copy, Debug)]
-pub enum SimpleStep {
-    Constant {
-        register: usize,
-        value: Sexp,
-    },
-    /// A variable of the caller's frame, read from its slot.
-    Slot {
-        register: usize,
-        slot: usize,
-    },
-    /// The base function `symbol` names must be `expected`.
-    Guard {
-        symbol: Sexp,
-        expected: Sexp,
-    },
-    Arithmetic {
-        register: usize,
-        operator: Arith,
-        left: usize,
-        right: usize,
-    },
-    /// `$`'s element `name` of `subject`, with a name [`element_access::exact_field_name`]
-    /// accepts, so a comparison of name pointers finds it.
-    Field {
-        register: usize,
-        subject: usize,
-        name: Sexp,
-    },
-    Return {
-        register: usize,
-    },
-}
-
-/// The instructions of argument `code` when [`SIMPLE_ARGUMENT`] marks it: what compiled code
-/// computes itself and hands [`call_compiled`], where it must answer as [`simple_value`] does
-/// or leave the argument to it. `None` for a field name compiled code cannot compare.
-pub unsafe fn simple_steps(code: Sexp) -> Option<SmallVec<[SimpleStep; 8]>> {
-    if code.kind() != SexpType::Bytecode || !code.has_gp(SIMPLE_ARGUMENT) {
-        return None;
-    }
-    let words = values::ints(code.car());
-    let constants = code.cdr();
-    let slot_map = values::ints(pool_entry(constants, SLOTS).element(0));
-    let mut steps = SmallVec::new();
-    let mut at = 0;
-    while let Some(&word) = words.get(at) {
-        let operand = |index: usize| words.get(at + 1 + index).map(|&word| word as usize);
-        let register =
-            |index: usize| operand(index).filter(|&register| register < SIMPLE_REGISTERS);
-        let step = match op_of(word as u32)? {
-            Op::Constant => Some(SimpleStep::Constant {
-                register: register(0)?,
-                value: pool_entry(constants, operand(1)?),
-            }),
-            Op::GetVar => Some(SimpleStep::Slot {
-                register: register(0)?,
-                slot: usize::try_from(*slot_map.get(operand(2)?)?).ok()?,
-            }),
-            Op::Guard => Some(SimpleStep::Guard {
-                symbol: pool_entry(constants, operand(0)?),
-                expected: pool_entry(constants, operand(1)?),
-            }),
-            Op::Arithmetic => Some(SimpleStep::Arithmetic {
-                register: register(1)?,
-                operator: ARITHS.get(operand(0)?)?.0,
-                left: register(2)?,
-                right: register(3)?,
-            }),
-            Op::Field => {
-                let name = pool_entry(constants, operand(2)?).car();
-                if !element_access::exact_field_name(Gc::adopt(name)) {
-                    return None;
-                }
-                Some(SimpleStep::Field {
-                    register: register(0)?,
-                    subject: register(1)?,
-                    name,
-                })
-            }
-            Op::Return => {
-                steps.push(SimpleStep::Return {
-                    register: register(0)?,
-                });
-                return Some(steps);
-            }
-            Op::Visible | Op::Fused | Op::Unfused => None,
-            _ => return None,
-        };
-        steps.extend(step);
-        at += INSTRUCTION_LENGTHS[(word as u32 & OP_MASK) as usize] as usize;
-    }
-    None
 }
 
 unsafe fn run(function: Sexp, code: Sexp, env: Sexp) -> R<Sexp> {
@@ -7965,17 +7825,16 @@ pub unsafe fn call_compiled(
     stepper: &mut Stepper,
     machine: &mut Machine<'_>,
     pc: usize,
-    given: Option<&[Option<Sexp>]>,
     enter: impl FnOnce(Sexp, usize, usize) -> R<Sexp>,
 ) -> StepEnd {
     let state = stepper.state(machine);
     if activity::hooks() != 0 {
         return step_call(stepper, pc);
     }
-    let mut planned = push_planned_frame(state, pc, given);
+    let mut planned = push_planned_frame(state, pc);
     if matches!(planned, Planned::Declined) {
         match plan_call(state, pc) {
-            Ok(true) => planned = push_planned_frame(state, pc, given),
+            Ok(true) => planned = push_planned_frame(state, pc),
             Ok(false) => {}
             Err(unwind) => {
                 state.exit = Err(unwind);
@@ -9488,7 +9347,7 @@ unsafe fn settle_simple_reference(
     if !code.has_gp(SIMPLE_ARGUMENT) || *register_address(header) != nil() {
         return None;
     }
-    let value = simple_value::<true>(code, function, header)?;
+    let value = simple_value(code, function, header)?;
     if activity::enabled() {
         activity::record(Counter::PromisesForced);
     }
@@ -9660,7 +9519,7 @@ unsafe fn enter_planned(state: &mut Activation<'_, '_>, at: usize) -> Option<usi
     if state.resume_base == NO_RESUMES {
         return None;
     }
-    match push_planned_frame(state, at, None) {
+    match push_planned_frame(state, at) {
         Planned::Declined => None,
         Planned::Left(references, result) => Some(call_fast_left(state, at, references, result)),
         Planned::Pushed(frame) => {
@@ -9726,11 +9585,7 @@ struct PlannedFrame {
 /// One copy serves every site and both tiers. Copies with a site's facts as constants execute
 /// as many instructions and miss the instruction cache more (`decisions/runtime.md`).
 #[inline(never)]
-unsafe fn push_planned_frame(
-    state: &mut Activation<'_, '_>,
-    at: usize,
-    given: Option<&[Option<Sexp>]>,
-) -> Planned {
+unsafe fn push_planned_frame(state: &mut Activation<'_, '_>, at: usize) -> Planned {
     let interp = &mut *state.interp;
     let heap = state.heap;
     let known = (*heap).known();
@@ -9819,19 +9674,6 @@ unsafe fn push_planned_frame(
     } else {
         (nil, 0)
     };
-    // The same test as the generic path's, with the callee's answer kept in the plan's row.
-    let eager = pool_constant(state, call_index + 2) != nil
-        && !conditions::calling_established(&interp.handlers)
-        && if (*row).effects_env == function.tag()
-            && (*row).effects_epoch == (*heap).binding_epoch()
-        {
-            (*row).flags & PLAN_EFFECT_FREE != 0
-        } else {
-            match site_effect_free(row, function) {
-                Ok(holds) => holds,
-                Err(unwind) => return Planned::Left(interp.references_used, Err(unwind)),
-            }
-        };
     let count = site_count - usize::from(spread) + dots_count;
     let args_start = interp.frame_args.len();
     interp.frame_args.reserve(count);
@@ -9847,11 +9689,7 @@ unsafe fn push_planned_frame(
     } else {
         compiled
     };
-    let first = cell;
     let mut written = 0;
-    // The positions of the arguments bound to values read now, which the callee's order of
-    // evaluation may still want as references.
-    let mut eager_args = 0u64;
     for index in 0..site_count {
         let expression = cell.car();
         let kind = *kinds.add(index);
@@ -9871,87 +9709,9 @@ unsafe fn push_planned_frame(
         let value = if kind == ARGUMENT_VALUE {
             expression
         } else {
-            let eager_value = if !eager
-                || kind < ARGUMENT_CODE
-                || written >= 64
-                || ((*row).never_eager & (1 << written) != 0
-                    && !syntax::testing::invariants_enabled())
-            {
-                None
-            } else if kind == ARGUMENT_CODE {
-                // Code that reads only the caller's slots computes the value the callee would
-                // force, since neither the callee nor the site's other arguments can assign.
-                if by_name || !expression.has_gp(SIMPLE_ARGUMENT) || activity::observers() != 0 {
-                    None
-                } else {
-                    // Rooted, because the arguments bound after it allocate. The caller rooted
-                    // what compiled code computed.
-                    match given.and_then(|given| given.get(index).copied().flatten()) {
-                        Some(value) => {
-                            if syntax::testing::invariants_enabled() {
-                                let computed = simple_value::<false>(
-                                    expression,
-                                    state.machine.function,
-                                    state.machine.header,
-                                );
-                                assert!(
-                                    computed.is_some_and(|computed| computed == value
-                                        || (computed.kind() == value.kind()
-                                            && matches!(
-                                                value.kind(),
-                                                SexpType::Integer | SexpType::Real
-                                            )
-                                            && computed.is_plain_scalar(value.kind(), nil)
-                                            && value.is_plain_scalar(value.kind(), nil)
-                                            && *computed.data().cast::<u64>()
-                                                == *value.data().cast::<u64>())),
-                                    "compiled code computed another value for an argument"
-                                );
-                            }
-                            Some(value)
-                        }
-                        None => {
-                            let value = simple_value::<false>(
-                                expression,
-                                state.machine.function,
-                                state.machine.header,
-                            );
-                            if let Some(value) = value {
-                                crate::heap().root(value);
-                            }
-                            value
-                        }
-                    }
-                }
-            } else if by_name {
-                effects::eager_argument(expression, caller_env)
-            } else if kind >= 0 {
-                let value = *state.header.add(1 + kind as usize);
-                if value == missing_value {
-                    None
-                } else if value == unbound {
-                    effects::eager_argument(expression, state.machine.function.tag())
-                } else if value.kind() == SexpType::Promise && value.car() != unbound {
-                    Some(value.car())
-                } else {
-                    Some(value)
-                }
-            } else {
-                effects::eager_argument(expression, state.machine.function.tag())
-            };
-            // A spread plan was matched for arguments that are all given, and a variable
-            // whose value is the empty argument reads as left out unless it stays a reference.
-            match eager_value.filter(|&value| !spread || value != missing_value) {
-                Some(value) => {
-                    eager_args |= 1 << written;
-                    value
-                }
-                None => match site_reference(interp, owner, caller_env, kind, expression) {
-                    Ok(reference) => reference,
-                    Err(unwind) => {
-                        return Planned::Left(references, Err(unwind));
-                    }
-                },
+            match site_reference(interp, owner, caller_env, kind, expression) {
+                Ok(reference) => reference,
+                Err(unwind) => return Planned::Left(references, Err(unwind)),
             }
         };
         args.add(written).write(Arg {
@@ -9974,112 +9734,6 @@ unsafe fn push_planned_frame(
         );
     }
     let formals = (shape.formals as usize).min(sources_len);
-    // With no blocked formal, and every formal some first read follows bound to a plain atomic
-    // value, `effects::demoted`'s shortcut demotes nothing and no argument goes into `...`.
-    let keeps = eager_args != 0
-        && (*row).flags & PLAN_UNBLOCKED != 0
-        && 'keeps: {
-            let mut reads = (*row).order_reads;
-            while reads != 0 {
-                let index = reads.trailing_zeros() as usize;
-                reads &= reads - 1;
-                if index >= sources_len {
-                    continue;
-                }
-                let source = *sources.add(index);
-                if source < 0 {
-                    if source != eval::LITERAL_DEFAULT {
-                        break 'keeps false;
-                    }
-                    continue;
-                }
-                let value = (*args.add(source as usize)).value;
-                if value == missing_value
-                    || value.is_object()
-                    || !matches!(
-                        value.kind(),
-                        SexpType::Logical
-                            | SexpType::Integer
-                            | SexpType::Real
-                            | SexpType::Complex
-                            | SexpType::String
-                            | SexpType::Raw
-                    )
-                {
-                    break 'keeps false;
-                }
-            }
-            true
-        };
-    if eager_args != 0 && (!keeps || syntax::testing::invariants_enabled()) {
-        // A formal's first read can follow R code (`effects::demoted`), and an argument
-        // that goes into `...` is read later, so either is demoted back to a reference.
-        let formal_sources = std::slice::from_raw_parts(sources, sources_len);
-        let demote = {
-            let read_now =
-                |source: i32| (0..64).contains(&source) && eager_args & (1 << source) != 0;
-            let (mut eager, mut lazy, mut objects, mut lists) = (0u32, 0u32, 0u32, 0u32);
-            let mut demote = 0u64;
-            for (index, &source) in formal_sources.iter().enumerate() {
-                if index >= formals || index >= effects::ORDERED_FORMALS {
-                    if read_now(source) {
-                        demote |= 1 << source;
-                    }
-                    continue;
-                }
-                let bit = 1 << index;
-                if source < 0 {
-                    if source != eval::LITERAL_DEFAULT {
-                        lazy |= bit;
-                    }
-                    continue;
-                }
-                if read_now(source) {
-                    eager |= bit;
-                }
-                let value = (*args.add(source as usize)).value;
-                if value.kind() == SexpType::Promise || value == missing_value {
-                    lazy |= bit;
-                } else if value.kind() == SexpType::Environment || value.is_object() {
-                    objects |= bit;
-                } else if !matches!(
-                    value.kind(),
-                    SexpType::Logical
-                        | SexpType::Integer
-                        | SexpType::Real
-                        | SexpType::Complex
-                        | SexpType::String
-                        | SexpType::Raw
-                ) {
-                    lists |= bit;
-                }
-            }
-            let mut demoted =
-                effects::demoted(effects::order_words(function), eager, lazy, objects, lists);
-            while demoted != 0 {
-                let index = demoted.trailing_zeros() as usize;
-                demoted &= demoted - 1;
-                demote |= 1 << formal_sources[index];
-            }
-            demote
-        };
-        assert!(
-            !keeps || demote == 0,
-            "the plan's order of evaluation keeps arguments the callee's demotes"
-        );
-        assert!(
-            eager_args & (*row).never_eager & !demote == 0,
-            "the plan's order of evaluation demotes arguments the callee's keeps"
-        );
-        if demote != 0
-            && let Err(unwind) = demote_arguments(
-                interp, args, demote, first, kinds, site_count, dots_count, caller_env, owner,
-            )
-        {
-            interp.frame_args.truncate(args_start);
-            return Planned::Left(references, Err(unwind));
-        }
-    }
     let mut dots = missing_value;
     for index in (formals..sources_len).rev() {
         let arg = *args.add(*sources.add(index) as usize);
@@ -10256,98 +9910,6 @@ unsafe fn uncompiled_argument(owner: usize, caller_env: Sexp, expression: Sexp) 
         }
         _ => eval::env_reference(caller_env, expression),
     }
-}
-
-/// Binds the arguments at the positions `demote` names to references, as a call that binds
-/// none to values does (`effects::demoted`). `first` is the site's first argument cell.
-#[cold]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn demote_arguments(
-    interp: &mut crate::Interp,
-    args: *mut Arg,
-    demote: u64,
-    first: Sexp,
-    kinds: *const i32,
-    site_count: usize,
-    dots_count: usize,
-    caller_env: Sexp,
-    owner: usize,
-) -> R<()> {
-    let mut cell = first;
-    let mut written = 0;
-    for index in 0..site_count {
-        let kind = *kinds.add(index);
-        if kind == ARGUMENT_DOTS {
-            written += dots_count;
-        } else {
-            if written < 64 && demote & (1 << written) != 0 {
-                (*args.add(written)).value =
-                    site_reference(interp, owner, caller_env, kind, cell.car())?;
-            }
-            written += 1;
-        }
-        cell = cell.cdr();
-    }
-    Ok(())
-}
-
-/// [`effects::effect_free`] for a call of `function` at the site of `row`, which keeps the
-/// answer for the next call of the same closure ([`PlanRow::effects_env`]).
-#[cold]
-#[inline(never)]
-unsafe fn site_effect_free(row: *mut PlanRow, function: Sexp) -> R<bool> {
-    let holds = effects::effect_free(function)?;
-    if holds {
-        // The callee's order of evaluation, kept so that a call need not reach it through the
-        // body's summary to learn that no argument it reads now is demoted.
-        let order = effects::order_words(function);
-        let (blocked, reads) = match order {
-            [blocked, reads, ..] => (*blocked as u32, *reads as u32),
-            _ => (u32::MAX, u32::MAX),
-        };
-        let ordered = (*row).sources_len as usize
-            <= ((*row).shape.formals as usize).min(effects::ORDERED_FORMALS);
-        let sources_len = (*row).sources_len as usize;
-        let sources = &interp().bytecode.call_plans.pool
-            [(*row).sources_at as usize..(*row).sources_at as usize + sources_len];
-        let formals = ((*row).shape.formals as usize).min(sources_len);
-        let mut never_eager = 0u64;
-        for (index, &source) in sources.iter().enumerate() {
-            let words = order.get(2 + 3 * index..2 + 3 * index + 3);
-            let always = index >= formals
-                || index >= effects::ORDERED_FORMALS
-                || match words {
-                    Some(&[_, plain, atomic]) => (plain | atomic) as u32 & effects::BLOCKED != 0,
-                    _ => true,
-                };
-            if always && (0..64).contains(&source) {
-                never_eager |= 1 << source;
-            }
-        }
-        (*row).never_eager = never_eager;
-        (*row).order_reads = reads;
-        (*row).flags = ((*row).flags & !PLAN_UNBLOCKED)
-            | if blocked == 0 && ordered {
-                PLAN_UNBLOCKED
-            } else {
-                0
-            };
-    }
-    // The answer holds for every later call of a closure with the same body and enclosure
-    // while the binding epoch stays: the body has no summary, or its proof is kept for that
-    // enclosure. A proof kept for the enclosure's home holds for the enclosure only while no
-    // function frame between them binds a name the body calls, which moves no epoch.
-    let summary = function.cdr().cdr().element(SUMMARY);
-    let keeps = summary == nil()
-        || CacheSlot::of(function.cdr(), values::ints(summary.element(0))[0] as usize).key()
-            == function.tag();
-    // Answering can collect, which frees a plan whose keys died, but not this one: its keys
-    // are the running code and the closure being called.
-    (*row).effects_env = if keeps { function.tag() } else { nil() };
-    (*row).effects_epoch = crate::heap().binding_epoch();
-    (*row).flags = ((*row).flags & !PLAN_EFFECT_FREE) | if holds { PLAN_EFFECT_FREE } else { 0 };
-    Ok(holds)
 }
 
 /// Where the dispatch loop goes on when [`call_fast`] could not enter its callee and the call
@@ -12207,15 +11769,6 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
             return Ok(Flow::Goto(next));
         }
         let arguments = closure_arguments(state, instruction, call)?;
-        // Binding a variable's value instead of a promise for it is invisible when the callee
-        // cannot assign anything nor run R code before forcing it, nor look at the promise
-        // (`substitute`, `missing`), and no handler can run R code in between. This path does
-        // not match arguments to formals before binding them, so it takes only a callee whose
-        // formals need no plain arguments ([`effects::settles_alone`]).
-        let eager = state.constants.element(instruction.operand(2) + 2) != nil()
-            && !effects::calling_handler_established()
-            && effects::effect_free(function)?
-            && effects::settles_alone(effects::order_words(function));
         if function == (*state.interp).do_call
             && let plans = &(*state.interp).bytecode.call_plans
             && let Some(&word) =
@@ -12247,7 +11800,6 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
                 function,
                 call,
                 arguments,
-                eager,
                 references,
             },
             generic_closure_call,
@@ -12297,7 +11849,6 @@ struct GenericClosureCall<'f, 'm, 'a> {
     function: Sexp,
     call: Sexp,
     arguments: Sexp,
-    eager: bool,
     references: u32,
 }
 
@@ -12315,7 +11866,6 @@ fn generic_closure_call<'s>(
         function,
         call,
         arguments,
-        eager,
         references,
     } = operands;
     // SAFETY: the frame holds the closure, the call and its compiled arguments for the
@@ -12335,19 +11885,20 @@ fn generic_closure_call<'s>(
         // it without an environment, and the callee finds its caller as the frame below its
         // own.
         let from_slots = state.in_slots()
-            && collect_slot_arguments(
-                context,
-                RunningFrame { state: &*state },
-                cells,
-                eager,
-                &mut args,
-            )?;
+            && collect_slot_arguments(context, RunningFrame { state: &*state }, cells, &mut args)?;
         let sys_parent = if from_slots {
             handles::null()
         } else {
             // The frame's header register holds the environment from here on.
             let environment = Local::adopt(state.env(Reify::Site(Site::GenericCallArguments))?);
-            environment_call_arguments(context, cells, environment, eager, &mut args)?
+            args.clear();
+            eval::collect_arguments::<{ eval::COMPILED }, _>(
+                context,
+                cells,
+                environment,
+                &mut args,
+            )?;
+            environment.value()
         };
         let value = if function.cdr().kind() == SexpType::Bytecode && in_place(state, function) {
             let entered = eval::apply_closure_entering(
@@ -12674,15 +12225,6 @@ struct PlanRow {
     owner: Sexp,
     formals: Sexp,
     body: Sexp,
-    /// The enclosure of the closure [`effects::effect_free`] last answered for at this site,
-    /// with the binding epoch it answered at ([`PlanRow::effects_epoch`]) and the answer
-    /// ([`PLAN_EFFECT_FREE`]): a closure with the same enclosure called again under the same
-    /// epoch gets the same answer without reading the proof
-    /// ([`site_effect_free`]). `NULL` when no answer is kept. Any collection
-    /// drops it, because the row does not keep the enclosure alive and its address can be
-    /// reused.
-    effects_env: Sexp,
-    effects_epoch: u64,
     /// The position of the site's call instruction in that code.
     site: u32,
     /// Where the plan's sources start in [`CallPlans::pool`]. The kinds of the site's
@@ -12695,14 +12237,6 @@ struct PlanRow {
     /// How many `for` loops the body has.
     loops: u16,
     flags: u8,
-    /// The formals some formal's first read follows ([`effects::order_words`]'s second word),
-    /// kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
-    order_reads: u32,
-    /// The positions of the arguments an effect-free callee's order of evaluation always
-    /// demotes to references ([`effects::demoted`]): those of formals whose first read can
-    /// follow R code whatever the arguments are, and those that go into `...`. A call binds
-    /// them to references without computing their values.
-    never_eager: u64,
 }
 
 /// How many plans a site keeps. A site that calls more closures than this replaces the plan it
@@ -12715,8 +12249,6 @@ fn free_row() -> PlanRow {
         owner: nil(),
         formals: nil(),
         body: nil(),
-        effects_env: nil(),
-        effects_epoch: 0,
         site: 0,
         sources_at: 0,
         sources_len: 0,
@@ -12724,16 +12256,12 @@ fn free_row() -> PlanRow {
         shape: eval::CallShape::default(),
         loops: 0,
         flags: 0,
-        order_reads: 0,
-        never_eager: 0,
     }
 }
 
 /// The [`PlanRow::flags`] bit set when [`call_fast`] may take the site's calls from a frame
 /// whose code runs on its slots.
 const PLAN_FAST: u8 = 2;
-/// The [`PlanRow::flags`] bit holding the answer [`PlanRow::effects_env`] is kept for.
-const PLAN_EFFECT_FREE: u8 = 4;
 /// The [`PlanRow::flags`] bit set when [`call_fast`] may take the site's calls from a frame
 /// that reads its variables by name, in its environment.
 const PLAN_FAST_BY_NAME: u8 = 8;
@@ -12749,10 +12277,6 @@ const PLAN_ANY_FAST: u8 = PLAN_FAST | PLAN_FAST_BY_NAME;
 /// [`CallPlans::pool`] holds the calling frame's `...` slot or -1 ([`SPREAD_SLOT`]), how many
 /// arguments `...` held ([`SPREAD_COUNT`]) and their names, two words each ([`tag_words`]).
 const PLAN_SPREAD: u8 = 16;
-/// The [`PlanRow::flags`] bit set when the effect-free callee's formals are all ordered and
-/// none is blocked, so that only the values of the formals in [`PlanRow::order_reads`] can
-/// demote an argument read when the call starts.
-const PLAN_UNBLOCKED: u8 = 32;
 
 const SPREAD_SLOT: usize = 0;
 const SPREAD_COUNT: usize = 1;
@@ -12870,7 +12394,6 @@ impl CallPlans {
                 } else {
                     0
                 },
-            ..free_row()
         };
         id
     }
@@ -12909,7 +12432,6 @@ impl CallPlans {
             if row.owner == nil() {
                 continue;
             }
-            row.effects_env = nil();
             if live(row.owner) && live(row.formals) && live(row.body) {
                 continue;
             }
@@ -13080,7 +12602,7 @@ unsafe fn call_do_call(
             } else {
                 state.env(Reify::Site(Site::DoCall))?
             };
-            match effects::resolve_function(symbol, start) {
+            match resolve_function(symbol, start) {
                 Some(found) => (found.function, symbol),
                 None => return Ok(None),
             }
@@ -13174,11 +12696,15 @@ unsafe fn settled_argument(state: &Activation<'_, '_>, expression: Sexp) -> R<Op
             }
             let found = if state.in_slots() {
                 handles::reading(|context| {
-                    slot_eager_value(context, RunningFrame { state }, Gc::adopt(expression))
+                    slot_value_or_promise(context, RunningFrame { state }, Gc::adopt(expression))
                         .map(|value| value.raw())
                 })
             } else {
-                effects::eager_argument(expression, state.env(Reify::Site(Site::DoCallArgument))?)
+                let environment = state.env(Reify::Site(Site::DoCallArgument))?;
+                handles::reading(|context| {
+                    eval::value_or_promise(context, Gc::adopt(expression), Gc::adopt(environment))
+                        .map(|value| value.raw())
+                })
             };
             match found {
                 Some(value) => value,
@@ -13897,14 +13423,12 @@ unsafe fn slot_builtin_args(
 
 /// [`eval::collect_arguments`] for a call from the running slot `frame`, without giving the
 /// frame an environment: a variable and compiled code pass as promises over the frame
-/// ([`eval::frame_promise`]), and `...` passes on what the frame's `...` slot holds. With
-/// `eager`, a variable passes its value as [`effects::eager_value`] allows. `false`, collecting
-/// nothing, when an argument needs the frame's environment, which is rare.
+/// ([`eval::frame_promise`]), and `...` passes on what the frame's `...` slot holds. `false`,
+/// collecting nothing, when an argument needs the frame's environment, which is rare.
 fn collect_slot_arguments<'s>(
     context: &mut Cx<'s>,
     frame: RunningFrame<'_, '_, '_>,
     arguments: Local<'s>,
-    eager: bool,
     args: &mut eval::CallArgs<'s>,
 ) -> R<bool> {
     args.clear();
@@ -13931,11 +13455,6 @@ fn collect_slot_arguments<'s>(
                 None
             } else if eval::dot_dot_position(symbol.read(context).name().bytes()).is_some() {
                 None
-            } else if let Some(value) = eager
-                .then(|| slot_eager_value(context, frame, symbol.read(context)))
-                .flatten()
-            {
-                Some(context.root(value))
             } else {
                 Some(eval::frame_promise(context, owner, expression)?.value())
             }
@@ -13959,26 +13478,6 @@ fn collect_slot_arguments<'s>(
         cursor = rest;
     }
     Ok(true)
-}
-
-/// The arguments of tier 0's generic closure call from a frame with the environment
-/// `environment` ([`eval::collect_arguments`]), which it returns as the callee's caller. Out of
-/// line, so that a call from slots saves no registers for it.
-#[inline(never)]
-fn environment_call_arguments<'s>(
-    context: &mut Cx<'s>,
-    cells: Local<'s>,
-    environment: Local<'s, Environment>,
-    eager: bool,
-    args: &mut eval::CallArgs<'s>,
-) -> R<Local<'s>> {
-    args.clear();
-    if eager {
-        eval::collect_arguments::<{ eval::EAGER }, _>(context, cells, environment, args)?;
-    } else {
-        eval::collect_arguments::<{ eval::COMPILED }, _>(context, cells, environment, args)?;
-    }
-    Ok(environment.value())
 }
 
 /// Whether the compiled argument `code` runs on its frame's slots: its code has a slot table.
@@ -14019,10 +13518,10 @@ fn collect_slot_dots<'s>(
     Ok(true)
 }
 
-/// [`effects::eager_value`] in the slot `frame`: the slot's value when `symbol` has a bound
+/// [`eval::value_or_promise`] in the slot `frame`: the slot's value when `symbol` has a bound
 /// slot, and otherwise the binding outside the frame. The frame has no environment, which
 /// would hold its variables instead of the slots.
-fn slot_eager_value<'c>(
+fn slot_value_or_promise<'c>(
     context: &'c Cx<'_>,
     frame: RunningFrame<'_, '_, '_>,
     symbol: Gc<'_, Symbol>,
@@ -14039,7 +13538,7 @@ fn slot_eager_value<'c>(
             });
         }
     }
-    effects::eager_value(
+    eval::value_or_promise(
         context,
         symbol,
         frame.function_environment(context).read(context),
@@ -14224,7 +13723,7 @@ unsafe fn slot_call_moving(
             let cells = context.root(Gc::adopt(arguments.cdr()));
             let mut others = eval::CallArgs::new();
             let frame = RunningFrame { state };
-            if !collect_slot_arguments(context, frame, cells, false, &mut others)? {
+            if !collect_slot_arguments(context, frame, cells, &mut others)? {
                 return Ok(false);
             }
             args.extend(handles::raw_arguments(&others).iter().copied());
@@ -14638,7 +14137,12 @@ unsafe fn op_namespace(state: &mut Activation<'_, '_>, instruction: Instruction)
     let slot = instruction.operand(4);
     let cache = state.cache;
     let cached = if *cache.epochs.add(slot) == namespace_stamp(package, symbol) {
-        bound_value(*cache.slots.add(slot * 2 + 1))
+        let cell = *cache.slots.add(slot * 2 + 1);
+        if cell == nil() || cell.has_gp(gp::ACTIVE_BINDING) {
+            None
+        } else {
+            settled_value(cell.cdr())
+        }
     } else {
         None
     };
@@ -14677,17 +14181,14 @@ unsafe fn namespace_stamp(package: Sexp, symbol: Sexp) -> u64 {
         .wrapping_add(heap.lookup_stamp(symbols.exports))
 }
 
-/// The value a binding cell holds when reading it needs no evaluation: not an active binding,
-/// an unforced promise, or a missing or unbound value.
+/// The value of a binding's `content`, unless it is an unforced promise, missing or unbound.
 #[inline(always)]
-unsafe fn bound_value(cell: Sexp) -> Option<Sexp> {
-    if cell == nil() || cell.has_gp(gp::ACTIVE_BINDING) {
-        return None;
-    }
-    let mut value = cell.cdr();
-    if value.kind() == SexpType::Promise {
-        value = value.car();
-    }
+unsafe fn settled_value(content: Sexp) -> Option<Sexp> {
+    let value = if content.kind() == SexpType::Promise {
+        content.car()
+    } else {
+        content
+    };
     (value != unbound() && value != missing_arg()).then_some(value)
 }
 
@@ -14742,18 +14243,12 @@ unsafe fn op_guard(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
     {
         return Ok(Flow::Next);
     }
-    let found = if instruction.operand(3) == 0 {
-        lookup_enclosing_function(symbol, enclosure, state.cache, slot)
+    let scope = if instruction.operand(3) == 0 {
+        enclosure
     } else {
-        lookup_function(
-            symbol,
-            state.env(Reify::Site(Site::FunctionGuard))?,
-            state.cache,
-            slot,
-            unbound(),
-        )
+        state.env(Reify::Site(Site::FunctionGuard))?
     };
-    if !matches!(found, Ok(function) if function == expected) {
+    if settled_function(symbol, scope, state.cache, slot) != Some(expected) {
         return Ok(Flow::Goto(instruction.operand(4)));
     }
     Ok(Flow::Next)
@@ -14844,6 +14339,9 @@ unsafe fn op_fused(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
     if program == nil() {
         return Ok(Flow::Next);
     }
+    // The pass forces arguments, whose code may run this same instruction until it gives up and
+    // drops the program that this activation is still reading.
+    crate::heap().root(program);
     let words = values::ints_mut(program);
     match fused_pass(state, instruction, words)? {
         Some(value) => {
@@ -17108,7 +16606,7 @@ unsafe fn lookup_outside(
     }
     activity::count(Counter::LookupMisses);
     let _activity = activity::enter(Activity::Lookup, 0);
-    if let Some(cell) = resolve(symbol, enclosure, false)? {
+    if let Some(cell) = resolve(symbol, enclosure, false) {
         fill_cache(symbol, enclosure, cell, cache, slot);
     }
     holding(held, || {
@@ -17174,14 +16672,11 @@ unsafe fn lookup_function_outside(
     slot: usize,
     call: Sexp,
 ) -> R<Sexp> {
-    if let Some(cell) = cached_cell(symbol, enclosure, cache, slot) {
-        let mut value = cell.cdr();
-        if value.kind() == SexpType::Promise && value.car() != unbound() {
-            value = value.car();
-        }
-        if values::is_function(value) {
-            return Ok(value);
-        }
+    if let Some(cell) = cached_cell(symbol, enclosure, cache, slot)
+        && let Some(function) =
+            settled_value(cell.cdr()).filter(|value| values::is_function(*value))
+    {
+        return Ok(function);
     }
     lookup_function_missed(symbol, env, enclosure, cache, slot, call)
 }
@@ -17198,34 +16693,60 @@ unsafe fn lookup_function_missed(
 ) -> R<Sexp> {
     activity::count(Counter::LookupMisses);
     // The frames between `env` and `enclosure` do not bind `symbol`, so the cell `resolve`
-    // finds, which holds a function (forced, if it was a promise), is the answer.
-    if let Some(cell) = resolve(symbol, enclosure, true)? {
+    // finds, which holds a function, is the answer.
+    if let Some(cell) = resolve(symbol, enclosure, true) {
         fill_cache(symbol, enclosure, cell, cache, slot);
-        let mut value = cell.cdr();
-        if value.kind() == SexpType::Promise {
-            value = value.car();
-        }
-        if values::is_function(value) {
-            return Ok(value);
+        if let Some(function) =
+            settled_value(cell.cdr()).filter(|value| values::is_function(*value))
+        {
+            return Ok(function);
         }
     }
     eval::find_called_fun(symbol, env, call)
 }
 
-/// [`lookup_function`] for a symbol the frame cannot bind, walking from the frame's `enclosure`
-/// so the frame itself is neither needed nor probed. The cache is filled under the same first
-/// environment that is not a function frame as the guard's fast path reads it under.
-#[inline(always)]
-unsafe fn lookup_enclosing_function(
+/// The function a call of `symbol` from `scope` finds, when finding it runs no R code. `None`
+/// when a binding on the way is active or an unforced promise: the call that runs when a guard
+/// fails looks the function up again, and R code must see one lookup.
+#[inline(never)]
+unsafe fn settled_function(
     symbol: Sexp,
-    enclosure: Sexp,
+    mut scope: Sexp,
     cache: LookupCache,
     slot: usize,
-) -> R<Sexp> {
-    match outside_function_frames(symbol, enclosure, &mut *cache.hints.add(slot)) {
-        Ok(outside) => lookup_function_outside(symbol, enclosure, outside, cache, slot, unbound()),
-        Err(_) => eval::find_called_fun(symbol, enclosure, unbound()),
+) -> Option<Sexp> {
+    let hint = &mut *cache.hints.add(slot);
+    if let Ok(outside) = outside_function_frames(symbol, scope, hint) {
+        if let Some(cell) = resolve(symbol, outside, true) {
+            fill_cache(symbol, outside, cell, cache, slot);
+            return settled_value(cell.cdr());
+        }
+        scope = outside;
     }
+    // A function lookup skips a binding of any other value.
+    let heap = crate::heap();
+    while scope != heap.known().empty_env && scope != heap.known().nil {
+        let mut content = None;
+        if scope.has_gp(gp::SLOT_FRAME) {
+            content = eval::slot_binding(scope, symbol, true);
+        }
+        if content.is_none()
+            && let Some(cell) = heap.frame_cell(scope, symbol)
+        {
+            if cell.has_gp(gp::ACTIVE_BINDING) {
+                return None;
+            }
+            content = Some(cell.cdr());
+        }
+        if let Some(content) = content {
+            let value = settled_value(content)?;
+            if values::is_function(value) {
+                return Some(value);
+            }
+        }
+        scope = scope.enclosure();
+    }
+    None
 }
 
 /// Where a function frame binds a symbol ([`outside_function_frames`]).
@@ -17307,44 +16828,69 @@ impl LookupCache {
     }
 }
 
-/// One of a code object's inline caches, used whole for something other than a lookup: a key
-/// held weakly, a value, and a stamp of the caller's choosing.
-#[derive(Clone, Copy)]
-pub(crate) struct CacheSlot {
-    cache: LookupCache,
-    slot: usize,
+/// A function lookup that compiled code or a do.call site assumes still resolves as it did when
+/// it was made.
+#[derive(Clone, Debug)]
+pub struct Speculation {
+    pub symbol: Sexp,
+    /// The environment the lookup starts from, which differs from the compiled body's enclosure
+    /// for a function an inlined closure looks up from its own environment.
+    pub env: Sexp,
+    /// The binding cell the lookup found.
+    pub cell: Sexp,
+    pub function: Sexp,
 }
 
-impl CacheSlot {
-    pub(crate) unsafe fn of(code: Sexp, slot: usize) -> Self {
-        CacheSlot {
-            cache: LookupCache::of(code),
-            slot,
+/// The closure a variable lookup of `symbol` from `start` finds when it is a function, without
+/// forcing a promise or calling an active binding. A lookup that passes a binding holding a
+/// non-function is `None`, because that binding could later hold a function without moving any
+/// epoch or stamp: only the binding found is watched.
+pub unsafe fn resolve_function(symbol: Sexp, start: Sexp) -> Option<Speculation> {
+    let heap = crate::heap();
+    let known = heap.known();
+    let mut env = start;
+    while env != known.empty_env && env != known.nil {
+        // From the global environment on, the walk is the search path, whose first binding the
+        // heap keeps per symbol under a stamp: walking the attached packages' frames costs about
+        // 2,000 instructions, and the typed core's argument reads resolve a head on every call.
+        let cell = if env == known.global_env {
+            Some(heap.global_cell(symbol)?.0)
+        } else {
+            heap.frame_cell(env, symbol)
+        };
+        if let Some(cell) = cell {
+            if cell.has_gp(gp::ACTIVE_BINDING) {
+                return None;
+            }
+            let mut value = cell.cdr();
+            if value.kind() == SexpType::Promise {
+                if value.car() == unbound() {
+                    return None;
+                }
+                value = value.car();
+            }
+            if !values::is_function(value) {
+                return None;
+            }
+            return Some(Speculation {
+                symbol,
+                env: start,
+                cell,
+                function: value,
+            });
         }
+        env = env.enclosure();
     }
+    None
+}
 
-    pub(crate) unsafe fn key(self) -> Sexp {
-        *self.cache.slots.add(self.slot * 2)
+/// The name of the base builtin `function`, when `symbol` names it.
+pub unsafe fn base_builtin(function: Sexp, symbol: Sexp) -> Option<&'static str> {
+    if !matches!(function.kind(), SexpType::Builtin | SexpType::Special) {
+        return None;
     }
-
-    pub(crate) unsafe fn value(self) -> Sexp {
-        *self.cache.slots.add(self.slot * 2 + 1)
-    }
-
-    pub(crate) unsafe fn stamp(self) -> u64 {
-        *self.cache.epochs.add(self.slot)
-    }
-
-    pub(crate) unsafe fn set_stamp(self, stamp: u64) {
-        *self.cache.epochs.add(self.slot) = stamp;
-    }
-
-    pub(crate) unsafe fn fill(self, key: Sexp, value: Sexp, stamp: u64) {
-        let heap = crate::heap();
-        heap.set_element(self.cache.caches, self.slot * 2, key);
-        heap.set_element(self.cache.caches, self.slot * 2 + 1, value);
-        self.set_stamp(stamp);
-    }
+    let name = eval::builtin_def(function).ok()?.name;
+    (*symbol_name(symbol) == *name).then_some(name)
 }
 
 #[inline(always)]
@@ -17372,39 +16918,38 @@ unsafe fn fill_cache(symbol: Sexp, enclosure: Sexp, cell: Sexp, cache: LookupCac
 
 /// The cell a lookup from `enclosure` finds, when the result can be cached: the walk passes no
 /// function frame (whose bindings come and go without moving the epoch) and, for a function
-/// lookup, skips no binding (which could later start holding a function).
-unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> R<Option<Sexp>> {
+/// lookup, stops at a function without skipping a binding (which could later start holding one)
+/// or forcing a promise.
+unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> Option<Sexp> {
     let heap = crate::heap();
     let empty = heap.known().empty_env;
     while env != empty {
         // A walk past the namespace registry fails, which the uncached lookup reports.
         if env.has_gp(gp::FUNCTION_FRAME) || env == heap.known().nil {
-            return Ok(None);
+            return None;
         }
         let cell = if env == heap.known().global_env {
             match heap.global_cell(symbol) {
                 Some((cell, true)) => Some(cell),
-                _ => return Ok(None),
+                _ => return None,
             }
         } else {
             heap.frame_cell(env, symbol)
         };
         if let Some(cell) = cell {
             if cell.has_gp(gp::ACTIVE_BINDING) {
-                return Ok(None);
+                return None;
             }
             if !function {
-                return Ok(Some(cell));
+                return Some(cell);
             }
-            let mut value = cell.cdr();
-            if value.kind() == SexpType::Promise {
-                value = eval::force_promise(value)?;
-            }
-            return Ok(values::is_function(value).then_some(cell));
+            return settled_value(cell.cdr())
+                .filter(|value| values::is_function(*value))
+                .map(|_| cell);
         }
         env = env.enclosure();
     }
-    Ok(None)
+    None
 }
 
 // The `compiler` package's internals.
