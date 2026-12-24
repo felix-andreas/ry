@@ -10,6 +10,7 @@ use {
     crate::{
         Error, Result,
         factor::{self, Levels},
+        kernel::fill_rows,
     },
     polars::prelude::{
         BooleanChunked, DataType, Float64Chunked, Int32Chunked, Int64Chunked, IntoSeries,
@@ -17,7 +18,6 @@ use {
     },
     polars_arrow::{array::PrimitiveArray, bitmap::Bitmap, datatypes::ArrowDataType},
     polars_buffer::{Buffer, SharedStorage},
-    rayon::prelude::*,
     std::sync::Arc,
 };
 
@@ -134,13 +134,10 @@ pub fn to_series(name: PlSmallStr, vector: RVector) -> Result<Series> {
                 return Err(Error::Query(format!("factor code {code} has no level")));
             }
             let valid = validity(&codes, |code| *code != NA_INTEGER);
-            let codes = codes
-                .par_iter()
-                .map(|code| match *code {
-                    NA_INTEGER => 0,
-                    code => (code - 1) as u32,
-                })
-                .collect();
+            let codes = fill_rows(codes.len(), |row| match codes[row] {
+                NA_INTEGER => 0,
+                code => (code - 1) as u32,
+            });
             factor::from_codes(name, Arc::new(table), codes, valid)
         }
     })

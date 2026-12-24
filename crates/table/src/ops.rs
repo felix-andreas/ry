@@ -13,7 +13,7 @@ use {
         factor::{self, Levels},
         io::write_double,
         kernel::{
-            CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
+            CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill, fill_rows,
             gather_column, pack_map, pack_rows, sort, tasks, update_chunks,
         },
         query::{Aggregate, Executed, Output, Query, Select, Warning, build, execute},
@@ -1947,14 +1947,6 @@ fn ordered_bits(value: f64) -> u64 {
     } else {
         bits | (1 << 63)
     }
-}
-
-fn fill_rows<R: Send>(length: usize, value: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    fill(length, |start, out| {
-        for (offset, slot) in out.iter_mut().enumerate() {
-            slot.write(value(start + offset));
-        }
-    })
 }
 
 /// The type a column stacked from these pieces takes: the widest of logical, integer, double and

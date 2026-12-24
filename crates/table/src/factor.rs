@@ -14,7 +14,7 @@
 use {
     crate::{
         Error, Result,
-        kernel::{CodeValues, Codes, Shared, gather_values},
+        kernel::{CodeValues, Codes, Shared, fill_rows, gather_values, tasks},
     },
     foldhash::fast::FixedState,
     hashbrown::HashTable,
@@ -505,11 +505,7 @@ pub fn from_codes(
             name,
             PrimitiveArray::new(
                 ArrowDataType::UInt8,
-                codes
-                    .par_iter()
-                    .map(|code| *code as u8)
-                    .collect::<Vec<_>>()
-                    .into(),
+                fill_rows(codes.len(), |row| codes[row] as u8).into(),
                 validity,
             ),
         )
@@ -518,11 +514,7 @@ pub fn from_codes(
             name,
             PrimitiveArray::new(
                 ArrowDataType::UInt16,
-                codes
-                    .par_iter()
-                    .map(|code| *code as u16)
-                    .collect::<Vec<_>>()
-                    .into(),
+                fill_rows(codes.len(), |row| codes[row] as u16).into(),
                 validity,
             ),
         )
@@ -593,24 +585,21 @@ pub fn text(column: &Column) -> Result<Column> {
         };
         // A column without rows still gets one empty chunk: Polars rejects a column that has
         // none when it rechunks or concatenates it.
-        let pieces: Vec<Utf8ViewArray> = (0..rows.div_ceil(TASK).max(1))
-            .into_par_iter()
-            .map(|task| {
-                let start = task * TASK;
-                let end = (start + TASK).min(rows);
-                let mut strings = MutableBinaryViewArray::<str>::with_capacity(end - start);
-                let mut cursor = Cursor::new(levels);
-                for row in start..end {
-                    let rank = valid(row).then(|| levels.rank(code(row))).flatten();
-                    cursor.seek(rank.unwrap_or(levels.len()));
-                    match cursor.current() {
-                        Some(label) => strings.push_value(String::from_utf8_lossy(label)),
-                        None => strings.push_null(),
-                    }
+        let pieces: Vec<Utf8ViewArray> = tasks(rows, rows.div_ceil(TASK).max(1), |task| {
+            let start = task * TASK;
+            let end = (start + TASK).min(rows);
+            let mut strings = MutableBinaryViewArray::<str>::with_capacity(end - start);
+            let mut cursor = Cursor::new(levels);
+            for row in start..end {
+                let rank = valid(row).then(|| levels.rank(code(row))).flatten();
+                cursor.seek(rank.unwrap_or(levels.len()));
+                match cursor.current() {
+                    Some(label) => strings.push_value(String::from_utf8_lossy(label)),
+                    None => strings.push_null(),
                 }
-                strings.freeze()
-            })
-            .collect();
+            }
+            strings.freeze()
+        });
         return Ok(StringChunked::from_chunk_iter(column.name().clone(), pieces).into_column());
     }
     let labels = levels.labels()?;
@@ -639,10 +628,7 @@ fn gather_views<T: Copy + Into<u32> + Send + Sync>(views: &[View], codes: &[T]) 
     };
     // A missing row's code may be any value, so it is clamped to a level; its validity bit hides
     // the label.
-    let rows: Vec<u32> = codes
-        .par_iter()
-        .map(|code| (*code).into().min(last as u32))
-        .collect();
+    let rows = fill_rows(codes.len(), |row| codes[row].into().min(last as u32));
     gather_values(views, &rows)
 }
 

@@ -1688,6 +1688,15 @@ where
     }
 }
 
+/// One value per row, computed by `value`.
+pub(crate) fn fill_rows<R: Send>(length: usize, value: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    fill(length, |start, out| {
+        for (offset, slot) in out.iter_mut().enumerate() {
+            slot.write(value(start + offset));
+        }
+    })
+}
+
 /// What `run` gives for each of `count` tasks, in their order. The tasks share the work of `rows`
 /// rows: they run in parallel, or one after another on the calling thread when the rows are too
 /// few to pay for that.
