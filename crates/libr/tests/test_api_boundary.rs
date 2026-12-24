@@ -155,16 +155,23 @@ fn calling_error_handler_runs_before_the_stack_unwinds() {
 /// native code clears them.
 #[test]
 fn set_levels_keeps_the_marks_of_symbols_bindings_and_environments() {
+    const BINDING: &str = "list2env(list(bound = 1), new.env())";
     let r = r_with_base();
     for (code, marks) in [
         (
             "quote(marked)",
             gp::WATCHED | gp::BOUND_ELSEWHERE | gp::DISPATCH_VARIABLE,
         ),
-        ("pairlist(1)", gp::WATCHED | gp::TYPED_DEFINITION),
+        ("pairlist(1)", gp::TYPED_DEFINITION),
+        ("quote(f(1))", gp::TYPED_DEFINITION),
         ("new.env()", gp::DETACHED | gp::ENCLOSING),
+        (BINDING, gp::WATCHED),
     ] {
-        let object = r.eval_text(code).expect(code);
+        let mut object = r.eval_text(code).expect(code);
+        if code == BINDING {
+            r.keep(object);
+            object = unsafe { (r.api().R_findVarLocInFrame)(object, r.symbol("bound")) };
+        }
         let levels = || unsafe { (r.api().LEVELS)(object) };
         // SAFETY: both types are the address of the same live object.
         unsafe {

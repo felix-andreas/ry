@@ -70,9 +70,7 @@ Leads to fold into the rework:
 
 Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
 
-- **`n <- 5` at top level becomes an `I64`** in a file that uses ry syntax anywhere, so `seq_len(n)` fails at run time and `ry check` is silent. Untyped top-level code must keep R's types. First, because it breaks plain R code.
 - **An R argument that stays lazy drops the callee to the interpreter silently**, as `f(g(1))` from R code where `f` runs other code before it reads the parameter. `RY_TYPED_LOG=1` names it and `ry check` does not.
-- **A conversion passed inline drops the typed callee to the interpreter**, 40x slower: `prefix(List.from_r(x), size)`. Force such arguments in order at the boundary. Where a call cannot be compiled, `ry check` says so at the call.
 - **A small DataFrame pipeline costs 17x base R** (filter, group, sum and sort over 500 rows: 0.35 ms against 0.02 ms for `rowsum`). Target: 2x.
 - Accepted, then wrong at run time: an expression bound to a name or returned from a function is not checked where a verb uses it, and the result of `DataFrame.pivot` passes as any table type.
 - Rejected but valid: a list literal whose items have one type (a nominal record's field beside a binding typed by an alias; the message prints the same type twice), `DataFrame.join` on two keys, `DataFrame.concat` of a list, a record update from `Box<T>` to `Box<U>`, and tags in the tuples of a list literal. A check of one file reports "defined recursively" on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class.
@@ -159,7 +157,6 @@ Each has a pinned fixture that shows the wrong output.
 
 - **One collector design instead of three.** Generational tracing with cards, two old generations, and reference counts with five bookkeeping sets run together. Target: tracing alone decides liveness, and a count only answers "may this be modified in place". Objects do not move, and finalizers keep the timing that the oracle pins. The costs it removes:
   - A young collection costs 1.14M instructions whatever is young: `StringTable::remove_dead` 352K, `sweep_page` 345K, a hash table walk 297K. This makes `RY_GC_STRESS=young` quadratic.
-  - A full collection of a large heap takes 0.2 s. lgr's finalizers call `gc()` once per logger, so each code base's suite spends 36 to 37 s on exit, 22 to 34% of the session (`decisions/runtime.md`, "Side by side with GNU R").
   - `count_written_elements` is 8 to 10% of two application programs: a count per string of a gathered column, and about 150 instructions for each fresh 5-element list.
 - Every minor collection marks all entries of the S3 method cache.
 - A cleared register keeps its object until the frame returns, so a finalizer can run later than in GNU R. Liveness maps per safepoint would fix it.

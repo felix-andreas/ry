@@ -413,13 +413,15 @@ impl Space {
         } else {
             self.promote_bits
         };
+        let tenured = promote & gc_bits::TENURED != 0;
         // Avoid dirtying the cache line when already promoted (common during major GC).
         if bits & promote != promote {
             object.set_gc_bit(promote, true);
+        } else if !tenured && bits & gc_bits::TENURED != 0 {
+            object.set_gc_bit(gc_bits::TENURED, false);
         }
         let cells = vector_cells(object);
         self.marked_vector_cells += cells;
-        let tenured = promote & gc_bits::TENURED != 0;
         if tenured {
             self.tenured_vector_cells += cells;
         }
@@ -496,6 +498,10 @@ impl Space {
 
     pub fn clear_marks(&mut self) {
         self.marks.fill([0; BITMAP_WORDS]);
+    }
+
+    pub fn forget_tenured(&mut self) {
+        self.tenured.fill([0; BITMAP_WORDS]);
     }
 
     pub fn unmark_untenured(&mut self) {

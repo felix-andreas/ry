@@ -379,6 +379,8 @@ pub(crate) struct WeakRefObject {
     pub finalizer: Cell<Sexp>,
     pub c_finalizer: Cell<usize>,
     pub finalize_on_exit: Cell<bool>,
+    /// Its place in the order of registration, which decides the order finalizers run in.
+    pub registration: Cell<u64>,
 }
 
 #[repr(C)]
@@ -689,6 +691,7 @@ impl Sexp {
             get pub weak_finalizer: finalizer -> Sexp;
             get pub weak_c_finalizer: c_finalizer -> usize;
             get pub weak_finalize_on_exit: finalize_on_exit -> bool;
+            get pub(crate) weak_registration: registration -> u64;
         }
         PrimitiveObject => {
             get pub primitive_index: index -> u32;

@@ -192,6 +192,9 @@ pub struct Heap {
     weak_refs: Vec<Sexp>,
     /// Weak references whose keys died, kept alive with their keys until their finalizers run.
     ready_to_finalize: Vec<Sexp>,
+    /// The object whose finalizer [`Heap::take_ready_finalizer`] gave out last.
+    finalizing: Option<Sexp>,
+    registrations: u64,
     /// The weak-pair lists the current collection reached, cleared of dead keys after marking.
     weak_pairs: Vec<Sexp>,
     mark_stack: Vec<Sexp>,
@@ -247,6 +250,15 @@ pub struct Heap {
     /// Set while [`GcStress::Young`] runs an intermediate collection that ages its survivors
     /// only into the younger old generation.
     keep_untenured: bool,
+    /// What each explicit full collection leaves true while this is false: every tenured object
+    /// is reachable, by a path of tenured objects from a root that lasts (a symbol, a global or a
+    /// preserved object). A tenured object losing a reference to a tenured one may end that, and
+    /// so may a collection that tenures by age.
+    tenured_uncertain: bool,
+    /// Whether tracing is on the paths described above. It stops at an object that is not
+    /// tenured, and at one with a finalizer, which goes to `deferred`.
+    tracing_lasting: bool,
+    deferred: Vec<Sexp>,
     /// Whether the collection in progress is intermediate or major, whose tracing must notice a
     /// tenured object left pointing at a younger child.
     deeper: bool,
@@ -480,6 +492,18 @@ pub struct Marker<'a> {
     space: Option<&'a mut Space>,
     /// Whether a minor collection is marking ([`Marker::is_minor`]).
     minor: bool,
+}
+
+/// How a collection chooses what joins the oldest generation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// What survived one collection before.
+    ByAge,
+    /// Of those, what the roots that last reach ([`Heap::tenured_uncertain`]).
+    Lasting,
+    /// The same, taking the tenured objects as reached, because none lost a reference since the
+    /// last full collection.
+    Repeated,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -945,6 +969,8 @@ impl Heap {
             expect_dead: Vec::new(),
             weak_refs: Vec::new(),
             ready_to_finalize: Vec::new(),
+            finalizing: None,
+            registrations: 0,
             weak_pairs: Vec::new(),
             mark_stack: Vec::new(),
             binding_epoch: 0,
@@ -987,6 +1013,9 @@ impl Heap {
             stress_rng,
             stress_countdown: 0,
             keep_untenured: false,
+            tenured_uncertain: true,
+            tracing_lasting: false,
+            deferred: Vec::new(),
             deeper: false,
             pause_log: open_pause_log(),
             namespace_loads: 0,
@@ -1618,10 +1647,10 @@ impl Heap {
                     bits | (value.as_ptr() as usize ^ empty.as_ptr() as usize)
                 });
                 if differs != 0 {
-                    self.release_dropped(chunk);
+                    self.release_dropped(vector, chunk);
                 }
             }
-            self.release_dropped(remainder);
+            self.release_dropped(vector, remainder);
         }
         vector.set_length(length);
     }
@@ -1629,12 +1658,15 @@ impl Heap {
     /// Clears the slots a shrinking vector drops and releases what they held. Nil's count is
     /// pinned, and the blank string is a rooted global that no release can reclaim, so neither
     /// is released.
-    unsafe fn release_dropped(&mut self, slots: &mut [Sexp]) {
+    unsafe fn release_dropped(&mut self, vector: Sexp, slots: &mut [Sexp]) {
         let (nil, blank) = (self.known.nil, self.known.blank_string);
         for slot in slots {
             let dropped = std::mem::replace(slot, nil);
-            if dropped != nil && dropped != blank && dropped.release_reference() {
-                self.note_zero(dropped);
+            if dropped != nil && dropped != blank {
+                self.note_loss(vector, dropped);
+                if dropped.release_reference() {
+                    self.note_zero(dropped);
+                }
             }
         }
     }
@@ -1853,6 +1885,8 @@ impl Heap {
         payload.finalizer.set(finalizer);
         payload.c_finalizer.set(c_finalizer);
         payload.finalize_on_exit.set(finalize_on_exit);
+        self.registrations += 1;
+        payload.registration.set(self.registrations);
         // The fields are traced specially but count like any other, so a frame that is a
         // finalizer's key is not released when its call returns (`release_frame`).
         key.increment_refcount();
@@ -1990,6 +2024,7 @@ impl Heap {
             self.write_barrier(record, handle);
         }
         if let Some(old) = old {
+            self.note_loss(record, old);
             old.decrement_refcount();
         }
         record.set_record_slot_unbarriered(index, slot);
@@ -2207,8 +2242,29 @@ impl Heap {
         self.write_barrier(parent, new);
     }
 
+    /// Records that `parent` gives up a reference to `old`, counted or not. Only between tenured
+    /// objects does it matter ([`Heap::tenured_uncertain`]).
+    #[inline(always)]
+    unsafe fn note_loss(&mut self, parent: Sexp, old: Sexp) {
+        if parent.gc_bits() & old.gc_bits() & gc_bits::TENURED != 0 {
+            self.note_tenured_loss(parent, old);
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn note_tenured_loss(&mut self, parent: Sexp, old: Sexp) {
+        let weak = parent.kind() == SexpType::List && parent.flags() & flag_bits::WEAK_PAIRS != 0;
+        // The immortal values that slots hold while empty.
+        let empty = matches!(old.kind(), SexpType::Nil | SexpType::Symbol)
+            || self.known.all().contains(&old);
+        if !weak && !empty {
+            self.tenured_uncertain = true;
+        }
+    }
+
     #[inline(always)]
     unsafe fn count_store(&mut self, parent: Sexp, old: Sexp, new: Sexp) {
+        self.note_loss(parent, old);
         if parent.flags() & flag_bits::UNTRACKED == 0 {
             new.increment_refcount();
             if old.release_reference() {
@@ -2233,6 +2289,8 @@ impl Heap {
     /// and `set_tag` would with one barrier check: the environment is replaced by the immortal
     /// `nil`, which needs no count or barrier.
     pub unsafe fn settle_promise(&mut self, promise: Sexp, value: Sexp) {
+        self.note_loss(promise, promise.car());
+        self.note_loss(promise, promise.tag());
         if promise.flags() & flag_bits::UNTRACKED == 0 {
             value.increment_refcount();
             let old = promise.car();
@@ -2254,6 +2312,7 @@ impl Heap {
     /// environment field from call to call.
     #[inline(always)]
     pub unsafe fn settle_promise_value(&mut self, promise: Sexp, value: Sexp) {
+        self.note_loss(promise, promise.car());
         if promise.flags() & flag_bits::UNTRACKED == 0 {
             value.increment_refcount();
             let old = promise.car();
@@ -2288,6 +2347,7 @@ impl Heap {
     pub unsafe fn unsettle_promise(&mut self, promise: Sexp) {
         let unbound = self.known.unbound;
         let old = promise.car();
+        self.note_loss(promise, old);
         promise.set_car_unbarriered(unbound);
         if promise.flags() & flag_bits::UNTRACKED == 0 && old.release_reference() {
             self.note_zero(old);
@@ -2338,6 +2398,7 @@ impl Heap {
         }
         for offset in 0..count {
             let value = from.stored_element(from_start + offset);
+            self.note_loss(to, to.stored_element(to_start + offset));
             if tracked
                 && !(to.gc_bits() & gc_bits::ESCAPED != 0 && self.count_escaped_store(to, value))
             {
@@ -2396,6 +2457,7 @@ impl Heap {
             to.set_flag(flag_bits::INERT_ELEMENTS, false);
         }
         from.set_length(0);
+        self.tenured_uncertain |= from.gc_bits() & gc_bits::TENURED != 0;
         self.range_barrier(to, 0, count);
     }
 
@@ -2436,7 +2498,9 @@ impl Heap {
         if vector.has_inert_elements() && !inert_element(value) {
             vector.set_flag(flag_bits::INERT_ELEMENTS, false);
         }
-        if !(vector.gc_bits() & gc_bits::ESCAPED != 0 && self.count_escaped_store(vector, value)) {
+        if vector.gc_bits() & gc_bits::ESCAPED != 0 && self.count_escaped_store(vector, value) {
+            self.note_loss(vector, vector.stored_element(index));
+        } else {
             self.count_store(vector, vector.stored_element(index), value);
         }
         self.element_barrier(vector, index, value);
@@ -2454,6 +2518,7 @@ impl Heap {
         debug_assert!(vector.kind() == SexpType::String && !vector.is_altrep());
         debug_assert!(value.kind() == SexpType::Char);
         self.verify_store(vector, value);
+        self.note_loss(vector, vector.stored_element(index));
         if vector.flags() & flag_bits::UNTRACKED == 0 {
             value.increment_refcount();
             vector.stored_element(index).decrement_refcount();
@@ -2542,8 +2607,8 @@ impl Heap {
     /// receives one is remembered at once, which makes the retirement rescan it.
     pub unsafe fn escape(&mut self, vector: Sexp, writable: bool) {
         let bits = vector.gc_bits();
-        if writable && bits & gc_bits::OLD != 0 {
-            self.remember(vector);
+        if writable {
+            self.expect_uncounted_stores(vector);
         }
         let first = bits & gc_bits::ESCAPED == 0;
         if first {
@@ -2576,6 +2641,18 @@ impl Heap {
         });
     }
 
+    /// Native code may store and overwrite elements of `vector` with nothing else noting it, so an
+    /// old one is remembered for the children it may gain, and a tenured one may lose some.
+    /// A full collection that runs before the escape ends tenures nothing through the vector
+    /// ([`Heap::trace_lasting`]), so what is overwritten after it needs no note.
+    unsafe fn expect_uncounted_stores(&mut self, vector: Sexp) {
+        let bits = vector.gc_bits();
+        if bits & gc_bits::OLD != 0 {
+            self.remember(vector);
+            self.tenured_uncertain |= bits & gc_bits::TENURED != 0;
+        }
+    }
+
     /// Counts `value` into `list` when an escape of `list` is pending, and says whether it did. The
     /// retirement counts what the list then holds and releases what the snapshot names, so the
     /// value counts now, keeping copy-on-modify right while native code runs, and joins the
@@ -2600,19 +2677,21 @@ impl Heap {
     /// only a digest. Before any counted change, the counts match what the list held when it
     /// escaped, unless native code stored something other than a permutation through the
     /// pointer; then every element it holds now is counted once more, which may keep a value
-    /// alive too long but never frees one still held.
+    /// alive too long but never frees one still held. No digest watches the pointer from then on,
+    /// so it counts as a writable one.
     unsafe fn escaped_snapshot(&mut self, list: Sexp) -> Option<&mut Vec<Sexp>> {
-        let entry = self
+        let position = self
             .escaped_lists
-            .iter_mut()
-            .find(|entry| entry.list == list)?;
-        if let Counted::Digest(digest) = entry.counted {
+            .iter()
+            .position(|entry| entry.list == list)?;
+        if let Counted::Digest(digest) = self.escaped_lists[position].counted {
             if digest != element_digest(list) {
                 increment_elements(list);
             }
-            entry.counted = Counted::Snapshot(element_snapshot(list));
+            self.escaped_lists[position].counted = Counted::Snapshot(element_snapshot(list));
+            self.expect_uncounted_stores(list);
         }
-        match &mut entry.counted {
+        match &mut self.escaped_lists[position].counted {
             Counted::Snapshot(snapshot) => Some(snapshot),
             Counted::Digest(_) => None,
         }
@@ -2662,6 +2741,7 @@ impl Heap {
                 Counted::Digest(digest) => {
                     if digest != element_digest(list) {
                         increment_elements(list);
+                        self.expect_uncounted_stores(list);
                     }
                 }
             }
@@ -3040,6 +3120,7 @@ impl Heap {
                 continue;
             }
             let value = cell.cdr();
+            self.note_loss(cell, value);
             self.release_binding_value(value, kept(self, value));
             cell.set_cdr_unbarriered(nil);
         }
@@ -3216,6 +3297,7 @@ impl Heap {
     /// Drops `parent`'s counted reference to `old` without invoking the write barrier, since
     /// callers replace `old` with an immortal value and `parent` may already be unmarked during GC.
     unsafe fn release_field(&mut self, parent: Sexp, old: Sexp) {
+        self.note_loss(parent, old);
         if parent.flags() & flag_bits::UNTRACKED == 0 && old.release_reference() {
             self.note_zero(old);
         }
@@ -3248,6 +3330,7 @@ impl Heap {
         let Some(cell) = (*bindings(env)).remove(symbol) else {
             return Ok(false);
         };
+        self.note_loss(env, cell);
         self.clear_removed_cell(cell);
         Ok(true)
     }
@@ -3511,6 +3594,7 @@ impl Heap {
     /// `R_ReleaseObject`.
     pub fn release(&mut self, object: Sexp) {
         self.roots.precious.remove(object);
+        self.tenured_uncertain |= unsafe { object.gc_bits() } & gc_bits::TENURED != 0;
     }
 
     pub fn add_root_source(&mut self, source: Rc<dyn RootSource>) -> u64 {
@@ -3525,22 +3609,29 @@ impl Heap {
         !self.ready_to_finalize.is_empty()
     }
 
-    /// Weak references whose keys have died and whose finalizers should now run. The caller
-    /// runs them; each stays alive until it is taken.
-    pub fn take_ready_finalizers(&mut self) -> Vec<Sexp> {
-        std::mem::take(&mut self.ready_to_finalize)
+    /// The newest weak reference registered before `limit` whose finalizer should run, and its
+    /// place in the order. The caller runs it, and nothing here keeps it alive any more. A pass
+    /// that hands each place back as the next limit runs finalizers in GNU R's order: newest
+    /// first, and one that a finalizer makes ready runs in the same pass only if it is older.
+    pub unsafe fn take_ready_finalizer(&mut self, limit: u64) -> Option<(u64, Sexp)> {
+        let before = self
+            .ready_to_finalize
+            .partition_point(|weak| weak.weak_registration() < limit);
+        let weak = self.ready_to_finalize.remove(before.checked_sub(1)?);
+        self.finalizing = Some(weak.weak_key());
+        Some((weak.weak_registration(), weak))
     }
 
-    /// Weak references marked to finalize at exit, for `R_RunExitFinalizers`.
-    pub unsafe fn take_exit_finalizers(&mut self) -> Vec<Sexp> {
+    /// Makes the finalizers registered to run at exit ready.
+    pub unsafe fn finalize_at_exit(&mut self) {
         let nil = self.known.nil;
         self.weak_refs.retain(|weak| weak.weak_key() != nil);
-        let (exit, kept): (Vec<Sexp>, Vec<Sexp>) = self
+        let exiting = self
             .weak_refs
-            .iter()
-            .partition(|weak| weak.weak_finalize_on_exit());
-        self.weak_refs = kept;
-        exit
+            .extract_if(.., |weak| weak.weak_finalize_on_exit());
+        self.ready_to_finalize.extend(exiting);
+        self.ready_to_finalize
+            .sort_unstable_by_key(|weak| weak.weak_registration());
     }
 
     /// Clears a weak reference after its finalizer ran or was cancelled. A registered one leaves
@@ -3789,11 +3880,19 @@ impl Heap {
                 let scale = 1u64 << (draw % 12);
                 self.stress_countdown = scale + (draw >> 8) % scale;
                 self.stress_counter += self.stress_countdown + 1;
+                let deeper = (draw >> 4) % 8 == 0;
                 if self.stress_counter >= spacing.saturating_mul(16) {
                     self.stress_counter = 0;
-                    self.collect_keeping(Collection::Major, keep, request);
+                    if (draw >> 40) % 4 == 0 {
+                        self.collect_keeping(Collection::Major, keep, request);
+                    } else {
+                        self.collect_fully(keep, request);
+                    }
+                } else if (deeper || !self.tenured_uncertain) && (draw >> 42) % 4 == 0 {
+                    // Another one soon after is short, and `verify` shows a loss nothing noted.
+                    self.collect_fully(keep, request);
                 } else {
-                    let kind = if (draw >> 4) % 8 == 0 {
+                    let kind = if deeper {
                         Collection::Intermediate
                     } else {
                         Collection::Minor
@@ -4194,16 +4293,52 @@ impl Heap {
     }
 
     pub unsafe fn collect(&mut self, kind: Collection) {
-        self.collect_keeping(kind, &[], 0);
-        if kind == Collection::Major && self.inhibit == 0 {
+        if kind != Collection::Major {
+            return self.collect_keeping(kind, &[], 0);
+        }
+        self.collect_fully(&[], 0);
+        if self.inhibit == 0 {
             self.mapped.flush();
         }
     }
 
+    /// The full collection a program asks for, short if what the last one found holds.
+    unsafe fn collect_fully(&mut self, keep: &[Sexp], request: usize) {
+        // What native code wrote through a read-only pointer shows only in the digest.
+        for index in 0..self.escaped_lists.len() {
+            let EscapedList { list, counted } = &self.escaped_lists[index];
+            if let Counted::Digest(digest) = counted
+                && *digest != element_digest(*list)
+            {
+                self.escaped_snapshot(*list);
+            }
+        }
+        let scope = if self.tenured_uncertain {
+            Scope::Lasting
+        } else {
+            Scope::Repeated
+        };
+        self.collect_scoped(Collection::Major, scope, keep, request);
+    }
+
     unsafe fn collect_keeping(&mut self, kind: Collection, keep: &[Sexp], request: usize) {
+        self.collect_scoped(kind, Scope::ByAge, keep, request);
+    }
+
+    unsafe fn collect_scoped(
+        &mut self,
+        requested: Collection,
+        scope: Scope,
+        keep: &[Sexp],
+        request: usize,
+    ) {
         if self.inhibit > 0 {
             return;
         }
+        let kind = match scope {
+            Scope::Repeated => Collection::Intermediate,
+            _ => requested,
+        };
         self.flush_pretenured();
         self.inhibit += 1;
         let _activity = activity::enter(activity::Activity::Collector, 0);
@@ -4221,6 +4356,9 @@ impl Heap {
         self.deeper = kind != Collection::Minor;
         if kind != Collection::Major && self.policy.verify {
             self.verify_barrier();
+            if scope == Scope::Repeated {
+                self.verify_lasting();
+            }
         }
         match kind {
             Collection::Minor => self.space.promote_bits = gc_bits::OLD,
@@ -4234,8 +4372,14 @@ impl Heap {
             }
             Collection::Major => {
                 self.clear_marks();
+                self.space.forget_tenured();
                 self.space.promote_bits = gc_bits::OLD | gc_bits::TENURED;
             }
+        }
+        if scope != Scope::ByAge {
+            self.trace_lasting(scope);
+        } else if kind != Collection::Minor {
+            self.tenured_uncertain = true;
         }
         for &object in keep {
             self.mark(object);
@@ -4259,20 +4403,7 @@ impl Heap {
                 // parent is rescanned only where its cards are dirty, and those cards are derived
                 // again from what the rescan finds still younger.
                 for parent in std::mem::take(&mut self.remembered) {
-                    parent.set_gc_bit(gc_bits::REMEMBERED, false);
-                    if parent.gc_bits() & gc_bits::TENURED == 0 {
-                        if parent.is_carded() {
-                            parent.clear_cards();
-                        }
-                    } else if parent.is_carded() {
-                        let attrib_younger = self.mark_child::<true>(parent.attrib());
-                        let cards_younger = self.scan_cards(parent, Collection::Intermediate);
-                        if attrib_younger || cards_younger {
-                            self.remember(parent);
-                        }
-                    } else {
-                        self.mark_stack.push(parent);
-                    }
+                    self.rescan_remembered(parent);
                 }
                 for index in 0..self.escaped.len() {
                     let parent = self.escaped[index];
@@ -4330,6 +4461,9 @@ impl Heap {
             Collection::Major => {}
         }
         self.drain();
+        if scope != Scope::ByAge {
+            self.hold_finalizable(false);
+        }
         self.process_weak_refs();
         self.clear_dead_weak_pairs();
         let liveness = Liveness { space: &self.space };
@@ -4393,14 +4527,17 @@ impl Heap {
                 self.sweep(true);
                 self.space.forget_dead_tenured();
                 if kind == Collection::Intermediate {
-                    self.stats.intermediate_collections += 1;
                     self.stats.live_vector_cells =
                         self.tenured_vector_cells + self.space.marked_vector_cells;
                     self.tenured_vector_cells += self.space.tenured_vector_cells;
                 } else {
-                    self.stats.major_collections += 1;
                     self.stats.live_vector_cells = self.space.marked_vector_cells;
                     self.tenured_vector_cells = self.space.tenured_vector_cells;
+                }
+                if requested == Collection::Intermediate {
+                    self.stats.intermediate_collections += 1;
+                } else {
+                    self.stats.major_collections += 1;
                     let policy = &mut self.policy;
                     // Forcing a major before a limit's worth of large vectors was allocated means
                     // the limit is too close to the working set between collections, which
@@ -4441,6 +4578,7 @@ impl Heap {
         let old_bytes = self.old_bytes();
         if let (Some((started, young, young_large)), Some(log)) = (logged, &mut self.pause_log) {
             let kind = match kind {
+                _ if scope == Scope::Repeated => "repeated",
                 Collection::Minor => "minor",
                 Collection::Intermediate => "intermediate",
                 Collection::Major => "major",
@@ -4455,9 +4593,86 @@ impl Heap {
             }
         }
         if let Some(reporter) = self.policy.reporter {
-            reporter(&self.report(kind));
+            reporter(&self.report(requested));
         }
         self.inhibit -= 1;
+    }
+
+    /// The first half of an explicit full collection: tenures what the lasting roots reach
+    /// through tenured objects, so that the next one can take it as reached.
+    unsafe fn trace_lasting(&mut self, scope: Scope) {
+        self.tenured_uncertain = false;
+        self.space.promote_bits = gc_bits::OLD | gc_bits::TENURED;
+        self.tracing_lasting = true;
+        self.hold_finalizable(true);
+        let known = self.known;
+        for object in known.all() {
+            self.mark(object);
+        }
+        for index in 0..self.roots.globals.entries.len() {
+            self.mark(self.roots.globals.entries[index]);
+        }
+        let (space, stack) = (&mut self.space, &mut self.mark_stack);
+        for &object in self
+            .roots
+            .precious
+            .objects
+            .iter()
+            .chain(self.symbols.values())
+        {
+            if space.mark(object) {
+                stack.push(object);
+            }
+        }
+        if scope == Scope::Repeated {
+            // Objects that tracing stops at wait for the second half, as in `trace`.
+            let mut kept = Vec::new();
+            for parent in std::mem::take(&mut self.remembered) {
+                if parent.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) != 0 {
+                    kept.push(parent);
+                    continue;
+                }
+                self.rescan_remembered(parent);
+            }
+            self.drain();
+            self.remembered.append(&mut kept);
+        } else {
+            self.drain();
+        }
+        self.tracing_lasting = false;
+        self.space.promote_bits = gc_bits::OLD;
+        self.mark_stack.append(&mut self.deferred);
+    }
+
+    /// Marks the objects with finalizers, which change what they finalize as they run, so that
+    /// `trace_lasting` stops at them.
+    unsafe fn hold_finalizable(&mut self, held: bool) {
+        for weak in self.weak_refs.iter().chain(&self.ready_to_finalize) {
+            if weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != self.known.nil {
+                weak.weak_key().set_gc_bit(gc_bits::HELD, held);
+            }
+        }
+        if let Some(object) = self.finalizing {
+            object.set_gc_bit(gc_bits::HELD, held);
+        }
+    }
+
+    /// Rescans a remembered object in a deeper collection.
+    unsafe fn rescan_remembered(&mut self, parent: Sexp) {
+        parent.set_gc_bit(gc_bits::REMEMBERED, false);
+        if parent.gc_bits() & gc_bits::TENURED == 0 {
+            if parent.is_carded() {
+                parent.clear_cards();
+            }
+        } else if parent.is_carded() {
+            let attrib_younger = self.mark_child::<true>(parent.attrib());
+            let cards_younger = self.scan_cards(parent, Collection::Intermediate);
+            if attrib_younger || cards_younger {
+                self.remember(parent);
+            }
+        } else {
+            self.mark_stack.push(parent);
+        }
     }
 
     #[inline(always)]
@@ -4735,6 +4950,13 @@ impl Heap {
 
     #[inline(always)]
     unsafe fn trace(&mut self, object: Sexp) {
+        if self.tracing_lasting
+            && object.gc_bits() & (gc_bits::TENURED | gc_bits::HELD | gc_bits::ESCAPED)
+                != gc_bits::TENURED
+        {
+            self.deferred.push(object);
+            return;
+        }
         if !self.deeper || object.gc_bits() & gc_bits::TENURED == 0 {
             self.trace_children::<false>(object);
             return;
@@ -4759,14 +4981,7 @@ impl Heap {
         match object.kind().shape() {
             Shape::Vector => {
                 if object.flags() & flag_bits::WEAK_PAIRS != 0 {
-                    // Tracing marks no pair, yet a tenured weak-pair list must stay remembered
-                    // while holding a younger entry so the next intermediate collection rescans
-                    // and clears dead pairs instead of freeing children under them. Staying
-                    // remembered never strongly marks pairs because minor GC returns here too.
-                    if TENURED {
-                        has_younger |= (0..object.length() as usize)
-                            .any(|index| younger(object, object.stored_element(index)));
-                    }
+                    // `clear_dead_weak_pairs` remembers it where it needs that.
                     self.weak_pairs.push(object);
                 } else if TENURED && object.is_carded() {
                     // A deeper collection derives each card of a tenured vector from scratch; any
@@ -4935,19 +5150,14 @@ impl Heap {
             }
             self.drain();
         }
-        let mut dying = Vec::new();
-        let mut index = 0;
         let nil = self.known.nil;
-        while index < self.weak_refs.len() {
-            let weak = self.weak_refs[index];
-            if weak.weak_key() == nil {
-                self.weak_refs.swap_remove(index);
-            } else if self.space.is_marked(weak.weak_key()) {
-                index += 1;
-            } else {
-                dying.push(self.weak_refs.swap_remove(index));
-            }
-        }
+        self.weak_refs.retain(|weak| weak.weak_key() != nil);
+        let space = &self.space;
+        let dying: Vec<Sexp> = self
+            .weak_refs
+            .extract_if(.., |weak| !space.is_marked(weak.weak_key()))
+            .collect();
+        let ready = self.ready_to_finalize.len();
         for weak in dying {
             if weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != nil {
                 for object in [weak.weak_key(), weak.weak_value(), weak.weak_finalizer()] {
@@ -4958,9 +5168,15 @@ impl Heap {
                 self.clear_weak_ref(weak);
             }
         }
+        if self.ready_to_finalize.len() > ready {
+            self.ready_to_finalize
+                .sort_unstable_by_key(|weak| weak.weak_registration());
+        }
         // Every remaining weak ref already had its key marked in the fixpoint, so draining what
         // dying finalizers reach cannot revive another weak ref.
         self.drain();
+        let space = &self.space;
+        self.finalizing = self.finalizing.filter(|&object| space.is_marked(object));
     }
 
     /// Runs after weak refs settle so finalizer-revived keys count as live; clears any pair whose
@@ -4977,6 +5193,15 @@ impl Heap {
                     list.set_element_unbarriered(pair * 2, nil);
                     list.set_element_unbarriered(pair * 2 + 1, nil);
                 }
+            }
+            // A tenured list stays remembered while it holds a younger entry, so that the next
+            // intermediate collection rescans it and clears dead pairs instead of freeing entries
+            // under it. Only here does every survivor have its age.
+            if self.deeper
+                && (0..list.length() as usize)
+                    .any(|index| younger(list, list.stored_element(index)))
+            {
+                self.remember(list);
             }
         }
     }
@@ -5080,6 +5305,52 @@ impl Heap {
         }
         for &object in &self.large {
             check(object);
+        }
+    }
+
+    /// Checks what a repeated full collection relies on ([`Heap::tenured_uncertain`]). It looks
+    /// before the collection and changes nothing, because a second collection that compared the
+    /// outcome would also repair the state a missed loss left behind.
+    #[cold]
+    unsafe fn verify_lasting(&self) {
+        let nil = self.known.nil;
+        let finalizable: FxHashSet<Sexp> = self
+            .weak_refs
+            .iter()
+            .chain(&self.ready_to_finalize)
+            .filter(|weak| weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != nil)
+            .map(|weak| weak.weak_key())
+            .chain(self.finalizing)
+            .collect();
+        let mut stack: Vec<Sexp> = self.known.all().into();
+        stack.extend(&self.roots.globals.entries);
+        stack.extend(&self.roots.precious.objects);
+        stack.extend(self.symbols.values());
+        let mut reached = FxHashSet::default();
+        while let Some(object) = stack.pop() {
+            if object.gc_bits() & gc_bits::TENURED == 0
+                || !reached.insert(object)
+                || finalizable.contains(&object)
+            {
+                continue;
+            }
+            if object.kind() == SexpType::List && object.flags() & flag_bits::WEAK_PAIRS != 0 {
+                stack.push(object.attrib());
+            } else {
+                object.for_each_child(|child| stack.push(child));
+            }
+        }
+        for object in self.live_objects() {
+            assert!(
+                object.gc_bits() & gc_bits::TENURED == 0 || reached.contains(&object),
+                "a tenured {:?} of length {} lost its last lasting reference, and nothing noted it",
+                object.kind(),
+                if object.kind().shape() == Shape::Vector {
+                    object.length()
+                } else {
+                    0
+                },
+            );
         }
     }
 

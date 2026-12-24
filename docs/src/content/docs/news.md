@@ -16,6 +16,12 @@ description: Release announcements and project news
   is `TRUE`, as in GNU R.
 - **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+- **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
+  takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
+  logger, made the end of a session wait on a full collection each time: 3 s instead of 32 on a code
+  base of 9,400 tests.
+- **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
+  another one runs and those of the end of the session.
 - **A conversion written inside a call keeps the call native.** `prefix(List.from_r(x), size)` ran
   `prefix` in the interpreter, 40 times slower than with the list bound to a name first. An argument
   that R code writes in ry (a call of ry's own functions, a literal or a `match`) is computed at

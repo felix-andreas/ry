@@ -12,6 +12,8 @@
 - **Conservative stack scanning was rejected**: finalizer timing would depend on code generation, and it covers one rooting rule only. Indirect handles as in V8 were rejected too (a slot and a load per value, useful only to a moving collector), and so was collecting only at an empty stack (evaluation re-enters from C).
 - **An unrooted value borrows the context.** Branding a rooted value proves that it stays in its scope and says nothing about an unrooted one. A string's bytes cannot be lent for a whole scope either, because native code writes into strings in place.
 - **Finalizers run at safe points**, when a native call returns or on `gc()`, never inside a collection. Queued finalizers root their weak reference's key, value and function, because the collector does not trace weak reference fields.
+- **An explicit `gc()` tenures by reachability, not by age**, so a repeated one is an intermediate collection (`design/r-runtime.md`, "Memory management"). Traps: the interpreter's inline caches overwrite tenured references all the time, and only their not being traced lets `note_loss` skip them; what a vector that native code may write holds must stay untenured, or every `gc()` inside a call into a package is a whole one; a second collection that checks the outcome of a short one hides what the short one missed, because it repairs the state.
+  - Rejected: counting each tenured object's tenured parents, or a witness parent per object (a fourth mechanism, and a cycle needs tracing all the same); trial deletion from reference counts (counts only ever overcount); deciding about finalizable objects alone (the matrix `gc()` returns would be wrong).
 - **A handler stack that is set aside must be traced.** A handler closure may be referenced by its entry alone, and a Rust local or thread-local is never traced.
 - **ry allocates for native code only where GNU R does**, so code that is correct under GNU R never needs an older result kept alive. A view of something GNU R stores inside the argument is pinned to the call instead.
 - **`UNPROTECT` below a call's own base is an error**, and an imbalance on return warns and cuts the region back.
@@ -92,16 +94,18 @@ GNU R's bytecode does `[`, `names` and the entry of `.Call` inline, so a single 
 
 | the whole session, s | dsbench: GNU R | ry | ratio | finbench: GNU R | ry | ratio |
 |---|---|---|---|---|---|---|
-| all | 293.8 | 107.9 | 2.7 | 353.2 | 161.5 | 2.2 |
+| all | 293.8 | 72.7 | 4.0 | 353.2 | 125.7 | 2.8 |
 | tests | 143.9 | 68.5 | 2.1 | 251.5 | 128.6 | 2.0 |
-| exit | 150 | 37 | 4.0 | 114 | 36 | 3.1 |
+| exit | 150 | 3.1 | 48 | 114 | 2.6 | 44 |
+
+The rows `all` and `exit` are from the iterate profile (no PGO), the tests from the release build.
 
 Inside the tests, by R-level profiles: test bodies hold 70 and 81% of ry's time (1.7x and 2.0x), testthat and waldo 28 and 18% (2.3x and 2.4x), and loading packages 3 and 1% (2.2x and 2.5x).
 
 - **The floor is not the limit.** System calls and the machine code of packages take 6.7 s of ry's time on dsbench and 13.4 s on finbench, which allows about 21x and 19x.
 - **Closures and interpretation are the only family that is worth 10% of the tests.** They hold 65 and 63% of ry's time. 3x for the suite from them alone needs them 1.9x and 2.3x as fast as they are. A contiguous layout of hot bodies gives nothing, and splicing small callees into them 4 to 5%. Time inside them is spread over calls (30%), the bytecode loop (18%), variable lookup (12%), allocation (10%), entry of builtins (9%), promises (7%) and environments (4%).
 - **The other families together have 12 and 15% to go**, no one of them more than 5%, and they share no cause: package code and files are mostly work that no engine can save, and strings, regex, deparse and conditions, the families of interned strings and attribute lists, are at 2 to 4x already.
-- **The exit is one cause and outside the tests.** It is 34 and 22% of the session, nearly all of it in full collections: lgr registers an exit finalizer per logger, and each calls `gc()` once per appender. All of it gone would make the sessions 4.1x and 2.8x.
+- **The exit is full collections, outside the tests.** lgr registers an exit finalizer per logger, and each calls `gc()` once per appender: 133 full collections on dsbench. Traced whole each time they take 32 and 31 s, a third and a fifth of the session; a `gc()` that traces only what changed since the last one takes 11 ms instead of 250, and the exit 3.1 and 2.6 s. The price: a session that calls `gc()` once pays nothing for tracing in two halves (35 ms against 43 on a heap of 400,000 small lists, 8.8 against 8.9 on base R alone), and a store that replaces one old object by another costs 5 ns more in an environment (74 against 69) and nothing in a list.
 
 ## Where the time goes
 
