@@ -2614,6 +2614,10 @@ representation. Use [`@new`](#nominal-introduction) instead.
 already knows the type, `@if-unknown` is an error, even if the requested type matches the known one,
 so it can never override information the checker has.
 
+A frame whose columns are unknown, such as the result of `DataFrame.pivot`, has a gap too, and
+`#: @if-unknown DataFrame{region: character, eu: double}` lists them. Where the frame knows some
+columns, the annotation repeats those and gives a type to the others.
+
 Inline, the directive goes between the binding's `:` and its type:
 
 <Tabs syncKey="annotation-style">

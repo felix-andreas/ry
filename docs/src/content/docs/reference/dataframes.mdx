@@ -594,7 +594,8 @@ columns, with one row per value of `index`, like data.table's `dcast`. Rows and 
 out sorted. With several values for one cell, `agg` combines them: `"sum"`, `"mean"`, `"min"`,
 `"max"`, `"first"`, `"last"`, `"count"` (the values that are not missing) or `"len"` (every
 value, as `fun.aggregate = length` counts). Because the new columns depend on the data, the
-checker types the result as a `DataFrame` without known columns.
+checker types the result as a `DataFrame` without known columns. Code that knows them lists them
+with `#: @if-unknown DataFrame{units: integer, eu: double, us: double}`.
 
 ```r
 sales |> DataFrame.pivot(on = "region", index = "units", values = "price")

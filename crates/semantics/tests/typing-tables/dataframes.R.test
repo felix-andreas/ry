@@ -158,7 +158,7 @@ path: character
 sales: DataFrame
 kept: LazyFrame
 90..94 warning[unused] `kept` is assigned but never used
-98..149 error[strict] strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Annotate it with a type that lists its columns, as in `DataFrame{units: TYPE}`
+98..149 error[strict] strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Bind it to a name and list them, as in `#: @if-unknown DataFrame{units: TYPE}`
 
 #---- strict_mode_reports_a_bare_frame_parameter
 # typing: strict
@@ -212,7 +212,7 @@ join_raw: fn(frame: data.frame, other: Rows) -> Rows
 maybe: fn(frame: data.frame) -> Rows | NULL
 231..239 warning[unused] `join_raw` is assigned but never used
 351..356 warning[unused] `maybe` is assigned but never used
-296..348 error[strict] strict mode: the columns of this frame are unknown, so nothing checks them against the columns this type lists. Annotate it with a type that lists its columns, as in `DataFrame{a: TYPE}`
+296..348 error[strict] strict mode: the columns of this frame are unknown, so nothing checks them against the columns this type lists. Bind it to a name and list them, as in `#: @if-unknown DataFrame{a: TYPE}`
 407..426 error[strict] strict mode: the columns of `frame` are unknown, so nothing checks them against the columns this type lists. Give `frame` a type that lists its columns, as in `frame: data.frame{a: TYPE}`
 
 #---- strict_mode_accepts_a_frame_whose_columns_are_listed
@@ -239,7 +239,7 @@ kept <- DataFrame.read_csv(path) |> DataFrame.filter(Expr.col("units") > 1L)
 path: character
 kept: DataFrame
 56..60 warning[unused] `kept` is assigned but never used
-64..88 error[strict] strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Annotate it with a type that lists its columns, as in `DataFrame{units: TYPE}`
+64..88 error[strict] strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Bind it to a name and list them, as in `#: @if-unknown DataFrame{units: TYPE}`
 
 #---- strict_mode_accepts_known_columns
 #~~~~ data/sales.csv

@@ -1190,7 +1190,7 @@ fn check_item_in<'db>(
                         Some(declared) if annotation.is_some_and(|a| a.if_unknown) => {
                             context.default_literal_vars();
                             let resolved_value = context.table.resolve(db, value_ty);
-                            if matches!(resolved_value.kind(db), TyKind::Unknown) {
+                            if context.fills_unknown(resolved_value, declared.body) {
                                 Some(declared)
                             } else {
                                 context.errors.push(TypeError {
@@ -5664,7 +5664,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         // outlived a changed inferred type would be indistinguishable from a stale one.
         if annotation.if_unknown {
             let resolved_value = self.table.resolve(self.db, value_ty);
-            if matches!(resolved_value.kind(self.db), TyKind::Unknown) {
+            if self.fills_unknown(resolved_value, declared.body) {
                 return declared.body;
             }
             self.error(
@@ -16635,6 +16635,32 @@ impl<'db, 'a> Checker<'db, 'a> {
         self.record_strict_origin(subject, StrictOriginKind::UnknownColumns { frame, column });
     }
 
+    /// Whether `declared` only adds to `found`: it gives an unknown type, or a frame's unknown
+    /// columns, and repeats every column that is known.
+    fn fills_unknown(&mut self, found: Ty<'db>, declared: Ty<'db>) -> bool {
+        let db = self.db;
+        match (found.kind(db), self.structural(declared).kind(db)) {
+            (TyKind::Unknown, _) => true,
+            (TyKind::Frame(found, None, _), TyKind::Frame(declared, Some(_), _)) => {
+                found == declared
+            }
+            (
+                TyKind::Frame(found_kind, Some(found), None),
+                TyKind::Frame(declared_kind, Some(declared), None),
+            ) => {
+                let is_unknown = |ty: Ty<'db>| matches!(ty.kind(db), TyKind::Unknown);
+                found_kind == declared_kind
+                    && found.iter().any(|column| is_unknown(column.ty))
+                    && found.len() == declared.len()
+                    && found.iter().zip(declared.iter()).all(|(found, declared)| {
+                        found.name == declared.name
+                            && (is_unknown(found.ty) || found.ty == declared.ty)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Strict mode reports a frame whose columns are unknown where the expected type lists
     /// columns: the frame is accepted as any frame, so nothing checks the names and types the
     /// type promises. The finding names the variable the frame was converted from, looking
@@ -16765,11 +16791,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 },
             }
         };
-        let key_names: Vec<Option<Option<Vec<(String, TextRange)>>>> = matched
-            .iter()
-            .map(|&argument| argument.map(|value| self.column_names(value)))
-            .collect();
-        let keys = |position: usize| key_names[position].clone();
+        let keys = |position: usize| matched[position].map(|value| self.column_names(value));
         let (how, suffix, left_keys, right_keys) = if asof {
             let by_null = matched[2].is_some_and(|value| {
                 matches!(

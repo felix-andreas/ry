@@ -3764,7 +3764,7 @@ pub fn strict_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                         frame: None,
                         column,
                     } => format!(
-                        "strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Annotate it with a type that lists its columns, as in `DataFrame{{{column}: TYPE}}`"
+                        "strict mode: the columns of this frame are unknown, so the column names and types this query uses are not checked. Bind it to a name and list them, as in `#: @if-unknown DataFrame{{{column}: TYPE}}`"
                     ),
                     StrictOriginKind::UnlistedColumns {
                         source: Some((source, head)),
@@ -3776,10 +3776,10 @@ pub fn strict_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                         source: None,
                         column,
                     } => format!(
-                        "strict mode: the columns of this frame are unknown, so nothing checks them against the columns this type lists. Annotate it with a type that lists its columns, as in `DataFrame{{{column}: TYPE}}`"
+                        "strict mode: the columns of this frame are unknown, so nothing checks them against the columns this type lists. Bind it to a name and list them, as in `#: @if-unknown DataFrame{{{column}: TYPE}}`"
                     ),
                     StrictOriginKind::UnknownColumnType(column) => format!(
-                        "strict mode: the type of the column `{column}` is unknown, so nothing checks it against the type this column is listed with. Write the expression that computes `{column}` in the call that adds it, or bind it to a local name in the same function"
+                        "strict mode: the type of the column `{column}` is unknown, so nothing checks it against the type this column is listed with. Write the expression that computes `{column}` in the call that adds it, bind it to a local name in the same function, or list the columns with `#: @if-unknown DataFrame{{{column}: TYPE}}`"
                     ),
                     StrictOriginKind::UntypedParameter(name) => format!(
                         "strict mode: parameter `{}` has no type. How the function uses it does not determine one, so any value is accepted unchecked. Annotate it, as in `{}: TYPE`",

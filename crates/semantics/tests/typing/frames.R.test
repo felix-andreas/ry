@@ -1792,3 +1792,25 @@ stacked: DataFrame{id: integer[], amount: double[]}
 wide: DataFrame
 any_number: fn(pieces: list[DataFrame{id: integer[]}]) -> DataFrame{id: integer[]}
 differ: DataFrame{id: integer[], amount: character[]}
+
+#---- dataframe_if_unknown_lists_the_columns_of_a_pivot
+sales <- DataFrame(region = c("eu", "us"), units = c(3L, 4L))
+#: @if-unknown DataFrame{units: integer, eu: integer, us: integer}
+wide <- DataFrame.pivot(sales, on = "region", index = "units", values = "units")
+#: @if-unknown DataFrame{region: character}
+known <- DataFrame.select(sales, "region")
+inside <- function(x: DataFrame{x: integer}, e: Expr) {
+  #: @if-unknown DataFrame{x: integer, w: double}
+  added <- DataFrame.with_columns(x, w = e)
+  #: @if-unknown DataFrame{x: double, w: double}
+  changed <- DataFrame.with_columns(x, w = e)
+  added
+}
+#++++
+sales: DataFrame{region: character[], units: integer[]}
+wide: DataFrame{units: integer[], eu: integer[], us: integer[]}
+known: Unknown
+inside: fn(x: DataFrame{x: integer[]}, e: Expr) -> DataFrame{x: integer[], w: double[]}
+263..296 error[type-mismatch] `@if-unknown` applies only where the type is unknown, and this is already `DataFrame{region: character[]}`. Drop the annotation, or use `#:` to check the type or `@trust` to override it
+498..505 warning[unused] `changed` is assigned but never used
+509..541 error[type-mismatch] `@if-unknown` applies only where the type is unknown, and this is already `DataFrame{x: integer[], w: Unknown}`. Drop the annotation, or use `#:` to check the type or `@trust` to override it
