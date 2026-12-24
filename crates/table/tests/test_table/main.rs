@@ -1960,7 +1960,9 @@ fn an_ordered_choice_between_literals_stays_ordered() {
 /// themselves.
 #[test]
 fn fuzz_joins_against_a_reference() {
-    const NAMES: [&str; 5] = ["integer", "double", "string", "factor", "date"];
+    const NAMES: [&str; 7] = [
+        "integer", "double", "string", "factor", "date", "time", "logical",
+    ];
     let random_side = |rng: &mut SplitMix64, rows: usize| {
         let labels = ["", "a", "b", "a label past twelve bytes", "\u{e9}"];
         let integers: Vec<i32> = (0..rows)
@@ -1995,12 +1997,26 @@ fn fuzz_joins_against_a_reference() {
                 _ => rng.below(5) as f64,
             })
             .collect();
+        let times = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_REAL,
+                _ => rng.below(5) as f64 * 0.25 - 0.5,
+            })
+            .collect();
+        let logicals = (0..rows)
+            .map(|_| [0, 1, NA_INTEGER][rng.below(3)])
+            .collect();
         let columns = [
             ints(&integers),
             doubles(&numbers),
             RVector::Character(strings),
             factor(&codes, &labels[shift..shift + 3]),
             RVector::Date(days),
+            RVector::Datetime {
+                seconds: times,
+                zone: None,
+            },
+            RVector::Logical(logicals),
         ];
         let mut named: Vec<(&str, RVector)> = NAMES.into_iter().zip(columns).collect();
         let row_numbers: Vec<i32> = (0..rows as i32).collect();
@@ -2017,16 +2033,18 @@ fn fuzz_joins_against_a_reference() {
         let label =
             |value: Option<&String>| value.map_or("NA".to_owned(), |text| format!("{text:?}"));
         match vector {
-            RVector::Integer(values) => values
+            RVector::Integer(values) | RVector::Logical(values) => values
                 .iter()
                 .map(|value| match *value {
                     NA_INTEGER => "NA".to_owned(),
                     value => number(f64::from(value)),
                 })
                 .collect(),
-            RVector::Double(values) | RVector::Date(values) => {
-                values.iter().map(|value| number(*value)).collect()
-            }
+            RVector::Double(values)
+            | RVector::Date(values)
+            | RVector::Datetime {
+                seconds: values, ..
+            } => values.iter().map(|value| number(*value)).collect(),
             RVector::Character(values) => {
                 values.iter().map(|value| label(value.as_ref())).collect()
             }
@@ -2034,7 +2052,6 @@ fn fuzz_joins_against_a_reference() {
                 .iter()
                 .map(|code| label(usize::try_from(*code).ok().map(|code| &levels[code - 1])))
                 .collect(),
-            other => panic!("no join key has the type of {other:?}"),
         }
     };
     for_each_seed(400, |seed| {
@@ -2046,7 +2063,7 @@ fn fuzz_joins_against_a_reference() {
         let x = random_side(&mut rng, x_rows);
         let i = random_side(&mut rng, i_rows);
         let pairs: Vec<(usize, usize)> = (0..1 + rng.below(3))
-            .map(|_| match rng.below(9) {
+            .map(|_| match rng.below(11) {
                 0 => (0, 1),
                 1 => (1, 0),
                 2 => (2, 3),
@@ -2106,6 +2123,59 @@ fn fuzz_joins_against_a_reference() {
             "{what}: rows of i"
         );
     });
+}
+
+#[test]
+fn many_distinct_keys_join_and_group() {
+    const KEYS: usize = 90_000;
+    let rows = 200_000;
+    let label = |key: usize| match key % 3 {
+        0 => format!("k{key}"),
+        _ => format!("a label past twelve bytes {key}"),
+    };
+    let strings = |keys: std::ops::Range<usize>| {
+        RVector::Character(keys.map(|key| Some(label(key % KEYS))).collect())
+    };
+    let x = [
+        ("key", strings(0..rows)),
+        ("row", ints(&(0..rows as i32).collect::<Vec<i32>>())),
+    ];
+    let i = [
+        ("key", strings(10..KEYS)),
+        ("i_row", ints(&(10..KEYS as i32).collect::<Vec<i32>>())),
+    ];
+    let joined = Query {
+        rows: Rows::Join(Join {
+            other: frame(i.to_vec()),
+            on: vec![On::equal("key", "key")],
+            drop_unmatched: false,
+            roll: Roll::None,
+            mult: Mult::All,
+            each_i: false,
+        }),
+        ..Query::default()
+    };
+    let mut joined = run_table(&mut frame(x.to_vec()), joined);
+    let expected: Vec<i32> = (10..KEYS)
+        .flat_map(|key| (key..rows).step_by(KEYS))
+        .map(|row| row as i32)
+        .collect();
+    assert_eq!(get(&mut joined, "row"), ints(&expected));
+
+    let grouped = Query {
+        select: Select::Columns(vec![named(
+            "first",
+            aggregate(Aggregate::Min, column("row")),
+        )]),
+        by: vec![named("key", column("key"))],
+        ..Query::default()
+    };
+    let mut grouped = run_table(&mut frame(x.to_vec()), grouped);
+    assert_eq!(get(&mut grouped, "key"), strings(0..KEYS));
+    assert_eq!(
+        get(&mut grouped, "first"),
+        ints(&(0..KEYS as i32).collect::<Vec<i32>>())
+    );
 }
 
 /// A comparison of a character, date or factor column with a literal or another column.
