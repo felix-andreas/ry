@@ -169,9 +169,9 @@ pub struct RelatedLocation {
     pub message: Cow<'static, str>,
 }
 
-/// A top-level binding whose value is a bare number literal, which settles it as `I64` or `F64`
-/// inside its own statement, so a later statement that needs the other number type cannot change
-/// it.
+/// A top-level binding whose value is a bare number literal, which settles it inside its own
+/// statement, as a ry number in a strict file and as R's number in any other, so a later
+/// statement that needs another number type cannot change it.
 struct LiteralSettledBinding {
     /// The whole assignment, in file coordinates.
     statement: TextRange,
@@ -180,7 +180,34 @@ struct LiteralSettledBinding {
     literal: String,
     /// The literal's value when it is a whole number that `I64` holds.
     whole: Option<i64>,
-    settled: NativeScalar,
+    settled: LiteralNumber,
+    /// The ry number type that the finding asks for in its place.
+    wanted: Option<NativeScalar>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralNumber {
+    Ry(NativeScalar),
+    R(Atomic),
+}
+
+impl LiteralNumber {
+    fn of(db: &dyn Db, ty: Ty<'_>) -> Option<LiteralNumber> {
+        match *ty.kind(db) {
+            TyKind::Native(scalar) if scalar.is_number() => Some(LiteralNumber::Ry(scalar)),
+            TyKind::Scalar(atomic @ (Atomic::Integer | Atomic::Double)) => {
+                Some(LiteralNumber::R(atomic))
+            }
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            LiteralNumber::Ry(scalar) => scalar.name(),
+            LiteralNumber::R(atomic) => atomic_name(atomic),
+        }
+    }
 }
 
 /// The literal-settled bindings that explain a number-type finding of `item`, read where
@@ -192,10 +219,6 @@ fn literal_settled_bindings<'db>(
     item: Item<'db>,
     error: &TypeError<'db>,
 ) -> Vec<LiteralSettledBinding> {
-    let number = |ty: Ty<'db>| match ty.kind(db) {
-        TyKind::Native(scalar) if scalar.is_number() => Some(*scalar),
-        _ => None,
-    };
     let explained = match &error.kind {
         TypeErrorKind::Mismatch {
             expected: first,
@@ -215,14 +238,31 @@ fn literal_settled_bindings<'db>(
             left: first,
             right: Some(second),
             ..
-        } => match (number(*first), number(*second)) {
+        } => match (
+            LiteralNumber::of(db, *first),
+            LiteralNumber::of(db, *second),
+        ) {
+            (Some(LiteralNumber::R(_)), Some(LiteralNumber::R(_))) => return Vec::new(),
             (Some(first), Some(second)) if first != second => [Some(first), Some(second)],
             _ => return Vec::new(),
         },
-        TypeErrorKind::LiteralOutOfRange { expected } => [number(*expected), None],
+        TypeErrorKind::CallbackShape { mismatch } => match mismatch.as_ref() {
+            FunctionMismatch::Parameter {
+                passed,
+                constraint: Some(Constraint::Frac),
+                ..
+            } => match LiteralNumber::of(db, *passed) {
+                Some(passed @ LiteralNumber::R(_)) => {
+                    [Some(passed), Some(LiteralNumber::Ry(NativeScalar::F64))]
+                }
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        },
+        TypeErrorKind::LiteralOutOfRange { expected } => [LiteralNumber::of(db, *expected), None],
         _ => return Vec::new(),
     };
-    if explained == [None, None] || !crate::file_holds_ry_values(db, file) {
+    if explained == [None, None] {
         return Vec::new();
     }
     let (Some(module), Some(naming)) = (item_hir(db, item), item_naming(db, item)) else {
@@ -243,9 +283,13 @@ fn literal_settled_bindings<'db>(
         if deferred && package {
             continue;
         }
-        let Some(binding) = literal_settled_binding(db, file, item, *name, deferred) else {
+        let Some(mut binding) = literal_settled_binding(db, file, item, *name, deferred) else {
             continue;
         };
+        binding.wanted = explained.iter().find_map(|&number| match number {
+            Some(LiteralNumber::Ry(scalar)) if number != Some(binding.settled) => Some(scalar),
+            _ => None,
+        });
         if explained.contains(&Some(binding.settled))
             && !found
                 .iter()
@@ -297,7 +341,7 @@ fn explaining_reads(module: &hir::Module, range: TextRange) -> Vec<ExprId> {
 }
 
 /// The binding of `name` that a read in `item` sees, when it is in `file`, carries no annotation,
-/// and is a bare number literal without `L` whose export settled as a ry number.
+/// and is a bare number literal, without `L` where its export settled as a ry number.
 fn literal_settled_binding<'db>(
     db: &'db dyn Db,
     file: SourceFile,
@@ -330,13 +374,8 @@ fn literal_settled_binding<'db>(
         return None;
     };
     let literal = NumberLiteral::parse(&module[text], negative)?;
-    if literal.integer {
-        return None;
-    }
-    let TyKind::Native(settled) = crate::global_scheme(db, binder).body.kind(db) else {
-        return None;
-    };
-    if !settled.is_number() {
+    let settled = LiteralNumber::of(db, crate::global_scheme(db, binder).body)?;
+    if literal.integer && matches!(settled, LiteralNumber::Ry(_)) {
         return None;
     }
     let position =
@@ -358,7 +397,8 @@ fn literal_settled_binding<'db>(
             .and_then(|whole| i128::try_from(whole).ok())
             .map(|whole| if negative { -whole } else { whole })
             .and_then(|whole| i64::try_from(whole).ok()),
-        settled: *settled,
+        settled,
+        wanted: None,
     })
 }
 
@@ -369,7 +409,16 @@ fn literal_settled_advice(binding: &LiteralSettledBinding) -> String {
     let name = binding.name;
     let literal = &binding.literal;
     match binding.settled {
-        NativeScalar::I64 => {
+        LiteralNumber::R(_) => match binding.wanted {
+            Some(NativeScalar::I64) if binding.whole.is_some() => {
+                format!(". To make `{name}` an `I64`, annotate `{name}: I64 <- {literal}`")
+            }
+            Some(NativeScalar::F64) => {
+                format!(". To make `{name}` an `F64`, annotate `{name}: F64 <- {literal}`")
+            }
+            _ => String::new(),
+        },
+        LiteralNumber::Ry(NativeScalar::I64) => {
             let digits = literal.strip_prefix('-').unwrap_or(literal);
             let exact = binding
                 .whole
@@ -383,7 +432,7 @@ fn literal_settled_advice(binding: &LiteralSettledBinding) -> String {
                 }
             }
         }
-        _ => match binding.whole {
+        LiteralNumber::Ry(_) => match binding.whole {
             Some(whole) => format!(". To make `{name}` an `I64`, write `{whole}`"),
             None => String::new(),
         },

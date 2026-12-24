@@ -117,9 +117,9 @@ q: Unknown
 n <- 1L
 q <- (..n, x = 2)
 #++++
-n: I64
+n: integer
 q: Unknown
-16..17 error[type-mismatch] only a record can be updated with `..`, but this is `I64`
+16..17 error[type-mismatch] only a record can be updated with `..`, but this is `integer`
 
 #---- a_nominal_record_updates_and_keeps_its_type
 type Point = Record{x: F64, y: F64}
@@ -347,7 +347,8 @@ f <- function() {
 f: fn() -> character
 
 #==== top_level_ry_values
-#---- a_top_level_literal_in_a_ry_file_is_a_ry_value
+#---- a_top_level_literal_in_a_strict_file_is_a_ry_value
+# typing: strict
 rate <- 2.0
 count <- 3
 name <- "ry"
@@ -393,44 +394,33 @@ counter: double
 counter: double
 double
 
-#---- an_r_class_named_like_a_ry_type_keeps_top_level_literals_r_values
-Tuple <- setClass("Tuple", representation(a = "numeric"))
-first_of <- function(x: Tuple) -> double x@a
-count <- 3
-#++++
-Tuple: fn(...: Any) -> Any
-first_of: <T> fn(x: T) -> Unknown
-count: double
-82..87 error[annotation] I do not know the type `Tuple`. It is not a built-in type, a type defined with `type`, `alias`, `@type` or `@alias`, or a class from the standard-library stubs
-
-#---- a_list_type_in_an_annotation_makes_top_level_literals_ry_values
+#---- ry_syntax_elsewhere_keeps_top_level_literals_r_values
+# R code reads these names, whatever else the file holds.
 total <- function(xs: List<F64>) -> F64 List.sum(xs)
-count <- 3
+point <- (x = 1, y = 2.5)
+n <- 5
+size <- 5L
+area <- 5 * 1
+rate <- if (n > 3) 1 else 2
+rows <- seq_len(n)
+local({
+  inner <- 5
+  seq_len(inner)
+})
+shares <- c(0.5, 1.5) * rate
 #++++
 total: fn(xs: List<F64>) -> F64
-count: I64
-
-#---- an_annotation_naming_a_ry_type_makes_top_level_literals_ry_values
-area <- function(p: Record{w: F64, h: F64}) -> F64 p$w * p$h
-count <- 3
-#++++
-area: fn(p: Record{h: F64, w: F64}) -> F64
-count: I64
-
-#---- a_tag_type_in_an_annotation_makes_top_level_literals_ry_values
-describe <- function(c: :Red | :Green) -> character "colour"
-count <- 3
-#++++
-describe: fn(c: :Red | :Green) -> character
-count: I64
-
-#---- a_strict_file_makes_top_level_literals_ry_values
-# typing: strict
-count <- 3
-#++++
-count: I64
+point: Record{x: I64, y: F64}
+n: double
+size: integer
+area: double
+rate: double
+rows: integer[]
+integer[]
+shares: double[]
 
 #---- an_i64_passed_to_an_r_function_names_num_to_r
+# typing: strict
 n <- 4
 inc <- function(x: I64) -> I64 x + 1
 root <- sqrt(n)
@@ -438,7 +428,7 @@ root <- sqrt(n)
 n: I64
 inc: fn(x: I64) -> I64
 root: Unknown
-57..58 error[type-mismatch] `sqrt` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
+74..75 error[type-mismatch] `sqrt` is an R function, and this value is a ry `I64`, not an R object. Convert it with `Num.to_r()` first
 
 #---- a_list_of_i64_passed_to_an_r_function_names_list_to_r
 counts <- [1, 2, 3]
@@ -449,6 +439,7 @@ total: Unknown
 33..39 error[type-mismatch] `sum` is an R function, and this value is a ry `List`, not an R object. Convert it with `List.to_r()` first
 
 #---- shared_representation_values_pass_to_r_code
+# typing: strict
 prices <- [1.5, 2.5]
 average <- mean(prices)
 rate <- 2.0
@@ -462,6 +453,7 @@ root: double
 size: integer
 
 #---- a_converted_i64_passes_to_r_code
+# typing: strict
 n <- 4
 inc <- function(x: I64) -> I64 x + 1
 root <- sqrt(Num.to_r(n))
@@ -478,6 +470,7 @@ n: double
 root: double
 
 #---- literal_logic_and_comparisons_are_bools
+# typing: strict
 both <- TRUE && !FALSE
 bigger <- 7L > 2
 f <- function(x: I64) -> Bool x > 0
@@ -489,6 +482,7 @@ f: fn(x: I64) -> Bool
 checked: Bool
 
 #---- literals_through_if_and_braces_take_the_expected_type
+# typing: strict
 same_i64 <- function(x: I64) -> I64 x
 v0: List<I64> <- [9L, 5i64]
 a: F64 <- if (TRUE) 0.1 else 3.0
@@ -545,16 +539,57 @@ s: F64
 b: Bool
 c: Bool
 
+#---- a_top_level_r_number_passed_as_a_ry_number_names_the_annotation
+inc <- function(x: I64) -> I64 x + 1
+half <- function(x: F64) -> F64 x / 2
+n <- 5
+rate <- 2.5
+inc(n)
+half(rate)
+half(n)
+inc(rate)
+2i64 * n
+#++++
+inc: fn(x: I64) -> I64
+half: fn(x: F64) -> F64
+n: double
+rate: double
+I64
+F64
+F64
+I64
+Unknown
+98..99 error[type-mismatch] expected `I64`, found `double`. To make `n` an `I64`, annotate `n: I64 <- 5`
+  = 75..81 `n` was settled as `double` here, by the literal `5`
+106..110 error[type-mismatch] expected `F64`, found `double`. To make `rate` an `F64`, annotate `rate: F64 <- 2.5`
+  = 82..93 `rate` was settled as `double` here, by the literal `2.5`
+117..118 error[type-mismatch] expected `F64`, found `double`. To make `n` an `F64`, annotate `n: F64 <- 5`
+  = 75..81 `n` was settled as `double` here, by the literal `5`
+124..128 error[type-mismatch] expected `I64`, found `double`
+  = 82..93 `rate` was settled as `double` here, by the literal `2.5`
+130..138 error[type-mismatch] `*` is not defined between `I64` and `double`. A ry value meets an R value only through a conversion: convert the R side with `Num.from_r()`. To make `n` an `I64`, annotate `n: I64 <- 5`
+  = 75..81 `n` was settled as `double` here, by the literal `5`
+
 #---- a_top_level_accumulator_meets_the_walk_that_reads_it
+total <- 0
+total <- List.walk([1.5, 2.5], total, \(acc, v) acc + v)
+#++++
+total: double
+total: Unknown
+49..66 error[type-mismatch] this function is passed `double`, but its parameter `acc` is used as an `F64`
+
+#---- a_top_level_accumulator_meets_the_walk_that_reads_it_in_a_strict_file
+# typing: strict
 total <- 0
 total <- List.walk([1.5, 2.5], total, \(acc, v) acc + v)
 #++++
 total: I64
 total: Unknown
-59..66 error[type-mismatch] `+` is not defined between `I64` and `F64`. Number types are never converted into each other: convert one side, as in `Num.to_i64(x)`. To make `total` an `F64`, write `0.0`, or annotate `total: F64 <- 0`
-  = 0..10 `total` was settled as `I64` here, by the literal `0`
+76..83 error[type-mismatch] `+` is not defined between `I64` and `F64`. Number types are never converted into each other: convert one side, as in `Num.to_i64(x)`. To make `total` an `F64`, write `0.0`, or annotate `total: F64 <- 0`
+  = 17..27 `total` was settled as `I64` here, by the literal `0`
 
 #---- a_literal_past_the_i64_range_is_an_f64
+# typing: strict
 w <- [1]
 big <- 99999999999999999999
 x <- if (TRUE) 1 else 99999999999999999999
@@ -1238,8 +1273,9 @@ z: I64 <- y
 grow <- function(a, n) { b <- a * a; for (i in 1:n) {}; b + n }
 g <- grow(c(1, 2), 3L)
 #++++
-x: I64
-y: I64
+x: double
+y: double
 z: I64
 grow: <T: numeric, U: scalar numeric> fn(a: T, n: U) -> double
 g: double
+25..26 error[type-mismatch] expected `I64`, found `double`

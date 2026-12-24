@@ -12,10 +12,9 @@
 
 use {
     crate::{
-        Db, DocumentKind, Item, RootDatabase, SiteRole, SourceFile, TypingMode, annotations,
+        Db, DocumentKind, Item, RootDatabase, SourceFile, TypingMode, annotations,
         diagnostics::{file_global_variable_declarations, super_globals},
-        file_binders, file_definitions, file_syntax_sites, file_type_definitions,
-        file_typing_directives,
+        file_binders, file_definitions, file_type_definitions, file_typing_directives,
         hir::Symbol,
         item_naming, item_tree, sourced_definition, sourced_files, types,
     },
@@ -49,8 +48,6 @@ pub struct Log {
     declared: FxHashMap<Symbol, u32>,
     /// Each command with a `# typing:` directive, and the mode it sets.
     typing: Vec<(u32, TypingMode)>,
-    /// The first command written with ry syntax.
-    ry_values_from: Option<u32>,
 }
 
 struct Command {
@@ -76,7 +73,6 @@ pub struct Contributions {
     types: Vec<Symbol>,
     declared: Vec<Symbol>,
     typing: Option<TypingMode>,
-    ry_syntax: bool,
 }
 
 /// A new command file, next in the session. It joins the session only through [`commit`], so a
@@ -169,16 +165,12 @@ pub fn prepare(db: &dyn Db, file: SourceFile) -> Contributions {
         .collect();
     declared.sort_unstable();
     declared.dedup();
-    let sites = file_syntax_sites(db, file);
     let contributions = Contributions {
         binds,
         deferred_reads,
         types,
         declared,
         typing: file_typing_directives(db, file).0,
-        ry_syntax: sites.any(SiteRole::RySyntax)
-            || sites.any(SiteRole::InlineSite)
-            || sites.any(SiteRole::InlineAnnotation),
     };
     if let Some(session) = ConsoleSession::try_get(db) {
         let mut log = write(session.log(db));
@@ -228,9 +220,6 @@ pub fn commit(
     }
     if let Some(mode) = contributions.typing {
         log.typing.push((index, mode));
-    }
-    if contributions.ry_syntax && log.ry_values_from.is_none() {
-        log.ry_values_from = Some(index);
     }
     let mut queue = contributions.binds.clone();
     log.commands.push(Command {
@@ -312,9 +301,6 @@ pub fn truncate(db: &mut RootDatabase, len: usize) {
             }
         }
         log.typing.pop_if(|&mut (command, _)| command == index);
-        if log.ry_values_from == Some(index) {
-            log.ry_values_from = None;
-        }
     }
     drop(log);
     // A name several dropped commands bind is listed once per command; the last entry is the
@@ -414,19 +400,6 @@ pub(crate) fn typing_mode(db: &dyn Db, file: SourceFile) -> Option<TypingMode> {
     let log = read(session.log(db));
     let before = log.typing.partition_point(|&(at, _)| at < command);
     log.typing[..before].last().map(|&(_, mode)| mode)
-}
-
-/// Whether an earlier command was written with ry syntax, which makes a literal bound outside
-/// any function a ry value for the rest of the session.
-pub(crate) fn holds_ry_values(db: &dyn Db, file: SourceFile) -> bool {
-    let Some(command) = *file.command(db) else {
-        return false;
-    };
-    ConsoleSession::try_get(db).is_some_and(|session| {
-        read(session.log(db))
-            .ry_values_from
-            .is_some_and(|at| at < command)
-    })
 }
 
 /// The last binder of `name` in `file`, a command that ran whole before any later read. The

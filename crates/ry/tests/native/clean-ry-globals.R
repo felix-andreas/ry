@@ -18,6 +18,6 @@ kept <- function(least: F64) -> Sales {
 }
 cat(taxed(100), Num.to_r(scaled(2)), named("!"), "\n")
 print(kept(1))
-rate <- 0.5
-count <- 4
+rate: F64 <- 0.5
+count: I64 <- 4
 cat(taxed(100), Num.to_r(scaled(2)), "\n")

@@ -25,7 +25,7 @@
 - **`numeric` is closed under arithmetic and `arithmetic` is not.** A class with only `Math` or `abs` methods is therefore rejected by an `abs` wrapper.
 - **`ifelse` is the union of its branches**, and an all-`NA` logical is converted where text is declared, because compiled code would otherwise see logical storage.
 - **A fold over an open accumulator gives `Promoted<T>`.** As a constraint on `T` it retyped every other use of the parameter.
-- **A top-level literal settles in its own statement**, because each statement is its own item. A `#:` comment never turns a file's literals into ry values: a comment must not change what a file computes.
+- **A top-level literal settles in its own statement**, because each statement is its own item. It is a ry value in a strict file only. Letting any ry syntax or ry type in a file decide it was rejected: one typed function made `n <- 5` an `I64`, and `seq_len(n)` far away failed at run time.
 - **`@elementwise(x)`** exists instead of a shape variable, which every renderer, parser and unifier would carry for one fact.
 - **Purity is declared, never inferred.** One added `cat()` would change every transitive caller's interface.
 - **The checker presumes R code is correct where R leaves the question open.**

@@ -1746,26 +1746,25 @@ A ry type asks in three places:
   such a variable is a ry number that a use decides as for a lone literal item: after `e <- 0`,
   `[e]` is a `List<I64>`, or a `List<F64>` in a function declared `-> List<F64>`, and `[e, 1.5]` is
   a `List<F64>`.
-- **A top-level binding in a typed file.** In a strict file, a file that builds a ry value (a
-  record, tuple, tag, `List` or `match`), or a file with an inline annotation that names one of ry's
-  own types (a ry number, `Str`, `Bool`, `List`, `Dict`, `Set`, `Result`, a `Record{...}`, a
-  `Tuple{...}` or a tag), a literal bound outside any function is a ry value: `count <- 3` is an
-  `I64`, `rate <- 2.0` an `F64`, `name <- "ry"` a `Str` and `flag <- TRUE` a `Bool`. A literal
-  written with a decimal point or an exponent (but not `1e3L`), or a whole number past the range of
-  `I64`, is an `F64`, and arithmetic on literals alone is one literal, so `step <- 1 / 4` is an
-  `F64`. The tuple items, record fields and tag payload items of a literal bound there are ry values
-  too, also inside a nested literal or a `List`, so `pt <- (x = 3.0, y = 4.0)` is a `Record{x: F64,
-  y: F64}` and `pair <- ("a", 1)` a `Tuple{Str, I64}`. A literal inside a call keeps R's type, as
-  `f(1)` does: `f((x = 1,))` passes a `Record{x: double}`. Each top-level statement is checked on
-  its own, so nothing later in the file decides the type. A finding this causes names the binding:
-  after `total <- 0`, `List.walk(xs, total, \(sum, x) sum + x)` over a `List<F64>` reports that `+`
-  is not defined between `I64` and `F64`, marks `total <- 0` with "`total` was settled as `I64`
-  here, by the literal `0`", and says to write `0.0` or annotate `total: F64 <- 0`. In any other
-  file a top-level literal has R's type, so a file annotated in R's types alone (`f <- function(x:
-  double) -> double`, `p:
-  list{name: character}`) runs like its erasure. A record or tuple type counts by its head, so an R
-  class named `Tuple` does not, and a `#:` comment never counts, because comment annotations leave
-  the code ordinary R that computes what R computes.
+- **A top-level binding in a strict file.** A literal bound outside any function in a
+  [strict](#strict-mode) file is a ry value: `count <- 3` is an `I64`, `rate <- 2.0` an `F64`,
+  `name <- "ry"` a `Str` and `flag <- TRUE` a `Bool`. A literal written with a decimal point or an
+  exponent (but not `1e3L`), or a whole number past the range of `I64`, is an `F64`, and arithmetic
+  on literals alone is one literal, so `step <- 1 / 4` is an `F64`. A literal inside a call keeps
+  R's type, as `f(1)` does.
+
+In any other file a literal bound outside a function has R's type, whatever else the file holds:
+after `n <- 5`, `seq_len(n)` works, and `half(n)` with `half(x: F64)` is a `type-mismatch` that says
+to write `n: F64 <- 5`. Each top-level statement is checked on its own, so nothing later in the file
+decides the type, and a finding this causes names the binding. In a strict file, after `total <- 0`,
+`List.walk(xs, total, \(sum, x) sum + x)` over a `List<F64>` reports that `+` is not defined between
+`I64` and `F64`, marks `total <- 0` with "`total` was settled as `I64` here, by the literal `0`", and
+says to write `0.0` or annotate `total: F64 <- 0`.
+
+The tuple items, record fields and tag payload items of a literal bound outside a function are ry
+values in every file, also inside a nested literal or a `List`, because the value around them is
+ry's own: `pt <- (x = 3.0, y = 4.0)` is a `Record{x: F64, y: F64}` and `pair <- ("a", 1)` a
+`Tuple{Str, I64}`. `f((x = 1,))` passes a `Record{x: double}`.
 
 A value written with literals alone is decided as one literal, wherever a lone literal would be:
 
@@ -1889,8 +1888,9 @@ one to an R function is a `type-mismatch` that names the conversion. When such c
 R function stops with the same advice:
 
 ```r
+# typing: strict
+
 n <- 4
-inc <- function(x: I64) -> I64 x + 1
 sqrt(n)
 ```
 
@@ -5565,8 +5565,9 @@ in both directions:
   `#: @strict off` means `# typing: on`.
 - If a file has several directives, the last one wins. A `typing:` comment with any other value is
   reported as an error.
-- The directive changes only which diagnostics are published for the file. Inference and every other
-  check are untouched, so hover and the other editor features keep working under `off`.
+- `off` and `on` change only which diagnostics are published for the file. Inference and every other
+  check are untouched, so hover and the other editor features keep working under `off`. `strict` also
+  makes a literal bound outside any function a ry value.
 
 ### A package file's top level
 

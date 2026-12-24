@@ -1474,24 +1474,25 @@ pub fn file_is_strict(db: &dyn Db, file: SourceFile) -> bool {
     })
 }
 
-/// Whether a literal bound outside any function in `file` is a ry value: the file is strict,
-/// builds a ry value (a record, tuple, tag, `List` or `match`), or has an inline annotation that
-/// names one of ry's own types. An annotation written in R's types alone leaves the file R code
-/// that behaves like its erasure.
-#[salsa::tracked]
-pub fn file_holds_ry_values(db: &dyn Db, file: SourceFile) -> bool {
+/// Whether a literal bound outside any function in `file` is a ry value, as it is in a strict
+/// file.
+pub(crate) fn literals_are_ry_values(db: &dyn Db, file: SourceFile) -> bool {
     // Unlike `file_is_strict`, a host with no settings does not count as strict here, because
     // this changes types rather than only reporting origins.
-    let strict = file_follows_strict(db, file, || {
+    file_follows_strict(db, file, || {
         AnalysisSettings::try_get(db).is_some_and(|settings| *settings.strict(db))
-    });
-    if strict {
+    })
+}
+
+/// Whether `file` builds a ry value (a record, tuple, tag, `List` or `match`), has an inline
+/// annotation that names one of ry's own types, or is strict.
+#[salsa::tracked]
+pub fn file_holds_ry_values(db: &dyn Db, file: SourceFile) -> bool {
+    if literals_are_ry_values(db, file) {
         return true;
     }
     let sites = file_syntax_sites(db, file);
-    sites.any(SiteRole::RySyntax)
-        || sites.any(SiteRole::RyTypeAnnotation)
-        || session::holds_ry_values(db, file)
+    sites.any(SiteRole::RySyntax) || sites.any(SiteRole::RyTypeAnnotation)
 }
 
 /// One rewrite the code ry's runtime runs needs, because R would read the text with a type other
@@ -4015,7 +4016,7 @@ fn check_item_against<'db>(
         &annotations.expressions,
         Some(globals),
         file_is_strict(db, *item.file(db)),
-        *file_holds_ry_values(db, *item.file(db)),
+        literals_are_ry_values(db, *item.file(db)),
         rewrite == Some(CodeRewrite::Body),
     );
     // The new parameter list is computed (lme4's `formals(g) <- c(formals(g), list(...))`), so
