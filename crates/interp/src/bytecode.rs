@@ -12452,6 +12452,9 @@ unsafe fn plan_call(state: &Activation<'_, '_>, at: usize) -> R<bool> {
                 break;
             }
         }
+        if plans.turned_over(first) {
+            return Ok(false);
+        }
     }
     let cells = closure_arguments(state, instruction, call)?;
     if state.constants.element(instruction.operand(2) + 1) == unbound() {
@@ -12658,6 +12661,8 @@ pub struct CallPlans {
     /// How many words of [`CallPlans::pool`] the plan's range holds, so a site that plans again
     /// reuses it.
     capacities: Vec<u32>,
+    /// Whether the plan took the place of another of its site since the last collection.
+    replaced: Vec<bool>,
     pool: Vec<i32>,
     free: Vec<u32>,
 }
@@ -12700,8 +12705,8 @@ struct PlanRow {
     never_eager: u64,
 }
 
-/// How many plans a site keeps: a site that calls more closures than this replaces the plan it
-/// made first.
+/// How many plans a site keeps. A site that calls more closures than this replaces the plan it
+/// made first, until it has replaced each once ([`CallPlans::turned_over`]).
 const SITE_PLANS: usize = 8;
 
 /// The row of an id that no plan has.
@@ -12811,7 +12816,9 @@ impl CallPlans {
         let full = first.filter(|&first| self.ring(first) >= SITE_PLANS);
         let id = if let Some(first) = full {
             // New plans go in behind the first, so the one after it is the oldest.
-            self.next[first] as usize
+            let oldest = self.next[first] as usize;
+            self.replaced[oldest] = true;
+            oldest
         } else {
             let id = match self.free.pop() {
                 Some(id) => id as usize,
@@ -12819,6 +12826,7 @@ impl CallPlans {
                     self.rows.push(free_row());
                     self.next.push(0);
                     self.capacities.push(0);
+                    self.replaced.push(false);
                     self.rows.len() - 1
                 }
             };
@@ -12867,6 +12875,13 @@ impl CallPlans {
         id
     }
 
+    /// Whether the site whose first plan is `first` has replaced every plan it keeps since the
+    /// last collection. It calls ever different closures or passes ever different `...`, so a
+    /// plan costs more than it saves, and only the calls its plans are for take one.
+    fn turned_over(&self, first: usize) -> bool {
+        self.replaced[self.next[first] as usize]
+    }
+
     /// How many plans the site of the plan `id` has.
     fn ring(&self, id: usize) -> usize {
         let (mut count, mut next) = (1, self.next[id] as usize);
@@ -12888,6 +12903,7 @@ impl CallPlans {
     /// Frees every plan with a dead key.
     pub unsafe fn clear_dead(&mut self, liveness: &Liveness<'_>) {
         let live = |object: Sexp| object == nil() || liveness.is_live(object);
+        self.replaced.fill(false);
         for id in 0..self.rows.len() {
             let row = &mut self.rows[id];
             if row.owner == nil() {
