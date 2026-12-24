@@ -419,10 +419,12 @@ objects as reached, as an intermediate collection does, and still finds every ob
 places that overwrite or remove a reference check for such a loss (`note_loss` in
 `crates/heap/src/heap.rs`), and after one the next `gc()` traces everything again. Two kinds of
 object are never tenured by the first half, because they change without a loss anyone sees: an
-object with a finalizer, so that `gc()` decides about it afresh each time, and a vector whose
-elements native code can write. A collection the schedule asks for tenures by age, so the first
-`gc()` after one traces everything too. `RY_GC_VERIFY=1` follows each short collection with a whole
-one and panics if that frees anything.
+object with a finalizer, so that `gc()` decides about it afresh each time, and what only a vector
+whose elements native code can write holds. A read-only pointer to a list's elements counts as
+writable from the first sign that it is used so: a digest of the elements that changed, or a change
+that takes the digest's place. A collection the schedule asks for tenures by age, so the first
+`gc()` after one traces everything too. `RY_GC_VERIFY=1` walks those paths before each short
+collection and panics if a tenured object is on none.
 
 `R_PreserveObject` sets a flag bit in the object's header and appends the object to a dense vector
 of preserved objects with their counts, so a frame release asks the header, not a hash table,

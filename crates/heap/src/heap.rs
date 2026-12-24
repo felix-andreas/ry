@@ -52,7 +52,7 @@ use {
     std::{
         alloc::Layout,
         cell::Cell,
-        collections::{BTreeMap, VecDeque},
+        collections::VecDeque,
         ffi::c_void,
         fmt,
         io::Write,
@@ -2607,9 +2607,8 @@ impl Heap {
     /// receives one is remembered at once, which makes the retirement rescan it.
     pub unsafe fn escape(&mut self, vector: Sexp, writable: bool) {
         let bits = vector.gc_bits();
-        if writable && bits & gc_bits::OLD != 0 {
-            self.remember(vector);
-            self.tenured_uncertain |= bits & gc_bits::TENURED != 0;
+        if writable {
+            self.expect_uncounted_stores(vector);
         }
         let first = bits & gc_bits::ESCAPED == 0;
         if first {
@@ -2642,6 +2641,18 @@ impl Heap {
         });
     }
 
+    /// Native code may store and overwrite elements of `vector` with nothing else noting it, so an
+    /// old one is remembered for the children it may gain, and a tenured one may lose some.
+    /// A full collection that runs before the escape ends tenures nothing through the vector
+    /// ([`Heap::trace_lasting`]), so what is overwritten after it needs no note.
+    unsafe fn expect_uncounted_stores(&mut self, vector: Sexp) {
+        let bits = vector.gc_bits();
+        if bits & gc_bits::OLD != 0 {
+            self.remember(vector);
+            self.tenured_uncertain |= bits & gc_bits::TENURED != 0;
+        }
+    }
+
     /// Counts `value` into `list` when an escape of `list` is pending, and says whether it did. The
     /// retirement counts what the list then holds and releases what the snapshot names, so the
     /// value counts now, keeping copy-on-modify right while native code runs, and joins the
@@ -2666,19 +2677,21 @@ impl Heap {
     /// only a digest. Before any counted change, the counts match what the list held when it
     /// escaped, unless native code stored something other than a permutation through the
     /// pointer; then every element it holds now is counted once more, which may keep a value
-    /// alive too long but never frees one still held.
+    /// alive too long but never frees one still held. No digest watches the pointer from then on,
+    /// so it counts as a writable one.
     unsafe fn escaped_snapshot(&mut self, list: Sexp) -> Option<&mut Vec<Sexp>> {
-        let entry = self
+        let position = self
             .escaped_lists
-            .iter_mut()
-            .find(|entry| entry.list == list)?;
-        if let Counted::Digest(digest) = entry.counted {
+            .iter()
+            .position(|entry| entry.list == list)?;
+        if let Counted::Digest(digest) = self.escaped_lists[position].counted {
             if digest != element_digest(list) {
                 increment_elements(list);
             }
-            entry.counted = Counted::Snapshot(element_snapshot(list));
+            self.escaped_lists[position].counted = Counted::Snapshot(element_snapshot(list));
+            self.expect_uncounted_stores(list);
         }
-        match &mut entry.counted {
+        match &mut self.escaped_lists[position].counted {
             Counted::Snapshot(snapshot) => Some(snapshot),
             Counted::Digest(_) => None,
         }
@@ -2728,7 +2741,7 @@ impl Heap {
                 Counted::Digest(digest) => {
                     if digest != element_digest(list) {
                         increment_elements(list);
-                        self.tenured_uncertain = true;
+                        self.expect_uncounted_stores(list);
                     }
                 }
             }
@@ -4291,6 +4304,15 @@ impl Heap {
 
     /// The full collection a program asks for, short if what the last one found holds.
     unsafe fn collect_fully(&mut self, keep: &[Sexp], request: usize) {
+        // What native code wrote through a read-only pointer shows only in the digest.
+        for index in 0..self.escaped_lists.len() {
+            let EscapedList { list, counted } = &self.escaped_lists[index];
+            if let Counted::Digest(digest) = counted
+                && *digest != element_digest(*list)
+            {
+                self.escaped_snapshot(*list);
+            }
+        }
         let scope = if self.tenured_uncertain {
             Scope::Lasting
         } else {
@@ -4334,6 +4356,9 @@ impl Heap {
         self.deeper = kind != Collection::Minor;
         if kind != Collection::Major && self.policy.verify {
             self.verify_barrier();
+            if scope == Scope::Repeated {
+                self.verify_lasting();
+            }
         }
         match kind {
             Collection::Minor => self.space.promote_bits = gc_bits::OLD,
@@ -4571,9 +4596,6 @@ impl Heap {
             reporter(&self.report(requested));
         }
         self.inhibit -= 1;
-        if scope == Scope::Repeated && self.policy.verify {
-            self.check_repeated(keep);
-        }
     }
 
     /// The first half of an explicit full collection: tenures what the lasting roots reach
@@ -4603,9 +4625,10 @@ impl Heap {
             }
         }
         if scope == Scope::Repeated {
+            // Objects that tracing stops at wait for the second half, as in `trace`.
             let mut kept = Vec::new();
             for parent in std::mem::take(&mut self.remembered) {
-                if parent.gc_bits() & gc_bits::HELD != 0 {
+                if parent.gc_bits() & (gc_bits::HELD | gc_bits::ESCAPED) != 0 {
                     kept.push(parent);
                     continue;
                 }
@@ -4650,31 +4673,6 @@ impl Heap {
         } else {
             self.mark_stack.push(parent);
         }
-    }
-
-    /// A repeated full collection took every tenured object as reached, so one that traces
-    /// everything must free nothing more.
-    #[cold]
-    unsafe fn check_repeated(&mut self, keep: &[Sexp]) {
-        // A weak reference cleared by one collection goes with the next.
-        let survivors = |heap: &Heap| {
-            let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-            for object in heap
-                .live_objects()
-                .into_iter()
-                .filter(|object| object.kind() != SexpType::WeakRef)
-            {
-                *kinds.entry(format!("{:?}", object.kind())).or_default() += 1;
-            }
-            (kinds, heap.weak_refs.len(), heap.ready_to_finalize.len())
-        };
-        let kept = survivors(self);
-        self.collect_scoped(Collection::Major, Scope::Lasting, keep, 0);
-        assert_eq!(
-            kept,
-            survivors(self),
-            "a repeated full collection kept objects that a full one frees"
-        );
     }
 
     #[inline(always)]
@@ -5307,6 +5305,52 @@ impl Heap {
         }
         for &object in &self.large {
             check(object);
+        }
+    }
+
+    /// Checks what a repeated full collection relies on ([`Heap::tenured_uncertain`]). It looks
+    /// before the collection and changes nothing, because a second collection that compared the
+    /// outcome would also repair the state a missed loss left behind.
+    #[cold]
+    unsafe fn verify_lasting(&self) {
+        let nil = self.known.nil;
+        let finalizable: FxHashSet<Sexp> = self
+            .weak_refs
+            .iter()
+            .chain(&self.ready_to_finalize)
+            .filter(|weak| weak.weak_c_finalizer() != 0 || weak.weak_finalizer() != nil)
+            .map(|weak| weak.weak_key())
+            .chain(self.finalizing)
+            .collect();
+        let mut stack: Vec<Sexp> = self.known.all().into();
+        stack.extend(&self.roots.globals.entries);
+        stack.extend(&self.roots.precious.objects);
+        stack.extend(self.symbols.values());
+        let mut reached = FxHashSet::default();
+        while let Some(object) = stack.pop() {
+            if object.gc_bits() & gc_bits::TENURED == 0
+                || !reached.insert(object)
+                || finalizable.contains(&object)
+            {
+                continue;
+            }
+            if object.kind() == SexpType::List && object.flags() & flag_bits::WEAK_PAIRS != 0 {
+                stack.push(object.attrib());
+            } else {
+                object.for_each_child(|child| stack.push(child));
+            }
+        }
+        for object in self.live_objects() {
+            assert!(
+                object.gc_bits() & gc_bits::TENURED == 0 || reached.contains(&object),
+                "a tenured {:?} of length {} lost its last lasting reference, and nothing noted it",
+                object.kind(),
+                if object.kind().shape() == Shape::Vector {
+                    object.length()
+                } else {
+                    0
+                },
+            );
         }
     }
 
