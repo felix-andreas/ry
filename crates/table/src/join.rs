@@ -14,20 +14,21 @@
 //! A rolling join first checks that `x` is sorted within each group of the leading join columns,
 //! with each rolling value at most once, and then binary searches each row of `i` in its group.
 //!
-//! Join columns of other types (doubles, strings, a mix), keys spread over many more codes than
-//! there are rows ([`indexable`]), rolling to the nearest value, and rolling over `NA`s give
-//! `None`, and the join runs as a Polars plan.
+//! Join columns of other types (doubles, strings, a mix) and keys spread over many more codes than
+//! there are rows ([`indexable`]) are numbered over both sides stacked, as a grouping numbers
+//! them. That sorts the keys, so a large join of this kind runs as a Polars plan instead, as do
+//! rolling joins to the nearest value and over `NA`s.
 
 use {
     crate::{
-        Error, Result, Table, factor,
+        Error, Result, Table, factor, group,
         kernel::{
             Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
             gather_column, integer_range, pack_map, sort, tasks, update_chunks,
         },
         query::{Comparison, Join, Mult, On, Roll, Side, join_layout},
     },
-    polars::prelude::{Column, DataFrame, DataType, GroupsType, PlSmallStr},
+    polars::prelude::{Column, DataFrame, DataType, Series},
     polars_arrow::bitmap::Bitmap,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
@@ -67,8 +68,15 @@ pub(crate) fn join(
             } else {
                 Side::X
             };
-            let Some(keys) = key_codes(x_frame, i_frame, on, built)? else {
-                return Ok(None);
+            let keys = match key_codes(x_frame, i_frame, on, built)? {
+                Some(keys) => keys,
+                None => {
+                    let conditions = on.iter().zip(types);
+                    match numbered_keys(x_frame, i_frame, conditions)? {
+                        Some(keys) => keys,
+                        None => return Ok(None),
+                    }
+                }
             };
             match built {
                 Side::I => scan_x(&keys, join.drop_unmatched),
@@ -685,13 +693,10 @@ fn non_equi(
     mult: Mult,
 ) -> Result<Matches> {
     let (x_height, i_height) = (x.height(), i.height());
-    let equal: Vec<(On, Option<DataType>)> = on
-        .iter()
-        .zip(types)
-        .filter(|(condition, _)| condition.op == Comparison::Equal)
-        .map(|(condition, common)| (condition.clone(), common.clone()))
-        .collect();
-    let groups = equal_groups(x, i, &equal)?;
+    let equal = on.iter().zip(types);
+    let equal = equal.filter(|(condition, _)| condition.op == Comparison::Equal);
+    let groups = equal_groups(x, i, equal)?;
+    let count = groups.radix as usize;
     let ordering: Vec<&On> = on
         .iter()
         .filter(|condition| condition.op != Comparison::Equal)
@@ -712,11 +717,11 @@ fn non_equi(
         }
     }
     // The rows of `x` as `(order key, row)`, grouped and sorted by key within each group.
-    let mut starts = vec![0usize; groups.count + 1];
+    let mut starts = vec![0usize; count + 1];
     for group in &groups.x {
         starts[*group as usize + 1] += 1;
     }
-    for group in 0..groups.count {
+    for group in 0..count {
         starts[group + 1] += starts[group];
     }
     let mut sorted = vec![(0u64, 0u32); x_height];
@@ -726,9 +731,9 @@ fn non_equi(
         sorted[*slot] = (x_keys[row], row as u32);
         *slot += 1;
     }
-    let mut slices = Vec::with_capacity(groups.count);
+    let mut slices = Vec::with_capacity(count);
     let mut rest = sorted.as_mut_slice();
-    for group in 0..groups.count {
+    for group in 0..count {
         let (slice, tail) = rest.split_at_mut(starts[group + 1] - starts[group]);
         slices.push(slice);
         rest = tail;
@@ -811,77 +816,59 @@ fn non_equi(
     Ok(matches)
 }
 
-/// The rows of `x` and of `i` numbered by their values in the equality conditions, equal values
-/// sharing a number in `0..count`, `NA` matching `NA`.
-struct Groups {
-    x: Vec<u32>,
-    i: Vec<u32>,
-    count: usize,
-}
-
-fn equal_groups(x: &DataFrame, i: &DataFrame, equal: &[(On, Option<DataType>)]) -> Result<Groups> {
-    let (x_height, i_height) = (x.height(), i.height());
-    if equal.is_empty() {
-        return Ok(Groups {
-            x: vec![0; x_height],
-            i: vec![0; i_height],
-            count: 1,
-        });
-    }
+/// The rows of `x` and of `i` coded by their values in the equality conditions, over both sides.
+fn equal_groups<'a>(
+    x: &DataFrame,
+    i: &DataFrame,
+    equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)> + Clone,
+) -> Result<Keys> {
     let conditions: Vec<On> = equal
-        .iter()
+        .clone()
         .map(|(condition, _)| condition.clone())
         .collect();
-    if let Some(keys) = key_codes(x, i, &conditions, Side::X)? {
-        return Ok(Groups {
-            x: keys.x,
-            i: keys.i,
-            count: keys.radix as usize,
+    if conditions.is_empty() {
+        return Ok(Keys {
+            x: vec![0; x.height()],
+            i: vec![0; i.height()],
+            radix: 1,
         });
     }
-    // Other types, or codes spread too wide to index, are numbered by Polars' grouping over both
-    // sides stacked, with each pair of columns in its common type.
-    let mut columns = Vec::with_capacity(equal.len());
-    for (index, (condition, common)) in equal.iter().enumerate() {
-        let (mut x_column, mut i_column) = (
-            x.column(&condition.x)?.as_materialized_series().clone(),
-            i.column(&condition.i)?.as_materialized_series().clone(),
-        );
-        if let Some(common) = common {
-            x_column = x_column.cast(common)?;
-            i_column = i_column.cast(common)?;
-        }
-        let mut stacked = x_column.with_name(format!("{index}").into());
-        stacked.append(&i_column)?;
-        columns.push(Column::from(stacked));
+    if let Some(keys) = key_codes(x, i, &conditions, Side::X)? {
+        return Ok(keys);
     }
-    let names: Vec<PlSmallStr> = columns.iter().map(|column| column.name().clone()).collect();
-    let stacked = DataFrame::new(x_height + i_height, columns)?;
-    let grouping = stacked.group_by(names)?;
-    let mut numbers = vec![0u32; x_height + i_height];
-    let mut count = 0;
-    match &**grouping.get_groups() {
-        GroupsType::Idx(groups) => {
-            for rows in groups.all() {
-                for row in rows.iter() {
-                    numbers[*row as usize] = count;
+    numbered_keys(x, i, equal)?
+        .ok_or_else(|| Error::Query("a join column has a type that cannot be matched".to_string()))
+}
+
+/// The join columns of any type coded as [`Keys`], by numbering the distinct keys of both sides
+/// stacked, with each pair of columns in its common type.
+fn numbered_keys<'a>(
+    x: &DataFrame,
+    i: &DataFrame,
+    equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)>,
+) -> Result<Option<Keys>> {
+    let mut columns = Vec::new();
+    for (index, (condition, common)) in equal.enumerate() {
+        let side = |column: &Column| -> Result<Series> {
+            let column = match common {
+                Some(DataType::String) if factor::is_factor(column.dtype()) => {
+                    factor::text(column)?
                 }
-                count += 1;
-            }
-        }
-        GroupsType::Slice { groups, .. } => {
-            for [first, len] in groups.iter() {
-                numbers[*first as usize..(*first + *len) as usize].fill(count);
-                count += 1;
-            }
-        }
+                Some(common) => column.cast(common)?,
+                None => column.clone(),
+            };
+            Ok(column.as_materialized_series().clone())
+        };
+        let mut stacked = side(x.column(&condition.x)?)?.with_name(format!("{index}").into());
+        stacked.append(&side(i.column(&condition.i)?)?)?;
+        columns.push(Column::from(stacked.rechunk()));
     }
-    let i_numbers = numbers.split_off(x_height);
-    Ok(Groups {
-        x: numbers,
-        i: i_numbers,
-        count: count as usize,
-    })
+    let stacked = Table::from_normalized(DataFrame::new(x.height() + i.height(), columns)?);
+    let numbered = group::numbered(stacked.frame(), &stacked.schema())?;
+    Ok(numbered.map(|(mut codes, radix)| {
+        let i = codes.split_off(x.height());
+        Keys { x: codes, i, radix }
+    }))
 }
 
 /// The order key of an `NA`, below every other key.

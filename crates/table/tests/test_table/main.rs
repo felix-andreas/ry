@@ -1628,6 +1628,8 @@ fn random_aggregate(rng: &mut SplitMix64) -> Expr {
         Aggregate::Median,
         Aggregate::Sd,
         Aggregate::Var,
+        Aggregate::Count,
+        Aggregate::NUnique,
     ];
     let arg = |rng: &mut SplitMix64| match rng.below(4) {
         0 => column("v"),
@@ -1950,6 +1952,160 @@ fn an_ordered_choice_between_literals_stays_ordered() {
         };
         assert_eq!(get(&mut ordered, "large"), ints(&[1, 1, 0, 0, 0]));
     }
+}
+
+/// Joins on keys of every type give the rows a nested loop over both tables finds: each row of `i`
+/// in turn, with its matches in `x`'s order. Keys match by value: a factor by its label, also
+/// against a string, an integer against the double that equals it, and `NA` and `NaN` each only
+/// themselves.
+#[test]
+fn fuzz_joins_against_a_reference() {
+    const NAMES: [&str; 5] = ["integer", "double", "string", "factor", "date"];
+    let random_side = |rng: &mut SplitMix64, rows: usize| {
+        let labels = ["", "a", "b", "a label past twelve bytes", "\u{e9}"];
+        let integers: Vec<i32> = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_INTEGER,
+                1 => 2_000_000_000,
+                _ => rng.below(5) as i32 - 2,
+            })
+            .collect();
+        let numbers: Vec<f64> = (0..rows)
+            .map(|_| match rng.below(10) {
+                0 => NA_REAL,
+                1 => f64::NAN,
+                2 => -0.0,
+                3 => 1e300,
+                _ => rng.below(8) as f64 / 2.0 - 2.0,
+            })
+            .collect();
+        let strings = (0..rows)
+            .map(|_| (!rng.chance(1, 8)).then(|| labels[rng.below(labels.len())].to_owned()))
+            .collect();
+        let codes: Vec<i32> = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_INTEGER,
+                _ => 1 + rng.below(3) as i32,
+            })
+            .collect();
+        let shift = rng.below(3);
+        let days = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_REAL,
+                _ => rng.below(5) as f64,
+            })
+            .collect();
+        let columns = [
+            ints(&integers),
+            doubles(&numbers),
+            RVector::Character(strings),
+            factor(&codes, &labels[shift..shift + 3]),
+            RVector::Date(days),
+        ];
+        let mut named: Vec<(&str, RVector)> = NAMES.into_iter().zip(columns).collect();
+        let row_numbers: Vec<i32> = (0..rows as i32).collect();
+        named.push(("row", ints(&row_numbers)));
+        named
+    };
+    // A key value as text, so that values of two types compare.
+    let texts = |vector: &RVector| -> Vec<String> {
+        let number = |value: f64| match value {
+            value if is_na_real(value) => "NA".to_owned(),
+            value if value.is_nan() => "NaN".to_owned(),
+            value => format!("{}", value + 0.0),
+        };
+        let label =
+            |value: Option<&String>| value.map_or("NA".to_owned(), |text| format!("{text:?}"));
+        match vector {
+            RVector::Integer(values) => values
+                .iter()
+                .map(|value| match *value {
+                    NA_INTEGER => "NA".to_owned(),
+                    value => number(f64::from(value)),
+                })
+                .collect(),
+            RVector::Double(values) | RVector::Date(values) => {
+                values.iter().map(|value| number(*value)).collect()
+            }
+            RVector::Character(values) => {
+                values.iter().map(|value| label(value.as_ref())).collect()
+            }
+            RVector::Factor { codes, levels } => codes
+                .iter()
+                .map(|code| label(usize::try_from(*code).ok().map(|code| &levels[code - 1])))
+                .collect(),
+            other => panic!("no join key has the type of {other:?}"),
+        }
+    };
+    for_each_seed(400, |seed| {
+        let mut rng = SplitMix64(seed);
+        let (x_rows, i_rows) = match seed % 100 {
+            99 => (70_000, 1 + rng.below(20)),
+            _ => (rng.below(40), rng.below(40)),
+        };
+        let x = random_side(&mut rng, x_rows);
+        let i = random_side(&mut rng, i_rows);
+        let pairs: Vec<(usize, usize)> = (0..1 + rng.below(3))
+            .map(|_| match rng.below(9) {
+                0 => (0, 1),
+                1 => (1, 0),
+                2 => (2, 3),
+                3 => (3, 2),
+                same => (same - 4, same - 4),
+            })
+            .collect();
+        let x_texts: Vec<Vec<String>> = pairs.iter().map(|(key, _)| texts(&x[*key].1)).collect();
+        let i_texts: Vec<Vec<String>> = pairs.iter().map(|(_, key)| texts(&i[*key].1)).collect();
+        let drop_unmatched = rng.chance(1, 2);
+        let mult = [Mult::All, Mult::First, Mult::Last][rng.below(3)];
+        let mut expected: Vec<(i32, i32)> = Vec::new();
+        for i_row in 0..i_rows {
+            let matches: Vec<i32> = (0..x_rows)
+                .filter(|x_row| {
+                    let mut keys = x_texts.iter().zip(&i_texts);
+                    keys.all(|(x, i)| x[*x_row] == i[i_row])
+                })
+                .map(|x_row| x_row as i32)
+                .collect();
+            let kept = match mult {
+                Mult::All => &matches[..],
+                Mult::First => &matches[..matches.len().min(1)],
+                Mult::Last => &matches[matches.len().saturating_sub(1)..],
+            };
+            expected.extend(kept.iter().map(|x_row| (*x_row, i_row as i32)));
+            if kept.is_empty() && !drop_unmatched {
+                expected.push((NA_INTEGER, i_row as i32));
+            }
+        }
+        let on: Vec<On> = pairs
+            .iter()
+            .map(|(x, i)| On::equal(NAMES[*x], NAMES[*i]))
+            .collect();
+        let what = format!("seed {seed}: {on:?}, {mult:?}, drop_unmatched {drop_unmatched}");
+        let joined = Query {
+            rows: Rows::Join(Join {
+                other: frame(i),
+                on,
+                drop_unmatched,
+                roll: Roll::None,
+                mult,
+                each_i: false,
+            }),
+            ..Query::default()
+        };
+        let output =
+            execute(&mut frame(x), joined).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let Output::Table(mut joined) = output.output else {
+            panic!("{what}: a join gives a table");
+        };
+        let (x_found, i_found): (Vec<i32>, Vec<i32>) = expected.into_iter().unzip();
+        assert_eq!(get(&mut joined, "row"), ints(&x_found), "{what}: rows of x");
+        assert_eq!(
+            get(&mut joined, "i.row"),
+            ints(&i_found),
+            "{what}: rows of i"
+        );
+    });
 }
 
 /// A comparison of a character, date or factor column with a literal or another column.
