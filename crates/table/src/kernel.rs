@@ -1720,8 +1720,11 @@ pub(crate) fn chunks<R: Send>(rows: usize, run: impl Fn(Range<usize>) -> R + Syn
 }
 
 /// Hands `update` each chunk of `values` with the row it starts at, in parallel when the values
-/// are many.
+/// are many. No chunk is empty.
 pub(crate) fn update_chunks<T: Send>(values: &mut [T], update: impl Fn(usize, &mut [T]) + Sync) {
+    if values.is_empty() {
+        return;
+    }
     if values.len() < PARALLEL_ROWS {
         update(0, values);
     } else {

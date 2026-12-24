@@ -32,7 +32,7 @@ use {
         },
         numbering::{key_column, mix, number},
         ops::order_digits,
-        query::{Aggregate, Expr, Query, Rows, Select, SortKey, UnaryOp},
+        query::{Aggregate, Expr, Query, Rows, Select, SortKey, UnaryOp, column_references},
     },
     polars::prelude::{Column, DataFrame, PlSmallStr},
     polars_arrow::bitmap::Bitmap,
@@ -978,6 +978,12 @@ enum Input {
 
 impl Aggregation {
     fn of(expr: &Expr, evaluator: &Evaluator, height: usize) -> Option<Aggregation> {
+        // `sum(5)` is 5: a constant is one value, not one per row, which the plan computes.
+        let varies = |arg: &Expr| {
+            let mut columns = Vec::new();
+            column_references(arg, &mut columns);
+            !columns.is_empty()
+        };
         let (function, arg, na_rm) = match expr {
             Expr::Count => {
                 return Some(Aggregation {
@@ -990,8 +996,8 @@ impl Aggregation {
                 function,
                 arg,
                 na_rm,
-            } => (*function, arg, *na_rm),
-            Expr::Correlation(x, y) => {
+            } if varies(arg) => (*function, arg, *na_rm),
+            Expr::Correlation(x, y) if varies(x) && varies(y) => {
                 let (
                     Vector::Double {
                         values: x,

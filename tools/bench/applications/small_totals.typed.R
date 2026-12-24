@@ -1,5 +1,6 @@
 # The typed twin of small_totals.R: the same report as a `DataFrame` pipeline, on a table built for
 # each day.
+# boundary: report
 totals <- function(rows: DataFrame{tag: character[], kind: character[], value: double[]}) -> DataFrame{tag: character[], amount: double[]} {
   rows |>
     DataFrame.filter(Expr.col("kind") == "A") |>

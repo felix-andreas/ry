@@ -1631,10 +1631,11 @@ fn random_aggregate(rng: &mut SplitMix64) -> Expr {
         Aggregate::Count,
         Aggregate::NUnique,
     ];
-    let arg = |rng: &mut SplitMix64| match rng.below(4) {
+    let arg = |rng: &mut SplitMix64| match rng.below(5) {
         0 => column("v"),
         1 => column("w"),
         2 => column("z"),
+        3 => Expr::Integer(rng.below(9) as i32 - 4),
         _ => binary(BinaryOp::Multiply, column("v"), Expr::Integer(2)),
     };
     if rng.chance(1, 10) {
@@ -1788,7 +1789,20 @@ fn fuzz_kernels_agree_with_the_polars_plans() {
             };
             columns.push(named(&format!("a{index}"), expr));
         }
+        let selected = match rng.below(4) {
+            0 => Rows::Filter(binary(
+                BinaryOp::Less,
+                column("v"),
+                Expr::Integer(rng.below(50) as i32),
+            )),
+            1 => Rows::Order(vec![SortKey {
+                expr: column("g1"),
+                descending: rng.chance(1, 2),
+            }]),
+            _ => Rows::All,
+        };
         let grouped = Query {
+            rows: selected,
             select: Select::Columns(columns),
             by: by.clone(),
             keyed,
@@ -1925,6 +1939,61 @@ fn fuzz_kernels_agree_with_the_polars_plans() {
     });
 }
 
+/// A constant is one value however many rows the query has: `sum(5)` is 5 and `var(5)` is `NA`.
+#[test]
+fn an_aggregate_of_a_constant_sees_one_value() {
+    let five = || Box::new(Expr::Integer(5));
+    let of_five = |function| aggregate(function, Expr::Integer(5));
+    let less = binary(BinaryOp::Less, column("x"), Expr::Integer(3));
+    let order = SortKey {
+        expr: column("x"),
+        descending: true,
+    };
+    for rows in [Rows::All, Rows::Filter(less), Rows::Order(vec![order])] {
+        for by in [vec![], vec![named("x", column("x"))]] {
+            for execute in [execute, execute_with_plans_only] {
+                let query = Query {
+                    rows: rows.clone(),
+                    select: Select::Columns(vec![
+                        named("sum", of_five(Aggregate::Sum)),
+                        named("count", of_five(Aggregate::Count)),
+                        named("length", of_five(Aggregate::Length)),
+                        named("median", of_five(Aggregate::Median)),
+                        named("var", of_five(Aggregate::Var)),
+                        named("cor", Expr::Correlation(five(), five())),
+                    ]),
+                    by: by.clone(),
+                    ..Query::default()
+                };
+                let what = format!("{query:?}");
+                let mut table = frame(vec![("x", ints(&[1, 2, 3, 4, 5]))]);
+                let Output::Table(mut result) =
+                    execute(&mut table, query).expect("the query runs").output
+                else {
+                    panic!("the query gives a table");
+                };
+                for (name, value) in [("sum", 5), ("count", 1), ("length", 1)] {
+                    let values = vec![value; result.height()];
+                    assert_eq!(get(&mut result, name), ints(&values), "{name} in {what}");
+                }
+                let height = result.height();
+                assert_same_vector(
+                    get(&mut result, "median"),
+                    doubles(&vec![5.0; height]),
+                    &what,
+                );
+                for name in ["var", "cor"] {
+                    assert_same_vector(
+                        get(&mut result, name),
+                        doubles(&vec![NA_REAL; height]),
+                        &what,
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Selecting nothing but a choice between two literals keeps the rows in the order the query
 /// gives them.
 #[test]
@@ -1951,6 +2020,22 @@ fn an_ordered_choice_between_literals_stays_ordered() {
             panic!("the query gives a table");
         };
         assert_eq!(get(&mut ordered, "large"), ints(&[1, 1, 0, 0, 0]));
+    }
+}
+
+/// A pivot of no rows is a table of no rows, whatever the type of its index.
+#[test]
+fn a_table_of_no_rows_pivots_to_no_rows() {
+    let time = RVector::Datetime {
+        seconds: vec![],
+        zone: None,
+    };
+    for index in [time, ints(&[]), doubles(&[]), strings(&[])] {
+        let empty = frame(vec![("t", index), ("k", strings(&[])), ("v", doubles(&[]))]);
+        let cast = ops::dcast(&empty, &["t"], "k", "v", Some(Aggregate::Sum))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let cast = output_table(cast);
+        assert_eq!((cast.height(), names(&cast)), (0, vec!["t".to_owned()]));
     }
 }
 
