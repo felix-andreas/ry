@@ -226,7 +226,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 
 ## Robustness
 
-- `oracle/builtins__rep_times_coercion` takes 44 to 59 seconds, most of a run of its group. Shrink it.
+- `oracle/builtins__rep_times_coercion` takes 44 to 59 seconds. Shrink it.
 - **Not injectable:** allocation failure in the heap and the analysis, and read errors or partial writes in the server's files.
 - The simulator never opens `.Rtypes` buffers, changes the configuration, restarts the server or models idle preemption.
 - `oracle`'s `run_command` kills only the direct child, so a grandchild that holds the pipes hangs the run.
