@@ -65,3 +65,6 @@ Ops.peek <- function(e1, e2) { frames[[length(frames) + 1L]] <<- parent.frame();
 for (i in 1:12) free(i)
 unique(vapply(frames, function(frame) deparse(eval(quote(substitute(x)), frame)), ""))
 vapply(frames, function(frame) frame$x, 1L)
+forwarded <- character()
+for (i in 1:12) forwarded[i] <- nested(held)
+unique(forwarded)

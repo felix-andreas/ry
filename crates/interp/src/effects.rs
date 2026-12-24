@@ -190,7 +190,7 @@ pub(crate) unsafe fn summarize(
                 BLOCKED
             };
         }
-        reads |= triple.iter().fold(0, |union, word| union | word) & FORMALS as u32;
+        reads |= triple.iter().fold(0, |union, word| union | word) & (FORMALS as u32 | WARNED);
     }
     ints[1] = blocked as i32;
     ints[2] = reads as i32;
@@ -217,6 +217,11 @@ pub fn set_summaries(enabled: bool) {
 /// whatever the call's arguments are.
 pub const BLOCKED: u32 = 1 << 31;
 
+/// The bit of a formal's third [`Order`] word saying that a warning can be signalled before its
+/// first read. A calling handler then runs R code, and the callee goes on after it. It goes on
+/// after no error, so the values of its arguments cannot tell whether one came first.
+pub const WARNED: u32 = 1 << 30;
+
 /// How many formals [`Order`] tells apart, one bit each; a later formal counts as blocked.
 pub const ORDERED_FORMALS: usize = 30;
 
@@ -226,7 +231,7 @@ pub const ORDERED_FORMALS: usize = 30;
 /// object or an environment, on which a builtin dispatches or reads an active binding
 /// (`objects`), and those whose value is not an atomic vector, whose elements can be objects
 /// (`lists`). A formal it names is bound to a promise instead, which makes it lazy for the
-/// others in turn.
+/// others in turn. While a calling handler is established, `lists` includes [`WARNED`].
 pub fn demoted(order: &[i32], eager: u32, lazy: u32, objects: u32, lists: u32) -> u32 {
     let [blocked, reads, order @ ..] = order else {
         return eager;
@@ -299,7 +304,12 @@ pub unsafe fn order_words(function: Sexp) -> &'static [i32] {
 /// when the call starts, whatever the arguments are: no formal's first read can follow R code
 /// or another formal's. `order` is the closure's [`order_words`].
 pub fn settles_alone(order: &[i32]) -> bool {
-    matches!(order, [0, 0, ..])
+    let allowed = if calling_handler_established() {
+        0
+    } else {
+        WARNED
+    };
+    matches!(order, [0, reads, ..] if *reads as u32 & !allowed == 0)
 }
 
 /// Where each formal's first read falls in the order the body is evaluated, as three words per
@@ -312,6 +322,8 @@ pub fn settles_alone(order: &[i32]) -> bool {
 /// [`BLOCKED`] when R code can run regardless: a closure call, a free variable, which can be an
 /// active binding, or a builtin on a value the walk cannot follow. The third holds the formals
 /// that must also be atomic vectors, because a builtin dispatches on an element of them.
+///
+/// The third word also holds [`WARNED`] when a builtin that can warn runs before the read.
 ///
 /// A builtin evaluates its first argument, may dispatch on it, evaluates the rest and may
 /// dispatch on any of them, which covers both the builtins that evaluate every argument before
@@ -401,7 +413,8 @@ struct Flow {
     /// Formals read on some path so far: forcing their promises can have run R code.
     forced: u32,
     /// Formals a builtin dispatched on on some path so far, halved as [`Value::plain`] is, and
-    /// [`OPAQUE`] when R code can have run regardless.
+    /// [`OPAQUE`] when R code can have run regardless. The upper half holds [`WARNED`] when a
+    /// warning can have been signalled.
     plain: u64,
     /// Formals read on every path so far.
     read: u32,
@@ -445,6 +458,9 @@ const MAYBE_FREE: u64 = 1 << 30;
 
 /// [`BLOCKED`] as a value [`order`] tracks.
 const OPAQUE: u64 = BLOCKED as u64;
+
+/// [`WARNED`] in the upper half of [`Flow::plain`], which goes into a formal's third word.
+const HEARD: u64 = (WARNED as u64) << 32;
 
 /// The formals' bits of a value's lower half.
 const FORMALS: u64 = (1 << ORDERED_FORMALS) - 1;
@@ -577,6 +593,42 @@ fn read_variable(walk: &mut Order<'_>, flow: &mut Flow, symbol: Gc<'_, Symbol>) 
 }
 
 fn walk_call<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) -> Value {
+    let value = walk_evaluation(walk, flow, call);
+    if can_warn(call) {
+        flow.plain |= HEARD;
+    }
+    value
+}
+
+/// Whether the builtin `call` calls can signal a warning. Every builtin but those that never do,
+/// whatever plain arguments they get, counts: `[[` warns only about a partial match, which its
+/// `exact` argument asks for.
+fn can_warn(call: Gc<'_, Language>) -> bool {
+    let Some(head) = call.head().downcast::<Symbol>() else {
+        return true;
+    };
+    match head.name().bytes() {
+        b"{" | b"(" | b"invisible" | b"return" | b"if" | b"&&" | b"||" | b"!" | b"for"
+        | b"while" | b"repeat" | b"break" | b"next" | b"[" | b"length" | b"c" | b"list"
+        | b"is.null" | b"identical" | b"is.character" | b"is.logical" | b"is.numeric"
+        | b"seq_along" | b"abs" => false,
+        b"[[" => {
+            let mut cell = call.rest();
+            while let Some((_, tag, rest)) = handles::cell_fields(cell) {
+                if !tag.is(handles::null()) {
+                    return true;
+                }
+                cell = rest;
+            }
+            false
+        }
+        b"<-" | b"=" => handles::cell_fields(call.rest())
+            .is_none_or(|(target, _, _)| target.downcast::<Symbol>().is_none()),
+        _ => true,
+    }
+}
+
+fn walk_evaluation<'a>(walk: &mut Order<'_>, flow: &mut Flow, call: Gc<'a, Language>) -> Value {
     let arguments = call_arguments(call.rest());
     let Some(head) = call.head().downcast::<Symbol>() else {
         flow.plain |= OPAQUE;
@@ -1151,14 +1203,20 @@ fn listed(name: &str) -> bool {
     matches!(name, "<-" | "=" | "[<-" | "[[<-") || EFFECT_FREE_BUILTINS.contains(&name)
 }
 
-/// An argument of a call to an effect-free closure, as tier 0 binds it: the value a symbol is
-/// bound to, or the caller's own promise for it, instead of a new promise. `None` when the
-/// argument needs its promise after all: the symbol is unbound, missing or an active binding,
-/// whose errors and calls have to happen when the callee forces it.
+/// The value the variable `symbol` has from `env`, or its promise when that has no value yet.
+/// `None` when the symbol is unbound, missing or an active binding, whose errors and calls have
+/// to happen when something reads it. A call of an effect-free closure binds an argument to the
+/// value instead of a new promise, but never to the promise, whose code `substitute()` shows
+/// ([`has_value`]).
 pub unsafe fn eager_argument(symbol: Sexp, env: Sexp) -> Option<Sexp> {
     handles::reading(|context| {
         eager_value(context, Gc::adopt(symbol), Gc::adopt(env)).map(|value| value.raw())
     })
+}
+
+/// Whether what [`eager_value`] found is a value and not a promise without one.
+pub fn has_value(found: &Gc<'_>) -> bool {
+    found.r_type() != SexpType::Promise
 }
 
 /// [`eager_argument`] for code on the handle types.

@@ -26,15 +26,16 @@ use {
     interp::{
         deparse, lower,
         testing::{
-            check_argument_reference_agreement, check_bytecode_agreement, check_bytecode_program,
-            check_code_image_file, check_code_image_load, check_code_image_round_trip,
-            check_eager_binding_agreement, check_eager_binding_grammar,
-            check_eager_binding_program, check_element_access_agreement,
-            check_entry_record_agreement, check_environment_agreement, check_frame_stack,
-            check_fused_agreement, check_image_bodies_round_trip, check_lowering_input,
-            check_parse_verdict, check_quickening_agreement, check_reference_chains,
-            check_replacement_agreement, check_resume_at_every_pc, check_s3_lookup_agreement,
-            check_shadowing_agreement, check_unserialize_input, with_interpreter,
+            SIGNAL_WARNING, check_argument_reference_agreement, check_bytecode_agreement,
+            check_bytecode_program, check_code_image_file, check_code_image_load,
+            check_code_image_round_trip, check_eager_binding_agreement,
+            check_eager_binding_grammar, check_eager_binding_program,
+            check_element_access_agreement, check_entry_record_agreement,
+            check_environment_agreement, check_frame_stack, check_fused_agreement,
+            check_image_bodies_round_trip, check_lowering_input, check_parse_verdict,
+            check_quickening_agreement, check_reference_chains, check_replacement_agreement,
+            check_resume_at_every_pc, check_s3_lookup_agreement, check_shadowing_agreement,
+            check_unserialize_input, with_interpreter,
         },
         values,
     },
@@ -491,8 +492,7 @@ fn fuzz_eager_binding_grammar_agrees_with_promises() {
 }
 
 /// Programs whose callee would read a stale argument if it were bound to its value when the call
-/// started, each with GNU R's answer. The oracle cannot pin these: its driver establishes calling
-/// handlers, and tier 0 binds no argument to its value while one is established.
+/// started, each with GNU R's answer.
 const EAGER_BINDING_REGRESSIONS: &[(&str, &str)] = &[
     // `$` on an environment reads an active binding, which assigns the caller's `a`.
     (
@@ -653,6 +653,25 @@ const EAGER_BINDING_REGRESSIONS: &[(&str, &str)] = &[
          g(2); g(30)",
         "12000",
     ),
+    // A calling handler for a warning assigns the caller's `a` before the callee reads `y`, but
+    // cannot come before a first read that no builtin precedes.
+    (
+        "warned <- function(x, y) { x + c(1, 2, 3); y }
+         first <- function(x, y) { y; x + c(1, 2, 3); y }
+         g <- function(n) {
+           here <- .Internal(environment(NULL))
+           .Internal(.addCondHands(\"warning\", list(function(w) a <<- 100), here, here, TRUE))
+           r <- 0
+           v <- c(1, 2)
+           for (i in 1:n) {
+             a <<- i; r <- c(r, warned(v, a))
+             a <<- i; r <- c(r, first(v, a))
+           }
+           sum(r)
+         }
+         g(2); g(30)",
+        "3465",
+    ),
     // `late` forces `..2` before `..1`, and forcing it assigns the caller's `x`.
     (
         "parent <- function(n) .Internal(parent.frame(n))
@@ -676,7 +695,7 @@ const EAGER_BINDING_REGRESSIONS: &[(&str, &str)] = &[
 #[test]
 fn eager_binding_regressions_answer_as_gnu_r() {
     for &(program, expected) in EAGER_BINDING_REGRESSIONS {
-        check_eager_binding_program(program, expected);
+        check_eager_binding_program(&format!("{SIGNAL_WARNING}\n{program}"), expected);
     }
 }
 

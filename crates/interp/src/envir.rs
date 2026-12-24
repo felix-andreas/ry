@@ -3076,7 +3076,6 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
             effect_free = !takes_dots && handles::effect_free(context, &function)?.is_some();
             proven_at = crate::heap().binding_epoch();
         }
-        let shows_code = !effect_free || crate::effects::calling_handler_established();
         let value = context.scope_enclosed(|context, outer| {
             let caller = outer.pass(caller);
             let mut items: SmallVec<[Tagged<'_>; 4]> = SmallVec::new();
@@ -3102,7 +3101,7 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                 };
                 // A method that an object is dispatched to can look at the frame.
                 let promise = promises.get(position).filter(|_| {
-                    shows_code || handles::is_object(value) || handles::is_missing_argument(value)
+                    !effect_free || handles::is_object(value) || handles::is_missing_argument(value)
                 });
                 let value = match promise {
                     None => value,

@@ -9821,7 +9821,6 @@ unsafe fn push_planned_frame(
     };
     // The same test as the generic path's, with the callee's answer kept in the plan's row.
     let eager = pool_constant(state, call_index + 2) != nil
-        && !conditions::calling_established(&interp.handlers)
         && if (*row).effects_env == function.tag()
             && (*row).effects_epoch == (*heap).binding_epoch()
         {
@@ -9946,7 +9945,10 @@ unsafe fn push_planned_frame(
             };
             // A spread plan was matched for arguments that are all given, and a variable
             // whose value is the empty argument reads as left out unless it stays a reference.
-            match eager_value.filter(|&value| !spread || value != missing_value) {
+            // The caller's own unforced promise shows its code, not the argument's.
+            match eager_value.filter(|&value| {
+                value.kind() != SexpType::Promise && (!spread || value != missing_value)
+            }) {
                 Some(value) => {
                     eager_args |= 1 << written;
                     value
@@ -9985,6 +9987,12 @@ unsafe fn push_planned_frame(
         && (*row).flags & PLAN_UNBLOCKED != 0
         && 'keeps: {
             let mut reads = (*row).order_reads;
+            if reads & effects::WARNED != 0 {
+                if conditions::calling_established(&interp.handlers) {
+                    break 'keeps false;
+                }
+                reads &= !effects::WARNED;
+            }
             while reads != 0 {
                 let index = reads.trailing_zeros() as usize;
                 reads &= reads - 1;
@@ -10023,7 +10031,12 @@ unsafe fn push_planned_frame(
         let demote = {
             let read_now =
                 |source: i32| (0..64).contains(&source) && eager_args & (1 << source) != 0;
-            let (mut eager, mut lazy, mut objects, mut lists) = (0u32, 0u32, 0u32, 0u32);
+            let (mut eager, mut lazy, mut objects) = (0u32, 0u32, 0u32);
+            let mut lists = if conditions::calling_established(&interp.handlers) {
+                effects::WARNED
+            } else {
+                0
+            };
             let mut demote = 0u64;
             for (index, &source) in formal_sources.iter().enumerate() {
                 if index >= formals || index >= effects::ORDERED_FORMALS {
@@ -12213,12 +12226,11 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
         }
         let arguments = closure_arguments(state, instruction, call)?;
         // Binding a variable's value instead of a promise for it is invisible when the callee
-        // cannot assign anything nor run R code before forcing it, nor look at the promise
-        // (`substitute`, `missing`), and no handler can run R code in between. This path does
+        // cannot assign anything, nor it or a handler run R code before forcing it, nor look at
+        // the promise (`substitute`, `missing`). This path does
         // not match arguments to formals before binding them, so it takes only a callee whose
         // formals need no plain arguments ([`effects::settles_alone`]).
         let eager = state.constants.element(instruction.operand(2) + 2) != nil()
-            && !effects::calling_handler_established()
             && effects::effect_free(function)?
             && effects::settles_alone(effects::order_words(function));
         if function == (*state.interp).do_call
@@ -12700,8 +12712,8 @@ struct PlanRow {
     /// How many `for` loops the body has.
     loops: u16,
     flags: u8,
-    /// The formals some formal's first read follows ([`effects::order_words`]'s second word),
-    /// kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
+    /// The formals some formal's first read follows, and [`effects::WARNED`]
+    /// ([`effects::order_words`]'s second word), kept with [`PLAN_UNBLOCKED`] while the row's effects answer holds.
     order_reads: u32,
     /// The positions of the arguments an effect-free callee's order of evaluation always
     /// demotes to references ([`effects::demoted`]): those of formals whose first read can
@@ -12755,8 +12767,8 @@ const PLAN_ANY_FAST: u8 = PLAN_FAST | PLAN_FAST_BY_NAME;
 /// arguments `...` held ([`SPREAD_COUNT`]) and their names, two words each ([`tag_words`]).
 const PLAN_SPREAD: u8 = 16;
 /// The [`PlanRow::flags`] bit set when the effect-free callee's formals are all ordered and
-/// none is blocked, so that only the values of the formals in [`PlanRow::order_reads`] can
-/// demote an argument read when the call starts.
+/// none is blocked, so that only the values of the formals in [`PlanRow::order_reads`], or a
+/// calling handler when it holds [`effects::WARNED`], can demote an argument read when the call starts.
 const PLAN_UNBLOCKED: u8 = 32;
 
 const SPREAD_SLOT: usize = 0;
@@ -13903,7 +13915,7 @@ unsafe fn slot_builtin_args(
 /// [`eval::collect_arguments`] for a call from the running slot `frame`, without giving the
 /// frame an environment: a variable and compiled code pass as promises over the frame
 /// ([`eval::frame_promise`]), and `...` passes on what the frame's `...` slot holds. With
-/// `eager`, a variable passes its value as [`effects::eager_value`] allows. `false`, collecting
+/// `eager`, a variable passes its value where it has one ([`effects::eager_value`]). `false`, collecting
 /// nothing, when an argument needs the frame's environment, which is rare.
 fn collect_slot_arguments<'s>(
     context: &mut Cx<'s>,
@@ -13939,6 +13951,7 @@ fn collect_slot_arguments<'s>(
             } else if let Some(value) = eager
                 .then(|| slot_eager_value(context, frame, symbol.read(context)))
                 .flatten()
+                .filter(effects::has_value)
             {
                 Some(context.root(value))
             } else {

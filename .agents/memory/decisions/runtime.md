@@ -42,10 +42,11 @@
   - evaluating argument code at the call, which measured 6.9% faster on one program, for the same reasons;
   - forcing a promise before the call, because handlers then see `sys.calls()` without the callee;
   - passing the caller's own promise for a forwarded formal, because `substitute()` shows the caller's expression;
-  - binding values in a frame that forwards its formals to a builtin, because a warning handler can `substitute()` them;
   - giving the function of `lapply` or `mapply` the element as a plain value unless it is effect-free, because `substitute()` and `sys.call()` see `X[[i]]`. In `mapply`, a pooled argument reference instead cost more than a new promise (2,540 against 2,320 instructions per element, 1,980 with values).
 
   An early read needs a proof that nothing writes the variable first. Start every value as unknown, so that a missing case costs speed and never correctness. A purely static check demotes too much, since `x + y` may dispatch on `x`, and testing that arguments are plain is not enough, since forcing a promise runs code without dispatch.
+- **A frame gives an elided promise its code back when something asks for the frame's environment** (`elided_codes`), from the call the frame records. A method that dispatches on an argument can then `substitute()` it, and the call pays nothing.
+- **A calling handler demotes only the arguments whose first read can follow a warning** (`effects::WARNED`). Errors do not count, because the callee never goes on after one. Switching elision off under any handler hid it from every oracle case and every `test_that` block, since both run under one.
 - **`GetFun` looks in the local frame first.** Frames gain bindings the compiler cannot see (`assign(envir = parent.frame())`, `<-` in a default), and those move no epoch.
 - **Pooling frames or argument lists needs care**: compiled watches need stable cell addresses, and dead frames are held by uncounted references. A reused reference must name its frame, because a stale shared one silently reads the wrong frame. A forced reference's tag is nil whatever its kind, so compare its attribute with the target every time.
 - **Making promises cheaper is not a lever by itself.** They are 1.4 of the 7.4 objects freed per call, below binding cells (2.8).

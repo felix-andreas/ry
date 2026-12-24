@@ -779,7 +779,8 @@ pub fn check_shadowing_agreement(entropy: &mut impl Entropy) {
 /// ([`crate::effects::demoted`]) or bind every argument to a promise. The callee reads its
 /// formals around `$`, `[` and `[[` on S3 objects whose methods assign what other arguments
 /// read, a plain list holding such an object, an environment with an active binding, branches,
-/// loops and assignments to formals; the caller passes variables, objects and code that assigns.
+/// loops, warnings and assignments to formals; the caller passes variables, objects and code that
+/// assigns, in half the programs under a calling handler that assigns what an argument reads.
 /// Each program runs its caller through the AST evaluator first and tier 0 afterwards.
 pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
     const FORMALS: [&str; 3] = ["p", "q", "w"];
@@ -817,6 +818,9 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
         }
     }
     fn statement(entropy: &mut impl Entropy, objects: &[bool; 3], depth: usize) -> String {
+        if entropy.chance(1, 8) {
+            return format!("s <- s + {WARNS}");
+        }
         match entropy.below(if depth == 0 { 3 } else { 7 }) {
             0 | 1 => format!("s <- s + {}", read(entropy, objects, false)),
             2 => {
@@ -892,9 +896,11 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
            for (i in 1:n) {{ g2 <<- g2 + i; a1 <- g1; a2 <- i; a3 <- cnt; r <- c(r, callee({})) }}
            r
          }}
+         {}
          list(caller(1), caller(3), caller(6), caller(2), g1, g2, cnt)",
         statements.join("; "),
-        passed.join(", ")
+        passed.join(", "),
+        heard(entropy, "g1 <<- g1 + 500")
     );
     let (eager, lazy) = eager_and_lazy(&program);
     assert_eq!(
@@ -908,9 +914,9 @@ pub fn check_eager_binding_agreement(entropy: &mut impl Entropy) {
 /// Its body and defaults come from a grammar over what the order check follows (`list`, `rep`,
 /// `c`, `[`, `[[`, `$`, `[[<-`, `for`, `if`, `repeat`, `while`, `break`, `next`, `switch`,
 /// defaults that read other formals, an inner closure) applied to formals whose arguments are
-/// numbers the caller reads from `a`, an S3
-/// object whose `+`, `$` and `[[` methods assign `a`, an environment whose active binding
-/// assigns it, or lists of those.
+/// numbers the caller reads from `a`, an S3 object whose `+`, `$` and `[[` methods assign `a`, an
+/// environment whose active binding assigns it, or lists of those. A statement can signal a
+/// warning, for which half the programs establish a calling handler that assigns `a`.
 pub fn check_eager_binding_grammar(entropy: &mut impl Entropy) {
     const FORMALS: [&str; 3] = ["x", "y", "z"];
     // A focused callee dispatches on `x` first and passes `y` the caller's `a`, the order a wrong
@@ -995,17 +1001,48 @@ pub fn check_eager_binding_grammar(entropy: &mut impl Entropy) {
            for (i in 1:n) {{ a <<- i; r <- c(r, list(callee({}))) }}
            r
          }}
+         {}
          list(caller(1), caller(3), caller(6), caller(2), a, cnt)",
         formals.join(", "),
         statements.join("; "),
         returned.join(", "),
-        arguments.join(", ")
+        arguments.join(", "),
+        heard(entropy, "a <<- a + 5000; cnt <<- cnt + 1")
     );
     let (eager, lazy) = eager_and_lazy(&program);
     assert_eq!(
         eager, lazy,
         "eager binding changes the answer of\n{program}"
     );
+}
+
+/// An expression whose operator signals a warning.
+const WARNS: &str = "length(c(1, 2) + c(1, 2, 3))";
+
+/// The part of base R that brings a builtin's warning to a calling handler, for programs that run
+/// without base R.
+pub const SIGNAL_WARNING: &str = "
+    .Internal(assign(\".signalSimpleWarning\", function(msg, call) {
+      w <- list(message = msg, call = call)
+      class(w) <- c(\"simpleWarning\", \"warning\", \"condition\")
+      .Internal(.signalCondition(w, msg, call))
+    }, baseenv(), FALSE))";
+
+/// A statement that makes `caller` run under a calling handler for warnings that runs `body`, or
+/// nothing in half the programs.
+fn heard(entropy: &mut impl Entropy, body: &str) -> String {
+    if entropy.chance(1, 2) {
+        return String::new();
+    }
+    format!(
+        "{SIGNAL_WARNING}
+         quiet <- caller
+         caller <- function(n) {{
+           here <- .Internal(environment(NULL))
+           .Internal(.addCondHands(\"warning\", list(function(w) {{ {body} }}), here, here, TRUE))
+           quiet(n)
+         }}"
+    )
 }
 
 /// What a value of [`check_eager_binding_grammar`] is: `depth` lists around a leaf.
@@ -1031,6 +1068,9 @@ fn grammar_statement(
     locals: &mut usize,
 ) -> String {
     let top = depth == 2;
+    if entropy.chance(1, 8) {
+        return format!("s <- s + {WARNS}");
+    }
     match entropy.below(if depth == 0 { 2 } else { 8 }) {
         0 | 1 => {
             let (value, shape) = grammar_value(entropy, scope, 3);

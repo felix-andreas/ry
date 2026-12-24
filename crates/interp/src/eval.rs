@@ -3437,9 +3437,8 @@ pub const PROMISES: u8 = 0;
 /// tell: rlang's `env_dot_type()` reports such a `...` element as a value, not delayed.
 pub const COMPILED: u8 = 1;
 /// [`COMPILED`] for a call of an effect-free closure (see [`crate::effects`]) whose other
-/// arguments cannot assign a variable, made while no calling handler is established: a
-/// variable argument is bound to its value, or to the caller's own promise for it, instead of
-/// a new promise.
+/// arguments cannot assign a variable: a variable that has a value is bound to it instead of a
+/// new promise.
 pub const EAGER: u8 = 2;
 /// [`PROMISES`] for a callee that takes its arguments straight into slots
 /// ([`handles::call_with_plan`]): a variable, code or a constant is passed as an argument
@@ -3487,6 +3486,7 @@ pub fn collect_arguments<'s, const MODE: u8, A: ArgumentSink<'s>>(
         let eager = match expression.downcast::<Symbol>() {
             Some(symbol) if MODE == EAGER && !missing => {
                 crate::effects::eager_value(context, symbol, environment.read(context))
+                    .filter(crate::effects::has_value)
             }
             _ => None,
         };
@@ -8761,12 +8761,11 @@ fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>
     if function.r_type() != SexpType::Closure {
         return handles::apply_call(context, inner_call.value(), function, rest, environment);
     }
-    // As for a compiled call (see `op_call_generic`): a variable passes its value, or the
-    // caller's own promise for it, when no argument can assign and neither the callee nor a
-    // handler can look at the promise before it is forced. Arguments are not matched to
-    // formals here, so the callee must allow every formal to be a value.
+    // As for a compiled call (see `op_call_generic`): a variable passes its value when no
+    // argument can assign and neither the callee nor a handler can run R code before it is read.
+    // Arguments are not matched to formals here, so the callee must allow every formal to be a
+    // value.
     let eager = no_calls(context, rest)
-        && !crate::effects::calling_handler_established()
         && handles::effect_free(context, &function)?.is_some_and(crate::effects::settles_alone);
     let mut values = CallArgs::new();
     if eager {
