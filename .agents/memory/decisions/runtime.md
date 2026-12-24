@@ -98,9 +98,21 @@ The same three code bases by purpose, in % of the time outside the collector (ca
 
 Decoding overlaps the other rows by about 3 points. Misses are 62 to 64% of the time (code 26%, data 36 to 37%) and instructions 26 to 29%, in every row alike. The builtin bodies are flat: 2,000 functions, of which the 50 largest hold 41 to 44%.
 
-- **Inlining closures can save 11 to 12%.** Frames, promises and the function lookup are 17.5 to 20.0%, and 60 to 64% of planned calls reach a callee of at most 40 operations that does not hand out its environment (76 to 80% at any size, 34 to 40% if the callee may not call). 99.5% of calls go to the site's first callee.
+- **The trained release build moves the shares, not the order.** Whole run with the collector, `profiling` against release with PGO and BOLT: code misses fall from 14 to 10% (dsbench), 12 to 9% (biobench) and 19 to 14% (finbench), data misses rise from 49 to 54%, 51 to 55% and 43 to 47%, and the modelled time falls 2 to 6%.
+- **Inlining closures promises 11 to 12% and gives 4 to 5%.** Frames, promises and the function lookup are 17.5 to 20.0%, and 60 to 64% of planned calls reach a callee of at most 40 operations that does not hand out its environment (99.5% go to the site's first callee). What was measured is under "A second form of a hot body".
 - **Native code for generic bodies can save 14 to 15% on paper**: decoding, jumps and repeated type checks. 8.5 to 9.2 points of that are data misses, mostly on code words, and native code reads about 30 bytes per operation instead of 16. The 81% of steps that run in about 300 bodies would need about 1 MB of it.
-- **Both together end at 3.1x (finbench), 2.6x (dsbench) and 2.9x (biobench) of GNU R**, if they removed all they can. Builtins with their entry and the C API are the largest block after them, 33 to 35%.
+- Builtins with their entry and the C API are the largest block, 33 to 35%, and none of their functions holds more than 0.7%.
+
+## A second form of a hot body
+
+Rejected: writing a hot body again as one contiguous block with its constants, lookup cells and call data in reading order and its small callees spliced in. The bar was 15% on the 20 hottest bodies of dsbench, and both halves miss it.
+
+- **Layout gives nothing.** With each body's words, constants vector, lookup cells and profile moved into one 64-byte aligned run, dsbench in tier 0 takes 16.15 s against 16.06 s (median of 8 alternating rounds, `iterate` build), and 58 to 59M L1 data misses either way. The misses are in the objects that the code points to: 5.8 per frame pushed, 3.8 per function lookup and 0.45 per constant, of which 0.31 is the constant's own header.
+- **Splicing gives about 4%.** Callees spliced into the package sources removed 28,000 of 442,000 calls on the dsbench sample and saved 0.5 to 0.6 µs each. The 20 hottest bodies make 11% of the calls that a splice removes, which is about 4% of those bodies' time, and most of them are leaves that call builtins. The 300 hottest bodies (80% of steps) make 45%, about 4% of the run, and every callee that passes makes 62%, about 5%. In a warm loop a hand-spliced body is 8 to 17% faster (`gsub`, `glue_data`, waldo's `is_identical`, testthat's `quasi_label`), and `vapply` and `lapply` are 18 to 28% slower with `match.fun` spliced in.
+- **Size was not the obstacle.** The 300 hottest bodies take 457 to 590 KB and grow 1.19 to 1.24x at depth 3 with callees of up to 40 operations.
+- **Frames that code looks at are rare** (% of calls): `parent.frame` 1.9 to 2.6, `sys.call` 1.0 to 1.4, `sys.function` with `match.arg` 0.5 to 1.4, `environment` 1.1 to 1.6, `on.exit` 1.0 to 1.6, signalled conditions 0.1 to 0.2.
+
+An instruction that runs R code may be entered again before it ends, and the inner run may replace what the code object owns. So an activation roots or copies what it goes on reading (`op_fused` roots its program, a call copies its plan row), and reads the header register again afterwards, because the frame may have got its environment.
 
 ## Measured and not taken
 
