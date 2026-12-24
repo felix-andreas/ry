@@ -1273,7 +1273,7 @@ sales: DataFrame{region: character[], units: integer[]}
 weights: double[]
 labelled: DataFrame{region: character[], units: integer[], weight: double[], one: double[], area: character[]}
 label: character
-unchecked: DataFrame
+unchecked: DataFrame{region: character[], units: integer[], label: Unknown}
 kept: DataFrame{region: character[], units: integer[]}
 flags: DataFrame{units: logical[]}
 
@@ -1691,3 +1691,104 @@ renamed: Unknown
 614..663 error[type-mismatch] `Expr.coalesce` fills `Date` values only from values of the same type, not from `integer[]`
 792..799 error[type-mismatch] the frame already has a column `units`; pass another `name`
 846..854 error[type-mismatch] `rename` gives two columns the name `units`
+
+#---- dataframe_expression_bound_to_a_local_name_is_checked
+f <- function(x: DataFrame{x: integer}) -> DataFrame{x: integer, w: character} {
+  doubled <- Expr.col("x") * 2L
+  again <- doubled + 1L
+  DataFrame.with_columns(x, w = again)
+}
+typo <- function(x: DataFrame{x: integer}) {
+  positive <- Expr.col("y") > 0L
+  kept <- DataFrame.filter(x, positive)
+  DataFrame.filter(kept, positive)
+}
+grouped <- function(x: DataFrame{k: character, v: double}) {
+  total <- Expr.sum(Expr.col("v"))
+  DataFrame.group_by(x, "k") |> GroupBy.agg(total, share = total / 100)
+}
+#++++
+f: fn(x: DataFrame{x: integer[]}) -> DataFrame{x: integer[], w: character[]}
+typo: fn(x: DataFrame{x: integer[]}) -> DataFrame{x: integer[]}
+grouped: fn(x: DataFrame{k: character[], v: double[]}) -> DataFrame{k: character[], v: double[], share: double[]}
+139..175 error[type-mismatch] expected `DataFrame{x: integer[], w: character[]}`, found `DataFrame{x: integer[], w: integer[]}`
+246..249 error[type-mismatch] the frame `x` has no column `y`. Its columns are `x`
+
+#---- dataframe_expression_name_written_twice_is_not_read
+pick <- function(x: DataFrame{x: integer}, e: Expr) {
+  if (DataFrame.height(x) > 3L) e <- Expr.col("x")
+  DataFrame.select(x, e)
+}
+loop <- function(x: DataFrame{x: integer}, n: integer) {
+  e <- Expr.col("x")
+  for (i in seq_len(n)) {
+    x <- DataFrame.with_columns(x, y = e)
+    e <- Expr.col("y")
+  }
+  x
+}
+#++++
+pick: fn(x: DataFrame{x: integer[]}, e: Expr) -> DataFrame
+loop: fn(x: DataFrame{x: integer[]}, n: integer) -> DataFrame{x: integer[]} | DataFrame{x: integer[], y: integer[]} | DataFrame
+
+#---- dataframe_column_of_an_unread_expression_keeps_the_others
+twice <- function() Expr.col("x") * 2L
+wrong <- function(x: DataFrame{x: integer}) -> DataFrame{x: character, w: integer} {
+  DataFrame.with_columns(x, w = twice())
+}
+open <- function(x: DataFrame{x: integer}) DataFrame.select(x, "x", w = twice())
+missing <- function(x: DataFrame{x: integer}) DataFrame.select(x, w = twice()) |> DataFrame.sort("v")
+#++++
+twice: fn() -> Expr
+wrong: fn(x: DataFrame{x: integer[]}) -> DataFrame{x: character[], w: integer[]}
+open: fn(x: DataFrame{x: integer[]}) -> DataFrame{x: integer[], w: Unknown}
+missing: fn(x: DataFrame{x: integer[]}) -> DataFrame{w: Unknown}
+126..164 error[type-mismatch] expected `DataFrame{x: character[], w: integer[]}`, found `DataFrame{x: integer[], w: Unknown}`
+345..348 error[type-mismatch] this frame has no column `v`. Its columns are `w`
+
+#---- dataframe_expression_name_rebound_at_top_level
+e <- Expr.col("x")
+e <- e * 2L
+x <- DataFrame(x = 1:3)
+y <- DataFrame.select(x, e)
+#++++
+e: Expr
+e: Expr
+x: DataFrame{x: integer[]}
+y: DataFrame
+
+#---- dataframe_join_on_several_keys
+sales <- DataFrame(region = c("eu", "us"), year = c(1L, 2L), units = c(3L, 4L))
+rates <- DataFrame(region = c("eu", "us"), year = c(1L, 2L), rate = c(0.5, 0.7))
+keys <- function(left: DataFrame{region: character, year: integer}, right: DataFrame{region: character, year: integer, rate: double}) {
+  shared <- c("region", "year")
+  DataFrame.join(left, right, on = shared)
+}
+both <- DataFrame.join(sales, rates, on = c("region", "year"))
+sides <- DataFrame.join(sales, DataFrame.rename(rates, area = "region"), left_on = c("region", "year"), right_on = c("area", "year"))
+absent <- DataFrame.join(sales, rates, on = c("region", "month"))
+wide <- DataFrame.pivot(sales, on = "region", index = c("year", "units"), values = "units")
+#++++
+sales: DataFrame{region: character[], year: integer[], units: integer[]}
+rates: DataFrame{region: character[], year: integer[], rate: double[]}
+keys: fn(left: DataFrame{region: character[], year: integer[]}, right: DataFrame{region: character[], year: integer[], rate: double[]}) -> DataFrame{region: character[], year: integer[], rate: double[]}
+both: DataFrame{region: character[], year: integer[], units: integer[], rate: double[]}
+sides: DataFrame{region: character[], year: integer[], units: integer[], rate: double[]}
+absent: Unknown
+wide: DataFrame
+627..634 error[type-mismatch] the frame `sales` has no column `month`. Its columns are `region`, `year`, `units`
+
+#---- dataframe_concat_of_a_list_keeps_the_columns
+first <- DataFrame(id = 1:2, amount = c(1L, 2L))
+second <- DataFrame(id = 3:4, amount = c(0.5, 1.5))
+stacked <- DataFrame.concat(list(first, second))
+wide <- DataFrame.concat(list(first, extra = c(TRUE, FALSE)), how = "horizontal")
+any_number <- function(pieces: list[DataFrame{id: integer}]) DataFrame.concat(pieces)
+differ <- DataFrame.concat(list(first, DataFrame(id = 1L, amount = "x")))
+#++++
+first: DataFrame{id: integer[], amount: integer[]}
+second: DataFrame{id: integer[], amount: double[]}
+stacked: DataFrame{id: integer[], amount: double[]}
+wide: DataFrame
+any_number: fn(pieces: list[DataFrame{id: integer[]}]) -> DataFrame{id: integer[]}
+differ: DataFrame{id: integer[], amount: character[]}

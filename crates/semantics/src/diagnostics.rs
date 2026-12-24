@@ -3727,6 +3727,7 @@ pub fn strict_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 | StrictOriginKind::UntypedParameter(_)
                 | StrictOriginKind::UnknownColumns { .. }
                 | StrictOriginKind::UnlistedColumns { .. }
+                | StrictOriginKind::UnknownColumnType(_)
                 | StrictOriginKind::UncheckedAnnotation => None,
                 _ => assignment_targets.get(&origin.expression),
             };
@@ -3776,6 +3777,9 @@ pub fn strict_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                         column,
                     } => format!(
                         "strict mode: the columns of this frame are unknown, so nothing checks them against the columns this type lists. Annotate it with a type that lists its columns, as in `DataFrame{{{column}: TYPE}}`"
+                    ),
+                    StrictOriginKind::UnknownColumnType(column) => format!(
+                        "strict mode: the type of the column `{column}` is unknown, so nothing checks it against the type this column is listed with. Write the expression that computes `{column}` in the call that adds it, or bind it to a local name in the same function"
                     ),
                     StrictOriginKind::UntypedParameter(name) => format!(
                         "strict mode: parameter `{}` has no type. How the function uses it does not determine one, so any value is accepted unchecked. Annotate it, as in `{}: TYPE`",

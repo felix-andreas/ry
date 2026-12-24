@@ -892,6 +892,8 @@ pub enum StrictOriginKind {
         source: Option<(String, &'static str)>,
         column: String,
     },
+    /// A frame's column of unknown type, where the expected type lists the column.
+    UnknownColumnType(String),
     /// An unannotated parameter nothing constrains, so it accepts any value unchecked.
     /// `expression` is the function and `range` the parameter's name.
     UntypedParameter(Symbol),
@@ -1097,7 +1099,7 @@ fn check_item_in<'db>(
         missing_path_defaults: Bitset::new_in(arena, bindings),
         missing_path_values: Vec::new(),
         non_local_slots: HashMap::with_hasher_in(FxBuildHasher, Arena(arena)),
-        string_values: Column::new_in(arena, bindings),
+        single_writes: Column::new_in(arena, bindings),
         value_read_slots: None,
         computed_slots: Bitset::new_in(arena, bindings),
         lookup_slots: Bitset::new_in(arena, bindings),
@@ -2274,11 +2276,12 @@ struct Checker<'db, 'a> {
     /// in the environment like any slot's. Ids are minted above naming's so they never collide.
     non_local_slots: ArenaMap<'a, Symbol, BindingId>,
     next_non_local_slot: u32,
-    /// The write of a binding whose only write is literal strings (`"a"` or `c("a", "b")`),
-    /// compared by site so a re-pass over the same write keeps it. `None` once a second write
-    /// site, or a write of anything else, appears. Queries read it for column names given through a variable
-    /// (`.SDcols = cols`, `(cols) := ...`).
-    string_values: Column<'a, BindingId, Option<StringWrite>>,
+    /// The write of a binding whose only write is literal strings (`"a"` or `c("a", "b")`) or a
+    /// table expression (`Expr.col("price") * 2`), compared by site so a re-pass over the same
+    /// write keeps it. `None` once a second write site, or a write of anything else, appears.
+    /// Queries read it for column names and expressions given through a variable
+    /// (`.SDcols = cols`, `DataFrame.select(sales, net)`).
+    single_writes: Column<'a, BindingId, Option<SingleWrite>>,
     /// Slots read somewhere other than as a call head, built on first need.
     value_read_slots: Option<Bitset<'a, BindingId>>,
     /// Slots whose type the code inferred rather than a declaration stated: those an
@@ -6432,15 +6435,17 @@ impl<'db, 'a> Checker<'db, 'a> {
             ExpressionKind::NameRef(_) | ExpressionKind::Literal(LiteralKind::String(_))
         ) {
             if let Some(&slot) = self.naming.resolutions.get(&target) {
-                let literal = spelling != AssignSpelling::Super
-                    && literal_strings(self.module, value).is_some();
-                let write = StringWrite { target, value };
-                let tracked = match self.string_values.get(slot) {
-                    None if literal => Some(write),
-                    Some(Some(existing)) if literal && *existing == write => Some(write),
+                let readable = spelling != AssignSpelling::Super
+                    && (literal_strings(self.module, value).is_some()
+                        || is_expr_type(self.db, self.table.shallow_resolve(self.db, value_ty)));
+                let write = SingleWrite { target, value };
+                let tracked = match self.single_writes.get(slot) {
+                    // A parameter has a value before its first write.
+                    None if readable && self.environment.get(slot).is_none() => Some(write),
+                    Some(Some(existing)) if readable && *existing == write => Some(write),
                     _ => None,
                 };
-                self.string_values.insert(slot, tracked);
+                self.single_writes.insert(slot, tracked);
                 if spelling == AssignSpelling::Super {
                     // The rest of this body reads the value just written. The scopes that
                     // hold the variable join it with their own writes once the body ends.
@@ -6524,7 +6529,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
             }
             if let Some(&slot) = self.naming.resolutions.get(&root) {
-                self.string_values.insert(slot, None);
+                self.single_writes.insert(slot, None);
             }
             self.write_replacement_target(spelling, target, value, value_ty);
         }
@@ -6537,7 +6542,7 @@ impl<'db, 'a> Checker<'db, 'a> {
         match module.kind(id) {
             ExpressionKind::NameRef(_) => {
                 let slot = self.naming.resolutions.get(&id)?;
-                let write = self.string_values.get(*slot)?.as_ref()?;
+                let write = self.single_writes.get(*slot)?.as_ref()?;
                 literal_strings(module, write.value)
             }
             ExpressionKind::Paren(inner) => self.column_names(*inner),
@@ -16202,14 +16207,21 @@ impl<'db, 'a> Checker<'db, 'a> {
                         }),
                     None => None,
                 };
-                match column {
-                    Some(mut column) => {
-                        if let Some(name) = module.argument_name(argument) {
+                match (column, module.argument_name(argument)) {
+                    (Some(mut column), name) => {
+                        if let Some(name) = name {
                             column.name = name.to_string();
                         }
                         computed.push(column);
                     }
-                    None => known = false,
+                    // The name of a column that an unreadable expression computes is known.
+                    (None, Some(name)) => computed.push(ComputedColumn {
+                        name: name.to_string(),
+                        ty: unknown(db),
+                        reads_column: false,
+                        shape: Shape::PerGroup,
+                    }),
+                    (None, None) => known = false,
                 }
             }
             known.then_some(computed)
@@ -16471,7 +16483,8 @@ impl<'db, 'a> Checker<'db, 'a> {
         let db = self.db;
         let module = self.module;
         let mut how = stack;
-        let mut pieces: Vec<(Option<String>, ExprId)> = Vec::with_capacity(arguments.len());
+        let mut pieces: Vec<(Option<String>, ExprId, Ty<'db>)> =
+            Vec::with_capacity(arguments.len());
         for argument in arguments {
             let value = argument.value?;
             let name = module.argument_name(argument).map(|name| name.to_string());
@@ -16490,12 +16503,32 @@ impl<'db, 'a> Checker<'db, 'a> {
                 });
                 continue;
             }
-            pieces.push((name, value));
+            pieces.push((name, value, *self.recorded.get(&value)?));
         }
         let how = how.unwrap_or(Stack::Vertical);
+        // `DataFrame.concat` takes its pieces in one list as well, while a list is a row to `rbind`.
+        if let [(_, list, ty)] = pieces[..]
+            && stack.is_none()
+        {
+            match *self.structural(ty).kind(db) {
+                TyKind::Tuple(items) => {
+                    pieces = items.iter().map(|&item| (None, list, item)).collect();
+                }
+                TyKind::Record(fields) => {
+                    pieces = fields
+                        .iter()
+                        .map(|field| (Some(field.name.text(db).to_owned()), list, field.ty))
+                        .collect();
+                }
+                // Any number of frames with one set of columns stack to those columns.
+                TyKind::List(item) | TyKind::NamedList(item) if how != Stack::Horizontal => {
+                    pieces = vec![(None, list, item)];
+                }
+                _ => {}
+            }
+        }
         let mut result: Vec<(String, Vec<(Ty<'db>, ExprId)>)> = Vec::new();
-        for (index, (name, value)) in pieces.into_iter().enumerate() {
-            let ty = *self.recorded.get(&value)?;
+        for (index, (name, value, ty)) in pieces.into_iter().enumerate() {
             let columns = match *self.structural(ty).kind(db) {
                 TyKind::Frame(FrameKind::DataFrame, Some(columns), None) => columns,
                 // An open frame's other columns may be any, so the stack's are not known.
@@ -16611,10 +16644,25 @@ impl<'db, 'a> Checker<'db, 'a> {
             return;
         }
         let db = self.db;
-        if !matches!(self.structural(found).kind(db), TyKind::Frame(_, None, _)) {
-            return;
-        }
         let expected = self.structural(expected);
+        match (self.structural(found).kind(db), expected.kind(db)) {
+            (TyKind::Frame(_, None, _), _) => {}
+            (TyKind::Frame(_, Some(found), _), TyKind::Frame(_, Some(expected), _)) => {
+                let is_unknown = |ty: Ty<'db>| matches!(ty.kind(db), TyKind::Unknown);
+                let unchecked = found.iter().find(|column| {
+                    is_unknown(column.ty)
+                        && expected
+                            .iter()
+                            .any(|listed| listed.name == column.name && !is_unknown(listed.ty))
+                });
+                if let Some(column) = unchecked {
+                    let column = column.name.text(db).to_owned();
+                    self.record_strict_origin(value, StrictOriginKind::UnknownColumnType(column));
+                }
+                return;
+            }
+            _ => return,
+        }
         let single = [expected];
         let members: &[Ty<'db>] = match expected.kind(db) {
             TyKind::Union(members) => members,
@@ -16717,7 +16765,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                 },
             }
         };
-        let keys = |position: usize| matched[position].map(|value| literal_strings(module, value));
+        let key_names: Vec<Option<Option<Vec<(String, TextRange)>>>> = matched
+            .iter()
+            .map(|&argument| argument.map(|value| self.column_names(value)))
+            .collect();
+        let keys = |position: usize| key_names[position].clone();
         let (how, suffix, left_keys, right_keys) = if asof {
             let by_null = matched[2].is_some_and(|value| {
                 matches!(
@@ -16882,6 +16934,28 @@ impl<'db, 'a> Checker<'db, 'a> {
         let vector = |atomic: Atomic| Ty::new(db, TyKind::Vector(scalar(db, atomic)));
         match module.kind(value) {
             ExpressionKind::Paren(inner) => self.frame_expression(*inner, columns, frame),
+            ExpressionKind::NameRef(_) => {
+                let slot = self.naming.resolutions.get(&value)?;
+                let write = (*self.single_writes.get(*slot)?)?;
+                // `e <- e * 2` reads an earlier `e`, one that another item binds.
+                if module.range(value).start() < module.range(write.value).end() {
+                    return None;
+                }
+                let reported = self.errors.len();
+                let column = self.frame_expression(write.value, columns, frame);
+                // Every use of the name reads the expression again, and one report is enough.
+                let repeated = self.errors.split_off(reported);
+                for error in repeated {
+                    let same = |earlier: &TypeError<'db>| {
+                        earlier.range == error.range
+                            && mem::discriminant(&earlier.kind) == mem::discriminant(&error.kind)
+                    };
+                    if !self.errors.iter().any(same) {
+                        self.errors.push(error);
+                    }
+                }
+                column
+            }
             ExpressionKind::Call { callee, arguments } => {
                 if !self.reaches_library(*callee) {
                     return None;
@@ -26890,9 +26964,9 @@ fn simplify_flag(module: &Module, arguments: &[Argument], name: &str) -> Option<
     }
 }
 
-/// The only write to a binding, when its value is literal strings.
+/// The only write to a binding, when its value is literal strings or a table expression.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct StringWrite {
+struct SingleWrite {
     target: ExprId,
     value: ExprId,
 }
