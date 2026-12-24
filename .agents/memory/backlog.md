@@ -70,7 +70,7 @@ Leads to fold into the rework:
 
 Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
 
-- **A conversion passed inline drops the typed callee to the interpreter**, 40x slower: `prefix(List.from_r(x), size)`. Force such arguments in order at the boundary. Where a call cannot be compiled, `ry check` says so at the call.
+- **An R argument that stays lazy drops the callee to the interpreter silently**, as `f(g(1))` from R code where `f` runs other code before it reads the parameter. `RY_TYPED_LOG=1` names it and `ry check` does not.
 - **A small DataFrame pipeline costs 17x base R** (filter, group, sum and sort over 500 rows: 0.35 ms against 0.02 ms for `rowsum`). Target: 2x.
 - Accepted, then wrong at run time: an expression bound to a name or returned from a function is not checked where a verb uses it, and the result of `DataFrame.pivot` passes as any table type.
 - Rejected but valid: a list literal whose items have one type (a nominal record's field beside a binding typed by an alias; the message prints the same type twice), `DataFrame.join` on two keys, `DataFrame.concat` of a list, a record update from `Box<T>` to `Box<U>`, and tags in the tuples of a list literal. A check of one file reports "defined recursively" on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class.

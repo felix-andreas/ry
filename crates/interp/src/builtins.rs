@@ -159,6 +159,9 @@ pub struct BuiltinDef {
     /// Whether the internal is a fast-path prologue (`base_fast_paths.rs`), which a compiled
     /// body calls through [`crate::bytecode::Op::Prologue`]: set by [`BuiltinDef::prologue`].
     pub prologue: bool,
+    /// Whether a call of the builtin is ry code (`own_arguments::is_own`): at registration for
+    /// every builtin of ry's own packages, and by [`BuiltinDef::written_in_ry`] for one in base.
+    pub own: bool,
     /// Derived from the fields above by [`register`].
     pub checks: Checks,
     pub function: BuiltinFn,
@@ -289,6 +292,7 @@ pub const fn builtin(name: &'static str, arity: i32, function: BuiltinFn) -> Bui
         accepts_native: false,
         reuses_first_argument: false,
         prologue: false,
+        own: false,
         checks: Checks::UNDERIVED,
         function,
         unary: None,
@@ -411,6 +415,10 @@ impl BuiltinDef {
         }
     }
 
+    pub const fn written_in_ry(self) -> BuiltinDef {
+        BuiltinDef { own: true, ..self }
+    }
+
     pub const fn reusing_first_argument(self) -> BuiltinDef {
         BuiltinDef {
             reuses_first_argument: true,
@@ -433,6 +441,7 @@ impl BuiltinDef {
             keep_missing: self.keep_missing,
             accepts_native: self.accepts_native,
             reuses_first_argument: self.reuses_first_argument,
+            own: self.own,
             checks: self.checks,
             function: self.function,
             unary: self.unary,
@@ -543,6 +552,7 @@ pub(crate) unsafe fn assert_undefined(definitions: &[BuiltinDef]) {
 /// Registers `definitions`, binding the primitives in `env`.
 unsafe fn register_in(definitions: &[BuiltinDef], env: Sexp) {
     let heap = crate::heap();
+    let own = env != heap.known().base_env;
     heap.inhibit_collection();
     for definition in definitions {
         let key = index_key(definition.name, definition.is_internal());
@@ -555,6 +565,7 @@ unsafe fn register_in(definitions: &[BuiltinDef], env: Sexp) {
             existing.symbol = symbol;
             existing.accepts_native =
                 definition.accepts_native || ACCEPTS_NATIVE.contains(&definition.name);
+            existing.own = own || definition.own;
             existing.checks = Checks::of(existing);
             existing.object = object;
             continue;
@@ -586,6 +597,7 @@ unsafe fn register_in(definitions: &[BuiltinDef], env: Sexp) {
         let mut entry = definition.copy();
         entry.accepts_native =
             definition.accepts_native || ACCEPTS_NATIVE.contains(&definition.name);
+        entry.own = own || definition.own;
         entry.checks = Checks::of(&entry);
         entry.object = Some(object);
         entry.symbol = Some(symbol);

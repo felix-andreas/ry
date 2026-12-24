@@ -89,6 +89,7 @@ pub mod methods_core;
 pub mod moves;
 pub mod native;
 pub mod numbers;
+pub mod own_arguments;
 mod package_fast_paths;
 pub mod parallel;
 pub mod parse_data;

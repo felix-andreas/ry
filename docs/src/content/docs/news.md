@@ -22,6 +22,10 @@ description: Release announcements and project news
   base of 9,400 tests.
 - **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
   another one runs and those of the end of the session.
+- **A conversion written inside a call keeps the call native.** `prefix(List.from_r(x), size)` ran
+  `prefix` in the interpreter, 40 times slower than with the list bound to a name first. An argument
+  that R code writes in ry (a call of ry's own functions, a literal or a `match`) is computed at
+  the call, in order, as typed code computes every argument.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
   mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
   and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.

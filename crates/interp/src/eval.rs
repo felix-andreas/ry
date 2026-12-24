@@ -1276,6 +1276,33 @@ pub unsafe fn pending_name(pending: Sexp, symbol: Sexp) -> PendingName {
     })
 }
 
+/// The function the name `symbol` finds first where the code of the unforced `promise` runs, or
+/// `None` when the name is bound to something else there. Nothing is forced or called to find it.
+pub fn promised_function<'c>(
+    context: &'c Cx<'_>,
+    promise: Gc<'c, Promise>,
+    symbol: Gc<'c, Symbol>,
+) -> Option<Gc<'c>> {
+    let found = if let Some(environment) = promise.environment().downcast::<Environment>() {
+        peeked_variable(context, symbol, environment)?
+    } else if promise.has_flag(gp::ARGUMENT_REFERENCE) {
+        let frame = handles::live_frame(context, reference_target(promise).0);
+        match frame.environment() {
+            Some(environment) => peeked_variable(context, symbol, environment)?,
+            None => match slot_content(frame, symbol) {
+                Some(value) => value,
+                None => peeked_variable(context, symbol, frame.enclosure())?,
+            },
+        }
+    } else {
+        return None;
+    };
+    let value = found
+        .downcast::<Promise>()
+        .map_or(found, |bound| bound.result());
+    values::is_function_type(value.r_type()).then_some(value)
+}
+
 /// [`peeked_variable`] for raw callers.
 pub unsafe fn peek_variable(symbol: Sexp, env: Sexp) -> Option<Sexp> {
     handles::reading(|context| {
