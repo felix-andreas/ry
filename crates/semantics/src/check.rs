@@ -964,7 +964,7 @@ pub(crate) fn check_item_with_annotation<'db>(
     expression_annotations: &[(ExprId, Annotation<'db>)],
     globals: Option<&dyn GlobalEnv<'db>>,
     record_strict_origins: bool,
-    top_level_ry_values: bool,
+    top_level_ry_literals: bool,
     template: bool,
 ) -> ItemCheck<'db> {
     CHECK_EXECUTIONS.fetch_add(1, Ordering::Relaxed);
@@ -980,7 +980,7 @@ pub(crate) fn check_item_with_annotation<'db>(
         expression_annotations,
         globals,
         record_strict_origins,
-        top_level_ry_values,
+        top_level_ry_literals,
         template,
     );
     arena.reset();
@@ -1004,7 +1004,7 @@ fn check_item_in<'db>(
     expression_annotations: &[(ExprId, Annotation<'db>)],
     globals: Option<&dyn GlobalEnv<'db>>,
     record_strict_origins: bool,
-    top_level_ry_values: bool,
+    top_level_ry_literals: bool,
     template: bool,
 ) -> ItemCheck<'db> {
     let mut table = InferenceTable::default();
@@ -1071,8 +1071,8 @@ fn check_item_in<'db>(
         record_strict_origins,
         strict_origins: Vec::new(),
         // A statement with its own annotation is typed by the annotation, as in a function.
-        top_level_ry_values: top_level_ry_values
-            && annotation.is_none_or(|annotation| annotation.declared.is_none()),
+        top_level_ry_components: annotation.is_none_or(|annotation| annotation.declared.is_none()),
+        top_level_ry_literals,
         overload_probe_depth: 0,
         ry_callee: false,
         operator_method_depth: 0,
@@ -2165,7 +2165,7 @@ struct Checker<'db, 'a> {
     /// other operand may decide it. Every other read decides it as R's type.
     literal_reads: Bitset<'a, ExprId>,
     /// The tuple items, record fields and tag payloads of a literal bound to a name where
-    /// `binds_ry_value` holds, which are ry values as a scalar literal bound there is.
+    /// `binds_ry_components` holds, which are ry values.
     ry_components: Bitset<'a, ExprId>,
     recorded: RecordedTypes<'db>,
     recorded_patterns: Column<'a, PatId, Ty<'db>>,
@@ -2203,9 +2203,12 @@ struct Checker<'db, 'a> {
     /// Off outside strict files, where nothing reports the origins.
     record_strict_origins: bool,
     strict_origins: Vec<StrictOrigin>,
-    /// The file is strict or written with ry syntax, so a literal bound outside any function is
-    /// a ry value: nothing outside its own top-level statement can decide its type.
-    top_level_ry_values: bool,
+    /// Nothing outside a top-level statement can decide the type of a literal in it, so the
+    /// components of a record, tuple or tag literal bound there are ry values.
+    top_level_ry_components: bool,
+    /// The file is strict, so a literal bound outside any function is a ry value too. In any
+    /// other file R code around it may read the name, so it keeps R's type.
+    top_level_ry_literals: bool,
     /// Non-zero while probing an overload candidate: the literal-as-integer courtesy is
     /// off so it cannot decide the winner (exact matches outrank conversions).
     overload_probe_depth: u32,
@@ -4073,12 +4076,14 @@ impl<'db, 'a> Checker<'db, 'a> {
         self.table.fresh_ty(self.db, constraint)
     }
 
-    /// Whether a literal bound to a name here is a ry value: outside any function in a file
-    /// that is strict or written with ry syntax. Each top-level statement is checked on its
-    /// own, so a later statement cannot decide the literal the way a use in a function can,
-    /// and R's type would make every such binding an R value.
-    fn binds_ry_value(&self) -> bool {
-        self.top_level_ry_values && self.return_frames.is_empty()
+    /// Whether the components of a ry literal bound to a name here are ry values.
+    fn binds_ry_components(&self) -> bool {
+        self.top_level_ry_components && self.return_frames.is_empty()
+    }
+
+    /// Whether a literal bound to a name here is a ry value.
+    fn binds_ry_literal(&self) -> bool {
+        self.top_level_ry_literals && self.binds_ry_components()
     }
 
     /// Nothing quantifies a literal variable: a function generalizes over its parameters,
@@ -4683,7 +4688,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         if binds_name
                             && !value_annotated
                             && !self.expression_annotations.contains_key(id)
-                            && self.binds_ry_value()
+                            && self.binds_ry_components()
                         {
                             self.mark_ry_components(value);
                         }
@@ -4694,7 +4699,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                         });
                         let value_ty = match literal {
                             Some(literal) => {
-                                let native = self.binds_ry_value();
+                                let native = self.binds_ry_literal();
                                 let constraint = if literal.is_fraction()
                                     || (native && literal.default_native() == NativeScalar::F64)
                                 {
@@ -4716,11 +4721,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                                         && !value_annotated
                                         && !self.expression_annotations.contains_key(id)
                                         && self
-                                            .literal_leaves(value, self.binds_ry_value())
+                                            .literal_leaves(value, self.binds_ry_literal())
                                             .is_some() =>
                                 {
                                     self.infer_open(value);
-                                    let native = self.binds_ry_value();
+                                    let native = self.binds_ry_literal();
                                     // `infer` leaves these leaves as the guard saw them.
                                     let (constraint, leaves) =
                                         self.literal_leaves(value, native).unwrap_or_default();
@@ -4738,7 +4743,7 @@ impl<'db, 'a> Checker<'db, 'a> {
                                         LiteralKind::String(_) => Constraint::StrLiteral,
                                         _ => Constraint::BoolLiteral,
                                     };
-                                    let native = self.binds_ry_value();
+                                    let native = self.binds_ry_literal();
                                     let ty = self.fresh_literal(constraint, native);
                                     self.record(value, ty)
                                 }
@@ -4793,11 +4798,11 @@ impl<'db, 'a> Checker<'db, 'a> {
                                 }
                                 // Literal arithmetic and logic, and an `if` or `{}` whose
                                 // value is a literal, are one literal, so at a top-level
-                                // binding in a typed file they are a ry value too.
+                                // binding in a strict file they are a ry value too.
                                 _ if binds_name
                                     && !value_annotated
                                     && !self.expression_annotations.contains_key(id)
-                                    && self.binds_ry_value()
+                                    && self.binds_ry_literal()
                                     && let Some(scalar) =
                                         literal_value_scalar(self.module, value) =>
                                 {
@@ -8303,7 +8308,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     /// A tuple item or a record field. A literal there is open, as a literal bound
     /// to a variable is: a later use decides it (`Str.concat(s, pair[[1]])` makes `"a"` in
     /// `pair <- ("a", 1)` a `Str`), and otherwise it has R's type, or a ry type inside a
-    /// literal bound to a name where `binds_ry_value` holds (`ry_components`).
+    /// literal bound to a name where `binds_ry_components` holds (`ry_components`).
     fn component(&mut self, value: ExprId) -> Ty<'db> {
         let module = self.module;
         let inner = module.peel_parens(value);
