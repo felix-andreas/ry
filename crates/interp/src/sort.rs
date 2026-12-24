@@ -1071,7 +1071,7 @@ pub(crate) unsafe fn do_radixsort(call: &Call<'_>) -> R<Sexp> {
     if columns[0].is_none() {
         return Err(error(format!(
             "First arg is type '{}', not yet supported",
-            keys[0].kind().name()
+            crate::coerce::type_name(keys[0])
         )));
     }
     let nas_last = na_last == 1;
@@ -1120,7 +1120,7 @@ pub(crate) unsafe fn do_radixsort(call: &Call<'_>) -> R<Sexp> {
                 return Err(error(format!(
                     "Arg {} is type '{}', not yet supported",
                     position + 1,
-                    keys[position].kind().name()
+                    crate::coerce::type_name(keys[position])
                 )));
             }
             return_groups.then(|| {
@@ -1843,7 +1843,7 @@ unsafe fn check_sortable(x: Sexp) -> R<()> {
 pub(crate) unsafe fn unimplemented_type(object: Sexp, routine: &str) -> crate::unwind::Unwind {
     error(format!(
         "unimplemented type '{}' in '{routine}'\n",
-        object.kind().name()
+        crate::coerce::type_name(object)
     ))
 }
 

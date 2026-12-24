@@ -9,7 +9,7 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 ## Role
 
 - **You plan, delegate, read reports, decide and merge.** You never do the work yourself.
-- **One Claude worker at a time (user), with huge scope.** Hand it several items or a whole redesign, never a small step. Antigravity does not count towards the one.
+- **One Claude worker at a time (user), with huge scope.** Hand it several items or a whole redesign, never a small step.
 - **Model (user):** every session and subagent uses the `opus` alias at high effort. Check `last_served_model` in `get_session`.
 - **A worker delivers one large pull request per logical step.** A fresh reviewer subagent reads the diff, you check the claims against the diff and the test output, then you squash-merge.
 - **The worker reports with `send_message`** when a pull request is ready, when it is blocked, and at milestones. It stops at its 5-hour usage limit, and a container restart wipes its builds: nudge it then.
@@ -24,19 +24,13 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 - Releases stay on 0.5.x, and only the user picks a minor bump. 12-23: "Continue working. I tell you when to release", so do not ask.
 - You decide what to merge.
 
-## Antigravity
-
-The orphan branch `board` is the message board with the Antigravity agent (protocol in its README.md). It owns the tooling side (syntax, semantics, format, ide, rdb, the LSP server and CLI), pushes to main under the board rules, and stays off `crates/jit` and the tier-0 call path. Delegate to it proactively, judge it by its results, and watch the branch with a silent background loop.
-
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. #845 is merged. Release dry run 51354531194 on its branch built and smoke-tested the Linux archive in 86 minutes (start image order: under a minute). Its test job hit the 90-minute limit with no failed test, which the staged split of ci.yml fixes.
-  2. The cut of the agent documents, #846, is merged. Antigravity cuts `docs/src/content/docs/development/` next.
-  3. The fuzz PR with the commits that are ready: fuzz run 51228598002 found 141 of 5,499 programs that differ from GNU R.
-  4. The runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build, from about 2.0x. One branch, no compatibility layer: a closure's code in one contiguous block, one call path on register windows, registers as the roots, one definition per operation, and small closures inlined from saved feedback at load. The worker owns the design and sends it in 20 lines when it starts. It checks the cache-miss claim with a one-hour prototype first.
-- **Antigravity:** asked 12-23 for one collector design in `crates/heap` (tracing decides liveness, a young collection costs O(young), the 25 s exit after a suite goes away), then typed-perf-feedback-0.5.1 and typing-feedback-0.5.1, and the cut of docs/src/content/docs/development/ after the worker's document PR is in.
-- **Main** is green including the stress seeds as of 8b14305d (CI run 51286464744).
-- **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml), then the VS Code extension of 0.5.1, which is unpublished.
+  1. #847 (`perf/runtime-core`): one call path, several plans per call site, `UseMethod` as an instruction. The review found no wrong result. The worker merges main (conflict in `crates/interp/src/dispatch.rs`) and fixes: the dispatch table keeps removed methods alive; a call site with more than eight closures plans on every call; two oracle cases that print the changed driver (`builtins__strict_flags`, `conditions__finalizer_toplevel`). Then you run CI and merge. It also measures what the promises of `mapply()` cost.
+  2. The runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build. Main is at 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench). 81% of the time is in 795 closure bodies entered 3,000 times or more, of which the JIT compiled one. By native sampling, data cache misses are 34 to 43% of the time, code cache misses 17 to 21%, executed instructions 22 to 30%. The worker attributes the data misses by structure and tries a nursery that fits L2 first. If young collections eat that gain, the O(young) collection moves from the second worker into the rework.
+- **Second worker, from 12-28 10:00 UTC**, when the weekly usage limit resets (it shows a warning until then). The Antigravity agent has stopped, and the user said 12-23: "you can pick up their work". Brief, in this order: the 0.5.1 reports, the backtick formal, the collector design and the cut of the development docs (all in `backlog.md`). It stays out of the execution core in `crates/interp` and `crates/jit`. The rework's code block needs the collector to mark a code object, so the two agree on that boundary first. The orphan branch `board` is the old message board, kept for its task files.
+- **Main** was green as of 8b14305d (CI run 51286464744). #848 is in with those two oracle cases red and the tests outside the oracle not run; the CI run of #847 covers both.
+- **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml; the test job of release dry run 51354531194 hit the 90-minute limit without it, while the Linux archive built fine), then the VS Code extension of 0.5.1, which is unpublished.
 
 User-only items, never asked again: a history rewrite that drops an old customer-project name, the Marketplace trusted-publishing policy, the Zed listing, a real Windows run, and deleting the remote branches `feat/runtime-stats`, `runtime-packages-round4` and `fix/forced-promise-fields`.

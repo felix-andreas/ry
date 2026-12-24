@@ -2298,23 +2298,29 @@ unsafe fn do_char_class(call: &NativeCall<'_>) -> R<Sexp> {
     .ok_or_else(|| error(format!("character class \"{class}\" is invalid")))?;
     let members = regex::Regex::new(&format!("^[{members}]$"))
         .map_err(|failure| error(format!("character class \"{class}\": {failure}")))?;
-    let characters: Vec<Option<char>> = if x.kind() == SexpType::String {
+    // A negative number, `NA` included, gives `NA`; a number that is no code point is in no class.
+    let characters: Vec<Option<Option<char>>> = if x.kind() == SexpType::String {
         if length(x) != 1 {
             return Err(error("argument 'x' must be a length-1 character vector"));
         }
-        values::char_str(x.element(0)).chars().map(Some).collect()
+        values::char_str(x.element(0))
+            .chars()
+            .map(|character| Some(Some(character)))
+            .collect()
     } else {
         let codes = coerce_vector(x, SexpType::Integer)?;
         values::ints(codes)
             .iter()
-            .map(|code| u32::try_from(*code).ok().and_then(char::from_u32))
+            .map(|code| u32::try_from(*code).ok().map(char::from_u32))
             .collect()
     };
     let result = alloc(SexpType::Logical, characters.len())?;
     for (index, character) in characters.iter().enumerate() {
-        values::ints_mut(result)[index] = character.map_or(NA_LOGICAL, |character| {
-            members.is_match(character.encode_utf8(&mut [0; 4])) as i32
-        });
+        values::ints_mut(result)[index] = match character {
+            None => NA_LOGICAL,
+            Some(None) => 0,
+            Some(Some(character)) => members.is_match(character.encode_utf8(&mut [0; 4])) as i32,
+        };
     }
     Ok(result)
 }

@@ -702,11 +702,12 @@ unsafe fn observations(call: &NativeCall<'_>) -> R<Vec<f64>> {
 
 /// `KalmanFore(n.ahead, mod, update)`: forecasts and their variances.
 pub unsafe fn kalman_fore(call: &NativeCall<'_>) -> R<Sexp> {
-    let steps = usize::try_from(values::as_integer_scalar_warning(call.arg(0))?)
-        .map_err(|_| call.error("negative length vectors are not allowed"))?;
+    let steps = values::as_integer_scalar_warning(call.arg(0))?;
     let model_list = values::duplicate(call.arg(1))?;
     let update = values::as_logical_scalar(call.arg(2)) == 1;
     let mut model = Model::read(call, model_list)?;
+    let steps = usize::try_from(steps)
+        .map_err(|_| call.error("negative length vectors are not allowed"))?;
     let size = model.size;
     let mut forecasts = Vec::with_capacity(steps);
     let mut variances = Vec::with_capacity(steps);

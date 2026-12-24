@@ -6,7 +6,7 @@ mk(); r <- tryCatch({ gc(); "no catch" }, error = function(e) "caught"); print(r
 mk(); withCallingHandlers(invisible(gc()), error = function(e) cat("calling handler saw it\n"))
 f <- function() {
   e <- new.env()
-  reg.finalizer(e, function(x) { print(sys.nframe()); print(sys.calls()[[1]]); g() })
+  reg.finalizer(e, function(x) { print(sys.nframe()); print(sys.calls()[[1]][1]); g() })
   rm(e)
   invisible(gc())
 }

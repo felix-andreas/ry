@@ -218,7 +218,7 @@ pub unsafe fn call_base_routine(call: &Call<'_>, interface: Interface) -> R<Opti
                 ) {
                     return Err(error(format!(
                         "invalid mode ({}) to pass to Fortran (arg {})",
-                        value.kind().name(),
+                        crate::coerce::type_name(value),
                         index + 1
                     )));
                 }

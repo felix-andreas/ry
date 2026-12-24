@@ -1,0 +1,44 @@
+[stdout]
+| E: embedded nul in string: 'A\0\nA\xff\0"\\\t'\a\033é' | rawToChar(r) |  simpleError 
+| E: embedded nul in string: 'é\0A' | rawToChar(as.raw(c(195, 169, 0, 65))) |  simpleError 
+| E: embedded nul in string: 'A\0\nA\xff\0"\\\t'\a\033é' | readChar(r, 14) |  simpleError 
+| [1] "A"       "\nA\xff"
+| E: embedded nul in string: 'A\0\xe2\x82' | rawToChar(as.raw(c(65, 0, 226, 130))) |  simpleError 
+| E: embedded nul in string: 'A\0\nAÿ\0"\\\t'\a\033Ã©' | iconv(list(r), "latin1", "UTF-8") |  simpleError 
+| [1] "\001\002\003\004\005\006\a\b\t\n\v\f"
+| E: embedded nul in string: '\001\0\177\xc8' | rawToChar(as.raw(c(1, 0, 127, 200))) |  simpleError 
+| NULL
+|      [,1] [,2] [,3]
+| [1,] "a"  NA   "b" 
+|   a   b 
+| "é" "z" 
+| attr(,"class")
+| [1] "foo"
+|      [,1] [,2]
+| [1,] "A"  NA  
+|      [,1]  [,2] [,3] 
+| [1,] raw,1 NULL raw,1
+| $a
+| [1] e9
+| 
+| attr(,"at")
+| [1] 2
+| [1] "a"
+| [1] NA NA
+|   a   b 
+| "A"  NA 
+| attr(,"at")
+| [1] 2
+| $a
+| [1] 41
+| 
+| $b
+| NULL
+| 
+| [1] "3"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "3"

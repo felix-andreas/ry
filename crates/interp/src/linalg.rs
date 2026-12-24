@@ -946,7 +946,9 @@ unsafe fn la_solve<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
             &mut pivots,
             2 * n,
         );
-        if rcond < tol {
+        // The estimate for a matrix with an infinite entry is zero and says nothing.
+        let entries = original.as_deref().unwrap_or(&factors);
+        if rcond < tol && entries.iter().all(|&entry| Element::is_finite(entry)) {
             return Err(error(format!(
                 "system is computationally singular: reciprocal condition number = {}",
                 format_g(rcond)
@@ -1673,7 +1675,7 @@ unsafe fn la_gecon<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     );
     if info < 0 {
         return Err(error(format!(
-            "error [{info}] from Lapack '{}getrf()'",
+            "error code {info} from Lapack routine '{}getrf()'",
             T::PREFIX
         )));
     }
@@ -1692,7 +1694,7 @@ unsafe fn la_gecon<T: LapackScalar>(call: &Call<'_>) -> R<Sexp> {
     );
     if info != 0 {
         return Err(error(format!(
-            "error [{info}] from Lapack '{}gecon()'",
+            "error code {info} from Lapack routine '{}gecon()'",
             T::PREFIX
         )));
     }
@@ -1736,7 +1738,7 @@ unsafe fn la_trcon<T: LapackScalar, const HAS_UPLO: bool>(call: &Call<'_>) -> R<
     );
     if info != 0 {
         return Err(error(format!(
-            "error [{info}] from Lapack '{}trcon()'",
+            "error code {info} from Lapack routine '{}trcon()'",
             T::PREFIX
         )));
     }
@@ -1876,7 +1878,7 @@ pub unsafe fn dqrdc2(args: &[Sexp]) -> R<()> {
     let n = integer_arg(args, 2)?;
     let p = integer_arg(args, 3)?;
     let tol = real_arg(args, 4)?;
-    if ldx < n.max(1) {
+    if ldx < n {
         return Err(error("invalid 'ldx' argument to 'dqrdc2'"));
     }
     let mut x = real_slice(args, 0, ldx * p)?;

@@ -1448,7 +1448,8 @@ fn subset_value<'s>(
         | SexpType::Builtin
         | SexpType::Special
         | SexpType::Symbol
-        | SexpType::Dots => return Err(not_subsettable_error(context, call, object)),
+        | SexpType::Dots
+        | SexpType::Object => return Err(not_subsettable_error(context, call, object)),
         SexpType::Pairlist | SexpType::Language => {
             let list = pairlist_to_list(context, object)?;
             let result = subset_value(context, list, indices, drop, call)?;
@@ -1679,7 +1680,7 @@ fn not_subsettable_error(
 ) -> Unwind {
     let message = format!(
         "object of type '{}' is not subsettable",
-        object.r_type().name()
+        handles::type_name(object)
     );
     conditions::classed_error(
         context,
@@ -2786,32 +2787,25 @@ pub(crate) fn subset2_value<'s>(
         }
         return subset2_value(context, data, indices, exact, call, None, None);
     }
-    let is_nil = object.r_type() == SexpType::Nil;
-    let subscript_count_fits = indices.len() <= 1 || {
+    let first_missing = indices
+        .first()
+        .is_none_or(|&index| is_missing_argument(index));
+    if object.r_type() == SexpType::Nil {
+        return if first_missing {
+            Err(missing_subscript2(context, call, Some(object)))
+        } else {
+            Ok(null())
+        };
+    }
+    if indices.len() > 1 {
         let dim = context.root(get_attribute(
             context,
             object,
             symbol(|symbols| symbols.dim),
         ));
-        dim.r_type() == SexpType::Integer && handles::length(context, dim) == indices.len()
-    };
-    if object.r_type() != SexpType::Environment
-        && subscript_count_fits
-        && (indices.is_empty() || indices.iter().any(|&index| is_missing_argument(index)))
-    {
-        // GNU R attaches the object only when it is NULL.
-        let object_field = [("object", null())];
-        let fields: &[(&str, Local<'_>)] = if is_nil { &object_field } else { &[] };
-        return Err(conditions::classed_error(
-            context,
-            call.unwrap_or_else(handles::unbound),
-            "missing subscript",
-            &["MissingSubscriptError", "error", "condition"],
-            fields,
-        ));
-    }
-    if is_nil {
-        return Ok(null());
+        if dim.r_type() != SexpType::Integer || handles::length(context, dim) != indices.len() {
+            return Err(call_error(call, "incorrect number of subscripts"));
+        }
     }
     if object.r_type() == SexpType::Environment {
         handles::reaching_environment(context)?;
@@ -2834,14 +2828,13 @@ pub(crate) fn subset2_value<'s>(
         let list = pairlist_to_list(context, object)?;
         return subset2_value(context, list, indices, exact, call, Some(object), recursive);
     }
+    if object.r_type() == SexpType::Object {
+        return Err(call_error(call, "this object class is not subsettable"));
+    }
     if !object.r_type().is_vector() {
         return Err(not_subsettable_error(context, call, object));
     }
-    if indices.len() >= 2 {
-        let dims = handles::dims(context, object);
-        let Some(dims) = dims.filter(|dims| dims.len() == indices.len()) else {
-            return Err(call_error(call, "incorrect number of subscripts"));
-        };
+    if let Some(dims) = handles::dims(context, object).filter(|_| indices.len() > 1) {
         let dimnames = context.root(get_attribute(
             context,
             object,
@@ -2860,12 +2853,18 @@ pub(crate) fn subset2_value<'s>(
                 dimension: Some(dimension),
                 reported: None,
             };
+            if is_missing_argument(index) {
+                return Err(missing_subscript2(context, call, None));
+            }
             let index = symbol_text(context, index)?;
             let position = single_index(context, index, extent, names, exact, call, bounds)?;
             offset += position * stride;
             stride *= extent;
         }
         return element(context, object, offset);
+    }
+    if first_missing {
+        return Err(missing_subscript2(context, call, None));
     }
     let index = symbol_text(context, indices[0])?;
     let index = materialize(context, index)?;
@@ -2875,7 +2874,7 @@ pub(crate) fn subset2_value<'s>(
         if !index.r_type().is_atomic() {
             return Err(call_error(
                 call,
-                format!("invalid subscript type '{}'", index.r_type().name()),
+                format!("invalid subscript type '{}'", handles::type_name(index)),
             ));
         }
         // Recursive indexing: each subscript goes one level deeper, through calls and
@@ -2944,6 +2943,23 @@ pub(crate) fn subset2_value<'s>(
     let extent = handles::length(context, object);
     let position = single_index(context, index, extent, names, exact, call, bounds)?;
     element(context, object, position)
+}
+
+/// The error for a subscript `[[` needs and does not get. GNU R attaches the object only when it
+/// is NULL.
+fn missing_subscript2<'s>(
+    context: &mut Cx<'s>,
+    call: Option<Local<'s>>,
+    object: Option<Local<'s>>,
+) -> Unwind {
+    let fields: Option<(&str, Local<'_>)> = object.map(|object| ("object", object));
+    conditions::classed_error(
+        context,
+        call.unwrap_or_else(handles::unbound),
+        "missing subscript",
+        &["MissingSubscriptError", "error", "condition"],
+        fields.as_slice(),
+    )
 }
 
 /// The position a `[[` subscript that is not a symbol selects, with GNU R's errors.
@@ -3119,7 +3135,7 @@ pub(crate) fn argument_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Loc
     }
     Err(error(format!(
         "invalid subscript type '{}'",
-        value.r_type().name()
+        handles::type_name(value)
     )))
 }
 
@@ -3266,7 +3282,7 @@ fn field_of_value<'s>(
     }
 }
 
-/// [`slot_name`] for raw callers.
+/// [`assigned_slot_name`] for raw callers.
 ///
 /// # Safety
 ///
@@ -3274,27 +3290,44 @@ fn field_of_value<'s>(
 unsafe fn slot_symbol(value: Sexp) -> R<Sexp> {
     handles::with_result(|context| {
         let value = handles::adopt(context, value);
-        slot_name(context, value).map(|name| name.raw())
+        assigned_slot_name(context, value).map(|name| name.raw())
     })
 }
 
-/// The slot name argument of `@` and `@<-`: a symbol or a single string, read from the
-/// expression of a promise.
-fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>> {
-    let value = match value.downcast::<Promise>() {
+/// The slot name argument of `@<-`. GNU R names the fault more exactly than for `@`.
+fn assigned_slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>> {
+    let value = promised_code(context, value);
+    if let Some(name) = slot_name(context, value)? {
+        return Ok(name);
+    }
+    Err(if value.r_type() == SexpType::String {
+        error("invalid slot name length")
+    } else {
+        error(format!(
+            "invalid type '{}' for slot name",
+            handles::type_name(value)
+        ))
+    })
+}
+
+/// The slot that `value`, the expression of a slot name argument, names: a symbol or a single
+/// string.
+fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Symbol>>> {
+    if let Some(symbol) = value.downcast::<Symbol>() {
+        return Ok(Some(symbol));
+    }
+    match dense::<Str>(context, value)? {
+        Some(text) if text.len() == 1 => handles::install_element(context, text, 0).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The expression of a promise, and any other value itself.
+fn promised_code<'s>(context: &mut Cx<'s>, value: Local<'s>) -> Local<'s> {
+    match value.downcast::<Promise>() {
         Some(promise) => context.root(promise.read(context).code()),
         None => value,
-    };
-    if let Some(symbol) = value.downcast::<Symbol>() {
-        return Ok(symbol);
     }
-    if value.r_type() == SexpType::String
-        && let Some(text) = dense::<Str>(context, value)?
-        && text.len() == 1
-    {
-        return handles::install_element(context, text, 0);
-    }
-    Err(error("invalid type or length for slot name"))
 }
 
 /// `object@name`, the special: the subject is evaluated and the slot name is read from the
@@ -3302,7 +3335,9 @@ fn slot_name<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>>
 fn do_at<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let environment = arguments.environment(context)?;
     let object = handles::evaluate(context, arguments.value(0), environment)?;
-    let slot = slot_name(context, arguments.value(1))?;
+    let name = promised_code(context, arguments.value(1));
+    let slot =
+        slot_name(context, name)?.ok_or_else(|| error("invalid type or length for slot name"))?;
     at(
         context,
         object,
@@ -3424,7 +3459,7 @@ fn slot_value<'s>(
         Some(class) => format!("no slot of name \"{name}\" for this object of class \"{class}\""),
         None => format!(
             "cannot get a slot (\"{name}\") from an object of type \"{}\"",
-            object.r_type().name()
+            handles::type_name(object)
         ),
     };
     Err(call_error(call, message))
@@ -3517,7 +3552,7 @@ fn at_assign_values<'a, 's>(context: &'a mut Cx<'s>, values: &[Local<'s>]) -> R<
     if handles::is_object(object) && !is_s4(object) {
         return Ok(None);
     }
-    let slot = handles::permanent(slot_name(context, name)?);
+    let slot = handles::permanent(assigned_slot_name(context, name)?);
     Ok(Some(
         checked_slot_assign(context, object, slot, value)?.read(context),
     ))
@@ -3997,6 +4032,12 @@ pub(crate) fn assign_subset<'s>(
         if object.r_type() != SexpType::Language {
             return Ok(result);
         }
+        if handles::length(context, result) == 0 {
+            return Err(handles::error_in(
+                call,
+                "result is zero-length and so cannot be a language object",
+            ));
+        }
         let result = standard::<List>(result)?;
         let mut rebuilt = handles::list_to_pairlist(context, result, SexpType::Language, true)?;
         handles::copy_most_attributes(context, object, &mut rebuilt, true)?;
@@ -4147,13 +4188,13 @@ pub(crate) fn assign_subset<'s>(
     }
     let (mut positions, new_names) =
         vector_positions(context, call, result.get(), index, value_count)?;
+    if !positions.is_empty() && value_count == 0 {
+        return Err(handles::error_in(call, "replacement has length zero"));
+    }
     positions.retain(|position| *position != NA_POSITION);
     let stretch = logical_stretch(context, index);
     if positions.is_empty() && stretch <= count {
         return Ok(result.finish());
-    }
-    if !positions.is_empty() && value_count == 0 {
-        return Err(handles::error_in(call, "replacement has length zero"));
     }
     let needed = positions
         .iter()
@@ -5158,10 +5199,19 @@ pub(crate) fn assign_subset2<'s>(
         .first()
         .is_none_or(|&index| handles::is_missing_argument(index))
     {
-        if kind == SexpType::Language {
+        if !matches!(kind, SexpType::Pairlist | SexpType::Language) {
+            return Err(missing_subscript(context, object, handles::unbound()));
+        }
+        if indices.len() <= 1 {
             return Err(error("invalid subscript in list assign"));
         }
-        return Err(missing_subscript(context, object, handles::unbound()));
+    }
+    let dims = handles::dims(context, object).filter(|dims| dims.len() == indices.len());
+    if indices.len() > 1 && dims.is_none() {
+        return Err(handles::error_in(
+            call,
+            "[[ ]] improper number of subscripts",
+        ));
     }
     if matches!(object.r_type(), SexpType::Pairlist | SexpType::Language) {
         let list = pairlist_to_list(context, object)?;
@@ -5173,25 +5223,11 @@ pub(crate) fn assign_subset2<'s>(
         handles::copy_most_attributes(context, object, &mut result, true)?;
         return Ok(result.finish());
     }
-    if let &[index] = indices {
-        return assign_one(context, object, index, value, call, 1, false);
-    }
-    let Some(dims) = handles::dims(context, object).filter(|dims| dims.len() == indices.len())
-    else {
-        return Err(handles::error_in(
-            call,
-            "[[ ]] improper number of subscripts",
-        ));
+    let (Some(dims), true) = (dims, indices.len() > 1) else {
+        return assign_one(context, object, indices[0], value, call, 1, false);
     };
     // `m[[i, j]] <- value` names one cell, which must exist.
     let is_list = matches!(object.r_type(), SexpType::List | SexpType::Expression);
-    if indices
-        .iter()
-        .any(|&index| handles::is_missing_argument(index))
-    {
-        let call = handles::generated_call(context, call)?;
-        return Err(missing_subscript(context, object, call));
-    }
     let dimnames = context.root(get_attribute(
         context,
         object,
@@ -5207,6 +5243,10 @@ pub(crate) fn assign_subset2<'s>(
             }
             _ => null(),
         };
+        if handles::is_missing_argument(index) {
+            let call = handles::generated_call(context, call)?;
+            return Err(missing_subscript(context, object, call));
+        }
         let index = symbol_text(context, index)?;
         let position = match one_position(
             context,
@@ -5671,7 +5711,10 @@ pub(crate) fn assign_dollar<'s>(
         let data = get_attribute(context, object, symbol(|symbols| symbols.dot_xdata));
         let data = context.root(data);
         let Some(environment) = data.downcast::<handles::Environment>() else {
-            return Err(handles::error_in(call, "no '$<-' method for this S4 class"));
+            return Err(handles::error_in(
+                call,
+                "no method for assigning subsets of this S4 class",
+            ));
         };
         handles::reaching_environment(context)?;
         let symbol = handles::install(context, name)?;
@@ -5695,6 +5738,12 @@ pub(crate) fn assign_dollar<'s>(
         _ if kind.is_atomic() => {
             conditions::warn_in(context, call, "Coercing LHS to a list")?;
             handles::coerce(context, object, SexpType::List)?
+        }
+        SexpType::Object => {
+            return Err(handles::error_in(
+                call,
+                "no method for assigning subsets of this S4 class",
+            ));
         }
         _ => return Err(not_subsettable_error(context, Some(call), object)),
     };
@@ -6096,7 +6145,7 @@ fn do_lengths<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
             object,
             symbol(|symbols| symbols.dimnames),
         ));
-        if dimnames.r_type() != SexpType::Nil {
+        if use_names && dimnames.r_type() != SexpType::Nil {
             set_attribute(
                 context,
                 &mut result,
@@ -6382,6 +6431,15 @@ fn assign_dimnames<'s>(
     };
     for (dimension, &extent) in dims.iter().enumerate().take(list.len()) {
         let component = context.root(list.get(context, dimension));
+        if component.r_type() != SexpType::Nil && !component.r_type().is_vector() {
+            return Err(call_error(
+                call,
+                format!(
+                    "invalid type ({}) for 'dimnames' (must be a vector)",
+                    handles::type_name(component)
+                ),
+            ));
+        }
         // A zero-length component means no names for that dimension, whatever its extent.
         let component =
             if component.r_type() == SexpType::Nil || handles::length(context, component) == 0 {
@@ -6662,9 +6720,6 @@ pub(crate) fn do_set_attributes<'s>(
     let names = handles::character_vector(context, names)?;
     // GNU R checks the names from the second on; an empty first name fails later, when it is
     // installed as a symbol.
-    if names.get(context, 0).bytes().is_empty() {
-        return Err(arguments.error("attempt to use zero-length variable name"));
-    }
     for index in 1..list.len() {
         if names.get(context, index).bytes().is_empty() {
             return Err(arguments.error(format!(
@@ -6672,6 +6727,9 @@ pub(crate) fn do_set_attributes<'s>(
                 index + 1
             )));
         }
+    }
+    if names.get(context, 0).bytes().is_empty() {
+        return Err(arguments.error("attempt to use zero-length variable name"));
     }
     // GNU R drops the S4 bit only when no attributes remain, so `structure()` on an S4 object
     // keeps it an S4 object.
@@ -7285,10 +7343,6 @@ struct OuterDimension {
 fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let object = arguments.value(0);
     let permutation = arguments.value(1);
-    let resize = match handles::logical_scalar(context, arguments.value(2)) {
-        NA_LOGICAL => return Err(error("'resize' must be TRUE or FALSE")),
-        resize => resize == 1,
-    };
     let dim_symbol = symbol(|symbols| symbols.dim);
     let dimnames_symbol = symbol(|symbols| symbols.dimnames);
     // C code can set an empty `dim`, which leaves nothing to permute.
@@ -7296,10 +7350,10 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
         return Err(error("invalid first argument, must be an array"));
     };
     let rank = dims.len();
-    let order: SmallVec<[usize; 6]> = if permutation.r_type() == SexpType::Nil {
+    let length = handles::length(context, permutation);
+    let order: SmallVec<[usize; 6]> = if length == 0 {
         (0..rank).rev().collect()
     } else {
-        let length = handles::length(context, permutation);
         if length != rank {
             return Err(error(format!(
                 "'perm' is of wrong length {length} (!= {rank})"
@@ -7351,10 +7405,14 @@ fn do_aperm<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
         }
         order
     };
+    let resize = match handles::logical_scalar(context, arguments.value(2)) {
+        NA_LOGICAL => return Err(error("'resize' must be TRUE or FALSE")),
+        resize => resize == 1,
+    };
     let mut result = permuted_copy(context, object, &dims, &order)?.ok_or_else(|| {
         error(format!(
             "unimplemented type '{}' in 'aperm'\n",
-            object.r_type().name()
+            handles::type_name(object)
         ))
     })?;
     if resize {

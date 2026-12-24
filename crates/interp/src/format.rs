@@ -1723,7 +1723,9 @@ pub(crate) unsafe fn do_format(call: &Call<'_>) -> R<Sexp> {
         SexpType::ExternalPtr => vec![Some(crate::print::pointer_text(vector))],
         _ => {
             return Err(call.error(
-                "Found no format() method for class \"".to_string() + vector.kind().name() + "\"",
+                "Found no format() method for class \"".to_string()
+                    + crate::coerce::type_name(vector)
+                    + "\"",
             ));
         }
     };

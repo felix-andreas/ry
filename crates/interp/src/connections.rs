@@ -2591,14 +2591,14 @@ unsafe fn do_cat(call: &Call<'_>) -> R<Sexp> {
             // call. An object of length zero, such as an empty list or environment, prints
             // nothing.
             _ if values::length(item) == 0 => Vec::new(),
-            kind => {
+            _ => {
                 // GNU R writes each object as it goes, so the objects before this one and the
                 // separator in front of it are already out when the error is raised.
                 cat_pieces(file, output.text.as_bytes(), &output.ends)?;
                 return Err(error(format!(
                     "argument {} (type '{}') cannot be handled by 'cat'",
                     item_index + 1,
-                    kind.name()
+                    crate::coerce::type_name(item)
                 )));
             }
         };

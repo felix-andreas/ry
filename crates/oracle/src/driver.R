@@ -22,12 +22,13 @@
 # The driver's frame encloses in the base environment, not the global one, so a script that
 # rebinds `+` or `length` at top level leaves the driver's own calls alone. A visible value is
 # printed the way R's top level prints it: base's `print` called on `x` in a frame that encloses
-# in the global environment, so a print method the script defines is found. A case that prints
-# the driver's frames (conditions__try_catch_fast_path) is recorded again after a change here.
+# in the global environment, so a print method the script defines is found. A case that shows a
+# call of the driver's frames prints only its head (`sys.calls()[[1]][1]`), so its outcome does not
+# depend on the text of this file.
 local({
   # <observe.R>
   observing <- nzchar(Sys.getenv("ORACLE_OBSERVE"))
-  observed <- character()
+  observed <- list()
   observe_value <- function(result) {
     dump <- tryCatch(.oracle_observe(result$value), error = function(condition) {
       paste("the observer failed:", conditionMessage(condition))
@@ -37,7 +38,7 @@ local({
   # Each entry starts with the number of the top-level expression it belongs to, so a
   # difference names the expression.
   position <- 0L
-  observe_note <- function(text) observed <<- c(observed, paste0("[", position, "] ", text))
+  observe_note <- function(text) observed[[length(observed) + 1L]] <<- paste0("[", position, "] ", text)
   observe_condition <- function(kind, condition) {
     observe_note(paste0(.oracle_observe_condition(kind, condition), " ", describe(condition)))
   }
@@ -46,9 +47,9 @@ local({
   script <- argv[1L]
   report <- argv[2L]
 
-  messages <- character()
-  warnings <- character()
-  errors <- character()
+  messages <- list()
+  warnings <- list()
+  errors <- list()
   last <- NULL
 
   # The evaluation frame below is an artifact of this driver: a condition signalled at top
@@ -73,7 +74,13 @@ local({
     }
     paste0("\"", text, "\"")
   }
-  json_array <- function(items) paste0("[", paste(vapply(items, json_string, ""), collapse = ","), "]")
+  # A loop can signal one warning tens of thousands of times, so each distinct text is escaped once.
+  json_array <- function(items) {
+    items <- as.character(unlist(items))
+    distinct <- unique(items)
+    escaped <- vapply(distinct, json_string, "")
+    paste0("[", paste(escaped[match(items, distinct)], collapse = ","), "]")
+  }
 
   report_text <- function() {
     value <- "null"
@@ -94,7 +101,7 @@ local({
   expressions <- tryCatch(
     parse(script, keep.source = FALSE, encoding = "UTF-8"),
     error = function(condition) {
-      errors <<- c(errors, paste0("parse error: ", conditionMessage(condition)))
+      errors[[1L]] <<- paste0("parse error: ", conditionMessage(condition))
       NULL
     }
   )
@@ -116,20 +123,20 @@ local({
         },
         error = function(condition) {
           if (observing) observe_condition("error", condition)
-          errors <<- c(errors, describe(condition))
+          errors[[length(errors) + 1L]] <<- describe(condition)
           last <<- NULL
           failed <<- TRUE
         }
       ),
       warning = function(condition) {
         if (observing) observe_condition("warning", condition)
-        warnings <<- c(warnings, describe(condition))
+        warnings[[length(warnings) + 1L]] <<- describe(condition)
         if (isTRUE(getOption("warn") >= 2)) return(invisible())
         invokeRestart("muffleWarning")
       },
       message = function(condition) {
         if (observing) observe_condition("message", condition)
-        messages <<- c(messages, sub("\n$", "", conditionMessage(condition)))
+        messages[[length(messages) + 1L]] <<- sub("\n$", "", conditionMessage(condition))
         invokeRestart("muffleMessage")
       }
     )

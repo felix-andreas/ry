@@ -55,7 +55,15 @@ pub unsafe fn nlm(call: &NativeCall<'_>) -> R<Sexp> {
     if !values::is_function(function) {
         return Err(call.error("attempt to minimize non-function"));
     }
-    let start = real_values(coerce_vector(call.arg(1), SexpType::Real)?)?;
+    let start = call.arg(1);
+    if !matches!(
+        start.kind(),
+        SexpType::Logical | SexpType::Integer | SexpType::Real
+    ) || values::inherits(start, "factor")
+    {
+        return Err(call.error("numeric parameter expected"));
+    }
+    let start = real_values(coerce_vector(start, SexpType::Real)?)?;
     let n = start.len();
     if n == 0 {
         return Err(call.error("invalid parameter length"));

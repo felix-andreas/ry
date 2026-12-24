@@ -1753,6 +1753,7 @@ pub unsafe fn as_real_scalar_warning(object: Sexp) -> R<f64> {
             heap::handle::Gc::adopt(object.element(0)),
             &mut warnings,
         )?,
+        SexpType::Raw => return Err(error("unimplemented type 'raw' in 'asReal'\n")),
         _ => as_real_scalar(object),
     };
     warnings.report()?;

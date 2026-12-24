@@ -38,7 +38,7 @@
 - **A loop accepts a `break` from another call only when GNU R's compiler would give it a context**: its body calls `eval`, `evalq` or `source`, or writes `break` inside an ordinary call.
 - **A foreign call appears in a traceback only where GNU R's AST evaluator made it.**
 - **Error checks follow GNU R's order and wording**, because packages compare them, and a lenient fallback hid a real dispatch bug.
-- **Accepted differences:** `fisher.test` computes the p-value where GNU R's hash gives up; `gsub("\\b", ...)` skips TRE's second match after an empty one; a bytes string pads by its escaped width; `pf(x, 1, 1, ncp = 20, lower = FALSE, log = TRUE)` is the more precise value.
+- **Accepted differences:** `fisher.test` computes the p-value where GNU R's hash gives up; `gsub("\\b", ...)` skips TRE's second match after an empty one; a bytes string pads by its escaped width; `pf(x, 1, 1, ncp = 20, lower = FALSE, log = TRUE)` is the more precise value, as are noncentral densities; a warning may name another call when a builtin runs through a computed function; GNU R's "long vectors not supported" for a value that is no vector; its 5- and 6-byte UTF-8 forms; a factor compared with an object of another class, whose codes GNU R reads as doubles; names it keeps from an unnamed temporary times a one-element array; the digits of `as.symbol(<double>)`, which it takes from the last `print()`; `as.POSIXct()` of an hour that a clock change repeats, which depends on GNU R's previous conversion; `gregexpr("", x, perl = TRUE)` on non-ASCII text and `strsplit(x, "^")`, where GNU R is wrong.
 
 ## The C API and native packages
 

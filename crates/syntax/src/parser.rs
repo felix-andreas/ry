@@ -2060,8 +2060,33 @@ impl Parser<'_> {
         self.eat_trivia(true);
         self.condition_parens("if");
         self.eat_trivia(true);
+        // R ends the branch at a line break even inside `(` and `[`, where only `else`, a comma
+        // or the closer can follow it.
+        let enclosed = !self.newlines_significant();
+        if enclosed {
+            self.groups.push(0);
+        }
         if !self.statement(BODY_BP) {
             self.error_expected("a branch after the `if` condition");
+        }
+        if enclosed {
+            if self
+                .peek_significant(self.pos, false)
+                .is_some_and(|(kind, _)| kind == NEWLINE)
+                && let Some((operator, _)) = self.peek_significant(self.pos, true)
+                && (matches!(
+                    operator,
+                    L_PAREN | L_BRACKET | L_BRACKET2 | DOLLAR | AT | COLON2 | COLON3
+                ) || infix_binding_power(operator).is_some())
+            {
+                self.eat_trivia(false);
+                self.error_at_line_break(format!(
+                    "a line break ends the branch of this `if`, so {} on the next line cannot \
+                     continue it",
+                    operator.display()
+                ));
+            }
+            self.groups.pop();
         }
         let across = self.else_allowed_across_newline();
         if let Some((ELSE_KW, _)) = self.peek_significant(self.pos, across) {

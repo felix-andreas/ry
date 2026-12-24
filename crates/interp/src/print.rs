@@ -35,10 +35,8 @@ unsafe fn do_prmatrix(call: &Call<'_>) -> R<Sexp> {
     let labels = |value: Sexp, what: &str, count: usize| -> R<Sexp> {
         if length(value) == 0 {
             Ok(nil())
-        } else if value.kind() != SexpType::String {
-            Err(call.error(format!("invalid {what} labels")))
         } else if length(value) < count {
-            Err(call.error(format!("too few {what} labels")))
+            Err(error(format!("too few {what} labels")))
         } else if length(value) > count {
             let strings: Vec<String> = (0..count)
                 .map(|index| {
@@ -52,6 +50,11 @@ unsafe fn do_prmatrix(call: &Call<'_>) -> R<Sexp> {
             Ok(value)
         }
     };
+    for (label, what) in [(call.arg(1), "row"), (call.arg(2), "column")] {
+        if length(label) != 0 && label.kind() != SexpType::String {
+            return Err(error(format!("invalid {what} labels")));
+        }
+    }
     let row_labels = labels(call.arg(1), "row", rows)?;
     crate::heap().root(row_labels);
     let column_labels = labels(call.arg(2), "column", cols)?;
@@ -908,7 +911,7 @@ unsafe fn print_array(array: Sexp, dims: &[usize], options: &PrintOptions) -> R<
         out(&format!(
             "<{} array of {}>\n",
             shape.join(" x "),
-            array.kind().name()
+            crate::coerce::type_name(array)
         ));
         let matrix = values::alloc(array.kind(), 0)?;
         if leading != nil() {
@@ -1021,11 +1024,11 @@ unsafe fn summarize_cell(element: Sexp, options: &PrintOptions) -> R<String> {
         crate::eval::define(symbol, element, env)?;
         let call = values::pairlist(&[(nil(), function), (nil(), symbol)], SexpType::Language)?;
         let formatted = eval::eval(call, env)?;
-        if formatted.kind() == SexpType::String
-            && length(formatted) == 1
-            && let Some(text) = values::string_at(formatted, 0).filter(|text| text.len() < 100)
-        {
-            return Ok(text.into_owned());
+        if formatted.kind() == SexpType::String && length(formatted) == 1 {
+            let text = values::string_at(formatted, 0).unwrap_or(Cow::Borrowed("NA"));
+            if text.len() < 100 {
+                return Ok(text.into_owned());
+            }
         }
         let class = get_attr(element, symbols().class);
         let class = values::string_at(class, 0).map(|text| text.into_owned());

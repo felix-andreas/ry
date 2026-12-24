@@ -147,6 +147,24 @@ pub fn dispatch_generic<'s>(
 ) -> R<Local<'s>> {
     activity::count(Counter::S4Dispatches);
     let selecting = activity::enter(Activity::S4Dispatch, 0);
+    // `standardGeneric("length", length)` names a primitive, which stands for its generic.
+    let generic = match handles::primitive_index(generic) {
+        Some(_) => {
+            let found = dispatch::primitive_methods(context, generic)
+                .map(|(generic, _)| context.root(generic))
+                .filter(|generic| generic.r_type() == SexpType::Closure);
+            match found {
+                Some(generic) => generic,
+                None => {
+                    return Err(error(format!(
+                        "Failed to get the generic for the primitive \"{}\"",
+                        first_text(context, name)
+                    )));
+                }
+            }
+        }
+        None => generic,
+    };
     let Some(generic) = generic.downcast::<Closure>() else {
         let class = dispatch::class_of(context, generic)?;
         return Err(error(format!(

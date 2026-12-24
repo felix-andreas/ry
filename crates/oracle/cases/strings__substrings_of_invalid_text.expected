@@ -1,0 +1,88 @@
+[stdout]
+| --
+| [1] 61 62
+| [1] 78 79 fc 63
+| E: invalid multibyte string at '<fc>c' | substr(s, r[1], r[2]) 
+| E: invalid multibyte string at '<fc>c' | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| E: invalid multibyte string at '<fc>c' | substr(s, r[1], r[2]) 
+| E: invalid multibyte string at '<fc>c' | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| raw(0)
+| [1] 61 62 fc 63
+| raw(0)
+| [1] 61 62 fc 63
+| E: invalid multibyte string at '<fc>c' | substr(s, r[1], r[2]) 
+| [1] 61 62 fc 63
+| E: invalid multibyte string at '<fc>c' | substr(s, r[1], r[2]) 
+| E: invalid multibyte string at '<fc>c' | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| raw(0)
+| [1] 61 62 fc 63
+| E: invalid multibyte string at '<fc>c' | substr(s, r[1], r[2]) 
+| [1] 61 62 fc 63
+| E: invalid multibyte string at '<fc>c' | strtrim(s, 2) 
+| E: invalid multibyte string at '<fc>c' | strtrim(s, 3) 
+| raw(0)
+| E: invalid input multibyte string 1 | chartr("a", "b", s) 
+| E: invalid multibyte string 'old' | chartr(s, "wxyz", "ab") 
+| E: invalid multibyte string 'new' | chartr("a", s, "ab") 
+| E: invalid multibyte string 'new' | chartr("abcdefgh", s, "ab") 
+| E: invalid input multibyte string 3 | chartr("a", "b", c("a", NA, s)) 
+| --
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| E: invalid multibyte string, element 1 | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| E: invalid multibyte string, element 1 | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| E: invalid multibyte string, element 1 | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| raw(0)
+| [1] 61 62 fc 63
+| raw(0)
+| [1] 61 62 fc 63
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| [1] 61 62 fc 63
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| E: invalid multibyte string, element 1 | `substr<-`(`*tmp*`, r[1], r[2], value = "xyzwq") 
+| raw(0)
+| [1] 61 62 fc 63
+| E: invalid multibyte string, element 1 | substr(s, r[1], r[2]) 
+| [1] 61 62 fc 63
+| E: invalid multibyte string at '<fc>c' | strtrim(s, 2) 
+| E: invalid multibyte string at '<fc>c' | strtrim(s, 3) 
+| raw(0)
+| E: invalid input 'ab�c' in 'utf8towcs' | chartr("a", "b", s) 
+| E: invalid input 'ab�c' in 'utf8towcs' | chartr(s, "wxyz", "ab") 
+| E: invalid input 'ab�c' in 'utf8towcs' | chartr("a", s, "ab") 
+| E: invalid input 'ab�c' in 'utf8towcs' | chartr("abcdefgh", s, "ab") 
+| E: invalid input 'ab�c' in 'utf8towcs' | chartr("a", "b", c("a", NA, s)) 
+| --
+| [1] 61 62
+| [1] 78 79 fc 63
+| [1] 61 62 fc
+| [1] 78 79 7a 63
+| [1] 61 62 fc 63
+| [1] 78 79 7a 77
+| raw(0)
+| [1] 61 62 fc 63
+| raw(0)
+| [1] 61 62 fc 63
+| raw(0)
+| [1] 61 62 fc 63
+| [1] 63
+| [1] 61 62 fc 78
+| raw(0)
+| [1] 61 62 fc 63
+| raw(0)
+| [1] 61 62 fc 63
+| [1] 61 62
+| [1] 61 62 c3 bc
+| raw(0)
+| [1] 62 62 c3 bc 63
+| [1] "wx"
+| [1] "ab"
+| E: 'old' is longer than 'new' | chartr("abcdefgh", s, "ab") 
+| [1] "b"    NA     "bbüc"
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

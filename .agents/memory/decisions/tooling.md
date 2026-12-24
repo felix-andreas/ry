@@ -44,4 +44,5 @@
 
 - **The parser's known differences from GNU R are one list of rules**, not expected output, which pins GNU R's wording.
 - **One generator of typed programs serves all analysis fuzzers.** Random bytes test nothing: 3 of 1,500 inputs held a token.
+- **A fuzzed engine gets forty times GNU R's own time on the same program**, at least the base limit and at most five times it: the engines are debug builds under collection stress. A higher fixed limit was rejected, because a real hang would cost as much as the slowest honest program.
 - **The default suite does not compare against live GNU R**, because about half of the generated builtin programs differ in messages or accepted types.

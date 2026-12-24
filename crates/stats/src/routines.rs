@@ -537,7 +537,10 @@ unsafe fn correlation(call: &NativeCall<'_>, correlate: bool) -> R<Sexp> {
             "Calling var(x) on a factor x is defunct.\n  Use something like 'all(duplicated(x)[-1L])' to test for a constant vector.",
         ));
     }
-    let x = real_data(x_argument)?;
+    // Each argument converts, with its warnings, before the shapes are compared.
+    let x_values = coerce_vector(x_argument, SexpType::Real)?;
+    interp::heap().root(x_values);
+    let x = real_data(x_values)?;
     let (n, x_columns) = matrix_shape(x_argument);
     if length(x_argument) == 0
         && matches!(
@@ -550,10 +553,12 @@ unsafe fn correlation(call: &NativeCall<'_>, correlate: bool) -> R<Sexp> {
     let has_y = y_argument != values::nil();
     let (y, y_columns) = if has_y {
         let (y_rows, y_columns) = matrix_shape(y_argument);
+        let y_values = coerce_vector(y_argument, SexpType::Real)?;
+        interp::heap().root(y_values);
         if y_rows != n {
             return Err(call.error("incompatible dimensions"));
         }
-        (Some(real_data(y_argument)?), y_columns)
+        (Some(real_data(y_values)?), y_columns)
     } else {
         (None, x_columns)
     };
@@ -2416,6 +2421,9 @@ unsafe fn bw_den(call: &NativeCall<'_>) -> R<Sexp> {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &value| {
             (low.min(value), high.max(value))
         });
+    if low >= high {
+        return Err(call.error("data are constant in bandwidth calculation"));
+    }
     let range = (high - low) * 1.01;
     let width = range / bins as f64;
     let mut counts = vec![0.0; bins];
@@ -2743,6 +2751,9 @@ unsafe fn tukeyline(call: &NativeCall<'_>) -> R<Sexp> {
     let y = values::reals(as_reals(call.arg(1))?).to_vec();
     let iterations = values::as_integer_scalar(call.arg(2)).max(1);
     let n = x.len().min(y.len());
+    if n < 2 {
+        return Err(call.error("insufficient observations"));
+    }
     let mut sorted = x[..n].to_vec();
     sorted.sort_by(f64::total_cmp);
     let quantile = |probability: f64| {

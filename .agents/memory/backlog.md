@@ -66,6 +66,18 @@ Leads to fold into the rework:
 - Mutually recursive functions in a code file compile in the session. Attach a strongly connected component at once.
 - `--aot --exe` reads sourced files from disk at run time.
 
+## Reports from a test user on 0.5.1
+
+Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
+
+- **`n <- 5` at top level becomes an `I64`** in a file that uses ry syntax anywhere, so `seq_len(n)` fails at run time and `ry check` is silent. Untyped top-level code must keep R's types. First, because it breaks plain R code.
+- **A conversion passed inline drops the typed callee to the interpreter**, 40x slower: `prefix(List.from_r(x), size)`. Force such arguments in order at the boundary. Where a call cannot be compiled, `ry check` says so at the call.
+- **A small DataFrame pipeline costs 17x base R** (filter, group, sum and sort over 500 rows: 0.35 ms against 0.02 ms for `rowsum`). Target: 2x.
+- Accepted, then wrong at run time: an expression bound to a name or returned from a function is not checked where a verb uses it, and the result of `DataFrame.pivot` passes as any table type.
+- Rejected but valid: a list literal whose items have one type (a nominal record's field beside a binding typed by an alias; the message prints the same type twice), `DataFrame.join` on two keys, `DataFrame.concat` of a list, a record update from `Box<T>` to `Box<U>`, and tags in the tuples of a list literal. A check of one file reports "defined recursively" on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class.
+- Differences to settle: `unpivot` returns a factor where Polars gives text, `Expr.sum` and `sum()` differ in the last digit, `Expr.concat_str` gives `NA` for a missing part where `paste()` writes "NA", and `identical()` is `FALSE` for two equal tables.
+- Requests: expressions for absolute value, rounding and string length, a plain R copy of a whole package (`ry debug erase` takes one file), and a column that holds a tag.
+
 ## Checker
 
 - **`Reduce(f, dates)` is rejected**, because a nominal vector has no element type. A `Date` candidate in the stub costs every wrapper over an open argument its signature.
@@ -95,6 +107,7 @@ Each has a pinned fixture that shows the wrong output.
 
 ## Analysis and editor
 
+- **A formal whose name needs backticks breaks the inferred annotation** (the `ide` fuzz target): ``f <- function(`my value`, beta) beta`` prints `[my value]: T`, which does not parse. Check every place that prints a formal's name.
 - `line_column_utf16` and `line_column_chars` (`crates/ry/src/position.rs`) panic for an offset inside a character, and `offset_utf16` does not round-trip at `\r\n`.
 - `ry check` has no `--jobs` and reads no code from standard input.
 - A partial `ry check` parses every file. Persist each file's share of the project-wide folds.
@@ -114,6 +127,12 @@ Each has a pinned fixture that shows the wrong output.
 - **Assignment.** `x[{x <- obj; 1}] <- v` decides on dispatch before the subscript runs. `*tmp*` does not exist during the assignment. A replacement closure that keeps its `value` promise sees later changes.
 - **Small differences.** `environmentIsLocked(baseenv())` is `FALSE`; `tracemem()` reports nothing; `typeof(rep)`, `typeof(log)` and `typeof(round)` are "builtin"; `` lapply(list(1), `repeat`) `` loops forever; `list.files(pattern = NA_character_)` lists everything; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
 - **Parser.** ry accepts some text that GNU R rejects (`f(TRUE = 1)`, `a::b::c`), reads a raw string as an argument name or after `$` differently, and turns `'\ud800'` into U+FFFD without a warning. The fuzzer skips what `oracle::parser::known_difference` names; an entry leaves it with its fix.
+- **Left from the long fuzz run.** Each is one small cause:
+  - Values: `x["a", exact = FALSE]` on a vector and `intToBits(<double>)` are accepted; `rchisq(n, Inf, ncp = 1)` is `NaN`, not `Inf`; `dwilcox(1:3, Inf, 2)`; `D(expression(), "x")` is `NA`, not an error; `match(<POSIXlt>, NULL)` gives an `NA` per date, not per field; `rep(1L, <list>, 0L)` is refused.
+  - Text: no "unable to translate" warning from regex and `strsplit()`; `readChar()`, `scan()` and `parse()` of invalid UTF-8; `writeLines()` of a code point beyond Unicode's planes; `file(encoding = "UTF-8-BOM")`; names marked UTF-8 where GNU R's are native; `ignore.case` folds by full case mapping.
+  - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix, `print(max = 0)`.
+  - Messages: `KalmanForecast()`, `.difftime()` and `.POSIXlt()` without an argument, `strptime(<bytes>, NA)`, `[.numeric_version`.
+  - `ar(method = "burg")` of several series needs the routine `multi_burg`.
 - A native stats routine that runs out of memory ends the session (`fisher.test(simulate.p.value = TRUE, B = .Machine$integer.max)`).
 - `arima0` differs around the 11th digit (`stats__arima0`), and `pt(ncp =)` by a few ulp. `pgamma` loses up to 200 ulp for a large shape far above `x`.
 - A package's own calls into BLAS get buffers at other addresses modulo 16 than under GNU R, which moves last digits.
@@ -136,7 +155,10 @@ Each has a pinned fixture that shows the wrong output.
 
 ## Heap
 
-- An intermediate collection costs the whole heap, which makes `RY_GC_STRESS=young` quadratic.
+- **One collector design instead of three.** Generational tracing with cards, two old generations, and reference counts with five bookkeeping sets run together. Target: tracing alone decides liveness, and a count only answers "may this be modified in place". Objects do not move, and finalizers keep the timing that the oracle pins. The costs it removes:
+  - A young collection costs 1.14M instructions whatever is young: `StringTable::remove_dead` 352K, `sweep_page` 345K, a hash table walk 297K. This makes `RY_GC_STRESS=young` quadratic.
+  - A full collection of a large heap takes 0.2 s. lgr's finalizers call `gc()` once per logger, so each code base's suite spends 25 to 29 s on exit.
+  - `count_written_elements` is 8 to 10% of two application programs: a count per string of a gathered column, and about 150 instructions for each fresh 5-element list.
 - Every minor collection marks all entries of the S3 method cache.
 - A cleared register keeps its object until the frame returns, so a finalizer can run later than in GNU R. Liveness maps per safepoint would fix it.
 - `alloc_vector_uninit` hands out payloads that callers read through `&mut [T]`.
@@ -222,6 +244,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 
 ## Publishing and docs
 
+- **Cut `docs/src/content/docs/development/`** (1.1 MB, mostly drafts in `design/`): delete drafts that are built or dropped, keep what a contributor needs and every rule that a test or a user relies on, and shorten `prior-art.md`.
 - Publish the Zed extension to Zed's registry. Check that publishing to the Marketplace with `VSCE_PAT` works, because Azure retired such tokens on December 1, 2026.
 - There is no one-line installer.
 - The user's to do: rename the GitHub repository to match the docs, and register the Marketplace identifier, `ry-lang` on crates.io and `ry-lang.org`.

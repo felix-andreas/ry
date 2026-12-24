@@ -23,6 +23,23 @@ error: expected an expression after `else`, found end of file
   | answer <- if (ready) 1 else
   |                            ^
 
+#---- if_branch_ends_at_a_line_break_in_parentheses
+total <- (if (ready) subtotal
+  + tax)
+#++++
+error: a line break ends the branch of this `if`, so `+` on the next line cannot continue it
+ --> 1:29
+  | total <- (if (ready) subtotal
+  |                             ^
+
+#---- if_branch_ends_before_else_or_the_closer
+f(if (ready) a
+  else b
+  + 1, (if (ready) c
+  ))
+#++++
+no errors
+
 #==== while
 #---- while_missing_condition
 while () tick()
