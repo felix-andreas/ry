@@ -1628,10 +1628,10 @@ values_only <- sales |> DataFrame.unpivot(on = "units")
 everything <- sales |> DataFrame.select("units", "price") |> DataFrame.unpivot()
 #++++
 sales: DataFrame{region: character[], units: integer[], price: double[]}
-long: DataFrame{region: character[], variable: factor, value: double[]}
-named: DataFrame{region: character[], measure: factor, amount: double[]}
-values_only: DataFrame{variable: factor, value: integer[]}
-everything: DataFrame{variable: factor, value: double[]}
+long: DataFrame{region: character[], variable: character[], value: double[]}
+named: DataFrame{region: character[], measure: character[], amount: double[]}
+values_only: DataFrame{variable: character[], value: integer[]}
+everything: DataFrame{variable: character[], value: double[]}
 
 #---- function_operands_and_names_are_checked
 sales <- DataFrame(region = c("eu", "us"), units = c(1L, 2L), day = as.Date(c("2024-01-01", "2024-02-01")))
@@ -1814,3 +1814,22 @@ inside: fn(x: DataFrame{x: integer[]}, e: Expr) -> DataFrame{x: integer[], w: do
 263..296 error[type-mismatch] `@if-unknown` applies only where the type is unknown, and this is already `DataFrame{region: character[]}`. Drop the annotation, or use `#:` to check the type or `@trust` to override it
 498..505 warning[unused] `changed` is assigned but never used
 509..541 error[type-mismatch] `@if-unknown` applies only where the type is unknown, and this is already `DataFrame{x: integer[], w: Unknown}`. Drop the annotation, or use `#:` to check the type or `@trust` to override it
+
+#---- dataframe_abs_round_and_character_count
+s <- DataFrame(i = c(-2L, 3L), d = c(-1.5, 2), t = c("a", ""), l = c(TRUE, FALSE), m = c("a", NA), day = as.Date(c("2024-01-01", "2024-01-02")))
+b <- DataFrame.select(s, i = Expr.abs(Expr.col("i")), Expr.abs(Expr.col("d")), l = Expr.abs(Expr.col("l")), r = Expr.round(Expr.col("i"), 1), whole = Expr.round(Expr.col("d")), n = Expr.str_len_chars(Expr.col("t")))
+text <- DataFrame.select(s, Expr.abs(Expr.col("t")))
+missing <- DataFrame.select(s, Expr.abs(Expr.col("m")))
+date <- DataFrame.select(s, Expr.round(Expr.col("day")))
+number <- DataFrame.select(s, Expr.str_len_chars(Expr.col("d")))
+#++++
+s: DataFrame{i: integer[], d: double[], t: character[], l: logical[], m: character[], day: Date}
+b: DataFrame{i: integer[], d: double[], l: integer[], r: double[], whole: double[], n: integer[]}
+text: Unknown
+missing: Unknown
+date: Unknown
+number: Unknown
+398..411 error[type-mismatch] `Expr.abs` needs numbers, but the column `t` is `character[]`
+454..467 error[type-mismatch] `Expr.abs` needs numbers, but the column `m` is `character[]`
+509..524 error[type-mismatch] `Expr.round` needs numbers, but the column `day` is `Date`
+576..589 error[type-mismatch] `Expr.str_len_chars` needs text, but the column `d` is `double[]`

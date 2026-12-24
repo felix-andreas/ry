@@ -372,10 +372,10 @@ pub fn rbind_list(tables: &[&Table], bind: Bind) -> Result<Table> {
     Ok(Table::from_normalized(DataFrame::new(height, columns)?))
 }
 
-/// Reshapes wide to long, as `melt(x, id.vars, measure.vars)` does: the id columns repeat once
-/// per measure column, `variable` is a factor whose levels are the measure names, and `value`
-/// holds the measures, coerced to their widest type with a warning when they differ.
-pub fn melt(
+/// Reshapes wide to long: the id columns repeat once per measure column, `variable` is text that
+/// names the measure, and `value` holds the measures, coerced to their widest type with a warning
+/// when they differ.
+pub fn unpivot(
     table: &Table,
     id: &[&str],
     measure: &[&str],
@@ -402,11 +402,8 @@ pub fn melt(
     };
     if ColumnType::of(&dtype) == Some(ColumnType::Character) && types.iter().any(|kind| !text(kind))
     {
-        warnings.push(Warning::MeltCoerced);
+        warnings.push(Warning::UnpivotCoerced);
     }
-    let levels = Arc::new(Levels::from_labels(
-        measure.iter().map(|name| name.as_ref()),
-    ));
     let height = table.height();
     let mut stacked: Option<DataFrame> = None;
     for (name, column) in measure.iter().zip(measures.iter().flatten()) {
@@ -414,10 +411,7 @@ pub fn melt(
         for name in id {
             piece.push(table.frame().column(name)?.clone());
         }
-        let code = levels.position(name.as_ref()).unwrap_or(0);
-        let label =
-            factor::from_codes(PlSmallStr::from(variable), levels.clone(), vec![code], None)
-                .new_from_index(0, height);
+        let label = StringChunked::full(PlSmallStr::from(variable), name, height);
         piece.push(label.into_column());
         piece.push(factor::cast(column, &dtype)?.with_name(PlSmallStr::from(value)));
         let piece = DataFrame::new(height, piece)?;

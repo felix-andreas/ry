@@ -1364,6 +1364,7 @@ fn options(function: &Function) -> Vec<String> {
         Function::OffsetBy { by } => vec![format!("{by:?}")],
         Function::Format { format } | Function::ToDate { format } => vec![format!("{format:?}")],
         Function::Cast(kind) => vec![format!("{:?}", kind.cast_name())],
+        Function::Round(digits) => vec![format!("{digits}L")],
         Function::Shift(rows) | Function::RowIndex(rows) => vec![format!("{rows}L")],
         _ => Vec::new(),
     }

@@ -92,8 +92,8 @@ fn run(dir: &Path) -> Result<()> {
             ops::Bind::Position,
         )?))
     })?;
-    time_question("melt", || {
-        let executed = ops::melt(
+    time_question("unpivot", || {
+        let executed = ops::unpivot(
             &x,
             &["id1", "id2", "id3"],
             &["v1", "v2", "v3"],

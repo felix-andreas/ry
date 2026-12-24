@@ -131,6 +131,12 @@ points to `Expr.is_in`.
 computes them in the x87 extended precision R uses on x86-64. A column never raises R's "probable
 complete loss of accuracy in modulus" warning.
 
+`Expr.abs(expr)` gives the absolute value and keeps an integer column integer.
+`Expr.round(expr, digits = 0L)` gives a double column, rounded to `digits` decimals as R's `round()`
+does; a negative `digits` rounds to tens, hundreds and so on. The two can differ in the last bit
+when 15 or more significant digits are kept, and for a negative `digits`, where ry gives the exact
+multiple.
+
 Aggregations reduce a column to one value: `Expr.sum`, `Expr.mean`, `Expr.median`, `Expr.min`,
 `Expr.max`, `Expr.first`, `Expr.last`, `Expr.std`, `Expr.var`, `Expr.count` and `Expr.n_unique`,
 which counts the distinct values with `NA` as one value, as `length(unique(x))` does. `Expr.len()`
@@ -189,6 +195,7 @@ The text functions take a character or factor column and give `NA` for a missing
 | `Expr.str_replace(expr, pattern, replacement, literal = FALSE)` | the text with the first match replaced; `Expr.str_replace_all` replaces every match |
 | `Expr.str_slice(expr, start, length = NULL)` | `length` characters from position `start`, counting from 1, or from the end when `start` is negative; a negative literal `length` is an error |
 | `Expr.str_to_uppercase(expr)`, `Expr.str_to_lowercase(expr)` | the text in upper or lower case |
+| `Expr.str_len_chars(expr)` | the number of characters, as an integer, and `NA` for `NA` |
 | `Expr.str_to_date(expr, format = "%Y-%m-%d")` | a `Date`, or `NA` for text that does not match `format` |
 | `Expr.concat_str(..., separator = "")` | the values joined into one string per row |
 
@@ -612,10 +619,10 @@ sales |> DataFrame.pivot(on = "region", index = "units", values = "price")
 ```
 
 `DataFrame.unpivot(df, on = NULL, index = NULL, variable_name = "variable", value_name = "value")`
-goes the other way, like data.table's `melt`: the `index` columns repeat for each column of `on`,
-the `variable` column names that column as a factor, and the `value` column holds its values. `on`
-left out is every column not in `index`. The value column takes the widest type of the `on`
-columns, and a warning says when numbers or logical values became text:
+goes the other way: the `index` columns repeat for each column of `on`, the `variable` column names
+that column as text, and the `value` column holds its values. data.table's `melt` gives the names as
+a factor instead. `on` left out is every column not in `index`. The value column takes the widest
+type of the `on` columns, and a warning says when numbers or logical values became text:
 
 ```r
 sales |> DataFrame.head(2L) |> DataFrame.unpivot(on = c("units", "price"), index = "region")
@@ -623,7 +630,7 @@ sales |> DataFrame.head(2L) |> DataFrame.unpivot(on = c("units", "price"), index
 
 ```text ry run runtime=ry exact continue
    region variable value
-   <char>   <fctr> <num>
+   <char>   <char> <num>
 1:     eu    units   3.0
 2:     us    units   5.0
 3:     eu    price   1.5

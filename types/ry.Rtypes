@@ -97,6 +97,8 @@ Expr.count : fn(expr: Expr) -> Expr
 Expr.head : fn(expr: Expr, [n]: integer | double) -> Expr
 Expr.is_null : fn(expr: Expr) -> Expr
 Expr.len : fn() -> Expr
+Expr.abs : fn(expr: Expr) -> Expr
+Expr.round : fn(expr: Expr, [digits]: integer | double) -> Expr
 Expr.if_else : fn(test: Expr, yes: Any, no: Any) -> Expr
 Expr.cor : fn(first: Expr, second: Expr) -> Expr
 Expr.over : fn(Expr, ...: character) -> Expr
@@ -114,6 +116,7 @@ Expr.str_replace_all : fn(expr: Expr, pattern: Expr | character, replacement: Ex
 Expr.str_slice : fn(expr: Expr, start: integer | double, [length]: integer | double | NULL) -> Expr
 Expr.str_to_uppercase : fn(expr: Expr) -> Expr
 Expr.str_to_lowercase : fn(expr: Expr) -> Expr
+Expr.str_len_chars : fn(expr: Expr) -> Expr
 Expr.str_to_date : fn(expr: Expr, [format]: character) -> Expr
 Expr.concat_str : fn(...: Expr | logical | integer | double | character | factor | Date | POSIXct, [separator]: character) -> Expr
 

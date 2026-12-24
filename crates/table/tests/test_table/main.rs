@@ -4192,27 +4192,24 @@ fn rbindlist_widens_types_and_fills_by_name() {
 }
 
 #[test]
-fn melt_stacks_measures_under_a_factor_of_their_names() {
+fn unpivot_stacks_measures_beside_their_names() {
     let x = frame(vec![
         ("id", ints(&[1, 2])),
         ("v1", ints(&[1, 2])),
         ("v2", doubles(&[1.5, 2.5])),
     ]);
-    let executed = ops::melt(&x, &["id"], &["v1", "v2"], "variable", "value")
+    let executed = ops::unpivot(&x, &["id"], &["v1", "v2"], "variable", "value")
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(executed.warnings.is_empty());
     let mut long = output_table(executed);
     assert_eq!(
         long.schema().to_string(),
-        "DataFrame{id: integer[], variable: factor, value: double[]}"
+        "DataFrame{id: integer[], variable: character[], value: double[]}"
     );
     assert_eq!(get(&mut long, "id"), ints(&[1, 2, 1, 2]));
     assert_eq!(
         get(&mut long, "variable"),
-        RVector::Factor {
-            codes: vec![1, 1, 2, 2],
-            levels: vec!["v1".into(), "v2".into()]
-        }
+        strings(&["v1", "v1", "v2", "v2"])
     );
     assert_eq!(
         Read(get(&mut long, "value")),
@@ -4220,9 +4217,9 @@ fn melt_stacks_measures_under_a_factor_of_their_names() {
     );
 
     let mixed = frame(vec![("v1", ints(&[1, 2])), ("v2", strings(&["a", "b"]))]);
-    let executed = ops::melt(&mixed, &[], &["v1", "v2"], "variable", "value")
+    let executed = ops::unpivot(&mixed, &[], &["v1", "v2"], "variable", "value")
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(executed.warnings, [table::query::Warning::MeltCoerced]);
+    assert_eq!(executed.warnings, [table::query::Warning::UnpivotCoerced]);
     let mut long = output_table(executed);
     assert_eq!(get(&mut long, "value"), strings(&["1", "2", "a", "b"]));
 }

@@ -86,6 +86,8 @@ Expr.count <- function(expr) .expr_aggregate(expr, "count", FALSE)
 Expr.head <- function(expr, n = 10L) .expr_head(expr, n, sys.call())
 Expr.is_null <- function(expr) .expr_operator("is_null", expr, NULL, TRUE)
 Expr.len <- function() .expr_len()
+Expr.abs <- function(expr) .expr_call("abs", list(expr), NULL, sys.call())
+Expr.round <- function(expr, digits = 0L) .expr_call("round", list(expr), list(digits), sys.call())
 Expr.if_else <- function(test, yes, no) .expr_if_else(test, yes, no)
 Expr.cor <- function(first, second) .expr_cor(first, second)
 Expr.over <- function(...) .expr_over(list(...), sys.call())
@@ -104,6 +106,7 @@ Expr.str_replace_all <- function(expr, pattern, replacement, literal = FALSE) {
 Expr.str_slice <- function(expr, start, length = NULL) .expr_call("str_slice", list(expr), list(start, length), sys.call())
 Expr.str_to_uppercase <- function(expr) .expr_call("str_to_uppercase", list(expr), NULL, sys.call())
 Expr.str_to_lowercase <- function(expr) .expr_call("str_to_lowercase", list(expr), NULL, sys.call())
+Expr.str_len_chars <- function(expr) .expr_call("str_len_chars", list(expr), NULL, sys.call())
 Expr.str_to_date <- function(expr, format = "%Y-%m-%d") .expr_call("str_to_date", list(expr), list(format), sys.call())
 Expr.concat_str <- function(..., separator = "") .expr_call("concat_str", list(...), list(separator), sys.call())
 Expr.dt_year <- function(expr) .expr_call("dt_year", list(expr), NULL, sys.call())
@@ -584,6 +587,10 @@ unsafe fn do_call(call: &Call<'_>) -> R<Sexp> {
         "str_to_date" => Function::ToDate {
             format: text(0, "format")?,
         },
+        "str_len_chars" => Function::CharacterCount,
+        "abs" => Function::AbsoluteValue,
+        // A double holds nothing beyond 400 places on either side of the point.
+        "round" => Function::Round(whole(option(0), "digits", caller)?.clamp(-400, 400) as i32),
         "concat_str" => Function::ConcatStr {
             separator: text(0, "separator")?,
         },
@@ -984,9 +991,8 @@ unsafe fn do_with_row_index(call: &Call<'_>) -> R<Sexp> {
     finish(plan.with(Step::Select(columns)), lazy, caller)
 }
 
-/// `.df_unpivot(df, on, index, variable_name, value_name, call)`: wide to long, as data.table's
-/// `melt` reshapes. `on` defaults to every column outside `index`. A LazyFrame is collected first,
-/// and the result stays lazy.
+/// `.df_unpivot(df, on, index, variable_name, value_name, call)`: wide to long. `on` defaults to
+/// every column outside `index`. A LazyFrame is collected first, and the result stays lazy.
 unsafe fn do_unpivot(call: &Call<'_>) -> R<Sexp> {
     let caller = call.arg(5);
     let (table, lazy) = materialized(call.arg(0), caller)?;
@@ -1024,7 +1030,7 @@ unsafe fn do_unpivot(call: &Call<'_>) -> R<Sexp> {
     let value = values::require_str(call.arg(4), "value_name")?;
     let index: Vec<&str> = index.iter().map(String::as_str).collect();
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
-    let executed = ops::melt(&table, &index, &on, &variable, &value)
+    let executed = ops::unpivot(&table, &index, &on, &variable, &value)
         .map_err(|failure| table_error(caller, failure, Some(&schema)))?;
     raise(&executed.warnings, caller)?;
     let Output::Table(result) = executed.output else {

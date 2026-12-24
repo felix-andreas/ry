@@ -16458,13 +16458,14 @@ impl<'db, 'a> Checker<'db, 'a> {
                 }
                 let variable = name_of(2, "variable")?;
                 let value = name_of(3, "value")?;
+                let text = Ty::new(db, TyKind::Vector(scalar(db, Atomic::Character)));
                 let result = self.melted_columns(
                     columns,
                     frame,
                     false,
                     listed(1),
                     listed(0),
-                    (variable, factor_type(db)),
+                    (variable, text),
                     value,
                 )?;
                 Some(frame_of(db, frame_kind(lazy), result))
@@ -27147,6 +27148,27 @@ fn frame_expr_op(name: &str) -> Option<FrameOp> {
             Some(Need::Text),
             false,
             Res::Vector(Atomic::Character),
+            Shape::Keep,
+        ),
+        "Expr.str_len_chars" => op(
+            &["expr"],
+            Some(Need::Text),
+            false,
+            Res::Vector(Atomic::Integer),
+            Shape::Keep,
+        ),
+        "Expr.abs" => op(
+            &["expr"],
+            Some(Need::Summable),
+            true,
+            Res::SumIntOrDouble,
+            Shape::Keep,
+        ),
+        "Expr.round" => op(
+            &[],
+            Some(Need::Summable),
+            true,
+            Res::Vector(Atomic::Double),
             Shape::Keep,
         ),
         "Expr.str_to_date" => op(&["expr"], Some(Need::Text), false, Res::Date, Shape::Keep),

@@ -35,6 +35,7 @@ DataFrame.with_columns
 DataFrame.with_row_index
 DataFrame.write_csv
 DataFrame.write_parquet
+Expr.abs
 Expr.alias
 Expr.cast
 Expr.coalesce
@@ -64,10 +65,12 @@ Expr.min
 Expr.n_unique
 Expr.over
 Expr.rank
+Expr.round
 Expr.shift
 Expr.std
 Expr.str_contains
 Expr.str_ends_with
+Expr.str_len_chars
 Expr.str_replace
 Expr.str_replace_all
 Expr.str_slice

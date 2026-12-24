@@ -17,12 +17,12 @@ use {
         kernel::{Evaluator, Vector, integer_divide, modulo, scatter, scatters, selected_rows},
     },
     polars::prelude::{
-        AnyValue, AsOfOptions, AsofStrategy, ChunkAgg, Column, DataFrame, DataType, Duration,
-        ExplodeOptions, Expr as PolarsExpr, Field, Float64Chunked, Int32Chunked, IntoColumn,
-        IntoLazy, JoinType, LazyFrame, MaintainOrderJoin, NULL, NamedFrom, PlSmallStr, RoundMode,
-        Scalar, Series, SortMultipleOptions, StringChunked, StrptimeOptions, TimeUnit, TimeZone,
-        UnionArgs, by_name, coalesce, col, concat, concat_str, int_range, len, lit, pearson_corr,
-        when,
+        AnyValue, AsOfOptions, AsofStrategy, ChunkAgg, ChunkApply, Column, DataFrame, DataType,
+        Duration, ExplodeOptions, Expr as PolarsExpr, Field, Float64Chunked, Int32Chunked,
+        IntoColumn, IntoLazy, JoinType, LazyFrame, MaintainOrderJoin, NULL, NamedFrom, PlSmallStr,
+        RoundMode, Scalar, Series, SortMultipleOptions, StringChunked, StrptimeOptions, TimeUnit,
+        TimeZone, UnionArgs, by_name, coalesce, col, concat, concat_str, int_range, len, lit,
+        pearson_corr, when,
     },
     polars_arrow::bitmap::{Bitmap, MutableBitmap},
     std::{collections::HashSet, fmt, sync::Arc},
@@ -274,6 +274,12 @@ pub enum Function {
     },
     Uppercase,
     Lowercase,
+    /// `str_len_chars(x)`: the number of characters.
+    CharacterCount,
+    /// `abs(x)`.
+    AbsoluteValue,
+    /// `round(x)`: to this many decimal places, or to tens and hundreds when negative.
+    Round(i32),
     /// `concat_str(...)`: the arguments as text, pasted with `separator`. A missing value in any
     /// argument makes the row `NA`.
     ConcatStr {
@@ -414,9 +420,9 @@ pub enum Warning {
     /// were parsed as R's `as.logical`, `as.integer` or `as.double` would. data.table warns on
     /// every such write, whatever the strings hold.
     Parsed { column: PlSmallStr, to: ColumnType },
-    /// `melt`'s measure columns mixed text with numbers or logicals, so the value column holds
+    /// `unpivot`'s measure columns mixed text with numbers or logicals, so the value column holds
     /// their text.
-    MeltCoerced,
+    UnpivotCoerced,
     /// `dcast` had no aggregate, but some cell got several values, so it counts them instead.
     CastCounted,
     /// `min` or `max` with `na.rm = TRUE`, written as a column of `j`, found a group with no
@@ -446,7 +452,7 @@ impl fmt::Display for Warning {
                 "column `{column}` holds {holds}, so the assigned strings were converted to {holds}",
                 holds = holds(*to)
             ),
-            Warning::MeltCoerced => formatter.write_str(
+            Warning::UnpivotCoerced => formatter.write_str(
                 "the measure columns mix text with other values, so the value column holds text",
             ),
             Warning::NoValues { column } => write!(
@@ -3384,6 +3390,10 @@ impl Typer<'_> {
                 text(*x)?;
                 ColumnType::Character
             }
+            (Function::CharacterCount, [x]) => {
+                text(*x)?;
+                ColumnType::Integer
+            }
             (Function::ConcatStr { .. }, [_, ..]) => ColumnType::Character,
             (Function::Year | Function::Month | Function::Day, [x]) => {
                 temporal(*x)?;
@@ -3423,9 +3433,15 @@ impl Typer<'_> {
                 *target
             }
             (Function::Shift(_), [x]) => *x,
-            (Function::CumSum, [x]) => match x {
-                ColumnType::Logical | ColumnType::Integer => ColumnType::Integer,
-                ColumnType::Double => ColumnType::Double,
+            (Function::CumSum | Function::AbsoluteValue | Function::Round(_), [x]) => match x {
+                ColumnType::Logical | ColumnType::Integer
+                    if !matches!(function, Function::Round(_)) =>
+                {
+                    ColumnType::Integer
+                }
+                ColumnType::Logical | ColumnType::Integer | ColumnType::Double => {
+                    ColumnType::Double
+                }
                 other => {
                     return Err(Error::Query(format!("`{name}` needs numbers, not {other}")));
                 }
@@ -3456,6 +3472,9 @@ impl Function {
             Function::Slice { .. } => "str_slice",
             Function::Uppercase => "str_to_uppercase",
             Function::Lowercase => "str_to_lowercase",
+            Function::CharacterCount => "str_len_chars",
+            Function::AbsoluteValue => "abs",
+            Function::Round(_) => "round",
             Function::ConcatStr { .. } => "concat_str",
             Function::Year => "dt_year",
             Function::Month => "dt_month",
@@ -3495,6 +3514,9 @@ impl Function {
             Function::Slice { .. }
             | Function::Uppercase
             | Function::Lowercase
+            | Function::CharacterCount
+            | Function::AbsoluteValue
+            | Function::Round(_)
             | Function::Year
             | Function::Month
             | Function::Day
@@ -4059,6 +4081,22 @@ impl Lowering<'_> {
             }
             (Function::Uppercase, [x]) => text(x)?.str().to_uppercase(),
             (Function::Lowercase, [x]) => text(x)?.str().to_lowercase(),
+            (Function::CharacterCount, [x]) => text(x)?.str().len_chars().cast(DataType::Int32),
+            (Function::AbsoluteValue, [x]) if kind == ColumnType::Integer => {
+                let value = self.numeric(x, ColumnType::Integer)?;
+                when(value.clone().lt(lit(0)))
+                    .then(-value.clone())
+                    .otherwise(value)
+            }
+            (Function::AbsoluteValue, [x]) => {
+                each_double(self.numeric(x, ColumnType::Double)?, f64::abs)
+            }
+            (Function::Round(digits), [x]) => {
+                let decimals = Decimals::new(*digits);
+                each_double(self.numeric(x, ColumnType::Double)?, move |value| {
+                    decimals.round(value)
+                })
+            }
             (Function::ConcatStr { separator }, args) => {
                 let parts = args.iter().map(text).collect::<Result<Vec<_>>>()?;
                 concat_str(parts, separator, false)
@@ -4361,6 +4399,73 @@ fn rowwise_double(x1: PolarsExpr, x2: PolarsExpr, apply: fn(f64, f64) -> f64) ->
         &[x2],
         |_, fields| Ok(Field::new(fields[0].name().clone(), DataType::Float64)),
     )
+}
+
+/// `apply` on every value of a double column that is not missing.
+fn each_double(
+    values: PolarsExpr,
+    apply: impl Fn(f64) -> f64 + Copy + Send + Sync + 'static,
+) -> PolarsExpr {
+    values.map(
+        move |column: Column| {
+            Ok(column
+                .as_materialized_series()
+                .f64()?
+                .apply_values(apply)
+                .into_column())
+        },
+        |_, field| Ok(Field::new(field.name().clone(), DataType::Float64)),
+    )
+}
+
+/// The power of ten that `round` rounds by.
+#[derive(Clone, Copy)]
+struct Decimals {
+    digits: i32,
+    scale: f64,
+}
+
+impl Decimals {
+    fn new(digits: i32) -> Decimals {
+        // `10f64.powi` multiplies its way up and is off by a unit from 10^23 on.
+        let scale = match digits.unsigned_abs() {
+            digits @ 0..=22 => 10f64.powi(digits as i32),
+            digits => format!("1e{digits}").parse().unwrap_or(f64::INFINITY),
+        };
+        Decimals { digits, scale }
+    }
+
+    /// The closer to `value` of the two decimals around it, and the one with the even last digit
+    /// when both are as close. Comparing the doubles decides `round(0.15, 1)`, where `0.15`
+    /// itself lies below the middle.
+    fn round(self, value: f64) -> f64 {
+        /// Every decimal of 15 digits is a double of its own, so more are not rounded away.
+        const HELD: f64 = 1e15;
+        if self.digits == 0 {
+            return value.round_ties_even();
+        }
+        let scaled = match self.digits > 0 {
+            true => value * self.scale,
+            false => value / self.scale,
+        };
+        if value.is_nan() || scaled.abs() >= HELD {
+            return value;
+        }
+        if scaled == 0.0 {
+            return scaled;
+        }
+        let decimal = |numerator: f64| match self.digits > 0 {
+            true => numerator / self.scale,
+            false => numerator * self.scale,
+        };
+        let (below, above) = (decimal(scaled.floor()), decimal(scaled.ceil()));
+        let (to_below, to_above) = (value - below, above - value);
+        if to_below < to_above || (to_below == to_above && scaled.floor() % 2.0 == 0.0) {
+            below
+        } else {
+            above
+        }
+    }
 }
 
 /// A single-chunk column's values and validity, read in place.
