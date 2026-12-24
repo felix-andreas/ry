@@ -1258,6 +1258,9 @@ impl RootSource for InterpRoots {
         unsafe {
             let state = interp();
             state.bytecode.clear_dead(liveness);
+            dispatch::clear_dead_methods(&mut state.method_cache, |object| {
+                liveness.is_live(object)
+            });
             state.lazy_records.clear_dead(liveness);
             state
                 .annotations

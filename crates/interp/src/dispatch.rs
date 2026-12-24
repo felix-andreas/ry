@@ -352,9 +352,11 @@ unsafe fn is_top_env(env: Sexp) -> bool {
 /// A lookup that passed a function frame, an active binding, or a binding of the name to
 /// something other than a function stores nothing, because a change there moves no stamp.
 ///
-/// The rows are roots ([`trace_method_cache`]), so no environment or cell they name is freed and
-/// its address reused while the row exists. A minor collection marks only the rows written since
-/// the last collection ([`MethodCache::written`]).
+/// The table keeps no method, environment or binding alive: what a removed method or an unloaded
+/// namespace held is garbage at the next collection. A collection that finds such an object dead
+/// drops the answer that names it before the address can be reused ([`clear_dead_methods`]). The
+/// names a row holds are its own. A minor collection looks only at the rows written since the
+/// last collection ([`MethodCache::written`]).
 #[derive(Default)]
 pub struct MethodCache {
     /// The method name symbol `prefix.class` by the symbol `prefix` and the interned string
@@ -362,20 +364,20 @@ pub struct MethodCache {
     /// freed and the table keeps its strings alive, so it needs no invalidation.
     names: FxHashMap<(Sexp, Sexp), Sexp>,
     rows: Vec<MethodRow>,
-    /// The dispatches [`remembered_dispatch`] answers from, by [`DispatchKey::slot`].
+    /// The dispatches [`slot_dispatch`] answers from, by [`DispatchKey::slot`].
     dispatches: Vec<Option<Box<DispatchRow>>>,
     pub s4: crate::methods::S4Cache,
     /// The `.Group` of a method frame without a group: `""`, shared and not mutable.
     blank_group: Option<Sexp>,
     /// What was stored since the last collection. An older row's objects were marked by that
-    /// collection and stay marked through a minor one, so a minor collection marks what this log
-    /// names instead of walking every row. The log names keys rather than objects so that an
-    /// entry replaced before the collection keeps nothing alive: in a run of only minor
+    /// collection and stay marked through a minor one, so a minor collection marks and checks
+    /// what this log names instead of walking every row. The log names keys rather than objects so
+    /// that an entry replaced before the collection keeps nothing alive: in a run of only minor
     /// collections, whatever one marks is promoted and never freed.
     written: Vec<Written>,
-    /// Set when [`MethodCache::written`] passed [`WRITTEN_LIMIT`] and was dropped, so the next
-    /// collection walks every row.
-    overflowed: bool,
+    /// Whether the collection walks every row: a deeper one, or one after
+    /// [`MethodCache::written`] passed [`WRITTEN_LIMIT`] and was dropped.
+    walk_all: bool,
 }
 
 /// Stores logged between two collections before the log gives up and the next collection walks
@@ -393,13 +395,13 @@ pub(crate) enum Written {
 
 impl MethodCache {
     pub(crate) fn note_written(&mut self, key: Written) {
-        if self.overflowed {
+        if self.walk_all {
             return;
         }
         self.written.push(key);
         if self.written.len() > WRITTEN_LIMIT {
             self.written = Vec::new();
-            self.overflowed = true;
+            self.walk_all = true;
         }
     }
 }
@@ -428,7 +430,7 @@ struct MethodRow {
 }
 
 pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Marker<'_>) {
-    if marker.is_minor() && !cache.overflowed {
+    if marker.is_minor() && !cache.walk_all {
         if let Some(blank) = cache.blank_group {
             marker.mark(blank);
         }
@@ -436,9 +438,7 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
             match key {
                 Written::Row(row) => {
                     if let Some(row) = cache.rows.get(row as usize) {
-                        for object in row_objects(row) {
-                            marker.mark(object);
-                        }
+                        marker.mark(row.string);
                     }
                 }
                 Written::Name(key) => {
@@ -448,7 +448,7 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
                 }
                 Written::Dispatch(slot) => {
                     if let Some(Some(row)) = cache.dispatches.get(slot as usize) {
-                        for object in row.objects() {
+                        for object in row.owned() {
                             marker.mark(object);
                         }
                     }
@@ -460,11 +460,45 @@ pub unsafe fn trace_method_cache(cache: &mut MethodCache, marker: &mut heap::Mar
         }
     } else {
         trace_every_entry(cache, marker);
+        cache.walk_all |= marker.is_collecting();
     }
-    if marker.is_collecting() {
-        cache.written.clear();
-        cache.overflowed = false;
+}
+
+/// Drops every answer that names an object the collection found dead, and starts a new log.
+pub fn clear_dead_methods(cache: &mut MethodCache, is_live: impl Fn(Sexp) -> bool) {
+    let clear_row = |row: &mut MethodRow| {
+        if [row.top, row.table, row.cell]
+            .iter()
+            .any(|&object| !is_live(object))
+        {
+            (row.top, row.table, row.cell) = (nil(), nil(), nil());
+        }
+    };
+    let clear_dispatch = |dispatch: &mut Option<Box<DispatchRow>>| {
+        dispatch.take_if(|row| !row.found_objects().into_iter().all(&is_live));
+    };
+    if cache.walk_all {
+        cache.rows.iter_mut().for_each(clear_row);
+        cache.dispatches.iter_mut().for_each(clear_dispatch);
+    } else {
+        for key in &cache.written {
+            match key {
+                Written::Row(row) => cache
+                    .rows
+                    .get_mut(*row as usize)
+                    .into_iter()
+                    .for_each(clear_row),
+                Written::Dispatch(slot) => cache
+                    .dispatches
+                    .get_mut(*slot as usize)
+                    .into_iter()
+                    .for_each(clear_dispatch),
+                Written::Name(_) | Written::S4Site(_) => {}
+            }
+        }
     }
+    cache.written.clear();
+    cache.walk_all = false;
 }
 
 unsafe fn trace_every_entry(cache: &MethodCache, marker: &mut heap::Marker<'_>) {
@@ -475,22 +509,17 @@ unsafe fn trace_every_entry(cache: &MethodCache, marker: &mut heap::Marker<'_>) 
     for &(_, class) in cache.names.keys() {
         marker.mark(class);
     }
-    for object in cache.rows.iter().flat_map(row_objects) {
-        marker.mark(object);
+    for row in &cache.rows {
+        marker.mark(row.string);
     }
     for object in cache
         .dispatches
         .iter()
         .flatten()
-        .flat_map(|row| row.objects())
+        .flat_map(|row| row.owned())
     {
         marker.mark(object);
     }
-}
-
-/// The objects `row` keeps alive.
-fn row_objects(row: &MethodRow) -> [Sexp; 4] {
-    [row.string, row.top, row.table, row.cell]
 }
 
 /// The row of `symbol`, made when it has none.
@@ -1177,6 +1206,8 @@ pub(crate) unsafe fn slot_dispatch(site: Sexp, position: usize, object: Sexp) ->
         for (symbol, value) in vars.iter_mut() {
             if *symbol == symbols().dot_generic_call_env {
                 *value = call_env;
+            } else if *symbol == symbols().dot_generic_def_env {
+                *value = row.def_env;
             }
         }
         let found = Found {
@@ -1294,8 +1325,10 @@ struct DispatchRow {
     names: SmallVec<[Sexp; 8]>,
     method: Sexp,
     method_name: Sexp,
-    /// The dispatch variables, with another caller's environment in `.GenericCallEnv`.
+    /// The dispatch variables, with `NULL` in place of each environment.
     vars: Vars,
+    /// What `.GenericDefEnv` holds.
+    def_env: Sexp,
     /// The method's body and formals `plan` was made for.
     body: Sexp,
     formals: Sexp,
@@ -1388,19 +1421,26 @@ impl DispatchKey {
 }
 
 impl DispatchRow {
-    /// The objects the row keeps alive.
-    fn objects(&self) -> impl Iterator<Item = Sexp> {
+    /// The names and strings the row keeps alive.
+    fn owned(&self) -> impl Iterator<Item = Sexp> {
+        let strings = self.vars.iter().map(|&(_, value)| value);
         let key = &self.key;
-        let held = [
-            key.generic,
+        std::iter::once(key.generic)
+            .chain(key.classes)
+            .chain(strings)
+    }
+
+    /// The method and the environments, whose death ends the row.
+    fn found_objects(&self) -> [Sexp; 6] {
+        let key = &self.key;
+        [
             key.enclosure,
             key.lookup,
+            self.def_env,
             self.method,
             self.body,
             self.formals,
-        ];
-        let values = self.vars.iter().map(|&(_, value)| value);
-        held.into_iter().chain(key.classes).chain(values)
+        ]
     }
 }
 
@@ -1519,10 +1559,11 @@ unsafe fn keep_dispatch(
             .vars
             .iter()
             .map(|&(symbol, value)| {
-                let caller = symbol == symbols().dot_generic_call_env;
-                (symbol, if caller { nil() } else { value })
+                let environment = value.kind() == SexpType::Environment;
+                (symbol, if environment { nil() } else { value })
             })
             .collect(),
+        def_env,
         body: function.cdr(),
         formals: function.car(),
         plan,
