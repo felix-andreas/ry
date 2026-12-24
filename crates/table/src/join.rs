@@ -15,20 +15,20 @@
 //! with each rolling value at most once, and then binary searches each row of `i` in its group.
 //!
 //! Join columns of other types (doubles, strings, a mix) and keys spread over many more codes than
-//! there are rows ([`indexable`]) are numbered over both sides stacked, as a grouping numbers
-//! them. That sorts the keys, so a large join of this kind runs as a Polars plan instead, as do
-//! rolling joins to the nearest value and over `NA`s.
+//! there are rows ([`indexable`]) are numbered by a hash table over the indexed side
+//! ([`crate::numbering`]). Rolling joins to the nearest value and over `NA`s run as a Polars plan.
 
 use {
     crate::{
-        Error, Result, Table, factor, group,
+        Error, Result, Table, factor,
         kernel::{
             Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
-            gather_column, integer_range, pack_map, sort, tasks, update_chunks,
+            fill_rows, gather_column, integer_range, pack_map, sort, tasks, update_chunks,
         },
+        numbering::{KeyColumn, key_column, look_up, number, row_keys},
         query::{Comparison, Join, Mult, On, Roll, Side, join_layout},
     },
-    polars::prelude::{Column, DataFrame, DataType, Series},
+    polars::prelude::{Column, DataFrame, DataType},
     polars_arrow::bitmap::Bitmap,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
@@ -72,7 +72,7 @@ pub(crate) fn join(
                 Some(keys) => keys,
                 None => {
                     let conditions = on.iter().zip(types);
-                    match numbered_keys(x_frame, i_frame, conditions)? {
+                    match numbered_keys(x_frame, i_frame, conditions, built)? {
                         Some(keys) => keys,
                         None => return Ok(None),
                     }
@@ -836,38 +836,69 @@ fn equal_groups<'a>(
     if let Some(keys) = key_codes(x, i, &conditions, Side::X)? {
         return Ok(keys);
     }
-    numbered_keys(x, i, equal)?
+    numbered_keys(x, i, equal, Side::X)?
         .ok_or_else(|| Error::Query("a join column has a type that cannot be matched".to_string()))
 }
 
-/// The join columns of any type coded as [`Keys`], by numbering the distinct keys of both sides
-/// stacked, with each pair of columns in its common type.
+/// The join columns of any type coded as [`Keys`]: the distinct keys of the `built` side are
+/// numbered, and the other side's rows are looked up among them.
 fn numbered_keys<'a>(
     x: &DataFrame,
     i: &DataFrame,
     equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)>,
+    built: Side,
 ) -> Result<Option<Keys>> {
-    let mut columns = Vec::new();
-    for (index, (condition, common)) in equal.enumerate() {
-        let side = |column: &Column| -> Result<Series> {
-            let column = match common {
-                Some(DataType::String) if factor::is_factor(column.dtype()) => {
-                    factor::text(column)?
-                }
-                Some(common) => column.cast(common)?,
-                None => column.clone(),
+    let (mut x_columns, mut i_columns) = (Vec::new(), Vec::new());
+    for (condition, common) in equal {
+        let (x, i) = (x.column(&condition.x)?, i.column(&condition.i)?);
+        if factor::is_factor(x.dtype()) && factor::is_factor(i.dtype()) {
+            let Some(codes) = factor_codes(x, i) else {
+                return Ok(None);
             };
-            Ok(column.as_materialized_series().clone())
+            let words = |codes: &[u32]| {
+                KeyColumn::Words(fill_rows(codes.len(), |row| u64::from(codes[row])))
+            };
+            x_columns.push(words(&codes.x));
+            i_columns.push(words(&codes.i));
+            continue;
+        }
+        let side = |column: &Column| match common {
+            Some(DataType::String) if factor::is_factor(column.dtype()) => {
+                key_column(&factor::text(column)?)
+            }
+            Some(common) => key_column(&column.cast(common)?),
+            None => key_column(column),
         };
-        let mut stacked = side(x.column(&condition.x)?)?.with_name(format!("{index}").into());
-        stacked.append(&side(i.column(&condition.i)?)?)?;
-        columns.push(Column::from(stacked.rechunk()));
+        let (Some(x_column), Some(i_column)) = (side(x)?, side(i)?) else {
+            return Ok(None);
+        };
+        x_columns.push(x_column);
+        i_columns.push(i_column);
     }
-    let stacked = Table::from_normalized(DataFrame::new(x.height() + i.height(), columns)?);
-    let numbered = group::numbered(stacked.frame(), &stacked.schema())?;
-    Ok(numbered.map(|(mut codes, radix)| {
-        let i = codes.split_off(x.height());
-        Keys { x: codes, i, radix }
+    let (x, i) = (
+        row_keys(x_columns, x.height()),
+        row_keys(i_columns, i.height()),
+    );
+    let (built_keys, other_keys) = match built {
+        Side::X => (&x, &i),
+        Side::I => (&i, &x),
+    };
+    let (numbers, index) = number(built_keys);
+    let others = look_up(&index, other_keys);
+    let Some(radix) = index.distinct.checked_add(1) else {
+        return Ok(None);
+    };
+    Ok(Some(match built {
+        Side::X => Keys {
+            x: numbers,
+            i: others,
+            radix,
+        },
+        Side::I => Keys {
+            x: others,
+            i: numbers,
+            radix,
+        },
     }))
 }
 
@@ -880,7 +911,7 @@ const NAN_KEY: u64 = 1;
 /// [`NAN_KEY`], then the numbers. A number's key flips its sign bit when it is positive and all of
 /// its bits when it is negative, which orders the bit patterns as the numbers, and keeps every
 /// number's key above [`NAN_KEY`].
-fn order_keys(column: &Column) -> Result<Vec<u64>> {
+pub(crate) fn order_keys(column: &Column) -> Result<Vec<u64>> {
     let doubles = column.cast(&DataType::Float64)?;
     let doubles = doubles.as_materialized_series().rechunk();
     let array = doubles

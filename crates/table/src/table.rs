@@ -18,6 +18,7 @@ pub mod io;
 mod join;
 mod kernel;
 pub mod lazy;
+mod numbering;
 pub mod ops;
 pub mod query;
 

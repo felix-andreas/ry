@@ -30,6 +30,7 @@ use {
             CHUNK_ROWS, CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and,
             chunks, fill, fill_rows, gather_column, sort, tasks, update_chunks,
         },
+        numbering::{key_column, mix, number, row_keys},
         ops::order_digits,
         query::{Aggregate, Expr, Query, Rows, Select, SortKey, UnaryOp},
     },
@@ -201,9 +202,11 @@ enum DigitSource {
         values: Bitmap,
         validity: Option<Bitmap>,
     },
-    /// The digits themselves, in the order of the values: what a character, date or double column
-    /// is coded as.
+    /// The digits themselves, in the order of the values: what a date or double column is coded
+    /// as, and a character column when the output is ordered by key.
     Coded(Vec<u64>),
+    /// The digits themselves, in no order: what a character column is coded as otherwise.
+    Numbered(Vec<u32>),
 }
 
 /// The grouping columns as digits, or `None` when a group is computed or has a type without a
@@ -267,6 +270,15 @@ fn group_keys(
             }
             // `keyby` places `NaN` after every number, and its code is before them.
             Some(ColumnType::Double) if keyed => return Ok(None),
+            Some(ColumnType::Character) if !keyed => {
+                let Some((numbers, distinct)) = numbered(column)? else {
+                    return Ok(None);
+                };
+                Digit {
+                    source: DigitSource::Numbered(numbers),
+                    radix: u64::from(distinct),
+                }
+            }
             Some(
                 ColumnType::Character
                 | ColumnType::Date
@@ -289,36 +301,6 @@ fn group_keys(
         digits.push(digit);
     }
     Ok(Some(Keys { digits }))
-}
-
-/// The rows of `frame` numbered by their values, equal rows sharing a number below the returned
-/// count, which is at most about twice the rows, or `None` for a column type the kernels do not
-/// code.
-pub(crate) fn numbered(frame: &DataFrame, schema: &Schema) -> Result<Option<(Vec<u32>, u32)>> {
-    let columns = schema
-        .names()
-        .into_iter()
-        .map(|name| (name.clone(), Expr::Column(name.clone())));
-    let Some(mut keys) = group_keys(frame, schema, &columns.collect::<Vec<_>>(), false)? else {
-        return Ok(None);
-    };
-    // Ranked, two digits always fit one code.
-    for digit in &mut keys.digits {
-        if let DigitSource::Coded(codes) = &mut digit.source
-            && digit.radix > u64::from(u32::MAX)
-        {
-            digit.radix = rank(codes);
-        }
-    }
-    let height = frame.height();
-    let Some((mut codes, mut radix)) = row_codes(&keys, height) else {
-        return Ok(None);
-    };
-    if radix > 2 * height as u64 + 2 {
-        radix = rank(&mut codes);
-    }
-    let numbers = fill_rows(height, |row| codes[row] as u32);
-    Ok(u32::try_from(radix).ok().map(|count| (numbers, count)))
 }
 
 /// Each row's code, the first grouping column being the most significant digit, and the number
@@ -418,6 +400,9 @@ fn append_digit(out: &mut [u64], start: usize, digit: &Digit) {
             });
         }
         DigitSource::Coded(codes) => append_digits(out, start, radix, &None, |row| codes[row]),
+        DigitSource::Numbered(numbers) => {
+            append_digits(out, start, radix, &None, |row| u64::from(numbers[row]));
+        }
     }
 }
 
@@ -693,14 +678,6 @@ fn dense_by_code(
     }
 }
 
-fn hash(code: u64) -> u64 {
-    // splitmix64's finalizer: cheap, and every input bit affects every output bit.
-    let mut value = code.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
 fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) -> Grouping {
     let height = codes.len();
     let threads = THREAD_POOL.current_num_threads().max(1);
@@ -714,7 +691,7 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
         if bits == 0 {
             0
         } else {
-            (hash(code) >> (64 - bits)) as usize
+            (mix(code) >> (64 - bits)) as usize
         }
     };
     let chunks = if height < PARALLEL_ROWS {
@@ -828,7 +805,7 @@ fn number_groups(codes: &[u64], rows: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<u64>) 
     let mut first_rows = Vec::new();
     let mut slot_codes = Vec::new();
     for (code, row) in codes.iter().zip(rows) {
-        let mut position = hash(*code) as usize & mask;
+        let mut position = mix(*code) as usize & mask;
         let slot = loop {
             let entry = &mut table[position];
             if entry.0 == *code {
@@ -1138,12 +1115,9 @@ impl Aggregation {
     }
 }
 
-/// Each row's value of `arg` as its number among the distinct values. `None` for a type that is not
-/// coded, and for many rows, where Polars' hashing beats the sort that numbers them.
+/// Each row's value of `arg` as its number among the distinct values, or `None` for a type that is
+/// not coded.
 fn distinct_numbers(evaluator: &Evaluator, arg: &Expr, height: usize) -> Option<Buffer<f64>> {
-    if height >= PARALLEL_ROWS {
-        return None;
-    }
     let column = match arg {
         Expr::Column(name) => evaluator.frame.column(name).ok()?.clone(),
         _ => {
@@ -1151,9 +1125,17 @@ fn distinct_numbers(evaluator: &Evaluator, arg: &Expr, height: usize) -> Option<
             vector.into_column(PlSmallStr::EMPTY)
         }
     };
-    let values = Table::from_normalized(DataFrame::new(height, vec![column]).ok()?);
-    let (numbers, _) = numbered(values.frame(), &values.schema()).ok()??;
-    Some(numbers.into_iter().map(f64::from).collect())
+    let (numbers, _) = numbered(&column).ok()??;
+    Some(fill_rows(height, |row| f64::from(numbers[row])).into())
+}
+
+/// The column's values numbered, equal values sharing a number below the returned count.
+fn numbered(column: &Column) -> Result<Option<(Vec<u32>, u32)>> {
+    Ok(key_column(column)?.map(|values| {
+        let keys = row_keys(vec![values], column.len());
+        let (numbers, index) = number(&keys);
+        (numbers, index.distinct)
+    }))
 }
 
 /// An aggregate's argument evaluated as doubles.
