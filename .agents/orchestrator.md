@@ -14,6 +14,7 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 - **A worker delivers one large pull request per logical step.** A fresh reviewer subagent reads the diff, you check the claims against the diff and the test output, then you squash-merge.
 - **The worker reports with `send_message`** when a pull request is ready, when it is blocked, and at milestones. It stops at its 5-hour usage limit, and a container restart wipes its builds: nudge it then.
 - **CI runs only by hand** (user). Start `ci.yml` on main when main has new code, and `release.yml` with publish off before a release.
+- **Never write "fixes", "fixed" or "closes" before a pull request number** in a commit on main: GitHub closes that pull request.
 - **Keep "In flight" current** in the turn in which something starts, finishes or changes direction. It lists open work only; finished work is in git log.
 
 ## Direction (user)
@@ -27,11 +28,10 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. `perf/runtime-data`, the runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build. The last release build of main, before the single call path, measured 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench). By native sampling, data cache misses are 34 to 43% of the time, code cache misses 17 to 21%, executed instructions 22 to 30%. Of the data misses, 35 to 36% are long-lived reads, 12% (finbench) to 23% (dsbench) are data owned by code, and the collector is 6.9% in dsbench. Smaller nurseries all lost, so O(young) collection stays out of the rework.
-  2. Then it splits the time of the 795 closure bodies entered 3,000 times or more (81% of the time; the JIT compiled one of them) by cost, and sends the split before it builds inlining or generic native code. You decide which of the two comes first.
-  3. Open question to it: whether `effect_free` refuses `x[[1]] + 1` when a plain list element holds a classed object, whose method can read the frame.
+  1. #850 (`perf/inline-closures`, battery running): fixes only, for bugs main has too (`switch` with dots crashes, `x + y * 2` on long vectors reads the wrong `y` when forcing `x` binds it, a counter underflow in the JIT, `SETLEVELS`). It also records why a second form of a hot body was rejected: about 4% where the bar was 15%. Review it, run CI, merge.
+  2. Next, decided 12-24: a native side-by-side of ry and GNU R on dsbench and finbench by unit (builtin, package code, calls, collector, system calls) and by phase, with the highest ratio each code base allows. The goal is 3x in a release build; the last one measured 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench). A redesign is built only for a family that a native experiment shows to be worth 10% of a code base. If none is, the speed work pauses and this worker takes the 0.5.1 reports.
 - **Second worker, from 12-28 10:00 UTC**, when the weekly usage limit resets (it shows a warning until then). The Antigravity agent has stopped, and the user said 12-23: "you can pick up their work". Brief, in this order: the 0.5.1 reports, the backtick formal, the collector design and the cut of the development docs (all in `backlog.md`). It stays out of the execution core in `crates/interp` and `crates/jit`. The rework's code block needs the collector to mark a code object, so the two agree on that boundary first. The orphan branch `board` is the old message board, kept for its task files.
-- **Main** is green as of 4591a9c8: CI run 51487632165 passed on the same change, with all three stress seeds.
+- **Main** is green as of debed9c3: CI run 51555609294 passed on the same code, with all three stress seeds.
 - **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml; the test job of release dry run 51354531194 hit the 90-minute limit without it, while the Linux archive built fine), then the VS Code extension of 0.5.1, which is unpublished.
 
 User-only items, never asked again: a history rewrite that drops an old customer-project name, the Marketplace trusted-publishing policy, the Zed listing, a real Windows run, and deleting the remote branches `feat/runtime-stats`, `runtime-packages-round4` and `fix/forced-promise-fields`.
