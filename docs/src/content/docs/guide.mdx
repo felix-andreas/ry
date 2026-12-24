@@ -495,9 +495,9 @@ point$x + point$y
 3i64
 ```
 
-In a file written in ry's own types or values, a literal bound outside any function is a ry value,
-so `x = 1` is an `I64`, and `x = 1.0` would be an `F64`. A file annotated only in R's types, such
-as `function(x: double)`, keeps R's types and runs like the same code without annotations.
+The fields of a record bound outside a function are ry values, so `x = 1` is an `I64`, and `x = 1.0`
+would be an `F64`. A plain `n <- 5` keeps R's type, so `seq_len(n)` works beside typed code; write
+`n: I64 <- 5` for a ry number. In a strict file, `n <- 5` is an `I64` as well.
 
 A record's fields are fixed and checked, and it has value semantics: `point$x <- 3` changes a copy
 only `point` sees. A *tag* is a name starting with `:`, with an optional payload, and a union of

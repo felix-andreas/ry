@@ -1,0 +1,31 @@
+# A number bound outside any function keeps R's type beside code written with ry syntax, so that R
+# code in the file runs as it does without that code. A strict file makes it a ry number.
+
+requires ry-runtime
+
+file numbers.R
+| half <- function(x: F64) -> F64 x / 2
+| n <- 5
+| m <- 5L
+| k <- 5 * 1
+| cat(seq_len(n), seq_len(m), seq_len(k), typeof(n), typeof(m), "\n")
+| point <- (x = 1, y = 2.0)
+| print(point)
+| cat(half(n), "\n")
+| half(m)
+
+run ry run --runtime ry numbers.R
+expect exit 1
+expect stdout "1 2 3 4 5 1 2 3 4 5 1 2 3 4 5 double integer"
+expect stdout "(x = 1i64, y = 2)"
+expect stdout "2.5"
+expect stderr "F64"
+
+file strict.R
+| # typing: strict
+| n <- 5
+| print(n)
+
+run ry run --runtime ry strict.R
+expect exit 0
+expect stdout "5i64"
