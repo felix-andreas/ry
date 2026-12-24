@@ -31,6 +31,37 @@ call_both("global")
 rm(length)
 call_both("base again")
 
+# A variable passed as an argument is read when the function asks for it, after the new
+# definition has changed it.
+value <- 2
+changing <- function(...) { value <<- value * 10; 1L }
+settled <- make()
+between <- new.env()
+settled_between <- local(function(a, b) { length(a); b }, between)
+pass <- function() c(settled(1, value), settled_between(1, value))
+for (i in 1:20) pass()
+pass()
+assign("length", changing, envir = environment(settled))
+pass()
+assign("length", changing, envir = between)
+pass()
+rm("length", envir = environment(settled))
+rm("length", envir = between)
+pass()
+twice <- function(x) sqrt(x) * 2
+through <- function(a, b) { twice(a); b }
+pass <- function() through(4, value)
+for (i in 1:20) pass()
+pass()
+twice <- function(x) { value <<- -1; x }
+pass()
+value <- 5
+twice <- function(x) sqrt(x) * 2
+for (i in 1:20) pass()
+sqrt <- function(x) { value <<- -2; x }
+pass()
+rm(sqrt)
+
 # The same for an inner call's name, two calls away.
 helper <- function(x) nchar(x)
 outer <- function(a, b) { helper(a); b }
@@ -69,6 +100,26 @@ rm("describe.plain", envir = scope)
 site(thing)
 registerS3method("describe", "special", function(x, ...) "registered", envir = globalenv())
 site(thing)
+
+# The same with every definition in the global environment, on the search path and registered.
+measure <- function(x, ...) UseMethod("measure")
+measure.default <- function(x, ...) "default"
+ask <- function(x) measure(x)
+for (i in 1:20) ask(thing)
+measure.plain <- function(x, ...) c("plain", NextMethod())
+ask(thing)
+for (i in 1:20) ask(thing)
+measure.special <- function(x, ...) c("special", NextMethod())
+ask(thing)
+rm(measure.special, measure.plain)
+ask(thing)
+for (i in 1:20) ask(thing)
+attach(list(measure.special = function(x, ...) "attached"), name = "methods")
+ask(thing)
+detach("methods")
+for (i in 1:20) ask(thing)
+registerS3method("measure", "plain", function(x, ...) "registered", envir = globalenv())
+ask(thing)
 
 # A loop compiled while the name meant base's function, and one that defines it on the way.
 total <- function(n) {

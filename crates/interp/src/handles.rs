@@ -5496,7 +5496,8 @@ pub fn binds_empty_argument(
     unsafe {
         let (environment, symbol) = (environment.raw(), symbol.raw());
         let value = if environment.has_gp(gp::SLOT_FRAME)
-            && let Some(value) = crate::eval::slot_binding(environment, symbol, false)
+            // The comparison keeps nothing the slot holds.
+            && let Some(value) = crate::eval::slot_binding(environment, symbol, true)
         {
             value
         } else {

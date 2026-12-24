@@ -32,6 +32,13 @@
 | argument base again 
 | argument base again 
 | [1] 2
+| [1] 2 2
+| [1] 20 20
+| [1]  200 2000
+| [1] 2000 2000
+| [1] 2000
+| [1] -1
+| [1] -2
 | argument base 
 | [1] 2
 | argument package 
@@ -52,6 +59,11 @@
 | [1] "plain"   "default"
 | [1] "special" "plain"   "default"
 | [1] "plain"   "default"
+| [1] "default"
+| [1] "registered"
+| [1] "plain"   "default"
+| [1] "special" "plain"   "default"
+| [1] "default"
 | [1] "default"
 | [1] "registered"
 | [1] 12502500

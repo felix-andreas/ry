@@ -593,13 +593,15 @@ pub unsafe fn slot_binding(env: Sexp, symbol: Sexp, forcing: bool) -> Option<Sex
     }
     handles::reading(|context| {
         let frame = handles::pending_frame(context, Gc::adopt(env));
-        // A slot of a frame run without its body ([`run_inlined`]) holds the value where a
-        // cell would hold the forced promise of the caller's variable ([`box_slots`]), which a
-        // reader of the binding itself expects.
-        if frame.role() == crate::FrameRole::Inlined && !forcing {
+        let value = slot_content(frame, Gc::adopt(symbol))?;
+        // A slot can hold the value where a cell would hold the forced promise of an argument
+        // ([`elided_codes`]), which a reader of the binding itself expects.
+        if !forcing
+            && shows_no_code(value)
+            && frame.arguments().any(|(_, argument)| argument.is(value))
+        {
             return None;
         }
-        let value = slot_content(frame, Gc::adopt(symbol))?;
         if handles::is_missing_argument(value)
             || value.r_type() == SexpType::Dots
             || (!forcing
@@ -1570,17 +1572,7 @@ fn pending_of<'c>(context: &'c Cx<'_>, owner: usize) -> Gc<'c, Environment> {
 /// as unbound from here on. The caller has suspended collection.
 #[inline(always)]
 fn box_slots(context: &mut Cx<'_>, owner: usize, slots: std::ops::Range<usize>) -> R<()> {
-    let frame = handles::live_frame(context, owner);
-    // A variable the caller passed to a frame run without its body ([`run_inlined`]) sits in
-    // its slot as the value; the generic path would have bound a promise of the variable,
-    // forced by the body, and `substitute` reads the variable from it. Constants bind as
-    // themselves either way.
-    let sources = if frame.role() == crate::FrameRole::Inlined {
-        let (function, call) = (context.root(frame.function()), context.root(frame.call()));
-        call_plan(context, function.value(), call)?
-    } else {
-        None
-    };
+    let codes = elided_codes(context, owner)?;
     for slot in slots.clone() {
         let frame = handles::live_frame(context, owner);
         let value = frame.slot(slot);
@@ -1609,31 +1601,105 @@ fn box_slots(context: &mut Cx<'_>, owner: usize, slots: std::ops::Range<usize>) 
                     detach(context, reference)?;
                 }
             }
-        } else if let Some((shape, sources)) = &sources
-            && slot < shape.formals as usize
-            && let Some(&source) = sources.get(slot)
-            && source >= 0
+        } else if let Some(elided) = codes.iter().find(|elided| elided.slot == slot)
+            // A formal the body has assigned since holds the assigned value.
+            && value.is(elided.value)
         {
-            let mut argument = frame.call().downcast::<Language>().map(|call| call.rest());
-            for _ in 0..source {
-                argument = argument
-                    .and_then(handles::cell_fields)
-                    .map(|(_, _, rest)| rest);
-            }
-            let expression = argument
-                .and_then(handles::cell_fields)
-                .map(|(expression, _, _)| expression);
-            if let Some(symbol) = expression.and_then(|expression| expression.downcast::<Symbol>())
-            {
-                let (symbol, value) = (context.root(symbol), context.root(value));
-                let promise = handles::forced_promise(context, symbol.value(), value)?;
-                handles::live_frame(context, owner).store_slot(slot, promise.value());
-            }
+            let promise = handles::forced_promise(context, elided.code, elided.value)?;
+            handles::live_frame(context, owner).store_slot(slot, promise.value());
         }
     }
     let moved = handles::live_frame(context, owner).move_slots_to_cells(slots)?;
     activity::count_by(Counter::VariablesBoxed, moved as u64);
     Ok(())
+}
+
+/// An argument a slot frame holds as a value where GNU R holds a promise already forced to it.
+struct ElidedPromise<'s> {
+    /// The formal's slot.
+    slot: usize,
+    code: Local<'s>,
+    value: Local<'s>,
+}
+
+/// The formals of the slot frame at `owner` whose arguments the call passed as values because
+/// the callee cannot see the difference: its promises were elided ([`crate::effects`]), or it
+/// runs without its body ([`run_inlined`]). A method that dispatches on an object from there,
+/// or anything else that gets hold of the frame's environment, can: `substitute()` reads the
+/// argument's code. The frame's record of its call still has it. A constant binds as itself.
+fn elided_codes<'s>(context: &mut Cx<'s>, owner: usize) -> R<SmallVec<[ElidedPromise<'s>; 4]>> {
+    let mut elided = SmallVec::new();
+    let frame = handles::live_frame(context, owner);
+    if !frame.arguments().any(|(_, value)| shows_no_code(value)) {
+        return Ok(elided);
+    }
+    let Some(function) = context.root(frame.function()).downcast::<Closure>() else {
+        return Ok(elided);
+    };
+    let call = context.root(frame.call());
+    let args: SmallVec<[Tagged<'s>; 8]> = frame
+        .arguments()
+        .map(|(tag, value)| Tagged {
+            tag: context.root(tag),
+            value: context.root(value),
+        })
+        .collect();
+    let mut cells = SmallVec::new();
+    if !handles::call_cells(context, call, &mut cells) {
+        return Ok(elided);
+    }
+    // `...` stands for as many arguments as the call has beyond its other cells, and passes on
+    // promises that show their code already.
+    let dots = handles::symbol(|symbols| symbols.dots);
+    let forwarded = cells.iter().filter(|cell| cell.value.is(dots)).count();
+    let Some(spread) = args.len().checked_sub(cells.len() - forwarded) else {
+        return Ok(elided);
+    };
+    if (forwarded == 0 && spread != 0) || (forwarded != 0 && !spread.is_multiple_of(forwarded)) {
+        return Ok(elided);
+    }
+    let mut codes: SmallVec<[(usize, Local<'s>); 4]> = SmallVec::new();
+    let mut position = 0;
+    for cell in &cells {
+        if cell.value.is(dots) {
+            position += spread / forwarded;
+            continue;
+        }
+        if shows_no_code(args[position].value.read(context))
+            && matches!(cell.value.r_type(), SexpType::Symbol | SexpType::Language)
+        {
+            codes.push((position, cell.value));
+        }
+        position += 1;
+    }
+    if codes.is_empty() {
+        return Ok(elided);
+    }
+    let Some((shape, dots_index)) = plannable(function.read(context)) else {
+        return Ok(elided);
+    };
+    let Some((_, sources)) = plan_sources(context, function, shape, dots_index, &args, call)?
+    else {
+        return Ok(elided);
+    };
+    for (position, code) in codes {
+        if let Some(slot) = sources[..shape.formals as usize]
+            .iter()
+            .position(|&source| source == position as i32)
+        {
+            elided.push(ElidedPromise {
+                slot,
+                code,
+                value: args[position].value,
+            });
+        }
+    }
+    Ok(elided)
+}
+
+/// Whether an argument passed as `value` hides the code it came from.
+fn shows_no_code(value: Gc<'_>) -> bool {
+    value.r_type() != SexpType::Promise && !handles::is_missing_argument(value)
 }
 
 /// Switches the slot frame at `owner` from its slots to its environment, once the environment

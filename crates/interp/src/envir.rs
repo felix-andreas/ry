@@ -3048,6 +3048,20 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     }
     let applied = handles::language(context, function, tail)?.value();
     let mut result = context.alloc::<List>(longest)?;
+    // `...` binds what it is given, so its elements are promises to show their code.
+    let takes_dots = function
+        .read(context)
+        .downcast::<Closure>()
+        .is_some_and(|closure| {
+            let dots = handles::symbol(|symbols| symbols.dots);
+            let mut formal = handles::cell_fields(closure.formals());
+            while let Some((_, name, rest)) = formal
+                && !name.is(dots)
+            {
+                formal = handles::cell_fields(rest);
+            }
+            formal.is_some()
+        });
     let mut effect_free = false;
     let mut proven_at = 0;
     for index in 0..longest {
@@ -3059,7 +3073,7 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         let ask =
             proven_at != crate::heap().binding_epoch() || (!effect_free && index.is_power_of_two());
         if !promises.is_empty() && ask {
-            effect_free = handles::effect_free(context, &function)?.is_some();
+            effect_free = !takes_dots && handles::effect_free(context, &function)?.is_some();
             proven_at = crate::heap().binding_epoch();
         }
         let shows_code = !effect_free || crate::effects::calling_handler_established();
