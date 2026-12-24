@@ -18,7 +18,8 @@ description: Release announcements and project news
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
 - **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
   takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
-  logger, made the end of a session wait on a full collection each time.
+  logger, made the end of a session wait on a full collection each time: 3 s instead of 32 on a code
+  base of 9,400 tests.
 - **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
   another one runs and those of the end of the session.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
