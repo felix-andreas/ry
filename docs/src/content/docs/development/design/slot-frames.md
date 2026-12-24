@@ -78,7 +78,7 @@ it.
   when the frame returns (`Frame.references`, `release_frame_references`), so a default costs the
   call no promise and no environment.
 - **S3 methods.** A method called by `UseMethod` or `NextMethod` gets a slot frame too, and
-  `UseMethod` from a slot frame (`dispatch::use_method_in_slots`) hands the method the argument
+  `UseMethod` from a slot frame (`dispatch::slot_dispatch`) hands the method the argument
   references the generic was called with, unchanged. The method's dispatch variables live beside
   the frame (`Interp::method_vars`, `Frame::method_vars`) and get a binding cell when something
   reads one by name (`box_variable`) or the environment takes every variable (`lift_frame`).
@@ -519,8 +519,8 @@ code.
   (`try_native_typed`), a method that is not a closure (`apply_method`), `NextMethod` and S4
   dispatch (`materialize_references`), and a `...` item forwarded to a callee without a plan.
 - **Dispatch.** An S3 method that runs on slots takes the generic's references as they are
-  (`use_method_in_slots`), because the calling instruction releases them only after the generic's
-  call returns.
+  (`slot_dispatch`, `use_method_in_place`), because the calling instruction releases them only after
+  the generic's call returns.
 - **Scope.** Every argument to a planned callee becomes a reference except a `..N` symbol and a
   value that is already a promise, and compiled code passes constants as they are. A frame's own
   defaults are references of the frame to itself (see "Defaults" above). The element call that
