@@ -14339,6 +14339,9 @@ unsafe fn op_fused(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
     if program == nil() {
         return Ok(Flow::Next);
     }
+    // The pass forces arguments, whose code may run this same instruction until it gives up and
+    // drops the program that this activation is still reading.
+    crate::heap().root(program);
     let words = values::ints_mut(program);
     match fused_pass(state, instruction, words)? {
         Some(value) => {

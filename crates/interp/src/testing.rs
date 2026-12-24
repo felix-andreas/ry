@@ -11,7 +11,7 @@ use {
         values::{self, holds_stand_in},
     },
     heap::{
-        Heap,
+        GcStress, Heap,
         object::{CARD_ELEMENTS, LARGEST_SMALL_BYTES, Sexp, SexpType, VECTOR_DATA_OFFSET},
     },
     std::sync::{Mutex, Once},
@@ -841,14 +841,27 @@ pub fn check_reference_chains(entropy: &mut impl Entropy) {
          list({}, cnt)",
         calls.join(", ")
     );
+    check_reference_program(&program, entropy.chance(1, 8));
+}
+
+/// The check behind [`check_reference_chains`] on one program, with a collection before every
+/// allocation when `stressed`.
+pub fn check_reference_program(program: &str, stressed: bool) {
     syntax::testing::enable_invariants();
     let (settled, forced) = with_interpreter(|| {
         // SAFETY: the interpreter is installed.
         unsafe {
-            let settled = run(&program);
+            let set_stress = |stress| crate::heap().update_policy(|policy| policy.stress = stress);
+            if stressed {
+                set_stress(GcStress::EveryAllocation);
+            }
+            let settled = run(program);
             crate::bytecode::set_chain_settling(false);
-            let forced = run(&program);
+            let forced = run(program);
             crate::bytecode::set_chain_settling(true);
+            if stressed {
+                set_stress(GcStress::Off);
+            }
             (settled, forced)
         }
     });
