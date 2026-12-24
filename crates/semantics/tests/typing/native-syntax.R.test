@@ -1280,3 +1280,47 @@ z: I64
 grow: <T: numeric, U: scalar numeric> fn(a: T, n: U) -> double
 g: double
 25..26 error[type-mismatch] expected `I64`, found `double`
+
+#---- record_update_of_a_nominal_record_changes_its_type_parameter
+type Box<T> = Record{item: T, label: Str}
+relabel <- function(b: Box<I64>) -> Box<Str> (..b, item = "x")
+wrap <- function<T, U>(b: Box<T>, value: U) -> Box<U> (..b, item = value)
+counted <- function(b: Box<Str>) (..b, item = 3)
+halved <- function(b: Box<I64>) (..b, item = 0.5)
+nested <- function(b: Box<I64>) (..b, item = (..b, label = "inner"))
+#++++
+relabel: fn(b: Box<I64>) -> Box<Str>
+wrap: <T, U> fn(b: Box<T>, value: U) -> Box<U>
+counted: fn(b: Box<Str>) -> Box<I64>
+halved: fn(b: Box<I64>) -> Box<F64>
+nested: fn(b: Box<I64>) -> Box<Box<I64>>
+
+#---- record_update_keeps_a_type_parameter_that_another_field_holds
+type Pair<T> = Record{first: T, second: T}
+type Entry<K, V> = Record{key: K, value: V}
+half <- function(p: Pair<I64>) (..p, first = "x")
+both <- function(p: Pair<I64>) (..p, first = "x", second = "y")
+revalue <- function(e: Entry<Str, I64>) (..e, value = TRUE)
+fixed <- function(e: Entry<Str, List<I64>>) (..e, value = [1.5])
+#++++
+half: fn(p: Pair<I64>) -> Pair<I64>
+both: fn(p: Pair<I64>) -> Pair<Str>
+revalue: fn(e: Entry<Str, I64>) -> Entry<Str, Bool>
+fixed: fn(e: Entry<Str, List<I64>>) -> Entry<Str, List<F64>>
+132..135 error[type-mismatch] expected `I64`, found `Str`
+
+#---- record_update_of_an_alias_keeps_its_field_types
+alias Open<T> = Record{item: T, label: Str}
+relabel <- function(b: Open<I64>) -> Open<Str> (..b, item = "x")
+#++++
+relabel: fn(b: Open<I64>) -> Open<Str>
+91..108 error[type-mismatch] expected `Record{item: Str, label: Str}`, found `Record{item: I64, label: Str}`
+104..107 error[type-mismatch] expected `I64`, found `character`
+
+#---- record_update_never_changes_a_field_without_a_type_parameter
+type Box<T> = Record{item: T, label: Str}
+relabel <- function(b: Box<I64>) (..b, label = 2, item = "x")
+#++++
+relabel: fn(b: Box<I64>) -> Box<I64>
+89..90 error[type-mismatch] expected `Str`, found `I64`
+99..102 error[type-mismatch] expected `I64`, found `Str`

@@ -374,6 +374,24 @@ impl<'db> InferenceTable<'db> {
         }
     }
 
+    /// [`Self::shallow_resolve`] with an alias at the top replaced by what it names. An alias of
+    /// itself, which is reported at its definition, stops at the expansion limit.
+    fn unaliased(&self, db: &'db dyn Db, ty: Ty<'db>) -> Ty<'db> {
+        let mut current = self.shallow_resolve(db, ty);
+        for _ in 0..ALIAS_EXPANSION_LIMIT {
+            let TyKind::Named(name, arguments) = current.kind(db) else {
+                break;
+            };
+            match self.definition(db, *name) {
+                Some(definition) if definition.alias => {
+                    current = self.shallow_resolve(db, apply_definition(db, definition, arguments));
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
     /// [`Self::shallow_resolve`] without computing a family at the top.
     fn resolve_vars_only(&self, db: &'db dyn Db, ty: Ty<'db>) -> Ty<'db> {
         let mut current = ty;
@@ -712,8 +730,8 @@ impl<'db> InferenceTable<'db> {
         a: Ty<'db>,
         b: Ty<'db>,
     ) -> Result<(), UnifyError<'db>> {
-        let a = self.shallow_resolve(db, a);
-        let b = self.shallow_resolve(db, b);
+        let a = self.unaliased(db, a);
+        let b = self.unaliased(db, b);
         if a == b {
             return Ok(());
         }

@@ -8036,7 +8036,7 @@ impl<'db, 'a> Checker<'db, 'a> {
     }
 
     /// The items share one type exactly, with no coercion between them, except that tags join
-    /// into one tag union as they do across branches. An empty literal takes its item type from
+    /// into one tag union as they do across branches, inside tuples and records too. An empty literal takes its item type from
     /// its first use.
     fn infer_array_literal(&mut self, items: &[ExprId]) -> Ty<'db> {
         let mut element: Option<Ty<'db>> = None;
@@ -8062,18 +8062,12 @@ impl<'db, 'a> Checker<'db, 'a> {
                 element = Some(found);
                 continue;
             };
-            let snapshot = self.table.snapshot();
-            if self.table.unify(self.db, first, found).is_ok() {
+            if let Some(joined) = self.join_items(range, first, found) {
+                element = Some(joined);
                 continue;
             }
-            self.table.rollback(snapshot);
             let first = self.settle_literals(first);
             let found = self.settle_literals(found);
-            if is_tag_type(self.db, first) && is_tag_type(self.db, found) {
-                let joined = union_of(self.db, [first, found]);
-                element = Some(self.report_conflicting_tags(range, joined));
-                continue;
-            }
             self.error(range, TypeErrorKind::ArrayItemsDiffer { first, found });
         }
         let element = match element {
@@ -8093,6 +8087,56 @@ impl<'db, 'a> Checker<'db, 'a> {
             None => self.fresh(Constraint::ArrayItem),
         };
         array(self.db, element)
+    }
+
+    /// The type of two `List` items: their one type, or the tag union of two tags, wherever the
+    /// tags stand in tuples and records of one shape.
+    fn join_items(&mut self, range: TextRange, first: Ty<'db>, found: Ty<'db>) -> Option<Ty<'db>> {
+        let snapshot = self.table.snapshot();
+        if self.table.unify(self.db, first, found).is_ok() {
+            return Some(first);
+        }
+        self.table.rollback(snapshot);
+        let first = self.table.resolve(self.db, first);
+        let found = self.table.resolve(self.db, found);
+        if is_tag_type(self.db, first) && is_tag_type(self.db, found) {
+            let first = self.settle_literals(first);
+            let found = self.settle_literals(found);
+            let joined = union_of(self.db, [first, found]);
+            return Some(self.report_conflicting_tags(range, joined));
+        }
+        match (first.kind(self.db), found.kind(self.db)) {
+            (TyKind::NativeTuple(first), TyKind::NativeTuple(found))
+                if first.len() == found.len() =>
+            {
+                let items = first
+                    .iter()
+                    .zip(found.iter())
+                    .map(|(&first, &found)| self.join_items(range, first, found))
+                    .collect::<Option<TypeList<'db>>>()?;
+                Some(Ty::new(self.db, TyKind::NativeTuple(&items)))
+            }
+            // Fields are sorted by name, so two records of one shape list them alike.
+            (TyKind::NativeRecord(first, None), TyKind::NativeRecord(found, None))
+                if first
+                    .iter()
+                    .map(|field| field.name)
+                    .eq(found.iter().map(|field| field.name)) =>
+            {
+                let fields = first
+                    .iter()
+                    .zip(found.iter())
+                    .map(|(first, found)| {
+                        Some(NativeField {
+                            name: first.name,
+                            ty: self.join_items(range, first.ty, found.ty)?,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(native_record(self.db, fields))
+            }
+            _ => None,
+        }
     }
 
     /// A `List` item that is not a lone literal. One written with literals alone, such as
@@ -8465,9 +8509,20 @@ impl<'db, 'a> Checker<'db, 'a> {
                 return unknown(self.db);
             }
         };
+        let generic = matches!(
+            resolved.kind(self.db),
+            TyKind::Named(_, arguments) if !arguments.is_empty()
+        );
+        let mut misfits = Vec::new();
         for field in fields {
-            let value_range = self.blame_range(field.value);
-            let value = self.infer_open(field.value);
+            // A field may change a type parameter of a nominal record, so a literal in it is as
+            // open as it is where the record is built.
+            let value = if generic && native.is_some() {
+                self.ry_components.insert(field.value);
+                self.component(field.value)
+            } else {
+                self.infer_open(field.value)
+            };
             let Some(native) = &native else { continue };
             let name = field.name.as_str();
             match native
@@ -8475,17 +8530,26 @@ impl<'db, 'a> Checker<'db, 'a> {
                 .find(|native| native.name.text(self.db) == name)
             {
                 Some(existing) => {
-                    let fits = match self.adapt_literal(field.value, existing.ty) {
-                        LiteralFit::Fits | LiteralFit::OutOfRange => true,
+                    let reported = self.errors.len();
+                    let probe = self.begin_probe();
+                    let fit = self.adapt_literal(field.value, existing.ty);
+                    self.end_probe(probe, fit != LiteralFit::OutOfRange);
+                    match fit {
+                        LiteralFit::Fits => {}
+                        LiteralFit::OutOfRange => misfits.extend(self.errors.drain(reported..)),
                         LiteralFit::NotLiteral => {
-                            matches!(value.kind(self.db), TyKind::Unknown)
-                                || self.table.compatible(self.db, value, existing.ty)
+                            if !matches!(value.kind(self.db), TyKind::Unknown)
+                                && !self.table.compatible(self.db, value, existing.ty)
+                            {
+                                let range = self.blame_range(field.value);
+                                misfits.push(self.type_mismatch(
+                                    range,
+                                    existing.ty,
+                                    value,
+                                    Some(field.value),
+                                ));
+                            }
                         }
-                    };
-                    if !fits {
-                        let error =
-                            self.type_mismatch(value_range, existing.ty, value, Some(field.value));
-                        self.errors.push(error);
                     }
                 }
                 None => self.error(
@@ -8501,7 +8565,62 @@ impl<'db, 'a> Checker<'db, 'a> {
                 ),
             }
         }
+        if misfits.is_empty() {
+            return resolved;
+        }
+        if let Some(updated) = self.update_type_parameters(resolved, fields) {
+            return updated;
+        }
+        self.errors.extend(misfits);
         resolved
+    }
+
+    /// The type of an update that gives the nominal record `base` other type arguments:
+    /// `(..box, item = "x")` of a `Box<I64>` is a `Box<Str>`. `None` when no arguments fit the
+    /// updated fields together with the fields that keep their value. A parameter that no field
+    /// decides keeps the argument it has.
+    fn update_type_parameters(
+        &mut self,
+        base: Ty<'db>,
+        fields: &[HirRecordField],
+    ) -> Option<Ty<'db>> {
+        let &TyKind::Named(name, arguments) = base.kind(self.db) else {
+            return None;
+        };
+        let snapshot = self.table.snapshot();
+        let fresh: Vec<Ty<'db>> = arguments
+            .iter()
+            .map(|_| self.fresh(Constraint::Unconstrained))
+            .collect();
+        let updated = self.table.representation(self.db, name, &fresh)?;
+        let kept = self.table.representation(self.db, name, arguments)?;
+        let fits = match (updated.kind(self.db), kept.kind(self.db)) {
+            (TyKind::NativeRecord(updated, _), TyKind::NativeRecord(kept, _)) => {
+                updated.iter().zip(*kept).all(|(updated, kept)| {
+                    let field = fields
+                        .iter()
+                        .find(|field| field.name.as_str() == updated.name.text(self.db));
+                    let found = field.map_or(kept.ty, |field| self.recorded_type(field.value));
+                    self.table.compatible(self.db, found, updated.ty)
+                })
+            }
+            _ => false,
+        };
+        if !fits {
+            self.table.rollback(snapshot);
+            return None;
+        }
+        let decided: Vec<Ty<'db>> = fresh
+            .iter()
+            .zip(arguments)
+            .map(|(&fresh, &argument)| match fresh.kind(self.db) {
+                TyKind::Var(var) if mentions_var(self.db, updated, *var) => {
+                    self.table.resolve(self.db, fresh)
+                }
+                _ => argument,
+            })
+            .collect();
+        Some(Ty::new(self.db, TyKind::Named(name, &decided)))
     }
 
     fn infer_for(

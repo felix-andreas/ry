@@ -401,3 +401,42 @@ halves: List<F64>
 grid: List<List<I64>>
 total: I64
 first: I64
+
+#---- an_alias_inside_a_nominal_record_is_the_type_it_names
+# typing: strict
+alias Leg = Record{rate: F64, days: I64}
+type Trade = Record{first: Leg, name: Str}
+legs <- function(trade: Trade, other: Leg) -> List<Leg> [trade$first, other]
+#++++
+legs: fn(trade: Trade, other: Leg) -> List<Leg>
+
+#---- tags_inside_tuples_and_records_join
+shapes <- [("a", :Circle(1.5)), ("b", :Square(2.5))]
+named <- [(name = "a", kind = :Bond), (name = "b", kind = :Cash)]
+nested <- [(1L, (:Bond, "x")), (2L, (:Cash, "y"))]
+three <- [("a", :Bond), ("b", :Cash), ("c", :Bond), ("d", :Swap(1L))]
+#++++
+shapes: List<Tuple{Str, :Circle(F64) | :Square(F64)}>
+named: List<Record{kind: :Bond | :Cash, name: Str}>
+nested: List<Tuple{I64, Tuple{:Bond | :Cash, Str}}>
+three: List<Tuple{Str, :Bond | :Cash | :Swap(I64)}>
+
+#---- tags_inside_tuples_reach_the_declared_union
+# typing: strict
+alias Shape = :Circle(F64) | :Square(F64)
+shapes <- function() -> List<Tuple{Str, Shape}> {
+  [("a", :Circle(1.5)), ("b", :Square(2.5))]
+}
+#++++
+shapes: fn() -> List<Tuple{Str, Shape}>
+
+#---- tuples_that_differ_in_more_than_tags_are_reported
+wrong <- [("a", :Circle(1.5)), (2L, :Square(2.5))]
+lengths <- [("a", :Circle), ("b", :Square, 1L)]
+payloads <- [("a", :Circle(1.5)), ("b", :Circle("x"))]
+#++++
+wrong: Unknown
+lengths: Unknown
+payloads: List<Tuple{Str, :Circle(F64 | Str)}>
+31..49 error[type-mismatch] this item is `Tuple{I64, :Square(F64)}`, but the list's first item is `Tuple{Str, :Circle(F64)}`. A `List`'s items share one type and are never converted into each other
+79..97 error[type-mismatch] this item is `Tuple{Str, :Square, I64}`, but the list's first item is `Tuple{Str, :Circle}`. A `List`'s items share one type and are never converted into each other

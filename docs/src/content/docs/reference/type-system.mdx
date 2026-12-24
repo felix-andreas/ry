@@ -1470,7 +1470,8 @@ this section needs the value's shape, the nominal value projects to its represen
   nominal type, its value must fit the field's type, and a field the representation lacks is a
   `type-mismatch`.
 - A [record update](#record-update) `(..point, y = 3)` on a nominal record follows the same rule:
-  the copy keeps the nominal type, so each replaced field keeps its declared type.
+  the copy keeps the nominal type, so each replaced field keeps its declared type. Only the type
+  arguments of a generic record may change.
 - A `match` checks its patterns and its [coverage](#exhaustiveness) against the representation, so a
   nominal tag union, including a recursive generic one such as
   `type Tree<T> = :Leaf | :Node(left: Tree<T>, value: T, right: Tree<T>)`, must be matched
@@ -1500,6 +1501,12 @@ Only a record, or a nominal type whose representation is a record, can be update
 `$<-` is the statement form of the same change. A nominal record's copy keeps the nominal type, so
 with `type Point = Record{x: F64, y: F64}`, `(..point, y = 3)` is a `Point`, and replacing `y` with a
 `Str` is a `type-mismatch` rather than a change of type.
+
+A generic nominal record's copy may have other type arguments. With
+`type Box<T> = Record{item: T, label: Str}`, `(..box, item = "x")` of a `Box<I64>` is a `Box<Str>`.
+The type arguments must fit the replaced fields and the kept fields together, so replacing one of two
+fields declared `T` with another type is a `type-mismatch`. A replaced value that fits the field's
+type leaves the type arguments as they are, and an argument that no field decides is unchanged.
 
 ### Equality of records, tuples and tags
 
