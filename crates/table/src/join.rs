@@ -15,7 +15,7 @@
 //! with each rolling value at most once, and then binary searches each row of `i` in its group.
 //!
 //! Join columns of other types (doubles, strings, a mix) and keys spread over many more codes than
-//! there are rows ([`indexable`]) are numbered by a hash table over the indexed side
+//! there are rows ([`indexable`]) are numbered by a hash table over the smaller side
 //! ([`crate::numbering`]). Rolling joins to the nearest value and over `NA`s run as a Polars plan.
 
 use {
@@ -71,8 +71,15 @@ pub(crate) fn join(
             let keys = match key_codes(x_frame, i_frame, on, built)? {
                 Some(keys) => keys,
                 None => {
+                    // The rows of `x` whose key `i` lacks share a code, which no row of `i` looks
+                    // for, so the smaller side can be the one that is numbered.
+                    let numbered = if i_height <= x_height {
+                        Side::I
+                    } else {
+                        Side::X
+                    };
                     let conditions = on.iter().zip(types);
-                    match numbered_keys(x_frame, i_frame, conditions, built)? {
+                    match numbered_keys(x_frame, i_frame, conditions, numbered)? {
                         Some(keys) => keys,
                         None => return Ok(None),
                     }
@@ -147,10 +154,9 @@ impl Matches {
     }
 }
 
-/// Both sides' join columns coded into one integer per row, in `0..radix`. The codes cover the
-/// values of the built side, the one whose rows the join buckets: two rows on different sides
-/// have equal codes exactly when their keys are equal, `NA` included, and a row of the other side
-/// whose key the built side lacks has a code no built row has.
+/// Both sides' join columns coded into one integer per row, in `0..radix`. Two rows on different
+/// sides have equal codes exactly when their keys are equal, `NA` included. One side's values have
+/// a code each; a row of the other side whose key that side lacks has a code none of its rows has.
 struct Keys {
     x: Vec<u32>,
     i: Vec<u32>,
@@ -840,13 +846,13 @@ fn equal_groups<'a>(
         .ok_or_else(|| Error::Query("a join column has a type that cannot be matched".to_string()))
 }
 
-/// The join columns of any type coded as [`Keys`]: the distinct keys of the `built` side are
+/// The join columns of any type coded as [`Keys`]: the distinct keys of the `numbered` side are
 /// numbered, and the other side's rows are looked up among them.
 fn numbered_keys<'a>(
     x: &DataFrame,
     i: &DataFrame,
     equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)>,
-    built: Side,
+    numbered: Side,
 ) -> Result<Option<Keys>> {
     let (mut x_columns, mut i_columns) = (Vec::new(), Vec::new());
     for (condition, common) in equal {
@@ -879,16 +885,16 @@ fn numbered_keys<'a>(
         row_keys(x_columns, x.height()),
         row_keys(i_columns, i.height()),
     );
-    let (built_keys, other_keys) = match built {
+    let (numbered_keys, other_keys) = match numbered {
         Side::X => (&x, &i),
         Side::I => (&i, &x),
     };
-    let (numbers, index) = number(built_keys);
+    let (numbers, index) = number(numbered_keys);
     let others = look_up(&index, other_keys);
     let Some(radix) = index.distinct.checked_add(1) else {
         return Ok(None);
     };
-    Ok(Some(match built {
+    Ok(Some(match numbered {
         Side::X => Keys {
             x: numbers,
             i: others,

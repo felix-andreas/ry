@@ -1115,9 +1115,12 @@ impl Aggregation {
     }
 }
 
-/// Each row's value of `arg` as its number among the distinct values, or `None` for a type that is
-/// not coded.
+/// Each row's value of `arg` as its number among the distinct values. `None` for a type that is not
+/// coded, and for many rows, where the plan's hash set per group beats sorting each group's numbers.
 fn distinct_numbers(evaluator: &Evaluator, arg: &Expr, height: usize) -> Option<Buffer<f64>> {
+    if height >= PARALLEL_ROWS {
+        return None;
+    }
     let column = match arg {
         Expr::Column(name) => evaluator.frame.column(name).ok()?.clone(),
         _ => {
