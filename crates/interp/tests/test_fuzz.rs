@@ -31,9 +31,9 @@ use {
             check_element_access_agreement, check_entry_record_agreement,
             check_environment_agreement, check_frame_stack, check_fused_agreement,
             check_image_bodies_round_trip, check_lowering_input, check_parse_verdict,
-            check_quickening_agreement, check_reference_chains, check_replacement_agreement,
-            check_resume_at_every_pc, check_s3_lookup_agreement, check_shadowing_agreement,
-            check_unserialize_input, with_interpreter,
+            check_quickening_agreement, check_reference_chains, check_reference_program,
+            check_replacement_agreement, check_resume_at_every_pc, check_s3_lookup_agreement,
+            check_shadowing_agreement, check_unserialize_input, with_interpreter,
         },
         values,
     },
@@ -473,6 +473,23 @@ fn fuzz_shadowed_guards_agree_with_the_ast_evaluator() {
 #[test]
 fn fuzz_reference_chains_agree_with_forcing_each_reference() {
     for_each_seed(1000, |seed| check_reference_chains(&mut SplitMix64(seed)));
+}
+
+/// Every level of `f(20L, ..)` runs the fused program of one argument's code while it forces the
+/// argument of the level above it, so the program that gives up in the innermost activations is
+/// in use in the others.
+#[test]
+fn a_fused_program_that_gives_up_stays_alive_for_the_activations_in_it() {
+    let program = "m <- 1; class(m) <- \"bump\"
+         f <- function(n, x, y) {
+           s <- 0
+           if (n == 0L) return(s + 2.5 * 6 - m)
+           f(n - 1L, m %% 6 * x / 2, 6 + y + y)
+           x
+         }
+         f(11L, 1L, 1)
+         f(20L, 1, 1L)";
+    check_reference_program(program, true);
 }
 
 #[test]
