@@ -1,0 +1,18 @@
+# Native code that inlined a typed function assumes the name keeps finding that function. The
+# function stays alive as long as the code, so a new function never takes its address and passes
+# for it.
+
+requires ry-runtime
+
+file rebound.R
+| step <- function(x: I64) -> I64 x + 1
+| twice <- function(x: I64) -> I64 step(step(x))
+| print(Num.to_f64(twice(3)))
+| step <- function(x: I64) -> I64 x + 100
+| print(Num.to_f64(twice(3)))
+
+env RY_GC_STRESS young
+run ry run --runtime ry rebound.R
+expect exit 0
+expect stdout "[1] 5"
+expect stdout "[1] 203"
