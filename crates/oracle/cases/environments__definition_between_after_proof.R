@@ -62,6 +62,23 @@ sqrt <- function(x) { value <<- -2; x }
 pass()
 rm(sqrt)
 
+# A call the function has not made yet, whose name nothing else has looked up.
+untouched <- function(x) x + 1
+branching <- function(a, b) { if (a > 1) untouched(a); b }
+pass <- function(a) branching(a, value)
+value <- 5
+for (i in 1:20) pass(1)
+untouched <- function(x) { value <<- -3; x }
+pass(2)
+value <- 5
+unshadowed <- function(x) x + 1
+branching <- function(a, b) { if (a > 1) unshadowed(a); b }
+nearer <- new.env()
+environment(branching) <- nearer
+for (i in 1:20) pass(1)
+assign("unshadowed", function(x) { value <<- -4; x }, envir = nearer)
+pass(2)
+
 # The same for an inner call's name, two calls away.
 helper <- function(x) nchar(x)
 outer <- function(a, b) { helper(a); b }
