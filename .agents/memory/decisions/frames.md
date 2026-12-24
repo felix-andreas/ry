@@ -5,8 +5,8 @@
 - **`NA` keys match `NA`** in joins, as in `merge()` and data.table. Polars' default drops the rows.
 - **Group-bys, joins, sort and distinct run on ry's kernels.** Polars' streaming engine ran out of memory at 1e8 rows on the two largest questions, and was slower on eight of the thirteen it finished. Its sort compares through column types and cannot follow data.table's rules for `NA`, `NaN` and `-0`.
 - **A verb runs on a kernel of its own, and below 65,536 rows on the calling thread.** A Polars plan costs 100 µs to 2 ms before it reads a row, and handing work to the thread pool costs more than a small table's rows. Over 500 rows a grouped sum takes 16 µs instead of 1,100, a filter 17 instead of 376.
-- **Keys that need no order are numbered by a hash index, one partition per thread, never by a sort.** Joining 2 million rows on strings to 200,000 took 408 ms with sorted distinct strings and 95 ms with a plan. A grouping by string ranks took 308 ms against 85.
-- **A distinct count over 65,536 rows or more stays with the plan**: sorting each group's numbers took 140 ms for 2 million strings against 83.
+- **Keys that need no order are numbered by a hash index, one partition per thread, never by a sort.** Joining 2 million rows on strings to 200,000 took 408 ms with sorted distinct strings, 85 with a plan and 85 to 95 with the index. For 2 million distinct strings a grouping takes 160 ms where the plan took 1,170, and a join 230 where it took 335. Few keys leave partitions empty, so a sample decides whether all threads look the rows up in one table: 37 ms against 67.
+- **A distinct count over 65,536 rows or more stays with the plan**: sorting each group's numbers took 140 ms for 2 million strings against 88.
 - **A sorted plan runs without Polars' order check.** The check judges the sort before a select of `ifelse` between literals unobserved and drops it.
 - **Double sums scan the input once per thread, by code range.** Scattering rows into partitions first took 1.42 s against 1.18 s.
 - **A grouped median holds row and slot pairs.** Lists of slot and value cost 240 MB of fresh memory per query.

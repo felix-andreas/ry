@@ -9,7 +9,7 @@
 use {
     crate::{
         Result, factor,
-        kernel::{Codes, PARALLEL_ROWS, Vector, fill, fill_rows, tasks, update_chunks},
+        kernel::{Codes, PARALLEL_ROWS, Vector, chunks, fill, fill_rows, tasks, update_chunks},
         ops::{code_at, inline_mask},
     },
     foldhash::fast::FixedState,
@@ -32,6 +32,10 @@ use {
 const NA_WORD: u64 = i64::MIN as u64;
 /// How many rows are hashed at a time before they are looked up.
 const BATCH: usize = 1024;
+/// How many batches of rows are sampled to tell a column of few distinct keys.
+const SAMPLE_BATCHES: usize = 16;
+/// Up to this many distinct keys in the sample, the other rows are looked up among them.
+const FEW_KEYS: u32 = 1 << 10;
 
 /// A key column, sharing the column's buffers. Two rows of columns of one variant have equal keys
 /// exactly when their words, or their texts, are equal.
@@ -159,36 +163,37 @@ fn double_word(value: f64) -> u64 {
 /// Numbers the distinct keys of `height` rows, and gives each row's number with the index of the
 /// keys.
 pub(crate) fn number(columns: &[KeyColumn], height: usize) -> (Vec<u32>, Index<'_>) {
-    let mut hashes = vec![0u64; height];
-    update_chunks(&mut hashes, |start, out| hash_rows(columns, start, out));
+    if height >= PARALLEL_ROWS {
+        // A few distinct keys fall in as few partitions and leave the other threads idle. They are
+        // most likely all in a sample, and looking rows up takes any number of threads.
+        let sample = number_sample(columns, height);
+        if sample.distinct <= FEW_KEYS {
+            let numbers = look_up(&sample, columns, height);
+            let complete = chunks(height, |rows| {
+                numbers[rows]
+                    .iter()
+                    .all(|number| *number != sample.distinct)
+            });
+            if complete.into_iter().all(|complete| complete) {
+                return (numbers, sample);
+            }
+        }
+    }
     let count = if height < PARALLEL_ROWS {
         1
     } else {
         THREAD_POOL.current_num_threads().max(1)
     };
+    let mut hashes = vec![0u64; height];
+    update_chunks(&mut hashes, |start, out| hash_rows(columns, start, out));
     // Each row's number within its partition. A row belongs to one partition, so one task writes it.
     let within: Vec<AtomicU32> = fill_rows(height, |_| AtomicU32::new(0));
     let partitions: Vec<HashTable<Entry>> = tasks(height, count, |partition| {
-        let mut table: HashTable<Entry> = HashTable::new();
+        let mut table = HashTable::new();
         for (row, hash) in hashes.iter().enumerate() {
-            if partition_of(*hash, count) != partition {
-                continue;
+            if partition_of(*hash, count) == partition {
+                within[row].store(insert(&mut table, columns, row, *hash), Relaxed);
             }
-            let distinct = table.len() as u32;
-            let entry = table.entry(
-                *hash,
-                |entry| entry.hash == *hash && equal(columns, entry.row as usize, columns, row),
-                |entry| entry.hash,
-            );
-            let number = entry
-                .or_insert(Entry {
-                    hash: *hash,
-                    row: row as u32,
-                    number: distinct,
-                })
-                .get()
-                .number;
-            within[row].store(number, Relaxed);
         }
         table
     });
@@ -208,6 +213,42 @@ pub(crate) fn number(columns: &[KeyColumn], height: usize) -> (Vec<u32>, Index<'
         distinct,
     };
     (numbers, index)
+}
+
+/// The index of a sample of the rows, in batches spread over the table, because a sorted table's
+/// first rows hold few of its keys.
+fn number_sample(columns: &[KeyColumn], height: usize) -> Index<'_> {
+    let mut table = HashTable::new();
+    let mut hashes = [0u64; BATCH];
+    for batch in 0..SAMPLE_BATCHES {
+        let start = (height - BATCH) / (SAMPLE_BATCHES - 1) * batch;
+        hash_rows(columns, start, &mut hashes);
+        for (offset, hash) in hashes.iter().enumerate() {
+            insert(&mut table, columns, start + offset, *hash);
+        }
+    }
+    Index {
+        columns,
+        distinct: table.len() as u32,
+        partitions: vec![table],
+        firsts: vec![0],
+    }
+}
+
+/// The number of the row's key in the table, which gets the key when it lacks it.
+fn insert(table: &mut HashTable<Entry>, columns: &[KeyColumn], row: usize, hash: u64) -> u32 {
+    let number = table.len() as u32;
+    let entry = table.entry(
+        hash,
+        |entry| entry.hash == hash && equal(columns, entry.row as usize, columns, row),
+        |entry| entry.hash,
+    );
+    let entry = entry.or_insert(Entry {
+        hash,
+        row: row as u32,
+        number,
+    });
+    entry.get().number
 }
 
 /// The number in `index` of each of `height` rows, or [`Index::distinct`] for a key the index

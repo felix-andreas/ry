@@ -1954,6 +1954,37 @@ fn an_ordered_choice_between_literals_stays_ordered() {
     }
 }
 
+/// A sample of a large table that finds few distinct keys may miss a rare one.
+#[test]
+fn a_rare_key_among_few_is_a_group_of_its_own() {
+    const RARE: usize = 123_456;
+    let keys = (0..200_000).map(|row| {
+        Some(if row == RARE {
+            "rare"
+        } else {
+            ["a", "b"][row % 2]
+        })
+    });
+    for rare in [true, false] {
+        let keys = keys
+            .clone()
+            .map(|key| key.filter(|key| rare || *key != "rare"));
+        let mut table = frame(vec![(
+            "key",
+            RVector::Character(keys.map(|key| key.map(str::to_owned)).collect()),
+        )]);
+        let query = Query {
+            select: Select::Columns(vec![named("n", Expr::Count)]),
+            by: vec![named("key", column("key"))],
+            ..Query::default()
+        };
+        let mut grouped = run_table(&mut table, query);
+        let last = if rare { "rare" } else { "NA" };
+        assert_eq!(get(&mut grouped, "key"), strings(&["a", "b", last]));
+        assert_eq!(get(&mut grouped, "n"), ints(&[99_999, 100_000, 1]));
+    }
+}
+
 /// Joins on keys of every type give the rows a nested loop over both tables finds: each row of `i`
 /// in turn, with its matches in `x`'s order. Keys match by value: a factor by its label, also
 /// against a string, an integer against the double that equals it, and `NA` and `NaN` each only

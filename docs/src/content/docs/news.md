@@ -16,6 +16,17 @@ description: Release announcements and project news
   is `TRUE`, as in GNU R.
 - **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+- **`ifelse()` between two literals keeps the order of a sorted query.**
+  `DT[order(-x), .(large = ifelse(x > 3L, 1L, 0L))]` gave the column in the order of the unsorted
+  rows. A join on a factor, a string and a comparison (`on = .(f, s, v <= w)`) stopped with "cannot
+  cast extension types to String".
+- **Operations on small DataFrames take microseconds.** On 500 rows, a filter, a sort, a join and a
+  grouped sum take 20 to 30 microseconds each, where they took 0.2 to 1 millisecond, and
+  `DataFrame.unique` takes 46 where it took 2,400. A pipeline that builds such a table, filters,
+  groups and sorts it runs 19 times as fast.
+- **Large tables group faster by text and doubles.** Grouping 2 million rows by a text column takes
+  0.08 seconds instead of 0.2 with 200,000 groups, and 0.16 instead of 1.2 when every row is a group
+  of its own.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
   mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
   and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.
