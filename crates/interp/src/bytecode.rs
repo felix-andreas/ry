@@ -13017,7 +13017,7 @@ unsafe fn slot_switch(
     }
     let value = if selector.kind() == SexpType::Language {
         let code = site_promise_code(state, instruction, call)?.car();
-        if code.kind() != SexpType::Bytecode {
+        if !has_slot_table(code) {
             return Ok(None);
         }
         let owner = (*state.interp).slot_owner as usize;
