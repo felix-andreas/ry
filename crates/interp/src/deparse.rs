@@ -448,8 +448,10 @@ impl Deparser {
                 }
             }
         }
-        // An expression vector written from its source text shows none of its attributes.
+        // An expression vector written from its source text shows none of its attributes, and
+        // neither does an object that is no S4 object.
         let attributes = self.opts & options::SHOW_ATTRIBUTES != 0
+            && object.kind() != SexpType::Object
             && has_shown_attributes(object, self.opts & options::NICE_NAMES != 0)
             && self.expression_srcrefs(object).is_none();
         if attributes {
@@ -571,6 +573,7 @@ impl Deparser {
                     self.opts = saved;
                 }
             },
+            SexpType::Object if !object.has_gp(gp::S4_OBJECT) => self.print("<object>"),
             SexpType::Object => self.print("<S4 object of class structure>"),
             SexpType::Record => self.native(object),
             SexpType::I64 => match crate::numbers::read(object) {

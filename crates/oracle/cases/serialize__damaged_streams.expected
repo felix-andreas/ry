@@ -1,0 +1,199 @@
+[stdout]
+| 0 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: unknown input format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 1 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 2 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 5 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 20 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 14 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 40 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| 3L 
+| 76 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| 3L 
+| 1 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 2 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 3 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 5 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 20 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 63 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| 3L 
+| 62 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| 3L 
+| 4 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 4 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 2 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 3 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 5 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 2 
+| E: unknown input format | unserialize(b) 
+| E: unknown input format | unserialize(c) 
+| E: unknown input format | unserialize(c) 
+| E: unknown input format | readRDS(t) 
+| E: unknown input format | infoRDS(t) 
+| 17 
+| E: cannot read workspace version 1970170730 written by R 30062.107.106; need R 30062.107.106 or newer | unserialize(b) 
+| E: cannot read workspace version 1970170730 written by R 30062.107.106; need R 30062.107.106 or newer | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: cannot read workspace version 1970170730 written by R 30062.107.106; need R 30062.107.106 or newer | readRDS(t) 
+| 1970170730L 
+| 2 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: input format does not match specified format | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 6 
+| E: unknown input format | unserialize(b) 
+| E: unknown input format | unserialize(c) 
+| E: unknown input format | unserialize(c) 
+| E: unknown input format | readRDS(t) 
+| E: unknown input format | infoRDS(t) 
+| 4 
+| E: read error | unserialize(b) 
+| E: read error | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: read error | readRDS(t) 
+| E: read error | infoRDS(t) 
+| 6 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 123 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| E: error reading from connection | infoRDS(t) 
+| 65 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| 3L 
+| 64 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| 3L 
+| 77 
+| list(1L, "ab", 2.5) 
+| list(1L, "ab", 2.5) 
+| E: input format does not match specified format | unserialize(c) 
+| list(1L, "ab", 2.5) 
+| 3L 
+| 32 
+| E: read error | unserialize(b) 
+| E: error reading from connection | unserialize(c) 
+| E: read error | unserialize(c) 
+| E: error reading from connection | readRDS(t) 
+| 3L 
+| 8 
+| E: cannot read workspace version 9 written by R 0.0.1; need R 0.0.1 or newer | unserialize(b) 
+| E: cannot read workspace version 9 written by R 0.0.1; need R 0.0.1 or newer | unserialize(c) 
+| E: cannot read workspace version 9 written by R 0.0.1; need R 0.0.1 or newer | unserialize(c) 
+| E: cannot read workspace version 9 written by R 0.0.1; need R 0.0.1 or newer | readRDS(t) 
+| 9L 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

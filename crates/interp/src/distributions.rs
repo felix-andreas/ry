@@ -836,6 +836,7 @@ unsafe fn random_count(value: Sexp) -> R<usize> {
             count => f64::from(count),
         },
         SexpType::Real => reals(value)[0],
+        SexpType::Raw => crate::values::as_real_scalar_warning(value)?,
         _ => reals(coerce_vector(value, SexpType::Real)?)[0],
     };
     if count.is_nan() || !(0.0..=4.503599627370496e15).contains(&count) {

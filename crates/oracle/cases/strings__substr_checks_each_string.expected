@@ -1,0 +1,11 @@
+[stdout]
+| [1] "a"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| structure("Error in substr(\"a\\xe9a\", 1, 2) : invalid multibyte string at '<e9>a'\n", class = "try-error", condition = structure(list(
+|     message = "invalid multibyte string at '<e9>a'", call = substr("a\xe9a", 
+|         1, 2)), class = c("simpleError", "error", "condition"
+| )))

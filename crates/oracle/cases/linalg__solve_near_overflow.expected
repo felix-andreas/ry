@@ -1,0 +1,26 @@
+[stdout]
+| [1] "system is computationally singular: reciprocal condition number = 0"
+| [1] "system is computationally singular: reciprocal condition number = 0"
+|      [,1] [,2]
+| [1,]    0  0.0
+| [2,]    0  0.5
+|      [,1] [,2]
+| [1,]  NaN  NaN
+| [2,]    0    0
+|      [,1] [,2]
+| [1,]  NaN  NaN
+| [2,]  NaN  NaN
+| [1] "system is computationally singular: reciprocal condition number = 0"
+| [1] "system is computationally singular: reciprocal condition number = 0"
+|        [,1]
+| [1,] 1e-308
+|      [,1]
+| [1,]    0
+| [1] "system is computationally singular: reciprocal condition number = 0"
+| [1] "system is computationally singular: reciprocal condition number = 1e-308"
+| [1] "system is computationally singular: reciprocal condition number = 5e-309"
+[messages]
+[warnings]
+[errors]
+- error code -5 from Lapack routine 'dgecon()' (in rcond(matrix(c(1e+308, 1e+308, 1e+308, 2), 2)))
+[value]

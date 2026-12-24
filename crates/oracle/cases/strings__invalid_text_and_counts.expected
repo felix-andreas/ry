@@ -1,0 +1,116 @@
+[stdout]
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| W: first element used of 'length.out' argument | seq_len(as.raw(c(2, 3))) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| [1] 1 2
+| W: NAs introduced by coercion | print(e) 
+| E: argument must be coercible to non-negative integer | seq_len("a") 
+| E: argument must be coercible to non-negative integer | seq_len(list(2)) 
+| E: argument must be coercible to non-negative integer | seq_len(quote(x)) 
+| W: imaginary parts discarded in coercion | print(e) 
+| integer(0)
+| W: first element used of 'length.out' argument | seq_len(NULL) 
+| E: argument must be coercible to non-negative integer | seq_len(NULL) 
+| [1] 1
+| [1] 1
+| E: unimplemented type 'raw' in 'asReal'
+|  | rep.int(1:2, as.raw(2)) 
+| E: invalid 'times' value | rep.int(1:2, list(2)) 
+| [1] 1 2 1 2
+| W: NAs introduced by coercion | rep.int(1:2, "a") 
+| E: invalid 'times' value | rep.int(1:2, "a") 
+| W: imaginary parts discarded in coercion | rep.int(1:2, 0+2i) 
+| integer(0)
+| E: invalid type (NULL) for 'times' (must be a vector) | rep.int(1:2, NULL) 
+| E: invalid type (symbol) for 'times' (must be a vector) | rep.int(1:2, quote(x)) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | rep_len(1:2, as.raw(3)) 
+| [1] 1 2 1
+| W: NAs introduced by coercion | rep_len(1:2, "a") 
+| E: invalid 'length.out' value | rep_len(1:2, "a") 
+| E: invalid 'length.out' value | rep_len(1:2, list(3)) 
+| W: imaginary parts discarded in coercion | rep_len(1:2, 0+3i) 
+| integer(0)
+| integer(0)
+| [1] 1 1
+| [1] 1 1 2 2 2
+| [1] 1 2 1 2
+| [1] 1 1 2 2
+| [1] 1 2 1
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| [1] 1 2
+| [1] 1 2
+| E: invalid input multibyte string 1 | chartr("a", "b", "\xfc") 
+| E: invalid multibyte string 1 | toupper("\xfc") 
+| E: invalid multibyte string 1 | tolower("\xfc") 
+| E: invalid multibyte string 1 | tolower(x) 
+| E: invalid multibyte string at '<fc>' | substr("\xfc", 1, 1) 
+| E: invalid multibyte string at '<fc>' | substring("a\xfc", 1, 2) 
+| [1] "a"
+| E: invalid multibyte string at '<fc>' | substr("\xfc", 1, 2) 
+| E: invalid multibyte string at '<fc>a' | substr("\xfca", 2, 2) 
+| E: invalid input multibyte string 1 | chartr("a", "b", "\xfca") 
+| E: invalid multibyte string 'old' | chartr("\xfc", "b", "a") 
+| E: invalid multibyte string at '<fc>' | `substr<-`(`*tmp*`, 1, 1, value = "a") 
+| E: invalid multibyte string at '<fc>' | `substr<-`(`*tmp*`, 1, 1, value = "\xfc") 
+| E: invalid multibyte string at '<fc>' | strtrim("\xfc", 1) 
+| [1] FALSE
+| [1] NA
+| [1] "\xfc"
+| [1] "\xfc"
+| [1] "  \xfc"
+| E: invalid multibyte string at '<fc>' | make.names("\xfc") 
+| W: unable to translate '<fc>abcdefgh' to a wide string | sub(" +$", "", as.character(names.arg)) 
+| E: input string 1 is invalid | sub(" +$", "", as.character(names.arg)) 
+| [1] NA
+| [1] "\xfc"
+| W: unable to translate '<fc>' to a wide string | grepl("a", "\xfc") 
+| W: input string 1 is invalid | grepl("a", "\xfc") 
+| [1] FALSE
+| W: unable to translate '<fc>' to a wide string | regexpr("a", "\xfc") 
+| W: input string 1 is invalid | regexpr("a", "\xfc") 
+| [1] -1
+| attr(,"match.length")
+| [1] -1
+| W: unable to translate 'a<fc>' to a wide string | strsplit("a\xfc", "a") 
+| W: input string 1 is invalid | strsplit("a\xfc", "a") 
+| [[1]]
+| [1] NA
+| 
+| [1] "\\xfc"
+| W: unable to translate '<fc>' to a wide string | grepl("'", string) 
+| W: input string 1 is invalid | grepl("'", string) 
+| [1] "'\xfc'"
+| W: unable to translate 'a<fc>' to a wide string | sub("a", "b", "a\xfc") 
+| E: input string 1 is invalid | sub("a", "b", "a\xfc") 
+| E: input string 1 is invalid UTF-8 | sub("a", "b", "a\xfc", perl = TRUE) 
+| E: input string 1 is invalid in this locale | sub("a", "b", "a\xfc", fixed = TRUE) 
+| [1] 1
+| [1] NA
+| [1] "\xfc"
+| [1] "a"    "\xfc"
+| [1] 2 1
+| [1] FALSE
+| [1] NA
+| [1] FALSE
+| [1] "\xfc"
+| [1] "\xfca"
+| [1] 1
+| [1] \xfc
+| Levels: \xfc
+| E: invalid multibyte string at '<fc>' | print(e) 
+| E: invalid multibyte string at '<fc>' | print(e) 
+| [1] NA
+| E: invalid multibyte input string | strptime(xx, ff, tz = "GMT") 
+| E: invalid multibyte input string | strptime("\xfc", "%Y") 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

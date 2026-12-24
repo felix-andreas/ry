@@ -2238,6 +2238,17 @@ unsafe fn comparison(call: &Call<'_>, comparison: Comparison) -> R<Sexp> {
                 values::ints_mut(result),
             );
         }
+        // A raw converts to logical beside a logical, so every nonzero byte equals `TRUE`.
+        SexpType::Logical => {
+            let left = coerce_vector(left, SexpType::Logical)?;
+            let right = coerce_vector(right, SexpType::Logical)?;
+            kernels::compare_integers(
+                comparison,
+                Some(Integers::Values(values::ints(left))),
+                Some(Integers::Values(values::ints(right))),
+                values::ints_mut(result),
+            );
+        }
         _ => {
             let numeric = |value: Sexp| {
                 matches!(
@@ -3049,10 +3060,10 @@ unsafe fn round_like(call: &Call<'_>, significant: bool) -> R<Sexp> {
     // GNU R coerces the digits of a complex `x`, so text parses with a warning.
     if let Some(digits) = digits
         && !(operand.kind() == SexpType::Complex && digits.kind() == SexpType::String)
-        && !matches!(
+        && (!matches!(
             digits.kind(),
             SexpType::Integer | SexpType::Logical | SexpType::Real | SexpType::Complex
-        )
+        ) || operand.kind() != SexpType::Complex && values::inherits(digits, "factor"))
     {
         return Err(call.error("non-numeric argument to mathematical function"));
     }
@@ -3561,7 +3572,7 @@ unsafe fn summary(call: &Call<'_>, function: Summary) -> R<Sexp> {
         if !valid {
             return Err(call.error(format!(
                 "invalid 'type' ({}) of argument",
-                item.kind().name()
+                crate::coerce::type_name(*item)
             )));
         }
     }
@@ -4090,7 +4101,7 @@ unsafe fn all_any(call: &Call<'_>, is_all: bool) -> R<Sexp> {
                 call.call,
                 format!(
                     "coercing argument of type '{}' to logical",
-                    item.kind().name()
+                    crate::coerce::type_name(item)
                 ),
             )?;
             if item.kind() == SexpType::Expression {
@@ -4140,7 +4151,7 @@ unsafe fn do_mean(call: &Call<'_>) -> R<Sexp> {
         SexpType::Complex => values::scalar_complex(complex_mean(values::complexes(operand))),
         _ => Err(call.error(format!(
             "invalid 'type' ({}) of argument",
-            operand.kind().name()
+            crate::coerce::type_name(operand)
         ))),
     }
 }
@@ -4315,7 +4326,7 @@ unsafe fn na_test(call: &Call<'_>, test: NaTest) -> R<Sexp> {
                     call.call,
                     format!(
                         "is.na() applied to non-(list or vector) of type '{}'",
-                        operand.kind().name()
+                        crate::coerce::type_name(operand)
                     ),
                 )?;
                 // GNU R answers FALSE once per element of `length(x)`, so an environment
@@ -4325,7 +4336,7 @@ unsafe fn na_test(call: &Call<'_>, test: NaTest) -> R<Sexp> {
             }
             return Err(call.error(format!(
                 "default method not implemented for type '{}'",
-                operand.kind().name()
+                crate::coerce::type_name(operand)
             )));
         }
     }
@@ -4458,9 +4469,6 @@ unsafe fn do_colon(call: &Call<'_>) -> R<Sexp> {
     }
     let mut ends = [0.0; 2];
     for (end, operand) in ends.iter_mut().zip([from, to]) {
-        if operand.kind() == SexpType::Raw {
-            return Err(error("unimplemented type 'raw' in 'asReal'\n"));
-        }
         *end = values::as_real_scalar_warning(operand)?;
     }
     let [start, end] = ends;
@@ -4959,14 +4967,14 @@ unsafe fn do_rep(call: &Call<'_>) -> R<Sexp> {
     if !is_replicable(object) && object != nil() {
         return Err(call.error(format!(
             "attempt to replicate an object of type '{}'",
-            object.kind().name()
+            crate::coerce::type_name(object)
         )));
     }
     let object = values::materialize(object)?;
     if !replicable(object) && object.kind() != SexpType::Pairlist {
         return Err(call.error(format!(
             "attempt to replicate an object of type '{}'",
-            object.kind().name()
+            crate::coerce::type_name(object)
         )));
     }
     let count = length(object);
@@ -5108,22 +5116,27 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
     if !replicable(object) {
         return Err(call.error(format!(
             "attempt to replicate an object of type '{}'",
-            object.kind().name()
+            crate::coerce::type_name(object)
         )));
     }
     if !is_replicable(call.arg(1)) {
-        return Err(call.error(format!(
+        return Err(error(format!(
             "invalid type ({}) for 'times' (must be a vector)",
-            call.arg(1).kind().name()
+            crate::coerce::type_name(call.arg(1))
         )));
     }
     let count = length(object);
     if length(call.arg(1)) != 1 && length(call.arg(1)) != count {
         return Err(error("invalid 'times' value"));
     }
-    let times = coerce_vector(call.arg(1), SexpType::Real)?;
-    let plan = if length(times) == 1 {
-        let repeat = values::as_real_scalar(times);
+    let plan = if length(call.arg(1)) == 1 {
+        // One count per element is read as a vector even when there is one element, which
+        // accepts a list and a raw vector where a single count for them all does not.
+        let repeat = if count == 1 {
+            real_at(coerce_vector(call.arg(1), SexpType::Real)?, 0)
+        } else {
+            values::as_real_scalar_warning(call.arg(1))?
+        };
         if repeat.is_nan() || repeat < 0.0 {
             return Err(error("invalid 'times' value"));
         }
@@ -5136,10 +5149,11 @@ unsafe fn do_rep_int(call: &Call<'_>) -> R<Sexp> {
         }
         RepPlan::Cycle { total }
     } else {
+        let times = coerce_vector(call.arg(1), SexpType::Real)?;
         let mut counts = Vec::with_capacity(count);
         let mut total = 0usize;
         for index in 0..count {
-            let repeat = crate::arith::real_at(times, index);
+            let repeat = real_at(times, index);
             if repeat.is_nan() || repeat < 0.0 {
                 return Err(error("invalid 'times' value"));
             }
@@ -5226,6 +5240,9 @@ unsafe fn do_rep_len(call: &Call<'_>) -> R<Sexp> {
         return Err(call.error("attempt to replicate non-vector"));
     }
     let out = if length(call.arg(1)) == 1 {
+        if call.arg(1).kind() == SexpType::Raw {
+            return Err(error("unimplemented type 'raw' in 'asReal'\n"));
+        }
         values::as_integer_scalar_warning(call.arg(1))?
     } else {
         NA_INTEGER
@@ -5466,7 +5483,7 @@ unsafe fn bitwise_operand(operand: Sexp) -> R<Sexp> {
 unsafe fn unimplemented_bitwise_type(operand: Sexp, name: &str) -> Unwind {
     error(format!(
         "unimplemented type '{}' in '{name}'\n",
-        operand.kind().name()
+        crate::coerce::type_name(operand)
     ))
 }
 

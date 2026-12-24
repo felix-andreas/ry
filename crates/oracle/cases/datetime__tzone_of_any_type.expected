@@ -1,0 +1,38 @@
+[stdout]
+| --
+| E: invalid 'attr(x, "tzone")' 
+| E: invalid 'attr(x, "tzone")' 
+| E: invalid 'attr(x, "tzone")' 
+| [1] TRUE
+| --
+| [1] "2020-01-02 UTC"
+| [1] "2020-01-02"
+| [1] "2020-01-02"
+| NULL
+| --
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| character(0)
+| --
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| [1] "UTC" "a"  
+| --
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| E: attr(x, "tzone") should have length 1 or 3 
+| [1] "a" "b" "c" "d"
+| --
+| E: invalid 'attr(x, "tzone")' 
+| E: invalid 'attr(x, "tzone")' 
+| E: invalid 'attr(x, "tzone")' 
+| [1] UTC
+| Levels: UTC
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

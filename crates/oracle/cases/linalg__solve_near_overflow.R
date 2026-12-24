@@ -1,0 +1,13 @@
+# `solve` on matrices whose entries, norm or determinant overflow, and on infinite entries.
+t <- function(m) print(tryCatch(solve(m), error=function(e) conditionMessage(e)))
+t(matrix(c(1e308,1e308,1e308,2),2))
+t(matrix(c(1e308,1e308,2,1e308),2))
+t(matrix(c(Inf,1,1,2),2))
+t(matrix(c(1,2,3,Inf),2))
+t(matrix(c(Inf,Inf,1,2),2))
+t(matrix(c(1e308,1e308,1,2),2))
+t(matrix(c(9e307,1e308,3,4),2))
+t(matrix(1e308,1,1)); t(matrix(Inf,1,1)); t(matrix(1e-320,1,1)); t(diag(c(1e308,1e308,1)))
+t(matrix(c(1,1e308,0,1e308),2))
+print(rcond(matrix(c(1e308,1e308,1e308,2),2)))
+t(matrix(c(1e308,1e308,1,2)+0i,2)); t(matrix(c(Inf,1,1,2)+0i,2)); t(matrix(complex(r=c(1,1,1,2),i=c(Inf,0,0,0)),2)); t(matrix(complex(r=c(1,1,1,2),i=c(NaN,0,0,0)),2));t(matrix(c(1,1,1,Inf)+0i,2))

@@ -12,6 +12,10 @@ description: Release announcements and project news
 - **A bad argument to a stats function no longer ends the session.** `loglin()` with a margin the
   table does not have, `kmeans()` with no centres and `rwilcox()` with too many ranks aborted the
   process. They are errors that `tryCatch()` can handle, as in GNU R.
+- **A raw value compared with a logical compares as a logical.** `as.raw(2) == TRUE` was `FALSE` and
+  is `TRUE`, as in GNU R.
+- **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
+  `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
   mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
   and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.

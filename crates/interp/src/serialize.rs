@@ -8,7 +8,7 @@ use {
         code_image::{self, Source},
         connections::Rconnection,
         eval::{self, on_large_stack},
-        unwind::{R, error},
+        unwind::{R, Unwind, error},
         values::{self, alloc, length, nil, symbols, unbound},
     },
     flate2::{Decompress, FlushDecompress, Status, read::ZlibDecoder},
@@ -85,6 +85,9 @@ struct Reader<'a> {
     closures: Option<Vec<Sexp>>,
 }
 
+/// GNU R's message for serialized data in memory that ends too early.
+const MEMORY_END: &str = "read error";
+
 /// Where a stream's bytes come from. A connection is read only as far as the object goes, so
 /// the next object on it, or a peer's next message on a socket, stays unread.
 enum Input<'a> {
@@ -94,6 +97,8 @@ enum Input<'a> {
     },
     Connection {
         con: Rconnection,
+        /// Whether the connection is in text mode.
+        text: bool,
         buffer: Vec<u8>,
         /// The bytes the connection has read ahead (see [`crate::connections::peek`]), of which
         /// the first `used` are taken but not yet consumed. Serving small reads from it skips a
@@ -122,7 +127,7 @@ impl Reader<'_> {
                         *position = start + count;
                         Ok(slice)
                     }
-                    None => Err(error("ReadItem: unexpected end of serialized data")),
+                    None => Err(error(MEMORY_END)),
                 }
             }
             Input::Connection { .. } => self.take_connection(count),
@@ -142,7 +147,7 @@ impl Reader<'_> {
         if !self.window_holds(count) {
             self.settle()?;
             let Input::Connection { con, window, .. } = &mut self.input else {
-                return Err(error("ReadItem: unexpected end of serialized data"));
+                return Err(error(MEMORY_END));
             };
             // SAFETY: the connection stays open while the reader runs, and the window is
             // consumed before the connection is used any other way.
@@ -155,9 +160,10 @@ impl Reader<'_> {
             buffer,
             window,
             used,
+            ..
         } = &mut self.input
         else {
-            return Err(error("ReadItem: unexpected end of serialized data"));
+            return Err(error(MEMORY_END));
         };
         if window.len() - *used >= count {
             let start = *used;
@@ -177,7 +183,7 @@ impl Reader<'_> {
             buffer.resize(start + step, 0);
             // SAFETY: the connection stays open while the reader runs.
             if unsafe { crate::connections::read_all(*con, &mut buffer[start..])? } != step {
-                return Err(error("error reading from connection"));
+                return Err(self.end_of_input());
             }
         }
         Ok(buffer)
@@ -200,6 +206,18 @@ impl Reader<'_> {
                 let count = unsafe { crate::connections::read_all(*con, &mut byte)? };
                 Ok((count == 1).then_some(byte[0]))
             }
+        }
+    }
+
+    fn expect_byte(&mut self) -> R<u8> {
+        self.next_byte()?.ok_or_else(|| self.end_of_input())
+    }
+
+    /// GNU R's error for a stream that ends too early, which depends on where it is read from.
+    fn end_of_input(&self) -> Unwind {
+        match &self.input {
+            Input::Connection { text: false, .. } => error("error reading from connection"),
+            _ => error(MEMORY_END),
         }
     }
 
@@ -227,21 +245,15 @@ impl Reader<'_> {
     }
 
     /// The next whitespace-separated word of an ASCII stream, consuming the whitespace that
-    /// ends it.
+    /// ends it, without which the stream is incomplete.
     fn ascii_word(&mut self) -> R<String> {
         let mut word = Vec::new();
-        while let Some(byte) = self.next_byte()? {
+        loop {
+            let byte = self.expect_byte()?;
             if !byte.is_ascii_whitespace() {
                 word.push(byte);
+            } else if !word.is_empty() {
                 break;
-            }
-        }
-        if !word.is_empty() {
-            while let Some(byte) = self.next_byte()? {
-                if byte.is_ascii_whitespace() {
-                    break;
-                }
-                word.push(byte);
             }
         }
         Ok(String::from_utf8_lossy(&word).into_owned())
@@ -262,7 +274,19 @@ impl Reader<'_> {
         if word == "NA" {
             return Ok(i32::MIN);
         }
-        word.parse().map_err(|_| error("read error"))
+        // C's `%d`: the longest numeric prefix, saturated to 64 bits and truncated.
+        let digits_start = usize::from(word.starts_with(['-', '+']));
+        let digits = word[digits_start..].bytes().take_while(u8::is_ascii_digit);
+        let end = digits_start + digits.count();
+        if end == digits_start {
+            return Err(error("read error"));
+        }
+        let saturated = if word.starts_with('-') {
+            i64::MIN
+        } else {
+            i64::MAX
+        };
+        Ok(word[..end].parse().unwrap_or(saturated) as i32)
     }
 
     #[inline(always)]
@@ -304,7 +328,6 @@ impl Reader<'_> {
     /// newline after it stays unread, as it does in GNU R: an object that ends in a string
     /// leaves that newline before whatever follows it on a connection.
     fn ascii_string(&mut self, length: usize) -> R<Vec<u8>> {
-        let truncated = || error("ReadItem: unexpected end of serialized data");
         let mut bytes = Vec::with_capacity(length.min(4096));
         // An empty string is written as nothing, so skipping whitespace would consume the
         // first byte of the next item.
@@ -315,19 +338,19 @@ impl Reader<'_> {
             match self.next_byte()? {
                 Some(byte) if byte.is_ascii_whitespace() => {}
                 Some(byte) => break Some(byte),
-                None => return Err(truncated()),
+                None => return Err(self.end_of_input()),
             }
         };
         while bytes.len() < length {
             let current = match next.take() {
                 Some(byte) => byte,
-                None => self.next_byte()?.ok_or_else(truncated)?,
+                None => self.expect_byte()?,
             };
             if current != b'\\' {
                 bytes.push(current);
                 continue;
             }
-            let escaped = self.next_byte()?.ok_or_else(truncated)?;
+            let escaped = self.expect_byte()?;
             bytes.push(match escaped {
                 b'n' => b'\n',
                 b't' => b'\t',
@@ -340,7 +363,7 @@ impl Reader<'_> {
                 b'0'..=b'7' => {
                     let mut value = u32::from(escaped - b'0');
                     for _ in 0..2 {
-                        match self.next_byte()?.ok_or_else(truncated)? {
+                        match self.expect_byte()? {
                             digit @ b'0'..=b'7' => value = value * 8 + u32::from(digit - b'0'),
                             other => {
                                 next = Some(other);
@@ -377,7 +400,7 @@ impl Reader<'_> {
         };
         match count.checked_mul(width) {
             Some(needed) if needed <= bytes.len() - position => Ok(()),
-            _ => Err(error("ReadItem: unexpected end of serialized data")),
+            _ => Err(error(MEMORY_END)),
         }
     }
 
@@ -975,7 +998,7 @@ impl Reader<'_> {
         let count = self.length()?;
         let bytes = count
             .checked_mul(width)
-            .ok_or_else(|| error("ReadItem: unexpected end of serialized data"))?;
+            .ok_or_else(|| self.end_of_input())?;
         self.take(bytes)?;
         if flags & HAS_ATTR != 0 {
             self.attributes()?;
@@ -1224,12 +1247,10 @@ unsafe fn unserialize_into(
             bytes = rest;
         }
     }
-    let (format, skip) = match bytes.get(..3) {
-        Some([b'\n', b'A', b'\n']) => (Format::Ascii, 3),
-        _ => (
-            stream_format(bytes.get(..2)).ok_or_else(|| error("unknown input format"))?,
-            2,
-        ),
+    let (format, skip) = match bytes {
+        [b'\n', b'A', _, ..] => (Format::Ascii, 3),
+        [b'\n', b'A'] | [] | [_] => return Err(error(MEMORY_END)),
+        [first, ..] => (stream_format(*first)?, 2),
     };
     read_object(Reader {
         input: Input::Slice {
@@ -1251,9 +1272,12 @@ pub unsafe fn unserialize_connection(con: Rconnection, hook: Sexp) -> R<Sexp> {
 /// A reader positioned after the format code of the stream on `con`, which follows the magic
 /// number of a `save()` file when `saved` is set.
 unsafe fn connection_reader(con: Rconnection, hook: Sexp, saved: bool) -> R<Reader<'static>> {
+    // SAFETY: the caller holds `con` open for the whole read.
+    let text = unsafe { (*con).text } != 0;
     let mut reader = Reader {
         input: Input::Connection {
             con,
+            text,
             buffer: Vec::new(),
             window: &[],
             used: 0,
@@ -1279,33 +1303,57 @@ unsafe fn connection_reader(con: Rconnection, hook: Sexp, saved: bool) -> R<Read
             ));
         }
     }
-    let mut start = reader.take(2)?.to_vec();
-    if start == b"\nA" {
-        start = vec![b'A', reader.next_byte()?.unwrap_or(0)];
+    let mut start = [0u8; 2];
+    for byte in &mut start {
+        // The end of a text connection reads as a character that starts no format.
+        *byte = match reader.next_byte()? {
+            None if text => u8::MAX,
+            byte => byte.ok_or_else(|| reader.end_of_input())?,
+        };
     }
-    reader.settle()?;
-    reader.format = stream_format(Some(&start)).ok_or_else(|| error("unknown input format"))?;
+    if start == *b"\nA" {
+        start = [b'A', reader.expect_byte()?];
+    }
+    reader.format = stream_format(start[0])?;
     // A text-mode connection may translate bytes, so only the ASCII format survives it.
-    // SAFETY: the caller holds `con` open for the whole read.
-    if unsafe { (*con).text } != 0 && reader.format != Format::Ascii {
+    if text && reader.format != Format::Ascii {
         return Err(error("input format does not match specified format"));
     }
     Ok(reader)
 }
 
-fn stream_format(start: Option<&[u8]>) -> Option<Format> {
-    match start? {
-        b"X\n" => Some(Format::Xdr),
-        b"B\n" => Some(Format::Binary),
-        b"A\n" => Some(Format::Ascii),
-        _ => None,
+/// The format the first byte of a stream names. GNU R reads the byte after it and ignores it.
+fn stream_format(first: u8) -> R<Format> {
+    match first {
+        b'X' => Ok(Format::Xdr),
+        b'B' => Ok(Format::Binary),
+        b'A' => Ok(Format::Ascii),
+        _ => Err(error("unknown input format")),
     }
 }
 
 /// The rest of a stream after its format line: the version header, then the object.
 unsafe fn read_object(mut reader: Reader<'_>) -> R<(Sexp, Option<Vec<Sexp>>)> {
     let mark = crate::heap().handle_mark();
-    let result = read_header(&mut reader).and_then(|_| reader.item());
+    let result = read_header(&mut reader).and_then(|header| {
+        if !matches!(header.version, 2 | 3) {
+            let release = |packed: i32| {
+                format!(
+                    "{}.{}.{}",
+                    packed >> 16,
+                    (packed >> 8) & 0xff,
+                    packed & 0xff
+                )
+            };
+            return Err(error(format!(
+                "cannot read workspace version {} written by R {}; need R {} or newer",
+                header.version,
+                release(header.writer),
+                release(header.min_reader)
+            )));
+        }
+        reader.item()
+    });
     crate::heap().release_handles(mark);
     reader.settle()?;
     let value = result?;
@@ -1328,7 +1376,6 @@ unsafe fn read_header(reader: &mut Reader<'_>) -> R<Header> {
     let writer = reader.integer()?;
     let min_reader = reader.integer()?;
     let native_encoding = match version {
-        2 => None,
         3 => {
             let encoding_length = reader.count()?;
             Some(if reader.format == Format::Ascii {
@@ -1337,7 +1384,7 @@ unsafe fn read_header(reader: &mut Reader<'_>) -> R<Header> {
                 String::from_utf8_lossy(reader.take(encoding_length)?).into_owned()
             })
         }
-        _ => return Err(error(format!("cannot read workspace version {version}"))),
+        _ => None,
     };
     Ok(Header {
         version,

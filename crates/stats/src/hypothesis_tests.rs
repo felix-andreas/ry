@@ -321,7 +321,9 @@ fn kolmogorov_limit(x: f64, lower: bool, tolerance: f64) -> f64 {
 
 /// `psmirnov_exact(q, m, n, z, two.sided, lower.tail)`: the exact distribution of the
 /// two-sample Smirnov statistic, by counting the lattice paths of the merged sample that stay
-/// within the band; with ties (`z`) the band is only checked where the pooled values change.
+/// within the band, or for the upper tail the paths that leave it, so that a small upper tail
+/// is not a difference from one; with ties (`z`) the band is only checked where the pooled
+/// values change.
 pub unsafe fn psmirnov_exact(call: &NativeCall<'_>) -> R<Sexp> {
     let q = real_values(call.arg(0))?;
     let m = values::as_integer_scalar(call.arg(1)).max(0) as usize;
@@ -355,6 +357,34 @@ pub unsafe fn psmirnov_exact(call: &NativeCall<'_>) -> R<Sexp> {
             };
             check(i, j) && difference >= bound
         };
+        if !lower_tail {
+            // `left[j]` is the probability that a random path to (i, j) has left the band.
+            let mut left = vec![0.0; n + 1];
+            for i in 0..=m {
+                for j in 0..=n {
+                    left[j] = if outside(i, j) {
+                        1.0
+                    } else if i == 0 && j == 0 {
+                        0.0
+                    } else {
+                        let total = (i + j) as f64;
+                        let from_above = if i > 0 {
+                            i as f64 / total * left[j]
+                        } else {
+                            0.0
+                        };
+                        let from_left = if j > 0 {
+                            j as f64 / total * left[j - 1]
+                        } else {
+                            0.0
+                        };
+                        from_above + from_left
+                    };
+                }
+            }
+            result.push(left[n]);
+            continue;
+        }
         // `u[j]` is the probability that a random path reaches (i, j) inside the band.
         let mut u = vec![0.0; n + 1];
         u[0] = 1.0;
@@ -372,8 +402,7 @@ pub unsafe fn psmirnov_exact(call: &NativeCall<'_>) -> R<Sexp> {
                 };
             }
         }
-        let below = u[n];
-        result.push(if lower_tail { below } else { 1.0 - below });
+        result.push(u[n]);
     }
     values::real_vector(&result)
 }

@@ -1,0 +1,21 @@
+# Matrix subscripts on a value of every type, which either has no dimensions or cannot be
+# subset.
+f <- function(e) tryCatch(print(e), error=function(e) cat("E:",conditionMessage(e),"|",deparse(conditionCall(e))[1],"| ", class(e)[1], "\n"))
+s <- quote(abc); e <- new.env()
+for (x in list(s, sin, mean, e, NULL, quote(a+b), pairlist(1,2), 1:3, list(1,2), quote(~a), expression(a,b))) { cat("--",typeof(x),"\n"); f(x[[1,2]]); f(x[[1,]]); f(x[[,1]]); f(x[[]]); f(x[[,,1]]); f(x[1,2]); f({y<-x;y[[1,2]]<-1;y}); f({y<-x;y[[1,]]<-1;y}); f({y<-x;y[[,1]]<-1;y}); f({y<-x;y[[]]<-1;y}); f({y<-x;y[1,2]<-1;y}) }
+m <- matrix(1:6,3)
+f(m[[9,]])
+f(m[[-1,]])
+f({m[[9,]]<-1L})
+f({m[[-1,]]<-1L})
+f({m[[0,]]<-1L})
+f({m[["a",]]<-1L})
+f({m[[NA,]]<-1L})
+f({m[[s,]]<-1L})
+f(m[[s,1]])
+f(m[[s,]])
+f(m[[,s]])
+f({m[[1,]]<-NULL})
+f({m[[1,]]<-1:2})
+f({m[[1,]]<-integer()})
+f({m[[1,]]<-sin})

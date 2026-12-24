@@ -1403,7 +1403,7 @@ impl Zone {
     /// a POSIXlt's `tzone`: the most recent of each kind the zone has used.
     fn abbreviations(&self) -> (String, String) {
         if let Some(abbreviation) = &self.unknown {
-            return (abbreviation.clone(), abbreviation.clone());
+            return (abbreviation.clone(), String::new());
         }
         let now = jiff::Timestamp::now();
         let current = self.rules.to_offset_info(now);
@@ -1446,7 +1446,11 @@ fn resolve_zone(tz: &str) -> Zone {
             unknown: None,
         };
     }
-    let found = jiff::tz::TimeZone::get(&name).or_else(|_| jiff::tz::TimeZone::posix(&name));
+    // A POSIX zone that names a daylight time without its rules follows the United States', as
+    // glibc reads it.
+    let found = jiff::tz::TimeZone::get(&name)
+        .or_else(|_| jiff::tz::TimeZone::posix(&name))
+        .or_else(|_| jiff::tz::TimeZone::posix(&format!("{name},M3.2.0,M11.1.0")));
     match found {
         Ok(rules) => Zone {
             rules,
@@ -2123,6 +2127,20 @@ fn posixlt_list<'s>(
             let mut copy = handles::shallow_duplicate(context, list)?;
             copy.set(context, index, whole);
             list = copy.finish();
+        }
+    }
+    // `balancePOSIXlt` returns a value marked balanced without reading its components.
+    if checks.numeric == 0 {
+        return Ok(list);
+    }
+    let name = handles::install_bytes(context, b"tzone")?;
+    let tzone = context.root(handles::get_attribute(context, list, name));
+    if tzone.r_type() != SexpType::Nil {
+        if tzone.r_type() != SexpType::String {
+            return Err(error("invalid 'attr(x, \"tzone\")'"));
+        }
+        if !matches!(handles::length(context, tzone), 1 | 3) {
+            return Err(error("attr(x, \"tzone\") should have length 1 or 3"));
         }
     }
     Ok(list)
@@ -3279,10 +3297,11 @@ unsafe fn do_strptime(call: &Call<'_>) -> R<Sexp> {
 }
 
 unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
+    let dates = crate::coerce::coerce_vector(call.arg(0), SexpType::Real)?;
     if call.arg(1).kind() != SexpType::String || length(call.arg(1)) != 1 {
         return Err(error("invalid 'tz' value"));
     }
-    let dates = crate::coerce::coerce_vector(call.arg(0), SexpType::Real)?;
+    crate::heap().root(dates);
     let seconds: Vec<f64> = values::reals(dates)
         .iter()
         .map(|&days| {
@@ -3298,7 +3317,7 @@ unsafe fn do_date_to_posixlt(call: &Call<'_>) -> R<Sexp> {
     // `tzone` attribute with `tz`, so `as.POSIXct` later reads that wall clock in `tz`.
     let tz = values::first_string(call.arg(1))
         .map(|text| text.into_owned())
-        .unwrap_or_else(|| "UTC".to_owned());
+        .unwrap_or_else(|| "NA".to_owned());
     let label = values::mkchar(&tz)?;
     let zones = result.element(9);
     for (index, &value) in seconds.iter().enumerate() {
@@ -5482,6 +5501,19 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
     if input == nil() {
         return Ok(nil());
     }
+    let single = |index: usize, name: &str| match call.arg(index) {
+        value if value.kind() == SexpType::String && length(value) == 1 => Ok(value),
+        _ => Err(error(format!("invalid '{name}' argument"))),
+    };
+    let from = values::string_at(single(1, "from")?, 0)
+        .unwrap_or("NA".into())
+        .into_owned();
+    let to = values::string_at(single(2, "to")?, 0)
+        .unwrap_or("NA".into())
+        .into_owned();
+    let substitute = values::string_at(single(3, "sub")?, 0).map(|text| text.into_owned());
+    let mark = values::require_flag(call.arg(4), "mark")?;
+    let to_raw = values::require_flag(call.arg(5), "toRaw")?;
     let from_list = input.kind() == SexpType::List;
     let convertible = if from_list {
         (0..length(input))
@@ -5494,19 +5526,6 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
             "'x' must be a character vector or a list of NULL or raw vectors",
         ));
     }
-    let single = |index: usize, name: &str| match call.arg(index) {
-        value if value.kind() == SexpType::String && length(value) == 1 => Ok(value),
-        _ => Err(error(format!("invalid '{name}' argument"))),
-    };
-    let from = values::string_at(single(1, "from")?, 0)
-        .unwrap_or_default()
-        .into_owned();
-    let to = values::string_at(single(2, "to")?, 0)
-        .unwrap_or_default()
-        .into_owned();
-    let substitute = values::string_at(single(3, "sub")?, 0).map(|text| text.into_owned());
-    let mark = values::require_flag(call.arg(4), "mark")?;
-    let to_raw = values::require_flag(call.arg(5), "toRaw")?;
     // As in GNU R, "" names the codeset of the current LC_CTYPE, so text that a C locale
     // cannot represent converts to NA; packages such as utf8 probe the locale this way.
     let system_name = |name: &str| -> String {
@@ -5573,10 +5592,7 @@ unsafe fn do_iconv(call: &Call<'_>) -> R<Sexp> {
             None => values::set_elt(result, index, values::na_string()),
         }
     }
-    // GNU R converts a duplicate of a character `x`, so names and other attributes survive.
-    if !from_list && !to_raw {
-        values::copy_attributes(input, result)?;
-    }
+    values::copy_attributes(input, result)?;
     Ok(result)
 }
 

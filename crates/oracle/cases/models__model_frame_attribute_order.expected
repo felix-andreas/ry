@@ -1,0 +1,8 @@
+[stdout]
+| [1] "names"     "class"     "row.names" "terms"    
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| c("names", "class", "row.names", "terms")

@@ -1,0 +1,55 @@
+[stdout]
+| [1] FALSE FALSE    NA
+| [1] TRUE TRUE   NA
+| [1]  TRUE FALSE    NA
+| [1] FALSE  TRUE    NA
+| [1] FALSE  TRUE    NA
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| [1] FALSE  TRUE  TRUE
+| [1]  TRUE FALSE FALSE
+| [1]  TRUE FALSE FALSE
+| [1] FALSE  TRUE  TRUE
+| [1] FALSE  TRUE  TRUE
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| [1]  TRUE FALSE    NA
+| [1] FALSE  TRUE    NA
+| [1] FALSE FALSE    NA
+| [1] TRUE TRUE   NA
+| [1] TRUE TRUE   NA
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| logical(0)
+| [1] TRUE
+| [1] FALSE
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| [1] 200
+| [1] 0
+| [1] 200
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 200L

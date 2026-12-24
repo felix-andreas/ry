@@ -128,6 +128,12 @@ Each has a pinned fixture that shows the wrong output.
 - **Assignment.** `x[{x <- obj; 1}] <- v` decides on dispatch before the subscript runs. `*tmp*` does not exist during the assignment. A replacement closure that keeps its `value` promise sees later changes.
 - **Small differences.** `environmentIsLocked(baseenv())` is `FALSE`; `tracemem()` reports nothing; `typeof(rep)`, `typeof(log)` and `typeof(round)` are "builtin"; `` lapply(list(1), `repeat`) `` loops forever; `list.files(pattern = NA_character_)` lists everything; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
 - **Parser.** ry accepts some text that GNU R rejects (`f(TRUE = 1)`, `a::b::c`), reads a raw string as an argument name or after `$` differently, and turns `'\ud800'` into U+FFFD without a warning. The fuzzer skips what `oracle::parser::known_difference` names; an entry leaves it with its fix.
+- **Left from the long fuzz run.** Each is one small cause:
+  - Values: `x["a", exact = FALSE]` on a vector and `intToBits(<double>)` are accepted; `rchisq(n, Inf, ncp = 1)` is `NaN`, not `Inf`; `dwilcox(1:3, Inf, 2)`; `D(expression(), "x")` is `NA`, not an error; `match(<POSIXlt>, NULL)` gives an `NA` per date, not per field; `rep(1L, <list>, 0L)` is refused.
+  - Text: no "unable to translate" warning from regex and `strsplit()`; `readChar()`, `scan()` and `parse()` of invalid UTF-8; `writeLines()` of a code point beyond Unicode's planes; `file(encoding = "UTF-8-BOM")`; names marked UTF-8 where GNU R's are native; `ignore.case` folds by full case mapping.
+  - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix, `print(max = 0)`.
+  - Messages: `KalmanForecast()`, `.difftime()` and `.POSIXlt()` without an argument, `strptime(<bytes>, NA)`, `[.numeric_version`.
+  - `ar(method = "burg")` of several series needs the routine `multi_burg`.
 - A native stats routine that runs out of memory ends the session (`fisher.test(simulate.p.value = TRUE, B = .Machine$integer.max)`).
 - `arima0` differs around the 11th digit (`stats__arima0`), and `pt(ncp =)` by a few ulp. `pgamma` loses up to 200 ulp for a large shape far above `x`.
 - A package's own calls into BLAS get buffers at other addresses modulo 16 than under GNU R, which moves last digits.

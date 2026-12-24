@@ -1559,6 +1559,6 @@ unsafe fn kind_phrase(value: Sexp) -> String {
     } else if value.kind() == SexpType::Record {
         format!("a ry {}", native_kind(value).type_name())
     } else {
-        format!("of type {}", value.kind().name())
+        format!("of type {}", crate::coerce::type_name(value))
     }
 }

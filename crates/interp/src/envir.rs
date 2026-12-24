@@ -10,11 +10,11 @@ use {
         handles::{
             self, Args, Binding, Bytecode, Cells, Chars, Closure, Cx, Elements, Environment,
             Expression, Gc, Integer, Language, List, Local, Logical, Owned, Pairlist, Promise,
-            Real, Str, StringFill, Symbol, Tagged, Value, safe, text_vector,
+            Real, Str, StringFill, Symbol, Tagged, Value, error_in, safe, text_vector,
         },
         interp,
         sort::collation_order,
-        unwind::{ArgumentReader, R, error, missing_argument},
+        unwind::{ArgumentReader, R, Unwind, error, missing_argument},
         values::{self, alloc, base_namespace, empty_env, global_env, length, nil, symbols},
     },
     heap::object::{NA_INTEGER, Sexp, SexpType, gp},
@@ -819,6 +819,7 @@ enum Mode {
     Any,
     Function,
     Numeric,
+    Object { s4: bool },
     Type(SexpType),
 }
 
@@ -828,7 +829,8 @@ fn parse_mode(name: &str) -> R<Mode> {
         "function" => Mode::Function,
         "numeric" => Mode::Numeric,
         "name" => Mode::Type(SexpType::Symbol),
-        "object" => Mode::Type(SexpType::Object),
+        "object" => Mode::Object { s4: false },
+        "S4" => Mode::Object { s4: true },
         name => {
             let kind = (0..SexpType::Free.code())
                 .filter_map(SexpType::from_code)
@@ -848,6 +850,7 @@ fn mode_matches(value: Local<'_>, mode: Mode) -> bool {
         Mode::Any => true,
         Mode::Function => values::is_function_type(value.r_type()),
         Mode::Numeric => matches!(value.r_type(), SexpType::Integer | SexpType::Real),
+        Mode::Object { s4 } => value.r_type() == SexpType::Object && handles::is_s4(value) == s4,
         Mode::Type(kind) => value.r_type() == kind,
     }
 }
@@ -1514,7 +1517,7 @@ pub fn environment_from<'s>(
                 .downcast::<Environment>()
                 .ok_or_else(|| error("internal error: list2env() returned no environment"))
         }
-        SexpType::Object if handles::is_s4(value) => {
+        SexpType::Object => {
             let data = handles::get_attribute(
                 context,
                 value,
@@ -3008,6 +3011,7 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     // writes in place, so `sys.call()` shows that call and a call `FUN` keeps shows the index
     // of the last element.
     let mut indexes: SmallVec<[Owned<'s, Integer>; 4]> = SmallVec::new();
+    let mut element_calls: SmallVec<[Local<'s>; 4]> = SmallVec::new();
     let mut tail = handles::chain(context, &constants, handles::null())?;
     let bracket2 = context.root(handles::symbol(|symbols| symbols.bracket2).value());
     let dots_symbol = handles::install_bytes(context, b"dots")?;
@@ -3029,8 +3033,13 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
         let element = handles::language(context, bracket2, element_items)?;
         tail = handles::cons(context, tags[position], element.value(), tail)?;
         indexes.push(index);
+        element_calls.push(element.value());
     }
     indexes.reverse();
+    element_calls.reverse();
+    // A closure can see the code of its arguments, as `substitute()` and the column names of
+    // `data.frame()` do.
+    let shows_code = function.r_type() == SexpType::Closure;
     let applied = handles::language(context, function, tail)?.value();
     let mut result = context.alloc::<List>(longest)?;
     for index in 0..longest {
@@ -3060,6 +3069,12 @@ fn do_mapply<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                     handles::apply(context, handles::null(), subset2, &subset_arguments, caller)?
                 } else {
                     list_element(context, list, at)?
+                };
+                let value = if shows_code {
+                    let code = outer.pass(element_calls[position]);
+                    handles::forced_promise(context, code, value)?.value()
+                } else {
+                    value
                 };
                 items.push(Tagged {
                     tag: outer.pass(tags[position]),
@@ -3635,14 +3650,23 @@ fn cell_items<'s>(context: &Cx<'s>, list: Local<'s>) -> SmallVec<[Tagged<'s>; 8]
     items
 }
 
-/// The symbol a side of `::` names: a symbol as written, or a one-element string.
-fn colon_symbol<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Local<'s, Symbol>> {
+/// The symbol a side of `::` names: a symbol as written, or a character vector's first string.
+fn colon_symbol<'s>(context: &mut Cx<'s>, value: Local<'s>) -> R<Option<Local<'s, Symbol>>> {
     if let Some(symbol) = value.downcast::<Symbol>() {
-        return Ok(symbol);
+        return Ok(Some(symbol));
     }
     match handles::dense::<Str>(context, value)? {
-        Some(name) if name.len() == 1 => handles::install_element(context, name, 0),
-        _ => Err(error("bad namespace name")),
+        Some(name) if !name.is_empty() => handles::install_element(context, name, 0).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The error for a side of `::` that names nothing, which only `:::` attributes to its call.
+fn colon_error(arguments: &Args<'_, '_>, exported: bool, message: &str) -> Unwind {
+    if exported {
+        error_in(handles::null(), message)
+    } else {
+        arguments.error(message)
     }
 }
 
@@ -3662,22 +3686,31 @@ fn namespace_value<'s>(
     arguments: &Args<'_, 's>,
     exported: bool,
 ) -> R<Local<'s>> {
-    let package = colon_symbol(context, arguments.value(0))?;
-    let symbol = colon_symbol(context, arguments.value(1))?;
+    let Some(package) = colon_symbol(context, arguments.value(0))? else {
+        return Err(colon_error(arguments, exported, "bad namespace name"));
+    };
+    let Some(symbol) = colon_symbol(context, arguments.value(1))? else {
+        namespace_of(context, package.value())?;
+        return Err(colon_error(arguments, exported, "bad variable name"));
+    };
     namespace_lookup(context, package.value(), symbol, exported)
 }
 
 /// `getNamespaceValue(ns, name, exported)`.
 fn do_get_namespace_value<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let package = arguments.value(0);
-    if package.downcast::<Environment>().is_none() {
-        colon_symbol(context, package)?;
-    }
-    let name = match handles::dense::<Str>(context, arguments.value(1))? {
-        Some(name) if name.len() == 1 => name,
-        _ => return Err(error("invalid 'name' argument")),
+    let named = match package.downcast::<Environment>() {
+        Some(environment) => is_namespace_environment(context, environment.value().read(context)),
+        None => colon_symbol(context, package)?.is_some(),
     };
-    let symbol = handles::install_element(context, name, 0)?;
+    if !named {
+        return Err(error_in(handles::null(), "bad namespace name"));
+    }
+    let Some(symbol) = colon_symbol(context, arguments.value(1))? else {
+        // The package loads before the name is read.
+        namespace_of(context, package)?;
+        return Err(error_in(handles::null(), "bad variable name"));
+    };
     let exported = handles::logical_scalar(context, arguments.value(2)) == 1;
     namespace_lookup(context, package, symbol, exported)
 }
@@ -3767,25 +3800,14 @@ fn namespace_lookup<'s>(
     symbol: Local<'s, Symbol>,
     exported: bool,
 ) -> R<Local<'s>> {
-    let base = handles::base_namespace();
-    let namespace = match package.downcast::<Environment>() {
-        Some(namespace) => namespace,
-        None => match package_symbol(context, package)? {
-            Some(name) if name.is(handles::symbol(|symbols| symbols.base)) => base,
-            Some(name) => match loaded_namespace(context, name)? {
-                Some(namespace) => namespace,
-                None => load_namespace(context, package, Some(name))?,
-            },
-            None => load_namespace(context, package, None)?,
-        },
-    };
+    let namespace = namespace_of(context, package)?;
     let not_found = |context: &Cx<'_>| {
         error(format!(
             "object '{}' not found",
             symbol_text(context, symbol)
         ))
     };
-    if namespace.is(base) || !exported {
+    if namespace.is(handles::base_namespace()) || !exported {
         return match eval::frame_content(context, namespace, symbol)? {
             Some(value) => handles::force(context, value),
             None => Err(not_found(context)),
@@ -3826,10 +3848,30 @@ fn namespace_lookup<'s>(
             .map(|package| symbol_text(context, package))
             .unwrap_or_default(),
     };
-    Err(error(format!(
-        "'{}' is not an exported object from 'namespace:{package_name}'",
-        symbol_text(context, symbol)
-    )))
+    Err(error_in(
+        handles::null(),
+        format!(
+            "'{}' is not an exported object from 'namespace:{package_name}'",
+            symbol_text(context, symbol)
+        ),
+    ))
+}
+
+/// The namespace `package` is or names, loaded if it is not yet.
+fn namespace_of<'s>(context: &mut Cx<'s>, package: Local<'s>) -> R<Local<'s, Environment>> {
+    if let Some(namespace) = package.downcast::<Environment>() {
+        return Ok(namespace);
+    }
+    match package_symbol(context, package)? {
+        Some(name) if name.is(handles::symbol(|symbols| symbols.base)) => {
+            Ok(handles::base_namespace())
+        }
+        Some(name) => match loaded_namespace(context, name)? {
+            Some(namespace) => Ok(namespace),
+            None => load_namespace(context, package, Some(name)),
+        },
+        None => load_namespace(context, package, None),
+    }
 }
 
 /// The entry for `symbol` in the table `field` (`exports` or `lazydata`) of a namespace's

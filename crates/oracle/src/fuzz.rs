@@ -1400,7 +1400,7 @@ pub fn compare_engines(
     let mut divergences = Vec::new();
     let mut unavailable = Vec::new();
     for engine in engines {
-        match engine.run(path) {
+        match engine.run_after(path, reference_outcome) {
             Ok(outcome) => {
                 if let Some(detail) = diff(
                     &reference.name(),

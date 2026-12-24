@@ -287,7 +287,7 @@ pub fn reduce_divergence(
     if let Some(error) = parse_error(&reference_outcome) {
         return Err(ReduceError::Reference(error.to_string()));
     }
-    let outcome = engine.run(&path);
+    let outcome = engine.run_after(&path, &reference_outcome);
     if let Err(EngineError::Unavailable(reason)) = &outcome {
         return Err(ReduceError::Unavailable(reason.clone()));
     }
@@ -310,13 +310,14 @@ pub fn reduce_divergence(
             Err(_) => None,
         };
         Ok(if engine_first {
-            let outcome = engine.run(&path);
+            let outcome = engine.run_after(&path, &reference_outcome);
             signature(&Outcome::default(), &outcome).as_ref() == Some(&wanted)
                 && reference_runs().is_some()
         } else {
             match reference_runs() {
                 Some(reference_outcome) => {
-                    signature(&reference_outcome, &engine.run(&path)).as_ref() == Some(&wanted)
+                    let outcome = engine.run_after(&path, &reference_outcome);
+                    signature(&reference_outcome, &outcome).as_ref() == Some(&wanted)
                 }
                 None => false,
             }

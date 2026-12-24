@@ -29,6 +29,7 @@ use {
     ::syntax::is_letter,
     fancy_regex::{Regex, RegexBuilder},
     heap::{
+        HeapError,
         object::{NA_INTEGER, NA_LOGICAL, Sexp, SexpType, gp, is_na_real},
         strings::Encoding,
     },
@@ -419,7 +420,7 @@ fn do_nchar<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> 
         handles::copy_shape(context, x, &mut result)?;
     } else {
         let names = handles::names_of(context, x)?;
-        if names.r_type() != SexpType::Nil {
+        if names.r_type() != SexpType::Nil && x.r_type() != SexpType::Language {
             handles::set_attribute_named(context, &mut result, "names", names)?;
         }
     }
@@ -495,23 +496,26 @@ fn do_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                 continue;
             }
             // The intern table marks ASCII strings, whose characters are bytes, so the span
-            // needs no decoding; neither does a string of bytes.
+            // needs no decoding; neither do Latin-1 strings and strings of bytes.
             let ascii = chars.has_mark(gp::ASCII);
-            if ascii || handles::encoding(chars) == Encoding::Bytes {
+            let encoding = if ascii {
+                Encoding::Native
+            } else {
+                handles::encoding(chars)
+            };
+            if ascii || matches!(encoding, Encoding::Bytes | Encoding::Latin1) {
                 let length = chars.bytes().len();
                 let first = (start.max(1) as usize - 1).min(length);
                 let last = (stop.max(0) as usize).min(length).max(first);
                 if ascii && first == 0 && last == length {
                     result.push(context, chars);
                 } else {
-                    let encoding = if ascii {
-                        Encoding::Native
-                    } else {
-                        Encoding::Bytes
-                    };
                     result.push_part(context, text, index, first..last, encoding)?;
                 }
                 continue;
+            }
+            if start.max(1) <= stop {
+                check_characters(chars, index, stop as usize)?;
             }
             // The span is copied out because making its string allocates, which the text,
             // borrowed from the heap, cannot outlive.
@@ -596,10 +600,20 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
             handles::set_bytes(context, &mut result, index, &edited, Encoding::Bytes)?;
             continue;
         }
+        let first = i64::from(start).max(1);
+        if first <= i64::from(stop) && first <= chars.bytes().len() as i64 {
+            check_characters(chars, index, stop as usize)?;
+            let replaced =
+                i64::from(stop).min(handles::text(chars).chars().count() as i64) - first + 1;
+            if let Some(rest) = undecodable(replacement.bytes(), replaced.max(0) as usize)
+                && encoding_is_utf8(replacement)
+            {
+                return Err(crate::connections::invalid_multibyte(rest));
+            }
+        }
         let current = handles::text(chars);
         let replacement = handles::text(replacement);
         let length_in_chars = current.chars().count() as i64;
-        let first = i64::from(start).max(1);
         let last = i64::from(stop)
             .min(length_in_chars)
             .min(first + replacement.chars().count() as i64 - 1);
@@ -635,6 +649,49 @@ fn do_set_substr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<
         }
     }
     Ok(result.finish().value())
+}
+
+/// Refuses a string whose first `characters` characters are not all valid UTF-8, as GNU R's
+/// walk to the end of a substring does. It checks a string marked as UTF-8 whole.
+fn check_characters(chars: Gc<'_, Chars>, index: usize, characters: usize) -> R<()> {
+    if !encoding_is_utf8(chars) {
+        return Ok(());
+    }
+    let marked = handles::encoding(chars) == Encoding::Utf8;
+    if marked {
+        return match std::str::from_utf8(chars.bytes()) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(error(format!(
+                "invalid multibyte string, element {}",
+                index + 1
+            ))),
+        };
+    }
+    match undecodable(chars.bytes(), characters) {
+        None => Ok(()),
+        Some(rest) => Err(crate::connections::invalid_multibyte(rest)),
+    }
+}
+
+fn encoding_is_utf8(chars: Gc<'_, Chars>) -> bool {
+    matches!(handles::encoding(chars), Encoding::Native | Encoding::Utf8)
+}
+
+/// The rest of `bytes` from the first sequence among its first `characters` characters that is
+/// not a UTF-8 character.
+fn undecodable(bytes: &[u8], characters: usize) -> Option<&[u8]> {
+    if std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    let mut position = 0;
+    for _ in 0..characters {
+        let rest = bytes.get(position..).filter(|rest| !rest.is_empty())?;
+        match crate::connections::multibyte_length(rest) {
+            Some(length) => position += length,
+            None => return Some(rest),
+        }
+    }
+    None
 }
 
 /// The byte range of characters `start..=stop` (1-based, clamped to the text).
@@ -892,6 +949,10 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
         )));
     }
     handles::refuse_bytes(context, formats.value())?;
+    let format_count = formats.len();
+    if format_count == 0 {
+        return Ok(context.alloc::<Str>(0)?.finish().value());
+    }
     let mut arguments: SmallVec<[FormatArgument<'s>; 8]> = SmallVec::new();
     for position in 1..call.len() {
         if let Some(text) = handles::dense::<Str>(context, call.value(position))? {
@@ -901,6 +962,9 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
     for position in 1..call.len() {
         let value = call.value(position);
         let kind = value.r_type();
+        if handles::length(context, value) == 0 {
+            return Ok(context.alloc::<Str>(0)?.finish().value());
+        }
         if matches!(kind, SexpType::Symbol | SexpType::Language) {
             return Err(error(format!(
                 "invalid type of argument[{position}]: '{}'",
@@ -922,10 +986,6 @@ fn do_sprintf<'s>(context: &mut Cx<'s>, call: &Args<'_, 's>) -> R<Local<'s>> {
             length: handles::length(context, value),
             text: None,
         });
-    }
-    let format_count = formats.len();
-    if format_count == 0 || arguments.iter().any(|argument| argument.length == 0) {
-        return Ok(context.alloc::<Str>(0)?.finish().value());
     }
     with_text_buffer(|format_text| format_call(context, call, formats, &mut arguments, format_text))
 }
@@ -1797,16 +1857,52 @@ fn single_char(mut mapped: impl Iterator<Item = char>, fallback: char) -> char {
 }
 
 fn do_chartr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
-    let old = expand_character_ranges(&translation_spec(context, arguments.value(0), "old")?);
-    let new = expand_character_ranges(&translation_spec(context, arguments.value(1), "new")?);
+    let old = translation_spec(context, arguments.value(0), "old")?;
+    let new = translation_spec(context, arguments.value(1), "new")?;
     let x = arguments.value(2);
+    let text = handles::dense::<Str>(context, x)?;
+    // One string marked as UTF-8 makes GNU R decode all of them with `utf8towcs`, whose error
+    // shows the string.
+    let marked = [Some(old), Some(new), text]
+        .iter()
+        .flatten()
+        .any(|strings| {
+            strings
+                .iter(context)
+                .any(|chars| handles::encoding(chars) == Encoding::Utf8)
+        });
+    let check = |chars: Gc<'_, Chars>, message: &str| {
+        if handles::is_na(chars)
+            || !encoding_is_utf8(chars)
+            || undecodable(chars.bytes(), usize::MAX).is_none()
+        {
+            return Ok(());
+        }
+        if !marked {
+            return Err(error(message));
+        }
+        let mut message = b"invalid input '".to_vec();
+        message.extend_from_slice(chars.bytes());
+        message.extend_from_slice(b"' in 'utf8towcs'");
+        Err(crate::conditions::c_error(&message))
+    };
+    check(old.get(context, 0), "invalid multibyte string 'old'")?;
+    check(new.get(context, 0), "invalid multibyte string 'new'")?;
+    let old = expand_character_ranges(&handles::text(old.get(context, 0)));
+    let new = expand_character_ranges(&handles::text(new.get(context, 0)));
     if old.len() > new.len() {
         return Err(error("'old' is longer than 'new'"));
     }
-    let Some(text) = handles::dense::<Str>(context, x)? else {
+    let Some(text) = text else {
         return Err(error("invalid 'x' argument"));
     };
     handles::refuse_bytes(context, text.value())?;
+    for (index, chars) in text.iter(context).enumerate() {
+        check(
+            chars,
+            &format!("invalid input multibyte string {}", index + 1),
+        )?;
+    }
     map_strings(context, x, text, |text| {
         Some(
             text.chars()
@@ -1822,9 +1918,10 @@ fn do_chartr<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
     })
 }
 
-fn translation_spec(context: &mut Cx<'_>, value: Local<'_>, what: &str) -> R<String> {
-    match handles::first_string(context, value) {
-        Some(text) if value.r_type() == SexpType::String => Ok(text.into_owned()),
+/// The `old` or `new` argument of `chartr`, whose first element is the specification.
+fn translation_spec<'s>(context: &mut Cx<'s>, value: Local<'s>, what: &str) -> R<Local<'s, Str>> {
+    match handles::dense::<Str>(context, value)? {
+        Some(spec) if !spec.is_empty() && !handles::is_na(spec.get(context, 0)) => Ok(spec),
         _ => Err(error(format!("invalid '{what}' argument"))),
     }
 }
@@ -1875,9 +1972,21 @@ fn do_strtrim<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>
         }
         let limit = widths.as_slice(context)[index % widths.len()] as usize;
         let current = handles::text(chars);
+        // An invalid sequence starts at the same place in the text, which escapes its bytes.
+        let invalid = if encoding_is_utf8(chars) {
+            undecodable(chars.bytes(), usize::MAX)
+        } else {
+            None
+        };
+        let valid_up_to = invalid.map_or(usize::MAX, |rest| chars.bytes().len() - rest.len());
         let mut used = 0;
         let mut end = current.len();
         for (offset, character) in current.char_indices() {
+            if offset == valid_up_to
+                && let Some(rest) = invalid
+            {
+                return Err(crate::connections::invalid_multibyte(rest));
+            }
             used += display_width(character.encode_utf8(&mut [0; 4]));
             if used > limit {
                 end = offset;
@@ -2616,17 +2725,11 @@ fn do_raw_to_char<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local
             .map_or(0, |last| last + 1);
         let bytes = &bytes[..end];
         if bytes.contains(&0) {
-            let shown: String = bytes
-                .iter()
-                .map(|&byte| {
-                    if byte == 0 {
-                        "\\0".to_owned()
-                    } else {
-                        (byte as char).to_string()
-                    }
-                })
-                .collect();
-            return Err(error(format!("embedded nul in string: '{shown}'")));
+            return Err(HeapError::EmbeddedNul {
+                bytes: bytes.to_vec(),
+                encoding: Encoding::Native,
+            }
+            .into());
         }
         end
     };
@@ -2658,13 +2761,28 @@ fn do_pmatch<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>>
                 used[position / 64] |= 1 << (position % 64);
             }
         };
+        // GNU R looks up long arguments in a hash table that holds the first position of each
+        // text, so a repeated entry of a long table never matches exactly.
+        let first_positions = (targets.len() > 100 && table.len() > 100).then(|| {
+            let mut positions = FxHashMap::default();
+            for (position, entry) in table.iter().enumerate() {
+                positions.entry(entry.as_ref()).or_insert(position);
+            }
+            positions
+        });
         for (target, slot) in targets.iter().zip(matched.iter_mut()) {
             if target.is_empty() {
                 continue;
             }
-            if let Some(position) = (0..table.len())
-                .find(|&position| is_free(&used, position) && table[position] == *target)
-            {
+            let position = match &first_positions {
+                Some(positions) => positions
+                    .get(target.as_ref())
+                    .copied()
+                    .filter(|&position| is_free(&used, position)),
+                None => (0..table.len())
+                    .find(|&position| is_free(&used, position) && table[position] == *target),
+            };
+            if let Some(position) = position {
                 claim(&mut used, slot, position);
             }
         }
@@ -2776,6 +2894,10 @@ fn grep<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, logical: bool) -> R<
                 let mut result = context.alloc::<Str>(count)?;
                 for index in 0..count {
                     result.set(context, index, handles::na());
+                }
+                let names = handles::names_attribute(context, arguments.value(1));
+                if names.r_type() != SexpType::Nil {
+                    handles::set_attribute_named(context, &mut result, "names", names)?;
                 }
                 Ok(result.finish().value())
             }

@@ -810,7 +810,7 @@ pub enum HeapError {
     UnprotectUnderflow { available: usize, requested: usize },
     UnprotectPointerNotFound,
     ReprotectIndex { available: usize, index: usize },
-    EmbeddedNul { text: String },
+    EmbeddedNul { bytes: Vec<u8>, encoding: Encoding },
     StringTooLong,
     SymbolTooLong,
     EmptySymbol,
@@ -864,9 +864,11 @@ impl fmt::Display for HeapError {
                 formatter,
                 "R_Reprotect: only {available} protected items, can't reprotect index {index}"
             ),
-            HeapError::EmbeddedNul { text } => {
-                write!(formatter, "embedded nul in string: '{text}'")
-            }
+            HeapError::EmbeddedNul { bytes, .. } => write!(
+                formatter,
+                "embedded nul in string: '{}'",
+                String::from_utf8_lossy(bytes).replace('\0', "\\0")
+            ),
             HeapError::StringTooLong => {
                 write!(formatter, "R character strings are limited to 2^31-1 bytes")
             }
@@ -2004,8 +2006,10 @@ impl Heap {
         }
         let scan = strings::scan(bytes);
         if scan.any_nul {
-            let text = String::from_utf8_lossy(bytes).replace('\0', "\\0");
-            return Err(HeapError::EmbeddedNul { text });
+            return Err(HeapError::EmbeddedNul {
+                bytes: bytes.to_vec(),
+                encoding,
+            });
         }
         let bits = if scan.ascii {
             gp::ASCII

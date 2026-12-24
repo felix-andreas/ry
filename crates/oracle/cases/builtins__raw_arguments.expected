@@ -1,0 +1,50 @@
+[stdout]
+| [1] 10
+| E: invalid 'length' argument | vector("integer", as.raw(2)) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | sample.int(as.raw(1)) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | rnorm(as.raw(2), 0, 0) 
+| E: non-numeric argument to binary operator | digits + 1L 
+| [1] "1.00"
+| [1] 1
+| eval(expression, globalenv())
+| [1] 4 6
+| E: unimplemented type 'raw' in 'asReal'
+|  | solve.default(diag(2), tol = as.raw(1)) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | Sys.sleep(as.raw(0)) 
+| E: 'sep' must be a character string | make.unique("a", as.raw(1)) 
+| [1] "ab"
+| [1] 2 1
+| E: 'decreasing' must be a length-1 logical vector.
+| Did you intend to set 'partial'? | sort(2:1, decreasing = as.raw(1)) 
+| [1] 1 2 2
+| [1] 1 2 2
+| E: invalid 'length' argument | vector("integer", list(2)) 
+| [1] 0 0
+| W: NAs introduced by coercion | rep_len(1:2, "a") 
+| E: invalid 'length.out' value | rep_len(1:2, "a") 
+| E: 'arg' must be NULL or a character vector | match.arg(ties.method) 
+| [1] 1 2
+| E: non-numeric matrix extent | matrix(1:4, as.raw(2)) 
+|      [,1] [,2]
+| [1,]    1    0
+| [2,]    0    1
+| E: non-numeric argument to mathematical function | round(1.234, as.raw(1)) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| E: unimplemented type 'raw' in 'asReal'
+|  | print(e) 
+| E: non-numeric argument to binary operator | del/by 
+| E: invalid 'n' - must be numeric, possibly NA. | head.default(1:3, as.raw(1)) 
+| E: 'a' and 'b' must have the same type | bitwAnd(1L, as.raw(1)) 
+| E: 'bin' must be numeric or a factor | tabulate(as.raw(1:2)) 
+| E: non-numeric argument to binary operator | breaks + 1 
+| E: non-numeric argument to mathematical function | psigamma(1, as.raw(1)) 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

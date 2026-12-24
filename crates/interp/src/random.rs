@@ -883,6 +883,9 @@ unsafe fn do_rng_kind(call: &Call<'_>) -> R<Sexp> {
 /// `.Internal(sample(n, size, replace, prob))`: indices into `1..=n`.
 unsafe fn do_sample(call: &Call<'_>) -> R<Sexp> {
     let (population, size, replace, prob) = (call.arg(0), call.arg(1), call.arg(2), call.arg(3));
+    if population.kind() == SexpType::Raw {
+        return Err(error("unimplemented type 'raw' in 'asReal'\n"));
+    }
     if length(size) != 1 {
         return Err(error("invalid 'size' argument"));
     }

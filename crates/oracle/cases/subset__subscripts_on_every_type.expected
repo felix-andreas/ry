@@ -1,0 +1,154 @@
+[stdout]
+| -- symbol 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: object of type 'symbol' is not subsettable | x[[]] |  notSubsettableError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: object of type 'symbol' is not subsettable | x[1, 2] |  notSubsettableError 
+| E: object of type 'symbol' is not subsettable | y[[1, 2]] <- 1 |  notSubsettableError 
+| E: object of type 'symbol' is not subsettable | y[[1, ]] <- 1 |  notSubsettableError 
+| E: object of type 'symbol' is not subsettable | y[[, 1]] <- 1 |  notSubsettableError 
+| E: object of type 'symbol' is not subsettable | y[[]] <- 1 |  notSubsettableError 
+| E: object of type 'symbol' is not subsettable | y[1, 2] <- 1 |  notSubsettableError 
+| -- builtin 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: object of type 'builtin' is not subsettable | x[[]] |  notSubsettableError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: object of type 'builtin' is not subsettable | x[1, 2] |  notSubsettableError 
+| E: object of type 'builtin' is not subsettable | y[[1, 2]] <- 1 |  notSubsettableError 
+| E: object of type 'builtin' is not subsettable | y[[1, ]] <- 1 |  notSubsettableError 
+| E: object of type 'builtin' is not subsettable | y[[, 1]] <- 1 |  notSubsettableError 
+| E: object of type 'builtin' is not subsettable | y[[]] <- 1 |  notSubsettableError 
+| E: object of type 'builtin' is not subsettable | y[1, 2] <- 1 |  notSubsettableError 
+| -- closure 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: object of type 'closure' is not subsettable | x[[]] |  notSubsettableError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: object of type 'closure' is not subsettable | x[1, 2] |  notSubsettableError 
+| E: object of type 'closure' is not subsettable | y[[1, 2]] <- 1 |  notSubsettableError 
+| E: object of type 'closure' is not subsettable | y[[1, ]] <- 1 |  notSubsettableError 
+| E: object of type 'closure' is not subsettable | y[[, 1]] <- 1 |  notSubsettableError 
+| E: object of type 'closure' is not subsettable | y[[]] <- 1 |  notSubsettableError 
+| E: object of type 'closure' is not subsettable | y[1, 2] <- 1 |  notSubsettableError 
+| -- environment 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: wrong arguments for subsetting an environment | x[[]] |  simpleError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: object of type 'environment' is not subsettable | x[1, 2] |  notSubsettableError 
+| E: wrong args for environment subassignment | y[[1, 2]] <- 1 |  simpleError 
+| E: wrong args for environment subassignment | y[[1, ]] <- 1 |  simpleError 
+| E: wrong args for environment subassignment | y[[, 1]] <- 1 |  simpleError 
+| E: wrong args for environment subassignment | y[[]] <- 1 |  simpleError 
+| E: object of type 'environment' is not subsettable | y[1, 2] <- 1 |  notSubsettableError 
+| -- NULL 
+| NULL
+| NULL
+| E: missing subscript | x[[, 1]] |  MissingSubscriptError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: missing subscript | x[[, , 1]] |  MissingSubscriptError 
+| NULL
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: missing subscript | y[[, 1]] <- 1 |  MissingSubscriptError 
+| E: missing subscript | y[[]] <- 1 |  MissingSubscriptError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- language 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[, 1]] <- 1 |  simpleError 
+| E: invalid subscript in list assign | y[[]] <- 1 |  simpleError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- pairlist 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[, 1]] <- 1 |  simpleError 
+| E: invalid subscript in list assign | y[[]] <- 1 |  simpleError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- integer 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: missing subscript | y[[, 1]] <- 1 |  MissingSubscriptError 
+| E: missing subscript | y[[]] <- 1 |  MissingSubscriptError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- list 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: missing subscript | y[[, 1]] <- 1 |  MissingSubscriptError 
+| E: missing subscript | y[[]] <- 1 |  MissingSubscriptError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- language 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[, 1]] <- 1 |  simpleError 
+| E: invalid subscript in list assign | y[[]] <- 1 |  simpleError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| -- expression 
+| E: incorrect number of subscripts | x[[1, 2]] |  simpleError 
+| E: incorrect number of subscripts | x[[1, ]] |  simpleError 
+| E: incorrect number of subscripts | x[[, 1]] |  simpleError 
+| E: missing subscript | x[[]] |  MissingSubscriptError 
+| E: incorrect number of subscripts | x[[, , 1]] |  simpleError 
+| E: incorrect number of dimensions | x[1, 2] |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, 2]] <- 1 |  simpleError 
+| E: [[ ]] improper number of subscripts | y[[1, ]] <- 1 |  simpleError 
+| E: missing subscript | y[[, 1]] <- 1 |  MissingSubscriptError 
+| E: missing subscript | y[[]] <- 1 |  MissingSubscriptError 
+| E: incorrect number of subscripts on matrix | y[1, 2] <- 1 |  simpleError 
+| E: subscript out of bounds | m[[9, ]] |  subscriptOutOfBoundsError 
+| E: invalid negative subscript in get1index <real> | m[[-1, ]] |  simpleError 
+| E: [[ ]] subscript out of bounds | m[[9, ]] <- 1L |  subscriptOutOfBoundsError 
+| E: invalid negative subscript in get1index <real> | `[[<-`(`*tmp*`, -1, , value = 1L) |  simpleError 
+| E: attempt to select less than one element in get1index <real> | `[[<-`(`*tmp*`, 0, , value = 1L) |  simpleError 
+| E: [[ ]] subscript out of bounds | m[["a", ]] <- 1L |  subscriptOutOfBoundsError 
+| E: [[ ]] subscript out of bounds | m[[NA, ]] <- 1L |  subscriptOutOfBoundsError 
+| E: [[ ]] subscript out of bounds | m[[s, ]] <- 1L |  subscriptOutOfBoundsError 
+| E: subscript out of bounds | m[[s, 1]] |  subscriptOutOfBoundsError 
+| E: subscript out of bounds | m[[s, ]] |  subscriptOutOfBoundsError 
+| E: missing subscript | m[[, s]] |  MissingSubscriptError 
+| E: replacement has length zero | m[[1, ]] <- NULL |  simpleError 
+| E: more elements supplied than there are to replace | m[[1, ]] <- 1:2 |  simpleError 
+| E: replacement has length zero | m[[1, ]] <- integer() |  simpleError 
+| E: long vectors not supported yet: subassign.c:1861 | m[[1, ]] <- sin |  simpleError 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL
