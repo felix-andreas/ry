@@ -70,6 +70,8 @@ Leads to fold into the rework:
 
 Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
 
+- **`n <- 5` at top level becomes an `I64`** in a file that uses ry syntax anywhere, so `seq_len(n)` fails at run time and `ry check` is silent. Untyped top-level code must keep R's types. First, because it breaks plain R code.
+- **An R argument that stays lazy drops the callee to the interpreter silently**, as `f(g(1))` from R code where `f` runs other code before it reads the parameter. `RY_TYPED_LOG=1` names it and `ry check` does not.
 - **A conversion passed inline drops the typed callee to the interpreter**, 40x slower: `prefix(List.from_r(x), size)`. Force such arguments in order at the boundary. Where a call cannot be compiled, `ry check` says so at the call.
 - **A small DataFrame pipeline costs 17x base R** (filter, group, sum and sort over 500 rows: 0.35 ms against 0.02 ms for `rowsum`). Target: 2x.
 - Accepted, then wrong at run time: an expression bound to a name or returned from a function is not checked where a verb uses it, and the result of `DataFrame.pivot` passes as any table type.

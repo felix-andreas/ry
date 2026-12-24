@@ -15,15 +15,15 @@ file ry.toml
 file calls.R
 | double_it <- function(x: F64, by: F64) -> F64 if (by > 0.0) x * by else x
 | y <- 2.0
-| print(double_it(Num.from_r(sqrt(y)), 2.0))
+| print(double_it(Num.from_r(sqrt(y)) + 1.0, 2.0))
 | print(double_it(y, 2.0))
 
 env RY_TYPED_LOG 1
 run ry run --runtime ry calls.R
 expect exit 0
-expect stdout "2.828427"
+expect stdout "4.828427"
 expect stdout "[1] 4"
-expect stderr "typed: `double_it` runs in the interpreter: argument 1 is `Num.from_r(sqrt(y))`, which R code wrote"
+expect stderr "typed: `double_it` runs in the interpreter: argument 1 is `Num.from_r(sqrt(y)) + 1`, which R code wrote"
 expect stderr lacks "recorded no reason"
 
 # The native tier reads ahead an argument that runs no R code: constants, variables, arithmetic,

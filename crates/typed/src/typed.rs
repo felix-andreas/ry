@@ -1142,6 +1142,11 @@ unsafe fn generate(params: &[Type], lowered: Lowered, linker: Linker) -> Result<
     }
     std::mem::forget(lowered.r_calls);
     let mut speculations = lowered.speculations;
+    // A body lowered into this code has no code of its own that keeps its closure. Were the
+    // closure freed after a rebinding, another one at its address would pass for it.
+    for speculation in &speculations {
+        heap.add_global_root(speculation.function);
+    }
     speculations.extend(linker.speculations);
     let epoch = earliest(lowered.any_tag.as_ref().map(|any| any.epoch), linker.epoch);
     Ok(Compiled {

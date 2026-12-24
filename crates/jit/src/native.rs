@@ -43,7 +43,8 @@ use {
             PROMISE_INTERRUPTED, PROMISE_SEEN, PendingName, is_reference, peek_variable,
             pending_name, reference_variable, settle_unforced,
         },
-        records, values,
+        handles::{self, Gc},
+        own_arguments, records, values,
     },
     rustc_hash::{FxHashMap, FxHashSet},
     smallvec::SmallVec,
@@ -3246,19 +3247,29 @@ unsafe fn gather_values(
 }
 
 /// Forces the promises [`gather`] could not read, at the native entry of the call `typed`, when
-/// forcing them first is what the interpreter would do: the body reads its parameters in an
-/// order ([`leading_reads`]) whose prefix up to the last of these promises runs nothing else and
-/// covers every one of them. Then the call binds its arguments in a frame of its own, runs the
-/// entry checks of the arguments that are values, as the interpreter does before the body, and
-/// forces the promises of that prefix in order, so their code runs where R would run it, under
-/// the call's frame. `None` declines the call, which the interpreter then runs.
+/// forcing them first is what the interpreter would do. It computes the arguments written in ry
+/// at the call ([`own_arguments::compute`]), and the others may go first when the body reads its
+/// parameters in an order ([`leading_reads`]) whose prefix up to the last of them runs nothing
+/// else and covers every one of them. The call binds its arguments in a frame of its own, runs
+/// the entry checks, as the interpreter does before the body, and forces the promises of that
+/// prefix in order, so their code runs where R would run it, under the call's frame. `None` declines the call, which the interpreter then runs.
 unsafe fn force_read_first(typed: &TypedCall<'_>, unread: &Unread) -> Option<R<()>> {
     let function = typed.function;
     let walk = leading_reads(function);
     let reads = &walk.positions;
-    // The reads up to the last of the promises, or none when the body may not read one first.
-    let prefix = unread
-        .positions
+    // The entry checks compute an argument that is written in ry, whatever the body reads first.
+    let lazy: SmallVec<[u32; 2]> = unread
+        .promised
+        .iter()
+        .filter(|(position, _, promise)| {
+            unread.positions.contains(position)
+                && !handles::reading(|context| own_arguments::is_own(context, Gc::adopt(*promise)))
+        })
+        .map(|&(position, ..)| position)
+        .collect();
+    // The reads up to the last of the lazy promises, or none when the body may not read one
+    // first.
+    let prefix = lazy
         .iter()
         .map(|position| reads.iter().position(|read| read == position))
         .try_fold(0, |end, index| Some(end.max(index? + 1)))
@@ -3269,8 +3280,10 @@ unsafe fn force_read_first(typed: &TypedCall<'_>, unread: &Unread) -> Option<R<(
             .get(position as usize)
             .is_some_and(Option::is_some)
     });
-    if prefix.is_empty() || !supplied {
-        let first = unread.positions[0] as usize;
+    if let Some(&first) = lazy.first()
+        && (prefix.is_empty() || !supplied)
+    {
+        let first = first as usize;
         let item = unread.matched.get(first).copied().flatten()?;
         let source = bytecode::source_of_body(typed.args.get(item)?.value.cdr());
         let why = if walk.returns_read {

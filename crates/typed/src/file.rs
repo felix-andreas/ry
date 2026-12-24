@@ -2934,7 +2934,10 @@ unsafe fn attach_inner(
     let mut resolved: FxHashMap<u32, Speculation> = FxHashMap::default();
     let mut speculations = Vec::with_capacity(version.lookups.len());
     for &lookup in &version.lookups {
-        speculations.push(found(mapped, &mut resolved, lookup)?);
+        let speculation = found(mapped, &mut resolved, lookup)?;
+        // As for a session compile: a freed closure's address would pass for the closure.
+        interp::heap().add_global_root(speculation.function);
+        speculations.push(speculation);
     }
     let mut guessed = None;
     for &site in &version.sites {

@@ -21,9 +21,11 @@ use {
 };
 
 pub const BUILTINS: &[BuiltinDef] = &[
-    builtin(".ry_array", -1, do_array),
+    builtin(".ry_array", -1, do_array).written_in_ry(),
     builtin(".ry_is_list", 1, do_is_list),
-    builtin(".ry_items", 2, do_items).accepting_native(),
+    builtin(".ry_items", 2, do_items)
+        .accepting_native()
+        .written_in_ry(),
 ];
 
 /// What an Array holds, which is also what an operator or an assignment must match.
