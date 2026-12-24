@@ -26,8 +26,8 @@
 use {
     crate::{
         RError, conditions,
-        handles::{self, Bytecode, Closure, Gc},
-        interp,
+        handles::{self, Bytecode, Closure, Gc, Local},
+        interp, own_arguments,
         unwind::{ErrorClass, R},
         values::{self, nil},
     },
@@ -300,7 +300,8 @@ unsafe fn register(key: Sexp, signature: Sexp) -> R<()> {
     Ok(())
 }
 
-/// Checks a typed closure's arguments on entry: a value now, a promise when it is forced.
+/// Checks a typed closure's arguments on entry, a value now and a promise when it is forced, and
+/// then computes the arguments written in ry ([`own_arguments::compute`]).
 /// Returns the signature, which [`check_return`] and [`leave`] take back, or `None` for an
 /// untyped closure.
 pub unsafe fn enter(call: Sexp, function: Sexp, env: Sexp, depth: usize) -> R<Option<Sexp>> {
@@ -308,16 +309,13 @@ pub unsafe fn enter(call: Sexp, function: Sexp, env: Sexp, depth: usize) -> R<Op
         return Ok(None);
     };
     let masks = values::ints(signature.element(MASKS));
-    let Some(parameters) = masks.get(FIRST_FORMAL_SLOT..) else {
-        return Ok(Some(signature));
-    };
-    if parameters.iter().all(|&mask| mask == 0) {
-        return Ok(Some(signature));
-    }
+    let checks = masks
+        .get(FIRST_FORMAL_SLOT..)
+        .is_some_and(|parameters| parameters.iter().any(|&mask| mask != 0));
     let heap = crate::heap();
     let mut formal = function.car();
     let mut slot = FIRST_FORMAL_SLOT;
-    while formal.kind() == SexpType::Pairlist {
+    while checks && formal.kind() == SexpType::Pairlist {
         let mask = masks.get(slot).map_or(0, |&mask| mask as Mask);
         if mask != 0 {
             if formal.tag() == values::symbols().dots {
@@ -349,6 +347,10 @@ pub unsafe fn enter(call: Sexp, function: Sexp, env: Sexp, depth: usize) -> R<Op
         formal = formal.cdr();
         slot += 1;
     }
+    handles::scoped(|context| {
+        let (function, env) = (Local::adopt(function), Local::adopt(env));
+        own_arguments::compute(context, handles::adopt(context, call), function, env)
+    })?;
     Ok(Some(signature))
 }
 

@@ -877,7 +877,7 @@ fn typed_script(rng: &mut SplitMix64) -> (String, bool) {
     let mut erasable = true;
     for index in 0..rng.below(4) + 2 {
         let n = rng.below(9) + 2;
-        let mut lines = match rng.below(20) {
+        let mut lines = match rng.below(21) {
             0 => {
                 let operator = ["+", "*", "-"][rng.below(3)];
                 let mut definitions = vec![
@@ -1157,6 +1157,33 @@ fn typed_script(rng: &mut SplitMix64) -> (String, bool) {
                     format!("tail_{index} <- function(n: I64, total: {parameter}) -> I64 {body}"),
                     format!("start_{index} <- {start}"),
                     format!("print(tail_{index}({depth}i64, start_{index}))"),
+                ]
+            }
+            19 => {
+                // An argument written in ry is computed at the call, in the order the call writes
+                // it, also when the body never reads it. Erased code is lazy.
+                erasable = false;
+                let read = ["List.sum(xs) + y", "y", "y + List.sum(xs)"][rng.below(3)];
+                let mut arguments = [
+                    format!("xs = List.from_r(told_{index}(\"xs\", c({n}.5, 2)))"),
+                    format!("y = Num.from_r(told_{index}(\"y\", {n}.25))"),
+                ];
+                if rng.chance(1, 2) {
+                    arguments.reverse();
+                }
+                let call = format!("taken_{index}({})", arguments.join(", "));
+                vec![
+                    format!(
+                        "told_{index} <- function(name, value) {{\n  cat(name, \"\\n\")\n  \
+                         value\n}}"
+                    ),
+                    format!(
+                        "taken_{index} <- function(xs: List<F64>, y: F64) -> F64 {{\n  \
+                         cat(\"body {index}\\n\")\n  {read}\n}}"
+                    ),
+                    format!("print({call})"),
+                    format!("plainly_{index} <- function() {call}"),
+                    format!("for (k in 1:3) print(plainly_{index}())"),
                 ]
             }
             _ => vec![

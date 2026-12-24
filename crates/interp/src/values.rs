@@ -154,6 +154,7 @@ symbol_table! {
     unset = "unset",
     object = "object",
     package = "package",
+    ry = "ry",
     dot_data = ".Data",
     dot_xdata = ".xData",
     dot_s3_class = ".S3Class",

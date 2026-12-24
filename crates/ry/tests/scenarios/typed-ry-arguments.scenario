@@ -1,0 +1,113 @@
+# An argument written in ry is computed at the call, left to right and before the body, whether the
+# interpreter or native code runs the function. `late` runs R code before it reads its parameters,
+# so an R argument waits for the read and the call runs in the interpreter, while a conversion, a
+# literal and a `match` run first and the call runs natively. An argument the body never reads is
+# computed too, and a default waits for the body. A name bound to an R function is R code.
+
+requires ry-runtime
+
+file arguments.R
+| seen <- character()
+| say <- function(text, value) {
+|   seen <<- c(seen, text)
+|   value
+| }
+| order_of <- function(value) {
+|   force(value)
+|   cat(paste(seen, collapse = " "), "->", value, "\n")
+|   seen <<- character()
+| }
+| late <- function(xs: List<F64>, size: F64) -> F64 {
+|   note <- Str.from_r(say("body", "x"))
+|   if (note == "x") size + xs[[1]] else 0.0
+| }
+| v <- c(2, 3)
+| n <- as.double(10)
+| order_of(late(List.from_r(say("xs", v)), Num.from_r(say("size", n))))
+| order_of(late(size = Num.from_r(say("size", n)), xs = std::List.from_r(say("xs", v))))
+| order_of(late([Num.from_r(say("item", 2))], n))
+| order_of(late(List.from_r(say("xs", v)), say("size", n)))
+| ignore <- function(x: F64, y: F64) -> F64 y
+| order_of(ignore(Num.from_r(say("x", 1)), Num.from_r(say("y", 5))))
+| fallback <- function(x: F64, y: F64 = Num.from_r(say("default", 7))) -> F64 {
+|   first <- Num.from_r(say("body", x))
+|   first + y
+| }
+| order_of(fallback(Num.from_r(say("x", 1))))
+| rest <- function(...: F64) -> F64 {
+|   say("body", 1)
+|   ..1
+| }
+| order_of(rest(Num.from_r(say("one", 1)), Num.from_r(say("two", 2))))
+| local({
+|   List.from_r <- function(x) x
+|   order_of(tryCatch(late(List.from_r(say("shadowed", v)), n), error = function(e) "refused"))
+| })
+| cat(tryCatch(late(List.from_r(stop("boom")), n), error = conditionMessage), "\n")
+| seen <- character()
+| prefix <- function(xs: List<F64>, size: I64) -> List<F64> {
+|   sums <- List.repeat(0.0, size)
+|   running <- 0.0
+|   k <- 1
+|   while (k <= size) {
+|     running <- running + xs[[k]]
+|     sums[[k]] <- running
+|     k <- k + 1
+|   }
+|   sums
+| }
+| x <- c(1, 2, 3.5)
+| inline <- function() {
+|   size <- Num.from_r(length(x))
+|   List.to_r(prefix(List.from_r(x), size))
+| }
+| for (i in 1:3) total <- inline()
+| print(total)
+
+env RY_TYPED_LOG 1
+run ry run --runtime ry arguments.R
+expect exit 0
+expect stdout "xs size body -> 12"
+expect stdout "size xs body -> 12"
+expect stdout "item body -> 12"
+expect stdout "xs body size -> 12"
+expect stdout "x y -> 5"
+expect stdout "x body default -> 8"
+expect stdout "one two body -> 1"
+expect stdout "body shadowed -> refused"
+expect stdout "boom"
+expect stdout "[1] 1.0 3.0 6.5"
+expect stderr lacks "`prefix` runs in the interpreter"
+expect stderr lacks "`ignore` runs in the interpreter"
+expect stderr "typed: `late` runs in the interpreter: argument 2 is `say(\"size\", n)`, which R code wrote"
+unset RY_TYPED_LOG
+
+env RY_JIT off
+run ry run --runtime ry arguments.R
+expect exit 0
+expect stdout "xs size body -> 12"
+expect stdout "size xs body -> 12"
+expect stdout "item body -> 12"
+expect stdout "xs body size -> 12"
+expect stdout "x y -> 5"
+expect stdout "x body default -> 8"
+expect stdout "one two body -> 1"
+expect stdout "body shadowed -> refused"
+expect stdout "boom"
+expect stdout "[1] 1.0 3.0 6.5"
+
+env RY_JIT stress
+run ry run --runtime ry arguments.R
+expect exit 0
+expect stdout "xs size body -> 12"
+expect stdout "size xs body -> 12"
+expect stdout "item body -> 12"
+expect stdout "xs body size -> 12"
+expect stdout "x y -> 5"
+expect stdout "x body default -> 8"
+expect stdout "one two body -> 1"
+expect stdout "body shadowed -> refused"
+expect stdout "boom"
+expect stdout "[1] 1.0 3.0 6.5"
+
+unset RY_JIT

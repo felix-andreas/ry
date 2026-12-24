@@ -277,8 +277,9 @@ strict
 `ry load` refuse code with a strict-mode error, and a typed function compiles to native code before
 its first call. `ry run --aot` compiles every typed function of the script before the script
 starts. Typed ry is strict: a typed function's call of another typed function computes every
-argument before the call, while an argument written in R code stays lazy. A function whose signature
-is written entirely in ry types runs natively, and strict mode says where one would not: an R value
+argument before the call. When R code calls a typed function, an argument written in ry, such as
+`List.from_r(x)`, is computed before the call too, and an argument written in R stays lazy. A
+function whose signature is written entirely in ry types runs natively, and strict mode says where one would not: an R value
 used outside a conversion such as `Num.from_r` is an error with the code `native`, and a construct
 the native compiler does not compile yet, such as a list pattern, is a warning with the
 code `interpreted`. A function with an R type in its signature is where R values and ry values
