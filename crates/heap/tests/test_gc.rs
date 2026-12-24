@@ -481,6 +481,30 @@ fn deeper_collection_keeps_a_tenured_weak_pair_list_remembered() {
     }
 }
 
+/// The same where the entry was tenured by age, and an explicit full collection makes it younger
+/// than the list because only a handle holds it.
+#[test]
+fn a_full_collection_remembers_a_weak_pair_list_whose_entry_it_makes_younger() {
+    let mut heap = Heap::new();
+    unsafe {
+        let cache = heap.alloc_vector(SexpType::List, 2).expect("alloc");
+        heap.add_global_root(cache);
+        heap.mark_weak_pairs(cache);
+        let mark = heap.handle_mark();
+        let value = heap.alloc_vector(SexpType::Integer, 1).expect("alloc");
+        heap.root(value);
+        heap.set_element(cache, 0, value);
+        heap.set_element(cache, 1, value);
+        heap.collect(Collection::Intermediate);
+        heap.collect(Collection::Intermediate);
+        heap.collect(Collection::Major);
+        heap.release_handles(mark);
+        heap.collect(Collection::Intermediate);
+        assert_eq!(cache.element(0), heap.nil());
+        assert_eq!(cache.element(1), heap.nil());
+    }
+}
+
 /// Past the bytes a reconcile waits for, so one dead vector runs it.
 const BIG: isize = 600_000;
 
@@ -882,7 +906,7 @@ fn a_large_list_keeps_young_objects_stored_into_any_card() {
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let list = heap.alloc_vector(SexpType::List, 100_000).expect("alloc");
-        heap.root(list);
+        heap.preserve(list);
         heap.collect(Collection::Major);
         heap.collect(Collection::Major);
         let positions = [0, 127, 128, 50_000, 99_999];
@@ -927,7 +951,7 @@ fn a_string_repeated_across_cards_keeps_each_card_dirty() {
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let strings = heap.alloc_vector(SexpType::String, 1_000).expect("alloc");
-        heap.root(strings);
+        heap.preserve(strings);
         heap.collect(Collection::Major);
         heap.collect(Collection::Major);
         let repeated = heap
@@ -955,7 +979,7 @@ fn a_vector_of_distinct_strings_keeps_a_later_card_dirty() {
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let strings = heap.alloc_vector(SexpType::String, 1_000).expect("alloc");
-        heap.root(strings);
+        heap.preserve(strings);
         for index in 0..1_000 {
             let string = heap
                 .mk_char(format!("distinct {index}").as_bytes(), Encoding::Utf8)
@@ -982,7 +1006,7 @@ fn a_frame_filled_across_minor_collections_keeps_every_young_binding() {
     unsafe {
         let global = heap.known().global_env;
         let env = heap.alloc_environment(global).expect("alloc");
-        heap.root(env);
+        heap.preserve(env);
         let symbol = |heap: &mut Heap, index: usize| {
             heap.install(format!("f{index}").as_bytes())
                 .expect("install")
@@ -1045,7 +1069,7 @@ fn moved_elements_keep_their_counts_and_survive_in_the_new_vector() {
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let from = heap.alloc_vector(SexpType::List, 400).expect("alloc");
-        heap.root(from);
+        heap.preserve(from);
         heap.collect(Collection::Major);
         heap.collect(Collection::Major);
         for index in 0..400 {
@@ -1076,10 +1100,11 @@ fn an_intermediate_collection_frees_promoted_garbage_but_not_tenured_garbage() {
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let holder = heap.alloc_vector(SexpType::List, 2).expect("alloc");
-        heap.root(holder);
+        heap.preserve(holder);
         let tenured = heap.alloc_vector(SexpType::Integer, 1).expect("alloc");
         heap.set_element(holder, 0, tenured);
-        // Each collection ages a survivor by one generation, so tenuring takes two.
+        // Each collection ages a survivor that a lasting root reaches by one generation, so
+        // tenuring takes two.
         heap.collect(Collection::Major);
         heap.collect(Collection::Major);
         let promoted = heap.alloc_vector(SexpType::Integer, 1).expect("alloc");
@@ -1104,7 +1129,7 @@ fn a_major_collection_ages_a_young_survivor_only_to_the_younger_old_generation()
     heap.update_policy(|policy| policy.verify = true);
     unsafe {
         let parent = heap.alloc_vector(SexpType::List, 2).expect("alloc");
-        heap.root(parent);
+        heap.preserve(parent);
         heap.collect(Collection::Major);
         heap.collect(Collection::Major);
         // Temporaries still in use when a major collection runs, held by a tenured parent.
@@ -1116,7 +1141,10 @@ fn a_major_collection_ages_a_young_survivor_only_to_the_younger_old_generation()
                 .expect("one element") = index as i32;
             heap.set_element(parent, index, temporary);
         }
+        // Verifying this repeated collection would run another, which ages them once more.
+        heap.update_policy(|policy| policy.verify = false);
         heap.collect(Collection::Major);
+        heap.update_policy(|policy| policy.verify = true);
         // One dies, and an intermediate collection frees it without waiting for a major one.
         // The other must survive, so the major collection left the parent remembered.
         heap.set_element(parent, 0, heap.nil());
@@ -1587,8 +1615,8 @@ fn weak_references_follow_ephemeron_rules() {
             .alloc_weak_ref(key, nil, nil, 0x1234, false)
             .expect("weak");
         heap.collect(Collection::Major);
-        let ready = heap.take_ready_finalizers();
-        assert_eq!(ready, vec![weak]);
+        let ready = heap.take_ready_finalizer(u64::MAX).map(|(_, weak)| weak);
+        assert_eq!(ready, Some(weak));
         assert_eq!(
             weak.weak_key(),
             key,
@@ -1612,16 +1640,18 @@ fn a_cleared_weak_reference_leaves_the_registry() {
             .expect("weak");
         heap.clear_weak_ref(weak);
         heap.collect(Collection::Major);
-        assert!(heap.take_ready_finalizers().is_empty());
-        assert!(heap.take_exit_finalizers().is_empty());
+        assert!(!heap.finalizers_ready());
+        heap.finalize_at_exit();
+        assert!(!heap.finalizers_ready());
 
         let unkeyed = heap
             .alloc_weak_ref(nil, nil, nil, 0x1234, true)
             .expect("weak");
         heap.root(unkeyed);
         heap.collect(Collection::Major);
+        heap.finalize_at_exit();
         assert!(
-            heap.take_exit_finalizers().is_empty(),
+            !heap.finalizers_ready(),
             "a reference with a NULL key is never registered"
         );
     }

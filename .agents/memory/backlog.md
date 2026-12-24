@@ -70,12 +70,13 @@ Leads to fold into the rework:
 
 Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
 
-- **The branch `fix/table-types` holds nine of the reports and is not on main**: column expressions bound to a name, `DataFrame.join` on two keys, `DataFrame.concat` of a list, `#: @if-unknown DataFrame{...}` for the result of `DataFrame.pivot`, list literals of one type, tags in tuples, a record update from `Box<T>` to `Box<U>`, `unpivot` with text names, and `Expr.abs`, `Expr.round` and `Expr.str_len_chars`. Its fixtures and the `table` and `frames` tests pass; the oracle and the battery have not run on it. Left on it: a unit test of `Expr.round` against `round()`, scenarios for the strict messages, the `Box` update and the list of tuples, and the news.
-- **An R argument that stays lazy drops the callee to the interpreter silently**, as `f(g(1))` from R code where `f` runs other code before it reads the parameter. `RY_TYPED_LOG=1` names it and `ry check` does not.
-- **A check of one file reports "defined recursively"** on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class. Not reproduced.
-- **`identical()` is `FALSE` for two equal DataFrames.** Compare them by their columns (`sort::identical` in `crates/interp`).
-- **`Expr.sum` and `sum()` differ in the last digit.** `decisions/frames.md` says values follow R. Measure a sum in extended precision and in row order against the kernels, or document the order.
+- **The branch `fix/table-types` holds nine of the reports and is not on main** (`git log origin/main..origin/fix/table-types`). Missing: the oracle and the battery, a test of `Expr.round` against `round()`, scenarios for the strict messages, the `Box` update and the list of tuples, and the news.
+- **A lazy R argument drops the callee to the interpreter silently**, as `f(g(1))` where `f` runs other code before it reads the parameter. `ry check` does not say so.
+- **"defined recursively" on annotated functions**, through a top-level `if` binding and an R6 class. Not reproduced.
+- **`identical()` is `FALSE` for two equal DataFrames** (`sort::identical` in `crates/interp`).
+- **`Expr.sum` and `sum()` differ in the last digit.** Measure a sum in extended precision and in row order, or document the order.
 - **No plain R copy of a whole package**: `ry debug erase` takes one file.
+- To settle: `Expr.concat_str` gives `NA` for a missing part where `paste()` writes "NA", and a column cannot hold a tag.
 
 ## Checker
 
@@ -157,7 +158,6 @@ Each has a pinned fixture that shows the wrong output.
 
 - **One collector design instead of three.** Generational tracing with cards, two old generations, and reference counts with five bookkeeping sets run together. Target: tracing alone decides liveness, and a count only answers "may this be modified in place". Objects do not move, and finalizers keep the timing that the oracle pins. The costs it removes:
   - A young collection costs 1.14M instructions whatever is young: `StringTable::remove_dead` 352K, `sweep_page` 345K, a hash table walk 297K. This makes `RY_GC_STRESS=young` quadratic.
-  - A full collection of a large heap takes 0.2 s. lgr's finalizers call `gc()` once per logger, so each code base's suite spends 36 to 37 s on exit, 22 to 34% of the session (`decisions/runtime.md`, "Side by side with GNU R").
   - `count_written_elements` is 8 to 10% of two application programs: a count per string of a gathered column, and about 150 instructions for each fresh 5-element list.
 - Every minor collection marks all entries of the S3 method cache.
 - A cleared register keeps its object until the frame returns, so a finalizer can run later than in GNU R. Liveness maps per safepoint would fix it.
@@ -212,9 +212,10 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 - The checker reads no Parquet schema and loses a verb's columns when an `Expr` is held in a variable. A frame passes as a `list`, which is unsound for `[`.
 - `ry migrate data-table` checks a name's uses in the same file only.
 - A `|>` into `Expr.` after `*` takes only the last operand. A lint could say so.
-- Building a DataFrame copies every column. It takes 32 µs for 500 rows and four columns, half the time of a small pipeline, mostly in reading a string at a time.
-- `NaN %/% NA` in a table assignment can give `NA` on the kernel and `NaN` in the plan, at rare fuzz seeds.
-- On a one-row table, `sum`, `mean`, `median` or `var` of a date-time column after a filter that keeps nothing gives a value on the kernel, where the plan gives an error.
+- Building a DataFrame copies every column: 32 µs for 500 rows and three columns, mostly in reading strings.
+- `DataFrame(...)` takes twice as long (62 µs) when native code calls it, so `small_totals.typed.R` takes 0.77 s natively and 0.60 s with an interpreted loop.
+- `NaN %/% NA` in a table assignment can give `NA` on the kernel and `NaN` in the plan.
+- On a one-row table, `sum` of a date-time column after a filter that keeps nothing gives a value on the kernel and an error in the plan.
 
 ## Standard library and Arrays
 

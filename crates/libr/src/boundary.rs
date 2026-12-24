@@ -483,41 +483,20 @@ pub unsafe fn run_pending_finalizers() {
     if state.running_finalizers {
         return;
     }
-    let ready = state.heap.take_ready_finalizers();
-    if ready.is_empty() {
-        return;
-    }
     state.running_finalizers = true;
-    let mark = state.heap.handle_mark();
-    root_finalizable(&ready);
-    for weak in ready {
+    let mut limit = u64::MAX;
+    while let Some((registration, weak)) = runtime().heap.take_ready_finalizer(limit) {
+        limit = registration;
         run_finalizer(weak);
     }
-    let state = runtime();
-    state.heap.release_handles(mark);
-    state.running_finalizers = false;
-}
-
-/// Roots what the finalizers of `weaks` need until they have run. Rooting a weak reference
-/// alone is not enough: the collector never traces a weak reference's fields, and once taken
-/// off the heap's lists nothing else keeps them alive while an earlier finalizer allocates.
-pub unsafe fn root_finalizable(weaks: &[Sexp]) {
-    let heap = &mut runtime().heap;
-    for &weak in weaks {
-        heap.root(weak);
-        heap.root(weak.weak_key());
-        heap.root(weak.weak_value());
-        heap.root(weak.weak_finalizer());
-    }
+    runtime().running_finalizers = false;
 }
 
 pub unsafe fn run_finalizer(weak: Sexp) {
     let key = weak.weak_key();
     let c_finalizer = weak.weak_c_finalizer();
     let finalizer = weak.weak_finalizer();
-    // The key is dead by definition, so only these roots keep it and the finalizer alive while
-    // the finalizer runs. `root_finalizable` has rooted them for a queued finalizer already, but
-    // a caller that runs one weak reference directly has not.
+    // Only these roots keep the key and the finalizer alive while the finalizer runs.
     let mark = runtime().heap.handle_mark();
     runtime().heap.root(key);
     runtime().heap.root(finalizer);

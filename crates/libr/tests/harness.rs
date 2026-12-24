@@ -88,6 +88,7 @@ api! {
     Rf_install: fn(*const c_char) -> Sexp;
     LEVELS: fn(Sexp) -> c_int;
     SETLEVELS: fn(Sexp, c_int) -> c_int;
+    R_findVarLocInFrame: fn(Sexp, Sexp) -> Sexp;
     Rf_mkString: fn(*const c_char) -> Sexp;
     Rf_mkCharLenCE: fn(*const c_char, c_int, c_int) -> Sexp;
     Rf_cons: fn(Sexp, Sexp) -> Sexp;

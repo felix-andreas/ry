@@ -603,7 +603,7 @@ impl Heap {
         self.roots.handouts = handouts;
     }
 
-    unsafe fn live_objects(&self) -> Vec<Sexp> {
+    pub(crate) unsafe fn live_objects(&self) -> Vec<Sexp> {
         let mut live: Vec<Sexp> = self.space.marked_objects().collect();
         let mut large: Vec<Sexp> = self.large.iter().copied().collect();
         large.sort_unstable_by_key(|object| object.as_ptr() as usize);
@@ -838,6 +838,7 @@ impl Heap {
         self.young_large.clear();
         self.weak_pairs.clear();
         self.ready_to_finalize.clear();
+        self.finalizing = None;
         self.mark_stack.clear();
         self.zero_bytes = 0;
         self.reconcile_at = crate::RECONCILE_ENTRIES;
@@ -876,6 +877,11 @@ impl Heap {
         self.roots.globals.entries = input.handles()?;
         self.roots.globals.scanned = 0;
         self.weak_refs = input.handles()?;
+        self.registrations = self
+            .weak_refs
+            .iter()
+            .map(|weak| weak.weak_registration())
+            .fold(self.registrations, u64::max);
         self.untracked = input.handles()?;
 
         let nil = self.known.nil;

@@ -3,7 +3,9 @@
 use {
     crate::{
         Rboolean,
-        boundary::{ApiResult, DlFunc, Reachable, enter, error, run_finalizer},
+        boundary::{
+            ApiResult, DlFunc, Reachable, enter, error, run_finalizer, run_pending_finalizers,
+        },
         runtime,
     },
     heap::object::{Sexp, SexpType},
@@ -242,11 +244,6 @@ pub unsafe extern "C" fn R_RunWeakRefFinalizer(weak: Sexp) {
 /// Runs the finalizers registered with `onexit = TRUE`, as R does when the session ends.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn R_RunExitFinalizers() {
-    let exiting = runtime().heap.take_exit_finalizers();
-    let mark = runtime().heap.handle_mark();
-    crate::boundary::root_finalizable(&exiting);
-    for weak in exiting {
-        run_finalizer(weak);
-    }
-    runtime().heap.release_handles(mark);
+    runtime().heap.finalize_at_exit();
+    run_pending_finalizers();
 }

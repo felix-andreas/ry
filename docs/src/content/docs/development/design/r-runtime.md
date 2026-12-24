@@ -409,6 +409,23 @@ set the same numbers ([CLI reference](/reference/cli#memory)). The nursery's bud
 objects scales with the old small objects only, as GNU R's cons-cell trigger ignores vector memory,
 so a few big live vectors do not let as many bytes of small garbage pile up.
 
+An explicit full collection (`gc()`, `R_gc`) costs what changed since the last one, not what the
+heap holds. It traces in two halves. The first follows the roots that last (symbols, globals and
+preserved objects) and tenures what they reach. The second follows the stacks and frames, and makes
+what only they reach old but not tenured. Afterwards every tenured object is reachable from a
+lasting root by a path of tenured objects, and that holds until a tenured object loses a reference
+to another tenured one, or a lasting root goes. While it holds, a further `gc()` takes the tenured
+objects as reached, as an intermediate collection does, and still finds every object that died. The
+places that overwrite or remove a reference check for such a loss (`note_loss` in
+`crates/heap/src/heap.rs`), and after one the next `gc()` traces everything again. Two kinds of
+object are never tenured by the first half, because they change without a loss anyone sees: an
+object with a finalizer, so that `gc()` decides about it afresh each time, and what only a vector
+whose elements native code can write holds. A read-only pointer to a list's elements counts as
+writable from the first sign that it is used so: a digest of the elements that changed, or a change
+that takes the digest's place. A collection the schedule asks for tenures by age, so the first
+`gc()` after one traces everything too. `RY_GC_VERIFY=1` walks those paths before each short
+collection and panics if a tenured object is on none.
+
 `R_PreserveObject` sets a flag bit in the object's header and appends the object to a dense vector
 of preserved objects with their counts, so a frame release asks the header, not a hash table,
 whether native code preserved the environment or one of the promises the frame holds. `R_ReleaseObject` searches the vector from its newest entry,
@@ -539,7 +556,11 @@ against GNU R's headers benefit too. A package that defines `RY_NO_INLINE_ACCESS
 calls.
 
 Ready finalizers run when a native call returns and on `R_gc`, not inside the collection that found
-them, because a collection happens deep inside an allocation, where no native code may run.
+them, because a collection happens deep inside an allocation, where no native code may run. They
+run as in GNU R: one pass over the registrations from the newest to the oldest, which a `gc()`
+inside a finalizer does not start again. An object that dies during the pass is finalized in it if
+it was registered before the one that is running, and by the next pass otherwise. The end of the
+session runs the same pass, with every object registered with `onexit = TRUE` taken as dead.
 
 **`R_alloc` is an arena.** R frees `R_alloc` memory when the `.C`, `.Call` or `.External` call that
 allocated it returns, and `vmaxget`/`vmaxset` let code reset it earlier, so it is a stack of nested

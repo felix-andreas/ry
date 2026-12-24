@@ -1,0 +1,47 @@
+[stdout]
+| -- a binding, an element, an attribute, an enclosure, a captured variable
+| none
+| variable
+| nested element
+| attribute
+| enclosure
+| captured
+| none
+| -- a cycle of old objects
+| none
+| second, first
+| -- an old object moved to another owner lives on
+| none
+| moved
+| -- a removed variable takes everything below it
+| leaf 3, leaf 2, leaf 1
+| -- a finalizer that drops the last reference to another finalized object
+| outer, after the nested gc, inner
+| none
+| -- finalizers registered on objects that are old
+| NULL
+| none
+| registered late
+| -- weak references
+| none
+| [1] FALSE
+| weak value
+| [1] TRUE
+| [1] TRUE
+| none
+| -- the matrix counts what died
+| [[1]]
+| [1] "Ncells" "Vcells"
+| 
+| [[2]]
+| [1] "used"       "(Mb)"       "gc trigger" "(Mb)"       "max used"  
+| [6] "(Mb)"      
+| 
+| [1] TRUE
+| [1] 20
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| 20

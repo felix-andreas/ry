@@ -23,10 +23,16 @@ description: Release announcements and project news
 - **Operations on small DataFrames take microseconds.** On 500 rows, a filter, a sort, a join and a
   grouped sum take 20 to 30 microseconds each, where they took 0.2 to 1 millisecond, and
   `DataFrame.unique` takes 46 where it took 2,400. A pipeline that builds such a table, filters,
-  groups and sorts it runs 19 times as fast.
+  groups and sorts it runs 13 times as fast.
 - **Large tables group faster by text and doubles.** Grouping 2 million rows by a text column takes
   0.08 seconds instead of 0.2 with 200,000 groups, and 0.16 instead of 1.2 when every row is a group
   of its own.
+- **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
+  takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
+  logger, made the end of a session wait on a full collection each time: 3 s instead of 32 on a code
+  base of 9,400 tests.
+- **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
+  another one runs and those of the end of the session.
 - **A conversion written inside a call keeps the call native.** `prefix(List.from_r(x), size)` ran
   `prefix` in the interpreter, 40 times slower than with the list bound to a name first. An argument
   that R code writes in ry (a call of ry's own functions, a literal or a `match`) is computed at
