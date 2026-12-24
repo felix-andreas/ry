@@ -15,6 +15,7 @@ use {
         ColumnType, Error, Result, Schema,
         convert::is_na_real,
         factor,
+        ops::inline_mask,
         query::{BinaryOp, Expr, Typer, UnaryOp, comparison},
     },
     polars::prelude::{
@@ -22,14 +23,14 @@ use {
         Float64Type, IdxCa, Int32Chunked, Int32Type, IntoColumn, PlSmallStr, StringChunked,
     },
     polars_arrow::{
-        array::{Array, BooleanArray, PrimitiveArray, Utf8ViewArray},
+        array::{Array, BooleanArray, PrimitiveArray, Utf8ViewArray, View},
         bitmap::{Bitmap, MutableBitmap},
         datatypes::ArrowDataType,
     },
     polars_buffer::Buffer,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
-    std::mem::MaybeUninit,
+    std::{cmp::Ordering, mem::MaybeUninit, ops::Range},
 };
 
 /// Below this many rows a kernel runs on the calling thread, because handing work to the pool
@@ -316,7 +317,10 @@ impl Evaluator<'_> {
             | Expr::Values(_)
             | Expr::Call(..) => return None,
             Expr::Unary(UnaryOp::Not, arg) => not(logicals(self.eval(arg)?, len)?),
-            Expr::Unary(UnaryOp::IsNa, arg) => is_na(self.eval(arg)?, len),
+            Expr::Unary(UnaryOp::IsNa, arg) => match self.eval(arg) {
+                Some(value) => is_na(value, len),
+                None => self.missing(arg)?,
+            },
             Expr::Unary(UnaryOp::Negate, arg) => {
                 let kind = self.typer().expr(expr).ok()?;
                 match kind {
@@ -368,7 +372,10 @@ impl Evaluator<'_> {
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual => {
                 match comparison(left_kind, right_kind).ok()? {
-                    ColumnType::Character => self.compare_factor(op, left, right),
+                    ColumnType::Character => self
+                        .compare_factor(op, left, right)
+                        .or_else(|| self.compare_strings(op, left, right)),
+                    ColumnType::Date => compare(op, self.days(left)?, self.days(right)?, len),
                     ColumnType::Double => {
                         let (lhs, rhs) = (doubles(self.eval(left)?)?, doubles(self.eval(right)?)?);
                         compare(op, lhs, rhs, len)
@@ -390,6 +397,97 @@ impl Evaluator<'_> {
                 double_arithmetic(op, lhs, rhs, len)
             }
         }
+    }
+
+    /// `is.na` of a column that is not a vector of numbers, which only its nulls answer.
+    fn missing(&self, expr: &Expr) -> Option<Value> {
+        let Expr::Column(name) = expr else {
+            return None;
+        };
+        let nulls = self.frame.column(name).ok()?.is_null().into_column();
+        let nulls = Vector::of(&nulls)?;
+        Some(Value::Vector(match self.rows {
+            Some(rows) => nulls.gather(rows),
+            None => nulls,
+        }))
+    }
+
+    /// A date column or literal as days since 1970-01-01.
+    fn days(&self, expr: &Expr) -> Option<Operand<i32>> {
+        let days = match expr {
+            Expr::Date(day) => Value::Scalar(Scalar::Integer(Some(*day))),
+            Expr::Column(name) => {
+                let days = Vector::of(&self.frame.column(name).ok()?.to_physical_repr())?;
+                Value::Vector(match self.rows {
+                    Some(rows) => days.gather(rows),
+                    None => days,
+                })
+            }
+            _ => return None,
+        };
+        integers(days)
+    }
+
+    fn strings(&self, name: &PlSmallStr) -> Option<Utf8ViewArray> {
+        let column = self.frame.column(name).ok()?;
+        if !matches!(column.dtype(), DataType::String) {
+            return None;
+        }
+        let strings = match self.rows {
+            Some(rows) => gather_column(column, rows, None, name.clone()).ok()?,
+            None => column.clone(),
+        };
+        let strings = strings.as_materialized_series().str().ok()?.rechunk();
+        strings.downcast_iter().next().cloned()
+    }
+
+    /// A character column compared with a string or with another character column, in byte order.
+    fn compare_strings(&self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<Value> {
+        let len = self.len();
+        let holds = |order: Ordering| match op {
+            BinaryOp::Equal => order.is_eq(),
+            BinaryOp::NotEqual => order.is_ne(),
+            BinaryOp::Less => order.is_lt(),
+            BinaryOp::LessEqual => order.is_le(),
+            BinaryOp::Greater => order.is_gt(),
+            _ => order.is_ge(),
+        };
+        let (name, label, reversed) = match (left, right) {
+            (Expr::Column(name), Expr::Character(label)) => (name, label, false),
+            (Expr::Character(label), Expr::Column(name)) => (name, label, true),
+            (Expr::Column(left), Expr::Column(right)) => {
+                let (left, right) = (self.strings(left)?, self.strings(right)?);
+                let both = and(left.validity(), right.validity());
+                let values = pack_rows(len, |row| holds(left.value(row).cmp(right.value(row))));
+                return Some(Value::Vector(Vector::Logical {
+                    values,
+                    validity: with_nulls(both.as_ref()),
+                }));
+            }
+            _ => return None,
+        };
+        let strings = self.strings(name)?;
+        let values = if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && label.len() <= View::MAX_INLINE_SIZE as usize
+        {
+            // A view holds a string this short inline, after its length, so one integer
+            // comparison decides.
+            let mask = inline_mask(label.len() as u32);
+            let label = View::new_inline(label.as_bytes()).as_u128() & mask;
+            let equal = op == BinaryOp::Equal;
+            pack_map(len, strings.views(), |view: View| {
+                (view.as_u128() & mask == label) == equal
+            })
+        } else {
+            pack_rows(len, |row| {
+                let order = strings.value(row).cmp(label.as_str());
+                holds(if reversed { order.reverse() } else { order })
+            })
+        };
+        Some(Value::Vector(Vector::Logical {
+            values,
+            validity: with_nulls(strings.validity()),
+        }))
     }
 
     /// `f == "label"` and `f != "label"` for a factor column, compared on the factor's codes.
@@ -1377,10 +1475,18 @@ pub(crate) fn selected_rows(filter: Value, len: usize) -> Option<Vec<u32>> {
         Some(validity) => &filter.values & validity,
         None => filter.values,
     };
-    selected
-        .true_idx_iter()
-        .map(|row| u32::try_from(row).ok())
-        .collect()
+    u32::try_from(len).ok()?;
+    let mut parts = chunks(len, |rows| {
+        let start = rows.start;
+        let part = selected.clone().sliced(start, rows.len());
+        part.true_idx_iter()
+            .map(|offset| (start + offset) as u32)
+            .collect::<Vec<u32>>()
+    });
+    Some(match parts.len() {
+        1 => parts.swap_remove(0),
+        _ => parts.concat(),
+    })
 }
 
 /// Whether [`scatter`] can write `value` into `rows` rows of a column stored as `dtype`: the
@@ -1579,6 +1685,52 @@ where
             (values, validity)
         }
         None => (Buffer::from(Vec::new()), None),
+    }
+}
+
+/// What `run` gives for each of `count` tasks, in their order. The tasks share the work of `rows`
+/// rows: they run in parallel, or one after another on the calling thread when the rows are too
+/// few to pay for that.
+pub(crate) fn tasks<R: Send>(
+    rows: usize,
+    count: usize,
+    run: impl Fn(usize) -> R + Send + Sync,
+) -> Vec<R> {
+    if rows < PARALLEL_ROWS {
+        (0..count).map(run).collect()
+    } else {
+        THREAD_POOL.install(|| (0..count).into_par_iter().map(run).collect())
+    }
+}
+
+/// What `run` gives for each chunk of `rows` rows, in their order, as [`tasks`] runs them.
+pub(crate) fn chunks<R: Send>(rows: usize, run: impl Fn(Range<usize>) -> R + Sync) -> Vec<R> {
+    tasks(rows, rows.div_ceil(CHUNK_ROWS), |chunk| {
+        run(chunk * CHUNK_ROWS..((chunk + 1) * CHUNK_ROWS).min(rows))
+    })
+}
+
+/// Hands `update` each chunk of `values` with the row it starts at, in parallel when the values
+/// are many.
+pub(crate) fn update_chunks<T: Send>(values: &mut [T], update: impl Fn(usize, &mut [T]) + Sync) {
+    if values.len() < PARALLEL_ROWS {
+        update(0, values);
+    } else {
+        THREAD_POOL.install(|| {
+            values
+                .par_chunks_mut(CHUNK_ROWS)
+                .enumerate()
+                .for_each(|(index, chunk)| update(index * CHUNK_ROWS, chunk));
+        });
+    }
+}
+
+/// Sorts the values, in parallel when they are many.
+pub(crate) fn sort<T: Ord + Send>(values: &mut [T]) {
+    if values.len() < PARALLEL_ROWS {
+        values.sort_unstable();
+    } else {
+        THREAD_POOL.install(|| values.par_sort_unstable());
     }
 }
 
@@ -1913,41 +2065,49 @@ impl Buckets {
         // end, and the entry before it has ended as its start. The bounds are therefore counted,
         // advanced and read in one array, with no second copy to advance.
         let mut bounds = vec![0u32; radix + 2];
-        THREAD_POOL.install(|| {
-            bounds[2..]
-                .par_chunks_mut(share)
-                .enumerate()
-                .for_each(|(task, counts)| {
-                    let low = (task * share) as u32;
-                    for code in codes() {
-                        // A code below `low` wraps past the end of the share.
-                        if let Some(count) = counts.get_mut(code.wrapping_sub(low) as usize) {
-                            *count += 1;
-                        }
-                    }
-                });
-        });
+        let count = |task: usize, counts: &mut [u32]| {
+            let low = (task * share) as u32;
+            for code in codes() {
+                // A code below `low` wraps past the end of the share.
+                if let Some(count) = counts.get_mut(code.wrapping_sub(low) as usize) {
+                    *count += 1;
+                }
+            }
+        };
+        match tasks {
+            1 => count(0, &mut bounds[2..]),
+            _ => THREAD_POOL.install(|| {
+                bounds[2..]
+                    .par_chunks_mut(share)
+                    .enumerate()
+                    .for_each(|(task, counts)| count(task, counts));
+            }),
+        }
         for code in 0..radix {
             bounds[code + 2] += bounds[code + 1];
         }
         let mut rows = vec![0u32; bounds[radix + 1] as usize];
         let out = Shared(rows.as_mut_ptr());
-        THREAD_POOL.install(|| {
-            bounds[1..=radix]
-                .par_chunks_mut(share)
-                .enumerate()
-                .for_each(|(task, next)| {
-                    let low = (task * share) as u32;
-                    for (row, code) in codes().enumerate() {
-                        if let Some(slot) = next.get_mut(code.wrapping_sub(low) as usize) {
-                            // SAFETY: the slot counts up from its bucket's start to its end,
-                            // which lie inside `rows`, and only this task owns the bucket.
-                            unsafe { out.write(*slot as usize, row as u32) };
-                            *slot += 1;
-                        }
-                    }
-                });
-        });
+        let place = |task: usize, next: &mut [u32]| {
+            let low = (task * share) as u32;
+            for (row, code) in codes().enumerate() {
+                if let Some(slot) = next.get_mut(code.wrapping_sub(low) as usize) {
+                    // SAFETY: the slot counts up from its bucket's start to its end, which lie
+                    // inside `rows`, and only this task owns the bucket.
+                    unsafe { out.write(*slot as usize, row as u32) };
+                    *slot += 1;
+                }
+            }
+        };
+        match tasks {
+            1 => place(0, &mut bounds[1..=radix]),
+            _ => THREAD_POOL.install(|| {
+                bounds[1..=radix]
+                    .par_chunks_mut(share)
+                    .enumerate()
+                    .for_each(|(task, next)| place(task, next));
+            }),
+        }
         Buckets { bounds, rows }
     }
 
@@ -1985,19 +2145,11 @@ pub(crate) fn integer_range(values: &[i32], validity: Option<&Bitmap>) -> (i32, 
         }
         (low, high)
     };
-    if values.len() < PARALLEL_ROWS {
-        return range(0, values);
-    }
-    THREAD_POOL.install(|| {
-        values
-            .par_chunks(CHUNK_ROWS)
-            .enumerate()
-            .map(|(index, chunk)| range(index * CHUNK_ROWS, chunk))
-            .reduce(
-                || (i32::MAX, i32::MIN),
-                |left, right| (left.0.min(right.0), left.1.max(right.1)),
-            )
-    })
+    chunks(values.len(), |rows| range(rows.start, &values[rows]))
+        .into_iter()
+        .fold((i32::MAX, i32::MIN), |left, right| {
+            (left.0.min(right.0), left.1.max(right.1))
+        })
 }
 
 /// Wraps a pointer so parallel tasks can write disjoint elements of one buffer.

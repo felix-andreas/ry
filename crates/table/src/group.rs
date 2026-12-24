@@ -4,13 +4,12 @@
 //! of first appearance, which is what made multi-key and high-cardinality groupings slower than
 //! data.table. These kernels code the grouping columns into one integer per row instead: each
 //! column is a digit of a mixed-radix number, with `NA` as digit zero, a factor's level `l` as
-//! `l + 1` and an integer `v` as `v - min + 1`. A character column is a digit only when the table
-//! carries its [`StringCodes`](crate::StringCodes), which the R bridge takes from R's interned
-//! strings: the digit is the string's code, or for `keyby` its rank among the distinct strings.
+//! `l + 1` and an integer `v` as `v - min + 1`. A character column's digit is the string's rank
+//! among the column's distinct strings, and a date or a double is coded as a sort codes it.
 //! Comparing codes compares the keys in `keyby` order (`NA` first), so a sorted result only sorts
-//! the groups. When the next column would
-//! carry the code past 64 bits, the code so far is replaced by its rank among the distinct codes,
-//! which keeps the order and is below the row count, so any number of grouping columns fits.
+//! the groups. When the next column would carry the code past 64 bits, the code so far is replaced
+//! by its rank among the distinct codes, which keeps the order and is below the row count, so any
+//! number of grouping columns fits.
 //!
 //! When the codes span at most [`DENSE_CODES`] values, they index the group states directly, and
 //! each thread accumulates a contiguous run of rows that is merged in row order afterwards. Wider
@@ -26,11 +25,12 @@
 
 use {
     crate::{
-        ColumnType, Result, Schema, StringCodes, Table,
+        ColumnType, Result, Schema, Table,
         kernel::{
-            CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and, fill,
-            gather_column,
+            CHUNK_ROWS, CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and,
+            chunks, fill, gather_column, sort, tasks, update_chunks,
         },
+        ops::order_digits,
         query::{Aggregate, Expr, Query, Rows, Select, SortKey},
     },
     polars::prelude::{Column, DataFrame, PlSmallStr},
@@ -38,7 +38,6 @@ use {
     polars_buffer::Buffer,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
-    std::sync::Arc,
 };
 
 /// The widest code range whose group states are indexed by code directly. Each thread holds one
@@ -94,7 +93,7 @@ pub(crate) fn aggregate(
     let keys = if query.by.is_empty() {
         None
     } else {
-        match group_keys(table, schema, &query.by, query.keyed)? {
+        match group_keys(frame, schema, &query.by, query.keyed)? {
             Some(keys) => Some(keys),
             None => return Ok(None),
         }
@@ -202,23 +201,19 @@ enum DigitSource {
         values: Bitmap,
         validity: Option<Bitmap>,
     },
-    /// A character column's [`StringCodes`], with `ranks[code]` the digit of each code when the
-    /// digits must follow the strings' order, as `keyby`'s do.
-    Strings {
-        codes: Arc<StringCodes>,
-        ranks: Option<Vec<u32>>,
-    },
+    /// The digits themselves, in the order of the values: what a character, date or double column
+    /// is coded as.
+    Coded(Vec<u64>),
 }
 
-/// The grouping columns as digits, or `None` when a group is computed, is a double or a string
-/// without [`StringCodes`].
+/// The grouping columns as digits, or `None` when a group is computed or has a type without a
+/// coding.
 fn group_keys(
-    table: &Table,
+    frame: &DataFrame,
     schema: &Schema,
     by: &[(PlSmallStr, Expr)],
     keyed: bool,
 ) -> Result<Option<Keys>> {
-    let frame = table.frame();
     let mut digits = Vec::with_capacity(by.len());
     for (_, expr) in by {
         let Expr::Column(name) = expr else {
@@ -270,32 +265,18 @@ fn group_keys(
                     radix: 3,
                 }
             }
-            Some(ColumnType::Character) => {
-                let Some(codes) = table.string_codes(name) else {
+            // `keyby` places `NaN` after every number, and its code is before them.
+            Some(ColumnType::Double) if keyed => return Ok(None),
+            Some(ColumnType::Character | ColumnType::Date | ColumnType::Double) => {
+                let Some(coded) = order_digits(column, false)? else {
                     return Ok(None);
                 };
-                // Only the distinct strings are sorted, which is what keeps this cheaper than
-                // hashing every row's string.
-                let ranks = if keyed {
-                    let strings = column.as_materialized_series().str()?;
-                    let mut order: Vec<u32> = (1..=codes.first_rows.len() as u32).collect();
-                    order.sort_unstable_by_key(|code| {
-                        strings.get(codes.first_rows[*code as usize - 1] as usize)
-                    });
-                    let mut ranks = vec![0; codes.first_rows.len() + 1];
-                    for (rank, code) in order.into_iter().enumerate() {
-                        ranks[code as usize] = rank as u32 + 1;
-                    }
-                    Some(ranks)
-                } else {
-                    None
+                let Some(radix) = coded.top.checked_add(1) else {
+                    return Ok(None);
                 };
                 Digit {
-                    radix: codes.first_rows.len() as u64 + 1,
-                    source: DigitSource::Strings {
-                        codes: Arc::clone(codes),
-                        ranks,
-                    },
+                    source: DigitSource::Coded(coded.codes),
+                    radix,
                 }
             }
             _ => return Ok(None),
@@ -323,14 +304,7 @@ fn row_codes(keys: &Keys, height: usize) -> Option<(Vec<u64>, u64)> {
             Some(product) => product,
             None => fits(rank(&mut codes))?,
         };
-        let chunk =
-            PARALLEL_ROWS.max(height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
-        THREAD_POOL.install(|| {
-            codes
-                .par_chunks_mut(chunk)
-                .enumerate()
-                .for_each(|(index, out)| append_digit(out, index * chunk, digit));
-        });
+        update_chunks(&mut codes, |start, out| append_digit(out, start, digit));
     }
     Some((codes, radix))
 }
@@ -343,27 +317,17 @@ fn rank(codes: &mut [u64]) -> u64 {
     if height == 0 {
         return 0;
     }
-    let mut pairs: Vec<u128> = THREAD_POOL.install(|| {
-        codes
-            .par_iter()
-            .enumerate()
-            .map(|(row, code)| (u128::from(*code) << 32) | row as u128)
-            .collect()
+    let mut pairs: Vec<u128> = fill(height, |start, out| {
+        for (offset, slot) in out.iter_mut().enumerate() {
+            let row = start + offset;
+            slot.write((u128::from(codes[row]) << 32) | row as u128);
+        }
     });
-    THREAD_POOL.install(|| pairs.par_sort_unstable());
+    sort(&mut pairs);
     let code_at = |position: usize| (pairs[position] >> 32) as u64;
-    let chunk = PARALLEL_ROWS.max(height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
-    let chunks = height.div_ceil(chunk);
-    let changes: Vec<u64> = THREAD_POOL.install(|| {
-        (0..chunks)
-            .into_par_iter()
-            .map(|index| {
-                let positions = (index * chunk).max(1)..((index + 1) * chunk).min(height);
-                positions
-                    .filter(|position| code_at(*position) != code_at(position - 1))
-                    .count() as u64
-            })
-            .collect()
+    let begins = |position: usize| position > 0 && code_at(position) != code_at(position - 1);
+    let changes: Vec<u64> = chunks(height, |positions| {
+        positions.filter(|position| begins(*position)).count() as u64
     });
     let firsts: Vec<u64> = changes
         .iter()
@@ -375,20 +339,15 @@ fn rank(codes: &mut [u64]) -> u64 {
         .collect();
     let distinct = firsts.last().copied().unwrap_or(0) + changes.last().copied().unwrap_or(0) + 1;
     let out = Shared(codes.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        (0..chunks).into_par_iter().for_each(|index| {
-            let mut rank = firsts[index];
-            #[allow(clippy::needless_range_loop)]
-            for position in index * chunk..((index + 1) * chunk).min(height) {
-                if position > 0 && code_at(position) != code_at(position - 1) {
-                    rank += 1;
-                }
-                let row = pairs[position] as u32 as usize;
-                // SAFETY: the pairs hold every row exactly once, so each row is written by one
-                // position only.
-                unsafe { out.write(row, rank) };
-            }
-        });
+    chunks(height, |positions| {
+        let mut rank = firsts[positions.start / CHUNK_ROWS];
+        for position in positions {
+            rank += u64::from(begins(position));
+            let row = pairs[position] as u32 as usize;
+            // SAFETY: the pairs hold every row exactly once, so each row is written by one
+            // position only.
+            unsafe { out.write(row, rank) };
+        }
     });
     distinct
 }
@@ -423,15 +382,7 @@ fn append_digit(out: &mut [u64], start: usize, digit: &Digit) {
                 u64::from(values.get_bit(row)) + 1
             });
         }
-        DigitSource::Strings { codes, ranks } => {
-            let codes = &codes.codes;
-            match ranks {
-                Some(ranks) => append_digits(out, start, radix, &None, |row| {
-                    u64::from(ranks[codes[row] as usize])
-                }),
-                None => append_digits(out, start, radix, &None, |row| u64::from(codes[row])),
-            }
-        }
+        DigitSource::Coded(codes) => append_digits(out, start, radix, &None, |row| codes[row]),
     }
 }
 
@@ -741,17 +692,12 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
 
     // Count each chunk's rows per partition, then lay partitions out one after another, each
     // holding its chunks in order, so a partition lists its rows in ascending order.
-    let counts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        (0..chunks)
-            .into_par_iter()
-            .map(|chunk| {
-                let mut counts = vec![0u32; partitions];
-                for code in &codes[range(chunk)] {
-                    counts[partition_of(*code)] += 1;
-                }
-                counts
-            })
-            .collect()
+    let counts: Vec<Vec<u32>> = tasks(height, chunks, |chunk| {
+        let mut counts = vec![0u32; partitions];
+        for code in &codes[range(chunk)] {
+            counts[partition_of(*code)] += 1;
+        }
+        counts
     });
     let mut offsets = vec![vec![0usize; partitions]; chunks];
     let mut bounds = Vec::with_capacity(partitions + 1);
@@ -768,25 +714,20 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
     let mut row_codes: Vec<u64> = Vec::with_capacity(height);
     let rows_out = Shared(rows.as_mut_ptr());
     let codes_out = Shared(row_codes.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        offsets
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(chunk, mut cursor)| {
-                for row in range(chunk) {
-                    let code = codes[row];
-                    let partition = partition_of(code);
-                    let position = cursor[partition];
-                    cursor[partition] += 1;
-                    // SAFETY: the offsets give every (chunk, partition) pair its own range of
-                    // positions, sized by the counts, so every position below `height` is written
-                    // exactly once.
-                    unsafe {
-                        rows_out.write(position, row as u32);
-                        codes_out.write(position, code);
-                    }
-                }
-            });
+    tasks(height, chunks, |chunk| {
+        let mut cursor = offsets[chunk].clone();
+        for row in range(chunk) {
+            let code = codes[row];
+            let partition = partition_of(code);
+            let position = cursor[partition];
+            cursor[partition] += 1;
+            // SAFETY: the offsets give every (chunk, partition) pair its own range of positions,
+            // sized by the counts, so every position below `height` is written exactly once.
+            unsafe {
+                rows_out.write(position, row as u32);
+                codes_out.write(position, code);
+            }
+        }
     });
     // SAFETY: the scatter above wrote every position in `0..height`.
     unsafe {
@@ -794,31 +735,26 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
         row_codes.set_len(height);
     }
 
-    let parts: Vec<(Vec<u32>, Vec<u64>, Vec<State>)> = THREAD_POOL.install(|| {
-        (0..partitions)
-            .into_par_iter()
-            .map(|partition| {
-                let span = bounds[partition]..bounds[partition + 1];
-                let rows = &rows[span.clone()];
-                let codes = &row_codes[span];
-                let (slots, first_rows, slot_codes) = number_groups(codes, rows);
-                let mut states: Vec<State> = aggregations
-                    .iter()
-                    .map(|aggregation| State::new(aggregation, first_rows.len(), top))
-                    .collect();
-                for (aggregation, state) in aggregations.iter().zip(&mut states) {
-                    update(
-                        state,
-                        aggregation,
-                        top,
-                        rows.len(),
-                        |index| rows[index] as usize,
-                        |index| slots[index] as usize,
-                    );
-                }
-                (first_rows, slot_codes, states)
-            })
-            .collect()
+    let parts: Vec<(Vec<u32>, Vec<u64>, Vec<State>)> = tasks(height, partitions, |partition| {
+        let span = bounds[partition]..bounds[partition + 1];
+        let rows = &rows[span.clone()];
+        let codes = &row_codes[span];
+        let (slots, first_rows, slot_codes) = number_groups(codes, rows);
+        let mut states: Vec<State> = aggregations
+            .iter()
+            .map(|aggregation| State::new(aggregation, first_rows.len(), top))
+            .collect();
+        for (aggregation, state) in aggregations.iter().zip(&mut states) {
+            update(
+                state,
+                aggregation,
+                top,
+                rows.len(),
+                |index| rows[index] as usize,
+                |index| slots[index] as usize,
+            );
+        }
+        (first_rows, slot_codes, states)
     });
     drop(rows);
     drop(row_codes);
@@ -906,34 +842,12 @@ fn output_order(grouping: &Grouping, keyed: bool, height: usize) -> Vec<u32> {
             unsafe { marks_out.write(first_rows[slot] as usize, slot as u32) };
         }
     };
-    if groups < PARALLEL_ROWS {
-        write(0..groups);
-    } else {
-        THREAD_POOL.install(|| {
-            (0..groups.div_ceil(PARALLEL_ROWS))
-                .into_par_iter()
-                .for_each(|chunk| {
-                    write(chunk * PARALLEL_ROWS..((chunk + 1) * PARALLEL_ROWS).min(groups));
-                });
-        });
-    }
-    let parts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        marks
-            .par_chunks(PARALLEL_ROWS)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .copied()
-                    .filter(|slot| *slot != NO_ROW)
-                    .collect()
-            })
-            .collect()
-    });
-    let mut order = Vec::with_capacity(groups);
-    for part in parts {
-        order.extend(part);
-    }
-    order
+    chunks(groups, write);
+    chunks(height, |rows| {
+        let marked = marks[rows].iter().copied();
+        marked.filter(|slot| *slot != NO_ROW).collect::<Vec<u32>>()
+    })
+    .concat()
 }
 
 fn sort_by_key<K: Ord + Send>(slots: &mut [u32], key: impl Fn(&u32) -> K + Sync + Send) {

@@ -22,8 +22,8 @@ use {
     crate::{
         Error, Result, Table, factor,
         kernel::{
-            Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, fill,
-            gather_column, integer_range, pack_map,
+            Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
+            gather_column, integer_range, pack_map, sort, tasks, update_chunks,
         },
         query::{Comparison, Join, Mult, On, Roll, Side, join_layout},
     },
@@ -359,19 +359,14 @@ fn scan_x(keys: &Keys, drop_unmatched: bool) -> Matches {
     let run_length = x_height.div_ceil(runs).max(1);
     let run_range =
         |run: usize| (run * run_length).min(x_height)..((run + 1) * run_length).min(x_height);
-    let counts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        (0..runs)
-            .into_par_iter()
-            .map(|run| {
-                let mut counts = vec![0u32; i_height];
-                for code in &keys.x[run_range(run)] {
-                    for i_row in buckets.get(*code) {
-                        counts[*i_row as usize] += 1;
-                    }
-                }
-                counts
-            })
-            .collect()
+    let counts: Vec<Vec<u32>> = tasks(x_height, runs, |run| {
+        let mut counts = vec![0u32; i_height];
+        for code in &keys.x[run_range(run)] {
+            for i_row in buckets.get(*code) {
+                counts[*i_row as usize] += 1;
+            }
+        }
+        counts
     });
     // Output positions: `i` row major, run minor, so each row's matches stay in `x`'s order.
     let mut offsets = vec![0usize; i_height * runs];
@@ -394,22 +389,20 @@ fn scan_x(keys: &Keys, drop_unmatched: bool) -> Matches {
     let mut x_rows = vec![NO_ROW; total];
     let out = Shared(x_rows.as_mut_ptr());
     let offsets = &offsets;
-    THREAD_POOL.install(|| {
-        (0..runs).into_par_iter().for_each(|run| {
-            let range = run_range(run);
-            let mut next: Vec<usize> = (0..i_height)
-                .map(|i_row| offsets[i_row * runs + run])
-                .collect();
-            for (offset, code) in keys.x[range.clone()].iter().enumerate() {
-                for i_row in buckets.get(*code) {
-                    let slot = &mut next[*i_row as usize];
-                    // SAFETY: each run writes only the positions its counts reserved, which no
-                    // other run's reservation overlaps, and they lie inside `x_rows`.
-                    unsafe { out.write(*slot, (range.start + offset) as u32) };
-                    *slot += 1;
-                }
+    tasks(x_height, runs, |run| {
+        let range = run_range(run);
+        let mut next: Vec<usize> = (0..i_height)
+            .map(|i_row| offsets[i_row * runs + run])
+            .collect();
+        for (offset, code) in keys.x[range.clone()].iter().enumerate() {
+            for i_row in buckets.get(*code) {
+                let slot = &mut next[*i_row as usize];
+                // SAFETY: each run writes only the positions its counts reserved, which no other
+                // run's reservation overlaps, and they lie inside `x_rows`.
+                unsafe { out.write(*slot, (range.start + offset) as u32) };
+                *slot += 1;
             }
-        });
+        }
     });
     let i_rows = fill(total, |start, out| {
         let mut i_row = i_starts.partition_point(|position| *position <= start) - 1;
@@ -436,11 +429,8 @@ fn scan_i(keys: &Keys, drop_unmatched: bool) -> Matches {
             matched
         }
     };
-    let mut starts: Vec<usize> = THREAD_POOL.install(|| {
-        keys.i
-            .par_chunks(CHUNK_ROWS)
-            .map(|codes| codes.iter().map(|code| width(*code)).sum())
-            .collect()
+    let mut starts: Vec<usize> = chunks(keys.i.len(), |rows| {
+        keys.i[rows].iter().map(|code| width(*code)).sum()
     });
     let mut total = 0usize;
     for start in &mut starts {
@@ -451,33 +441,26 @@ fn scan_i(keys: &Keys, drop_unmatched: bool) -> Matches {
     let mut i_rows: Vec<u32> = Vec::with_capacity(total);
     let mut x_rows: Vec<u32> = Vec::with_capacity(total);
     let (i_out, x_out) = (Shared(i_rows.as_mut_ptr()), Shared(x_rows.as_mut_ptr()));
-    THREAD_POOL.install(|| {
-        keys.i
-            .par_chunks(CHUNK_ROWS)
-            .zip(starts.par_iter())
-            .enumerate()
-            .for_each(|(chunk, (codes, start))| {
-                let mut position = *start;
-                let mut write = |i_row: u32, x_row: u32| {
-                    // SAFETY: the chunk writes the positions from its start on, as many as it
-                    // counted, which end where the next chunk's start.
-                    unsafe {
-                        i_out.write(position, i_row);
-                        x_out.write(position, x_row);
-                    }
-                    position += 1;
-                };
-                for (offset, code) in codes.iter().enumerate() {
-                    let i_row = (chunk * CHUNK_ROWS + offset) as u32;
-                    let matched = buckets.get(*code);
-                    if matched.is_empty() && !drop_unmatched {
-                        write(i_row, NO_ROW);
-                    }
-                    for x_row in matched {
-                        write(i_row, *x_row);
-                    }
-                }
-            });
+    chunks(keys.i.len(), |rows| {
+        let mut position = starts[rows.start / CHUNK_ROWS];
+        let mut write = |i_row: u32, x_row: u32| {
+            // SAFETY: the chunk writes the positions from its start on, as many as it counted,
+            // which end where the next chunk's start.
+            unsafe {
+                i_out.write(position, i_row);
+                x_out.write(position, x_row);
+            }
+            position += 1;
+        };
+        for row in rows {
+            let matched = buckets.get(keys.i[row]);
+            if matched.is_empty() && !drop_unmatched {
+                write(row as u32, NO_ROW);
+            }
+            for x_row in matched {
+                write(row as u32, *x_row);
+            }
+        }
     });
     // SAFETY: the chunks' counts sum to `total`, and each chunk wrote every position it counted.
     unsafe {
@@ -580,25 +563,21 @@ where
     T: Copy + PartialOrd + Into<f64> + Send + Sync,
 {
     let x_height = x_values.len();
-    let chunk = PARALLEL_ROWS.max(x_height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
     // Each chunk checks the rows it holds against their predecessors, so chunk borders are checked
     // too, and lists where a new group starts.
-    let starts: Option<Vec<Vec<u32>>> = THREAD_POOL.install(|| {
-        (0..x_height.div_ceil(chunk))
-            .into_par_iter()
-            .map(|index| {
-                let mut starts = Vec::new();
-                for row in (index * chunk).max(1)..((index + 1) * chunk).min(x_height) {
-                    if keys.x[row] != keys.x[row - 1] {
-                        starts.push(row as u32);
-                    } else if x_values[row] <= x_values[row - 1] {
-                        return None;
-                    }
-                }
-                Some(starts)
-            })
-            .collect()
-    });
+    let starts: Option<Vec<Vec<u32>>> = chunks(x_height, |rows| {
+        let mut starts = Vec::new();
+        for row in rows.start.max(1)..rows.end {
+            if keys.x[row] != keys.x[row - 1] {
+                starts.push(row as u32);
+            } else if x_values[row] <= x_values[row - 1] {
+                return None;
+            }
+        }
+        Some(starts)
+    })
+    .into_iter()
+    .collect();
     let mut runs: Vec<Option<Range<u32>>> = vec![None; keys.radix as usize];
     let mut start = 0u32;
     let ends = starts?
@@ -653,15 +632,10 @@ fn assemble(x: &DataFrame, i: &DataFrame, on: &[On], matches: Matches) -> Result
     let keep = (matched.unset_bits() > 0).then_some(matched);
     if keep.is_some() {
         // An unmatched row gathers row 0, and its unset bit in `keep` then makes the value `NA`.
-        THREAD_POOL.install(|| {
-            x_rows
-                .par_iter_mut()
-                .with_min_len(PARALLEL_ROWS)
-                .for_each(|row| {
-                    if *row == NO_ROW {
-                        *row = 0;
-                    }
-                });
+        update_chunks(&mut x_rows, |_, rows| {
+            for row in rows.iter_mut().filter(|row| **row == NO_ROW) {
+                *row = 0;
+            }
         });
     }
     let layout = join_layout(&x.get_column_names(), &i.get_column_names(), on);
@@ -759,15 +733,11 @@ fn non_equi(
         slices.push(slice);
         rest = tail;
     }
-    THREAD_POOL.install(|| {
-        slices.into_par_iter().for_each(|slice| {
-            if slice.len() > PARALLEL_ROWS {
-                slice.par_sort_unstable();
-            } else {
-                slice.sort_unstable();
-            }
-        });
-    });
+    if x_height < PARALLEL_ROWS {
+        slices.into_iter().for_each(<[_]>::sort_unstable);
+    } else {
+        THREAD_POOL.install(|| slices.into_par_iter().for_each(sort));
+    }
     let matches_of = |row: usize, found: &mut Vec<u32>| {
         found.clear();
         let group = groups.i[row] as usize;
@@ -811,28 +781,24 @@ fn non_equi(
         }
     };
     const CHUNK: usize = 1 << 12;
-    let parts: Vec<(Vec<u32>, Vec<u32>)> = THREAD_POOL.install(|| {
-        (0..i_height.div_ceil(CHUNK))
-            .into_par_iter()
-            .map(|chunk| {
-                let (mut i_rows, mut x_rows) = (Vec::new(), Vec::new());
-                let mut found = Vec::new();
-                for row in chunk * CHUNK..((chunk + 1) * CHUNK).min(i_height) {
-                    matches_of(row, &mut found);
-                    if found.is_empty() {
-                        if !drop_unmatched {
-                            i_rows.push(row as u32);
-                            x_rows.push(NO_ROW);
-                        }
-                        continue;
+    let parts: Vec<(Vec<u32>, Vec<u32>)> =
+        tasks(x_height + i_height, i_height.div_ceil(CHUNK), |chunk| {
+            let (mut i_rows, mut x_rows) = (Vec::new(), Vec::new());
+            let mut found = Vec::new();
+            for row in chunk * CHUNK..((chunk + 1) * CHUNK).min(i_height) {
+                matches_of(row, &mut found);
+                if found.is_empty() {
+                    if !drop_unmatched {
+                        i_rows.push(row as u32);
+                        x_rows.push(NO_ROW);
                     }
-                    i_rows.extend(std::iter::repeat_n(row as u32, found.len()));
-                    x_rows.extend_from_slice(&found);
+                    continue;
                 }
-                (i_rows, x_rows)
-            })
-            .collect()
-    });
+                i_rows.extend(std::iter::repeat_n(row as u32, found.len()));
+                x_rows.extend_from_slice(&found);
+            }
+            (i_rows, x_rows)
+        });
     let height = parts.iter().map(|(i_rows, _)| i_rows.len()).sum();
     let mut matches = Matches {
         i_rows: Vec::with_capacity(height),
