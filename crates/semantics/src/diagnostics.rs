@@ -249,14 +249,21 @@ fn literal_settled_bindings<'db>(
         TypeErrorKind::CallbackShape { mismatch } => match mismatch.as_ref() {
             FunctionMismatch::Parameter {
                 passed,
-                constraint: Some(Constraint::Frac),
+                accepts,
+                constraint,
                 ..
-            } => match LiteralNumber::of(db, *passed) {
-                Some(passed @ LiteralNumber::R(_)) => {
-                    [Some(passed), Some(LiteralNumber::Ry(NativeScalar::F64))]
+            } => {
+                let wanted = match constraint {
+                    Some(Constraint::Frac) => Some(LiteralNumber::Ry(NativeScalar::F64)),
+                    _ => LiteralNumber::of(db, *accepts),
+                };
+                match (LiteralNumber::of(db, *passed), wanted) {
+                    (Some(passed @ LiteralNumber::R(_)), Some(LiteralNumber::Ry(_))) => {
+                        [Some(passed), wanted]
+                    }
+                    _ => return Vec::new(),
                 }
-                _ => return Vec::new(),
-            },
+            }
             _ => return Vec::new(),
         },
         TypeErrorKind::LiteralOutOfRange { expected } => [LiteralNumber::of(db, *expected), None],
