@@ -132,6 +132,7 @@ Each has a pinned fixture that shows the wrong output.
   - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix, `print(max = 0)`.
   - Messages: `KalmanForecast()`, `.difftime()` and `.POSIXlt()` without an argument, `strptime(<bytes>, NA)`, `[.numeric_version`.
   - `ar(method = "burg")` of several series needs the routine `multi_burg`.
+- `substitute()` through `sys.frame()` into `tryCatchList`'s `names` gives `"error"` where GNU R gives `classes`. With active bindings, `af(av) + af(1)` reads them 3 times on its first call where GNU R reads 6 times.
 - A native stats routine that runs out of memory ends the session (`fisher.test(simulate.p.value = TRUE, B = .Machine$integer.max)`).
 - `arima0` differs around the 11th digit (`stats__arima0`), and `pt(ncp =)` by a few ulp. `pgamma` loses up to 200 ulp for a large shape far above `x`.
 - A package's own calls into BLAS get buffers at other addresses modulo 16 than under GNU R, which moves last digits.
@@ -156,7 +157,7 @@ Each has a pinned fixture that shows the wrong output.
 
 - **One collector design instead of three.** Generational tracing with cards, two old generations, and reference counts with five bookkeeping sets run together. Target: tracing alone decides liveness, and a count only answers "may this be modified in place". Objects do not move, and finalizers keep the timing that the oracle pins. The costs it removes:
   - A young collection costs 1.14M instructions whatever is young: `StringTable::remove_dead` 352K, `sweep_page` 345K, a hash table walk 297K. This makes `RY_GC_STRESS=young` quadratic.
-  - A full collection of a large heap takes 0.2 s. lgr's finalizers call `gc()` once per logger, so each code base's suite spends 25 to 29 s on exit.
+  - A full collection of a large heap takes 0.2 s. lgr's finalizers call `gc()` once per logger, so each code base's suite spends 36 to 37 s on exit, 22 to 34% of the session (`decisions/runtime.md`, "Side by side with GNU R").
   - `count_written_elements` is 8 to 10% of two application programs: a count per string of a gathered column, and about 150 instructions for each fresh 5-element list.
 - Every minor collection marks all entries of the S3 method cache.
 - A cleared register keeps its object until the frame returns, so a finalizer can run later than in GNU R. Liveness maps per safepoint would fix it.

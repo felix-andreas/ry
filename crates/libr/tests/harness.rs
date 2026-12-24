@@ -86,6 +86,8 @@ api! {
     ry_set_console: fn(Option<unsafe extern "C" fn(*const c_char, usize, c_int, *mut c_void)>, *mut c_void);
     ry_set_seed: fn(c_int);
     Rf_install: fn(*const c_char) -> Sexp;
+    LEVELS: fn(Sexp) -> c_int;
+    SETLEVELS: fn(Sexp, c_int) -> c_int;
     Rf_mkString: fn(*const c_char) -> Sexp;
     Rf_mkCharLenCE: fn(*const c_char, c_int, c_int) -> Sexp;
     Rf_cons: fn(Sexp, Sexp) -> Sexp;

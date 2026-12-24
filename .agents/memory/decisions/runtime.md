@@ -65,6 +65,44 @@
 - **`interp` stays one crate.** 58 of its 69 modules form one dependency cycle, and a split would save an estimated 1 to 2 s of a 10 to 15 s loop. Putting the engine behind a table of function pointers would recreate R's C API in Rust.
 - **Incremental compilation for the `iterate` profile was rejected**: its code runs tier 0 at 2x to 3.6x the time, which defeats a profile meant for performance work.
 
+## Side by side with GNU R
+
+Both engines run the whole test suites under one native sampler (a stack every 2 ms of wall time, four cores, nothing else running). ry is the release build with PGO and BOLT, GNU R is 4.6.2. A builtin holds everything below it that is not R code or package code, and the seconds are scaled to runs without the sampler. "To go" is the time ry has to lose for that row to reach 3x.
+
+| | dsbench: GNU R s | ry s | ratio | to go | finbench: GNU R s | ry s | ratio | to go |
+|---|---|---|---|---|---|---|---|---|
+| **tests** | **143.9** | **68.5** | **2.1** | **20.5** | **251.5** | **128.6** | **2.0** | **44.7** |
+| closures and interpretation | 91.7 | 44.5 | 2.1 | 14.0 | 152.3 | 80.5 | 1.9 | 29.8 |
+| native code of packages | 8.5 | 6.2 | 1.4 | 3.3 | 16.8 | 11.7 | 1.4 | 6.1 |
+| files and connections | 2.6 | 2.2 | 1.2 | 1.3 | 4.3 | 4.8 | 0.9 | 3.4 |
+| entry of `.Call` | 0.5 | 1.1 | 0.4 | 0.9 | 0.9 | 2.2 | 0.4 | 1.9 |
+| matching and sorting | 1.0 | 0.9 | 1.1 | 0.6 | 1.5 | 2.3 | 0.7 | 1.8 |
+| attributes and classes | 1.8 | 1.5 | 1.2 | 0.9 | 4.0 | 2.7 | 1.5 | 1.4 |
+| building and converting vectors | 3.4 | 1.4 | 2.4 | 0.3 | 7.5 | 4.1 | 1.8 | 1.6 |
+| subsetting | 7.3 | 2.3 | 3.2 | | 9.5 | 3.8 | 2.5 | 0.7 |
+| deparse, print, parse | 2.6 | 0.8 | 3.3 | | 2.6 | 1.5 | 1.7 | 0.6 |
+| strings | 2.2 | 0.7 | 3.1 | | 5.0 | 2.0 | 2.6 | 0.3 |
+| regex | 3.7 | 0.9 | 4.1 | | 4.9 | 1.1 | 4.3 | |
+| arithmetic and comparison | 4.3 | 0.9 | 4.9 | | 8.4 | 2.4 | 3.4 | |
+| dates | 0.2 | 0.1 | 3.1 | | 12.8 | 2.3 | 5.6 | |
+| collector | 8.2 | 2.1 | 4.0 | | 14.6 | 3.1 | 4.7 | |
+| all other builtins | 5.8 | 2.9 | 2.0 | 0.9 | 6.3 | 3.9 | 1.6 | 1.8 |
+
+GNU R's bytecode does `[`, `names` and the entry of `.Call` inline, so a single builtin's row says less than its family's. Below the families, no unit but these has more than 1.2 s to go: `unlink` (1.2 and 2.7 s, system calls), `match` (0.6 and 1.6), `highs` (1.5), data.table (1.3 on dsbench).
+
+| the whole session, s | dsbench: GNU R | ry | ratio | finbench: GNU R | ry | ratio |
+|---|---|---|---|---|---|---|
+| all | 293.8 | 107.9 | 2.7 | 353.2 | 161.5 | 2.2 |
+| tests | 143.9 | 68.5 | 2.1 | 251.5 | 128.6 | 2.0 |
+| exit | 150 | 37 | 4.0 | 114 | 36 | 3.1 |
+
+Inside the tests, by R-level profiles: test bodies hold 70 and 81% of ry's time (1.7x and 2.0x), testthat and waldo 28 and 18% (2.3x and 2.4x), and loading packages 3 and 1% (2.2x and 2.5x).
+
+- **The floor is not the limit.** System calls and the machine code of packages take 6.7 s of ry's time on dsbench and 13.4 s on finbench, which allows about 21x and 19x.
+- **Closures and interpretation are the only family that is worth 10% of the tests.** They hold 65 and 63% of ry's time. 3x for the suite from them alone needs them 1.9x and 2.3x as fast as they are. A contiguous layout of hot bodies gives nothing, and splicing small callees into them 4 to 5%. Time inside them is spread over calls (30%), the bytecode loop (18%), variable lookup (12%), allocation (10%), entry of builtins (9%), promises (7%) and environments (4%).
+- **The other families together have 12 and 15% to go**, no one of them more than 5%, and they share no cause: package code and files are mostly work that no engine can save, and strings, regex, deparse and conditions, the families of interned strings and attribute lists, are at 2 to 4x already.
+- **The exit is one cause and outside the tests.** It is 34 and 22% of the session, nearly all of it in full collections: lgr registers an exit finalizer per logger, and each calls `gc()` once per appender. All of it gone would make the sessions 4.1x and 2.8x.
+
 ## Where the time goes
 
 A cost per event fitted to native samples (50 files of each code base, release build with PGO and BOLT, events from callgrind), because an assumed cost names the wrong lever. Data misses come first, and instructions second.
@@ -78,6 +116,41 @@ A cost per event fitted to native samples (50 files of each code base, release b
 | not explained | the rest | 14% | |
 
 The data misses have no single owner. Reads of long-lived objects are 35% of them, and what a function body owns (code words, constants, profiles, plans, lookup cells) is 12% on finbench and 22% on dsbench. Compare a design by the native time of a build, and use the table only to choose what to try.
+
+The same three code bases by purpose, in % of the time outside the collector (callgrind with the fitted costs, a helper's cost charged to its caller):
+
+| | finbench | dsbench | biobench |
+|---|---|---|---|
+| builtin bodies | 22.0 | 21.7 | 21.2 |
+| builtin entry | 6.7 | 6.6 | 6.3 |
+| R C API and `.Call` | 6.4 | 5.7 | 5.4 |
+| code in packages and libraries | 4.0 | 3.2 | 3.7 |
+| planned calls: frame in and out | 9.9 | 11.1 | 11.4 |
+| all other closure calls | 6.0 | 5.9 | 6.8 |
+| promises and argument references | 5.7 | 6.0 | 6.4 |
+| environments made for a frame | 2.7 | 3.0 | 3.4 |
+| variables and functions | 7.9 | 8.8 | 8.4 |
+| decoding and dispatch, all handlers | 10.4 | 11.2 | 10.3 |
+| S3 and S4 dispatch | 5.9 | 3.6 | 4.2 |
+| parsing and compiling | 1.8 | 4.1 | 3.8 |
+
+Decoding overlaps the other rows by about 3 points. Misses are 62 to 64% of the time (code 26%, data 36 to 37%) and instructions 26 to 29%, in every row alike. The builtin bodies are flat: 2,000 functions, of which the 50 largest hold 41 to 44%.
+
+- **The trained release build moves the shares, not the order.** Whole run with the collector, `profiling` against release with PGO and BOLT: code misses fall from 14 to 10% (dsbench), 12 to 9% (biobench) and 19 to 14% (finbench), data misses rise from 49 to 54%, 51 to 55% and 43 to 47%, and the modelled time falls 2 to 6%.
+- **Inlining closures promises 11 to 12% and gives 4 to 5%.** Frames, promises and the function lookup are 17.5 to 20.0%, and 60 to 64% of planned calls reach a callee of at most 40 operations that does not hand out its environment (99.5% go to the site's first callee). What was measured is under "A second form of a hot body".
+- **Native code for generic bodies can save 14 to 15% on paper**: decoding, jumps and repeated type checks. 8.5 to 9.2 points of that are data misses, mostly on code words, and native code reads about 30 bytes per operation instead of 16. The 81% of steps that run in about 300 bodies would need about 1 MB of it.
+- Builtins with their entry and the C API are the largest block, 33 to 35%, and none of their functions holds more than 0.7%.
+
+## A second form of a hot body
+
+Rejected: writing a hot body again as one contiguous block with its constants, lookup cells and call data in reading order and its small callees spliced in. The bar was 15% on the 20 hottest bodies of dsbench, and both halves miss it.
+
+- **Layout gives nothing.** With each body's words, constants vector, lookup cells and profile moved into one 64-byte aligned run, dsbench in tier 0 takes 16.15 s against 16.06 s (median of 8 alternating rounds, `iterate` build), and 58 to 59M L1 data misses either way. The misses are in the objects that the code points to: 5.8 per frame pushed, 3.8 per function lookup and 0.45 per constant, of which 0.31 is the constant's own header.
+- **Splicing gives about 4%.** Callees spliced into the package sources removed 28,000 of 442,000 calls on the dsbench sample and saved 0.5 to 0.6 µs each. The 20 hottest bodies make 11% of the calls that a splice removes, which is about 4% of those bodies' time, and most of them are leaves that call builtins. The 300 hottest bodies (80% of steps) make 45%, about 4% of the run, and every callee that passes makes 62%, about 5%. In a warm loop a hand-spliced body is 8 to 17% faster (`gsub`, `glue_data`, waldo's `is_identical`, testthat's `quasi_label`), and `vapply` and `lapply` are 18 to 28% slower with `match.fun` spliced in.
+- **Size was not the obstacle.** The 300 hottest bodies take 457 to 590 KB and grow 1.19 to 1.24x at depth 3 with callees of up to 40 operations.
+- **Frames that code looks at are rare** (% of calls): `parent.frame` 1.9 to 2.6, `sys.call` 1.0 to 1.4, `sys.function` with `match.arg` 0.5 to 1.4, `environment` 1.1 to 1.6, `on.exit` 1.0 to 1.6, signalled conditions 0.1 to 0.2.
+
+An instruction that runs R code may be entered again before it ends, and the inner run may replace what the code object owns. So an activation roots or copies what it goes on reading (`op_fused` roots its program, a call copies its plan row), and reads the header register again afterwards, because the frame may have got its environment.
 
 ## Measured and not taken
 

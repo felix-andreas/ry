@@ -13017,7 +13017,7 @@ unsafe fn slot_switch(
     }
     let value = if selector.kind() == SexpType::Language {
         let code = site_promise_code(state, instruction, call)?.car();
-        if code.kind() != SexpType::Bytecode {
+        if !has_slot_table(code) {
             return Ok(None);
         }
         let owner = (*state.interp).slot_owner as usize;
@@ -14379,8 +14379,9 @@ unsafe fn fused_pass(
 ) -> R<Option<Sexp>> {
     let heap = crate::heap();
     // A slot frame without an environment keeps its locals in slots, which the pass reads by
-    // name; free names start from the closure's environment either way.
-    let env = *state.header;
+    // name; free names start from the closure's environment either way. Forcing an argument may
+    // give the frame its environment and bind more names in it, so each read asks again.
+    let frame_env = || *state.header;
     let enclosure = state.machine.enclosure();
     let local_slot = |symbol: Sexp| {
         state
@@ -14413,6 +14414,7 @@ unsafe fn fused_pass(
         }
         let slot = leaf[2] as usize;
         let hint = &mut *cache.hints.add(slot);
+        let env = frame_env();
         let local_value = if env == nil() {
             local_slot(constant)
         } else {
@@ -14479,6 +14481,7 @@ unsafe fn fused_pass(
         let expected = state.constants.element(guard[1] as usize);
         let slot = guard[2] as usize;
         let hint = &mut *cache.hints.add(slot);
+        let env = frame_env();
         let shadowed = if env == nil() {
             local_slot(symbol).is_some()
         } else {

@@ -1,0 +1,13 @@
+[stdout]
+| [1] "long call" "call"      "name"      "other"     "other"    
+| [1] "long call" "call"      "name"      "other"     "other"    
+| [1] "long call" "call"      "name"      "other"     "other"    
+| [1] "whole"   "integer" "integer"
+| [1] "real"   "double" "double"
+| [1] "no match"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "no match"
