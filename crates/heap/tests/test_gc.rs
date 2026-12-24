@@ -481,6 +481,30 @@ fn deeper_collection_keeps_a_tenured_weak_pair_list_remembered() {
     }
 }
 
+/// The same where the entry was tenured by age, and an explicit full collection makes it younger
+/// than the list because only a handle holds it.
+#[test]
+fn a_full_collection_remembers_a_weak_pair_list_whose_entry_it_makes_younger() {
+    let mut heap = Heap::new();
+    unsafe {
+        let cache = heap.alloc_vector(SexpType::List, 2).expect("alloc");
+        heap.add_global_root(cache);
+        heap.mark_weak_pairs(cache);
+        let mark = heap.handle_mark();
+        let value = heap.alloc_vector(SexpType::Integer, 1).expect("alloc");
+        heap.root(value);
+        heap.set_element(cache, 0, value);
+        heap.set_element(cache, 1, value);
+        heap.collect(Collection::Intermediate);
+        heap.collect(Collection::Intermediate);
+        heap.collect(Collection::Major);
+        heap.release_handles(mark);
+        heap.collect(Collection::Intermediate);
+        assert_eq!(cache.element(0), heap.nil());
+        assert_eq!(cache.element(1), heap.nil());
+    }
+}
+
 /// Past the bytes a reconcile waits for, so one dead vector runs it.
 const BIG: isize = 600_000;
 

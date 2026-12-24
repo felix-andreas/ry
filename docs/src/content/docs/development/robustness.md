@@ -274,8 +274,9 @@ Both modes above collect so often that an object is promoted before the operatio
 is done with it, so neither catches a store that skips the write barrier: by the time native code
 moves a young object, the object is old. `RY_GC_STRESS=seed:N` collects at random gaps instead,
 from one allocation to a few thousand with a heavy tail, so objects routinely stay young across a
-whole native call. Seven collections in eight are minor, the rest intermediate, and a major one
-runs once per as many allocations as there are live objects. With `RY_GC_VERIFY=1` each
+whole native call. Seven collections in eight are minor. A quarter of the rest are full ones that
+run as `gc()` does, and more of them follow while the next one would trace only what changed
+([R runtime](/development/design/r-runtime/), "Memory management"). With `RY_GC_VERIFY=1` each
 collection short of a major one first checks the barrier's invariant: every old object that
 points at a young one is remembered, has the element on a dirty card, or is escaped (see the
 barrier contract in [R runtime](/development/design/r-runtime/)). A missed barrier then panics

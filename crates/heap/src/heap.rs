@@ -3867,11 +3867,19 @@ impl Heap {
                 let scale = 1u64 << (draw % 12);
                 self.stress_countdown = scale + (draw >> 8) % scale;
                 self.stress_counter += self.stress_countdown + 1;
+                let deeper = (draw >> 4) % 8 == 0;
                 if self.stress_counter >= spacing.saturating_mul(16) {
                     self.stress_counter = 0;
-                    self.collect_keeping(Collection::Major, keep, request);
+                    if (draw >> 40) % 4 == 0 {
+                        self.collect_keeping(Collection::Major, keep, request);
+                    } else {
+                        self.collect_fully(keep, request);
+                    }
+                } else if (deeper || !self.tenured_uncertain) && (draw >> 42) % 4 == 0 {
+                    // Another one soon after is short, and `verify` shows a loss nothing noted.
+                    self.collect_fully(keep, request);
                 } else {
-                    let kind = if (draw >> 4) % 8 == 0 {
+                    let kind = if deeper {
                         Collection::Intermediate
                     } else {
                         Collection::Minor
@@ -4272,15 +4280,23 @@ impl Heap {
     }
 
     pub unsafe fn collect(&mut self, kind: Collection) {
-        let scope = match kind {
-            Collection::Major if self.tenured_uncertain => Scope::Lasting,
-            Collection::Major => Scope::Repeated,
-            _ => Scope::ByAge,
-        };
-        self.collect_scoped(kind, scope, &[], 0);
-        if kind == Collection::Major && self.inhibit == 0 {
+        if kind != Collection::Major {
+            return self.collect_keeping(kind, &[], 0);
+        }
+        self.collect_fully(&[], 0);
+        if self.inhibit == 0 {
             self.mapped.flush();
         }
+    }
+
+    /// The full collection a program asks for, short if what the last one found holds.
+    unsafe fn collect_fully(&mut self, keep: &[Sexp], request: usize) {
+        let scope = if self.tenured_uncertain {
+            Scope::Lasting
+        } else {
+            Scope::Repeated
+        };
+        self.collect_scoped(Collection::Major, scope, keep, request);
     }
 
     unsafe fn collect_keeping(&mut self, kind: Collection, keep: &[Sexp], request: usize) {
@@ -4556,7 +4572,7 @@ impl Heap {
         }
         self.inhibit -= 1;
         if scope == Scope::Repeated && self.policy.verify {
-            self.check_repeated();
+            self.check_repeated(keep);
         }
     }
 
@@ -4639,19 +4655,24 @@ impl Heap {
     /// A repeated full collection took every tenured object as reached, so one that traces
     /// everything must free nothing more.
     #[cold]
-    unsafe fn check_repeated(&mut self) {
-        let kinds = |heap: &Heap| {
+    unsafe fn check_repeated(&mut self, keep: &[Sexp]) {
+        // A weak reference cleared by one collection goes with the next.
+        let survivors = |heap: &Heap| {
             let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-            for object in heap.live_objects() {
+            for object in heap
+                .live_objects()
+                .into_iter()
+                .filter(|object| object.kind() != SexpType::WeakRef)
+            {
                 *kinds.entry(format!("{:?}", object.kind())).or_default() += 1;
             }
-            kinds
+            (kinds, heap.weak_refs.len(), heap.ready_to_finalize.len())
         };
-        let kept = kinds(self);
-        self.collect_scoped(Collection::Major, Scope::Lasting, &[], 0);
+        let kept = survivors(self);
+        self.collect_scoped(Collection::Major, Scope::Lasting, keep, 0);
         assert_eq!(
             kept,
-            kinds(self),
+            survivors(self),
             "a repeated full collection kept objects that a full one frees"
         );
     }
@@ -4962,14 +4983,7 @@ impl Heap {
         match object.kind().shape() {
             Shape::Vector => {
                 if object.flags() & flag_bits::WEAK_PAIRS != 0 {
-                    // Tracing marks no pair, yet a tenured weak-pair list must stay remembered
-                    // while holding a younger entry so the next intermediate collection rescans
-                    // and clears dead pairs instead of freeing children under them. Staying
-                    // remembered never strongly marks pairs because minor GC returns here too.
-                    if TENURED {
-                        has_younger |= (0..object.length() as usize)
-                            .any(|index| younger(object, object.stored_element(index)));
-                    }
+                    // `clear_dead_weak_pairs` remembers it where it needs that.
                     self.weak_pairs.push(object);
                 } else if TENURED && object.is_carded() {
                     // A deeper collection derives each card of a tenured vector from scratch; any
@@ -5181,6 +5195,15 @@ impl Heap {
                     list.set_element_unbarriered(pair * 2, nil);
                     list.set_element_unbarriered(pair * 2 + 1, nil);
                 }
+            }
+            // A tenured list stays remembered while it holds a younger entry, so that the next
+            // intermediate collection rescans it and clears dead pairs instead of freeing entries
+            // under it. Only here does every survivor have its age.
+            if self.deeper
+                && (0..list.length() as usize)
+                    .any(|index| younger(list, list.stored_element(index)))
+            {
+                self.remember(list);
             }
         }
     }

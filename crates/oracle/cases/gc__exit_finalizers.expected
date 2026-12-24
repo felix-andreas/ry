@@ -1,0 +1,20 @@
+[stdout]
+| the script ends
+| start d 
+| start held by c 
+| inner
+| end held by c 
+| start held by a 
+| end held by a 
+| start c 
+| end c 
+| start b 
+| end b 
+| start a 
+| end a 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL
