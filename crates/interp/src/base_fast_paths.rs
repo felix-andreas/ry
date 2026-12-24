@@ -13,7 +13,7 @@
 
 use {
     crate::{
-        builtins::{Arg, BuiltinDef, BuiltinFn, Call, internal},
+        builtins::{BuiltinDef, BuiltinFn, Call, internal},
         conditions,
         eval::{self, Reify, Site},
         handles::{self, Args, Tagged, safe},
@@ -22,7 +22,7 @@ use {
         sort,
         system::{DateFromText, date_from_text},
         unwind::{R, Unwind, error},
-        values::{self, missing_arg, nil, symbols},
+        values::{self, nil},
     },
     heap::{
         activity::{self, Counter},
@@ -75,6 +75,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryUnname", 0, safe!(do_unname)).prologue(),
     internal("ryIn", 0, safe!(do_in)).prologue(),
     internal("ryUnlist", 0, safe!(do_unlist)).prologue(),
+    internal("ryReadRDS", 0, safe!(do_read_rds)).prologue(),
     internal("ryOrder", 0, safe!(do_order_prologue)).prologue(),
     internal("rySortInt", 0, safe!(do_sort_int)).prologue(),
     internal("rySortDefault", 0, safe!(do_sort_default)).prologue(),
@@ -119,13 +120,12 @@ const FAST_PATHS: &[(&str, &str, u64)] = &[
     ("order", "ryOrder", 0xb50da83a644da97f),
     ("sort.int", "rySortInt", 0xa29f914f84517bb8),
     ("sort.default", "rySortDefault", 0xfec0937a6bad0205),
-    // The closures below also have a native entry, which runs a call whose arguments are values
-    // already; the prologue runs the same code once the frame has forced the argument.
     ("isTRUE", "ryIsTrue", 0x092932cb0d38b378),
     ("isFALSE", "ryIsFalse", 0x02a0aba295284434),
     ("unname", "ryUnname", 0x25d7de9ce594cb9f),
     ("%in%", "ryIn", 0x2fb6d82723e3191f),
     ("unlist", "ryUnlist", 0xced9c04c23fb5721),
+    ("readRDS", "ryReadRDS", 0x92a81976dbd4c35a),
 ];
 
 /// The closures that a base function defines in its own body and that get a fast path: the
@@ -190,7 +190,7 @@ pub fn install_all<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) 
             missed.join(", ")
         )));
     }
-    register_native_entries(context, namespace)
+    Ok(())
 }
 
 /// Whether `namespace` binds every function [`install_all`] gives a fast path.
@@ -569,681 +569,11 @@ fn find_function_definition<'a>(code: Gc<'a>, name: Gc<'_, Symbol>) -> Option<Gc
     None
 }
 
-/// The native code for a whole call of a closure: the result, or `None` when the closure is to
-/// run as usual.
-pub type NativeEntry = for<'s> fn(&mut Cx<'s>, &[Tagged<'s>]) -> R<Option<Local<'s>>>;
-
-/// The native code of a routine a closure's body calls with `.Call`, applied to the routine's
-/// arguments: the result, or `None` when the closure is to run as usual.
-pub type RoutineEntry = unsafe fn(&[Arg]) -> R<Option<Sexp>>;
-
-/// How a registered closure's native code reads the call's arguments. An entry is two words, so
-/// a lookup returns it in registers; a routine's plan lives in [`interp::Interp::routine_plans`].
-#[derive(Clone, Copy)]
-pub enum Entry {
-    /// As the closure would receive them, untagged. `inlined` marks a closure GNU R's
-    /// compiler inlines (see [`NATIVE_ENTRIES`]).
-    Whole { code: NativeEntry, inlined: bool },
-    /// Matched to the closure's formals, with the defaults filled in, and passed to the
-    /// routine as the closure's body passes them ([`recognize_routine_closure`]).
-    Routine(RoutineEntry, PlanIndex),
-}
-
-/// The position of a [`RoutinePlan`] in [`interp::Interp::routine_plans`].
-#[derive(Clone, Copy)]
-pub struct PlanIndex(u16);
-
-/// The base closures whose whole call runs natively when every argument it needs is already a
-/// value, with the [`crate::session::stable_hash`] of their formals and body (GNU R 4.6.2). Each
-/// is a one-line body over primitives, so the frame, the promises and the lookups are most of
-/// its cost: in testthat-style code `identical`, `isTRUE`, `nrow`, `%in%` and `%||%` each take 1
-/// to 2.5% of the run, and `typeof`, `inherits`, `is.factor`, `is.vector` and `isNamespace` are
-/// among the closures called most often.
-///
-/// The last column marks the closures GNU R's byte-code compiler inlines into their `.Internal`
-/// call (its "safe base internals"): compiled code evaluates their arguments in the caller and
-/// calls the builtin, so no frame of theirs exists while an argument is forced, and
-/// [`native_entry_by_value`] forces them from compiled code too.
-const NATIVE_ENTRIES: &[(&str, u64, NativeEntry, bool)] = &[
-    ("identical", 0x53ecb73e41a5f29e, native_identical, true),
-    ("isTRUE", 0x092932cb0d38b378, native_is_true, false),
-    ("isFALSE", 0x02a0aba295284434, native_is_false, false),
-    ("unname", 0x25d7de9ce594cb9f, native_unname, false),
-    ("nrow", 0xaf2f11bd0294734b, native_nrow, false),
-    ("ncol", 0xcf3f0da3fff33d98, native_ncol, false),
-    ("match", 0x8dee99370571e93c, native_match, true),
-    ("%in%", 0x2fb6d82723e3191f, native_in, false),
-    ("%||%", 0x3f61ec71bc0d9992, native_or_else, false),
-    ("typeof", 0x6fcb4f267ff82404, native_typeof, true),
-    ("inherits", 0x5adef86a3b8a8d6a, native_inherits, true),
-    ("is.factor", 0x31be66479af8cf70, native_is_factor, false),
-    (
-        "is.data.frame",
-        0x7c700cf6459e2410,
-        native_is_data_frame,
-        false,
-    ),
-    ("is.vector", 0xf347f791e9374052, native_is_vector, true),
-    (
-        "isNamespace",
-        0x9dbd26992b319771,
-        native_is_namespace,
-        false,
-    ),
-    (
-        "Sys.unsetenv",
-        0x3bf70db0fa5a60ee,
-        native_sys_unsetenv,
-        false,
-    ),
-    ("readRDS", 0x92a81976dbd4c35a, native_read_rds, false),
-    ("getOption", 0x2778de423545af25, native_get_option, false),
-];
-
-/// Marks the closures of [`NATIVE_ENTRIES`] whose code matches and records them in
-/// [`interp::Interp::native_entries`]. The mark lives in the closure and survives the start-up
-/// image, the registry does not, so an image start registers again.
-pub fn register_native_entries<'s>(
-    context: &mut Cx<'s>,
-    namespace: Local<'s, Environment>,
-) -> R<()> {
-    let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
-    let bundled =
-        crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim();
-    let mut missed = Vec::new();
-    interp().native_entries.clear();
-    for &(name, expected, code, inlined) in NATIVE_ENTRIES {
-        let Some(function) =
-            bound_value(context, namespace, name)?.and_then(|value| value.downcast::<Closure>())
-        else {
-            missed.push(name);
-            continue;
-        };
-        // A closure with a native entry may also have a prologue, for the calls whose
-        // arguments are not values yet, and the entry stands for the R body behind it.
-        let closure = function.read(context);
-        let Some(body) = handles::closure_source(closure) else {
-            missed.push(name);
-            continue;
-        };
-        let formals = context.root(closure.formals());
-        let body = context.root(prologue_original(body).unwrap_or(body));
-        let mut hash = FNV_OFFSET;
-        handles::stable_hash(context, formals, &mut hash);
-        handles::stable_hash(context, body, &mut hash);
-        if print {
-            eprintln!("{name} {hash:#018x}");
-        }
-        if hash != expected {
-            missed.push(name);
-            continue;
-        }
-        register(context, function, Entry::Whole { code, inlined });
-    }
-    if bundled && !missed.is_empty() {
-        return Err(crate::unwind::error(format!(
-            "the native entries for {} do not match ry's bundled base R; update NATIVE_ENTRIES \
-             in base_fast_paths.rs (RY_PRINT_FAST_PATH_HASHES=1 prints the hashes)",
-            missed.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-/// Marks `function` and records its entry in the registry, which stays sorted by address so
-/// that a call finds its entry by binary search.
-fn register(context: &mut Cx<'_>, function: Local<'_, Closure>, entry: Entry) {
-    // The registry matches by identity, so the closure must outlive any reassignment of its
-    // binding: a collected closure's address could be reused by a copy that carries the mark.
-    handles::mark_native_entry(context, function, true);
-    let entries = &mut interp().native_entries;
-    let address = function.raw().as_ptr() as usize;
-    if let Err(position) =
-        entries.binary_search_by_key(&address, |(candidate, _)| candidate.as_ptr() as usize)
-    {
-        entries.insert(position, (function.raw(), entry));
-    }
-}
-
-/// The registered entry of `function`.
-fn registered(function: Sexp) -> Option<Entry> {
-    let entries = &interp().native_entries;
-    let address = function.as_ptr() as usize;
-    let position = entries
-        .binary_search_by_key(&address, |(candidate, _)| candidate.as_ptr() as usize)
-        .ok()?;
-    entries.get(position).map(|&(_, entry)| entry)
-}
-
-/// Gives `function` a direct entry when it is one of stats' distribution closures that only
-/// pass their arguments to a routine of [`crate::distributions::DIRECT_ROUTINES`]: a body
-/// `.Call(C_<routine>, ...)` whose arguments are the formals in order, or `1/<formal>`, every
-/// default it uses a constant. A body `if (missing(<formal>)) <that call> else ...` qualifies
-/// for the calls that leave that formal out. Such a call is the routine applied to the matched
-/// arguments, so the entry calls the routine without building the frame, the promises or the
-/// `.Call`; the routine declines whenever it would signal a condition, so a warning or error
-/// still reports the closure's call. The shape is the whole contract, so no release hash is
-/// needed. The lazy-load fetch calls this for every closure it reads, and an image start for the
-/// closures the image holds already forced.
-pub fn recognize_routine_closure<'s>(context: &mut Cx<'s>, function: Local<'s>) -> R<()> {
-    let Some(function) = function.downcast::<Closure>() else {
-        return Ok(());
-    };
-    let closure = function.read(context);
-    if closure.has_flag(gp::NATIVE_ENTRY) {
-        return Ok(());
-    }
-    let Some((code, plan)) = routine_shape(closure) else {
-        return Ok(());
-    };
-    let environment = context.root(closure.environment());
-    // A namespace whose name cannot be read is no namespace of stats.
-    let stats = matches!(
-        crate::envir::namespace_spec_name(context, environment.value()),
-        Ok(Some(name)) if name == "stats"
-    );
-    if stats && let Some(plan) = plan_index(plan) {
-        register(context, function, Entry::Routine(code, plan));
-    }
-    Ok(())
-}
-
-/// The index of `plan` in [`interp::Interp::routine_plans`], added when no equal plan is
-/// there yet. The distribution closures share a handful of plans, so the table stays small.
-fn plan_index(plan: RoutinePlan) -> Option<PlanIndex> {
-    let plans = &mut interp().routine_plans;
-    let position = match plans.iter().position(|candidate| *candidate == plan) {
-        Some(position) => position,
-        None => {
-            plans.push(plan);
-            plans.len() - 1
-        }
-    };
-    u16::try_from(position).ok().map(PlanIndex)
-}
-
-/// The routine and the plan of a closure whose body only passes its arguments to a routine of
-/// [`crate::distributions::DIRECT_ROUTINES`] ([`recognize_routine_closure`]).
-fn routine_shape(closure: Gc<'_, Closure>) -> Option<(RoutineEntry, RoutinePlan)> {
-    let mut formals: SmallVec<[(Gc<'_>, Gc<'_>); 6]> = SmallVec::new();
-    let mut cell = closure.formals();
-    while let Some(pair) = cell.downcast::<Pairlist>() {
-        formals.push((pair.tag(), pair.head()));
-        cell = pair.rest();
-    }
-    let position = |symbol: Gc<'_>| formals.iter().position(|&(name, _)| name.is(symbol));
-    let mut body = handles::closure_source(closure)?;
-    if let Some(block) = body.downcast::<Language>()
-        && block.head().is(handles::symbol(|symbols| symbols.brace))
-        && let Some(statement) = block.rest().downcast::<Pairlist>()
-        && statement.rest().r_type() == SexpType::Nil
-    {
-        body = statement.head();
-    }
-    let mut absent = None;
-    if let Some(test) = body.downcast::<Language>()
-        && test.head().is(handles::symbol(|symbols| symbols.if_))
-    {
-        let condition_cell = test.rest().downcast::<Pairlist>()?;
-        let condition = condition_cell.head().downcast::<Language>()?;
-        let tested = condition.rest().downcast::<Pairlist>()?;
-        if !condition
-            .head()
-            .is(handles::symbol(|symbols| symbols.missing))
-            || tested.rest().r_type() != SexpType::Nil
-        {
-            return None;
-        }
-        absent = Some(position(tested.head())?);
-        body = condition_cell.rest().downcast::<Pairlist>()?.head();
-    }
-    let call = body.downcast::<Language>()?;
-    if !is_named(call.head(), b".Call") {
-        return None;
-    }
-    let arguments = call.rest().downcast::<Pairlist>()?;
-    let routine_symbol = arguments.head().downcast::<Symbol>()?;
-    let routine = routine_symbol.name().bytes().strip_prefix(b"C_")?;
-    let &(_, arity, code) = crate::distributions::DIRECT_ROUTINES
-        .iter()
-        .find(|(candidate, _, _)| candidate.as_bytes() == routine)?;
-    let mut plan = RoutinePlan {
-        sources: [Source::Formal(0); MAX_ROUTINE_ARGUMENTS],
-        count: 0,
-        absent: absent.map(|index| index as u8),
-    };
-    let mut used = 0u32;
-    let mut argument = arguments.rest();
-    while let Some(cell) = argument.downcast::<Pairlist>() {
-        let expression = cell.head();
-        let source = if let Some(index) = position(expression) {
-            Source::Formal(index as u8)
-        } else if let Some(division) = expression.downcast::<Language>()
-            && is_named(division.head(), b"/")
-            && let Some(numerator) = division.rest().downcast::<Pairlist>()
-            && let Some(denominator) = numerator.rest().downcast::<Pairlist>()
-            && denominator.rest().r_type() == SexpType::Nil
-            && is_real_one(numerator.head())
-            && let Some(index) = position(denominator.head())
-        {
-            Source::Reciprocal(index as u8)
-        } else {
-            return None;
-        };
-        let index = match source {
-            Source::Formal(index) | Source::Reciprocal(index) => usize::from(index),
-        };
-        let slot = plan.sources.get_mut(plan.count)?;
-        if cell.tag().r_type() != SexpType::Nil || Some(index) == absent || used & (1 << index) != 0
-        {
-            return None;
-        }
-        *slot = source;
-        plan.count += 1;
-        used |= 1 << index;
-        argument = cell.rest();
-    }
-    // Every formal but the absent one reaches the routine, with a default it can read as is.
-    let defaults_are_values = formals.iter().enumerate().all(|(index, &(_, default))| {
-        Some(index) == absent
-            || used & (1 << index) != 0
-                && (handles::is_missing_argument(default)
-                    || !matches!(
-                        default.r_type(),
-                        SexpType::Symbol
-                            | SexpType::Language
-                            | SexpType::Promise
-                            | SexpType::Bytecode
-                    ))
-    });
-    (argument.r_type() == SexpType::Nil
-        && plan.count == arity
-        && formals.len() <= MAX_ROUTINE_ARGUMENTS
-        && defaults_are_values)
-        .then_some((code, plan))
-}
-
-/// Whether `value` is the symbol `name`, compared by name so that a symbol base R does not keep
-/// at hand needs no lookup in the symbol table.
-fn is_named(value: Gc<'_>, name: &[u8]) -> bool {
-    value
-        .downcast::<Symbol>()
-        .is_some_and(|symbol| symbol.name().bytes() == name)
-}
-
-/// The most arguments a direct routine takes, and the most formals its closure has.
-const MAX_ROUTINE_ARGUMENTS: usize = 6;
-
-/// How the arguments of a closure with an [`Entry::Routine`] become the routine's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct RoutinePlan {
-    sources: [Source; MAX_ROUTINE_ARGUMENTS],
-    count: usize,
-    /// The formal the closure's body tests with `missing()`, which the call must leave out.
-    absent: Option<u8>,
-}
-
-/// Where one argument of the routine comes from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
-    /// The value of the formal at this position.
-    Formal(u8),
-    /// `1/<formal>`, which the routine reads for a rate given as its scale.
-    Reciprocal(u8),
-}
-
-/// Whether `expression` is the constant `1`, as the parser reads it.
-fn is_real_one(expression: Gc<'_>) -> bool {
-    expression
-        .standard::<Real>()
-        .is_some_and(|one| !handles::has_attributes(one.value()) && one.as_slice() == [1.0])
-}
-
-/// Recognizes the closures of the stats namespace that an image start holds already forced,
-/// whose fetch ran when the image was written ([`recognize_routine_closure`]).
-pub fn register_routine_entries(context: &mut Cx<'_>) -> R<()> {
-    let stats = handles::install_bytes(context, b"stats")?;
-    let namespace = handles::frame_binding(context, handles::namespace_registry(), stats)
-        .and_then(|binding| binding.content().downcast::<Environment>())
-        .map(|namespace| context.root(namespace));
-    let Some(namespace) = namespace else {
-        return Ok(());
-    };
-    for &(name, _, _) in crate::distributions::DIRECT_ROUTINES {
-        let symbol = handles::install_bytes(context, name.as_bytes())?;
-        let closure = handles::frame_binding(context, namespace, symbol)
-            .map(|binding| {
-                let value = binding.content();
-                value
-                    .downcast::<Promise>()
-                    .map_or(value, |promise| promise.result())
-            })
-            .and_then(|value| value.downcast::<Closure>())
-            .map(|closure| context.root(closure));
-        if let Some(closure) = closure {
-            handles::mark_native_entry(context, closure, false);
-            recognize_routine_closure(context, closure.value())?;
-        }
-    }
-    Ok(())
-}
-
-/// Runs the call of `function`, a closure marked [`gp::NATIVE_ENTRY`], natively when its
-/// native code accepts the arguments. The closure's frame is never built, which is
-/// unobservable because the native code only reads arguments that are already values: a
-/// promise is read only when it is forced or when reading it runs no code
-/// ([`eval::settle_without_code`]), so nothing runs that could see the missing frame
-/// (`sys.calls()`, a handler, a traceback). A closure being debugged or traced runs as usual.
-#[inline]
-pub fn native_entry<'s>(
-    context: &mut Cx<'s>,
-    function: Local<'s, Closure>,
-    args: &[Tagged<'s>],
-) -> R<Option<Local<'s>>> {
-    // The boundary-call recorder sees closure calls only where their frames start.
-    if function
-        .read(context)
-        .has_flag(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::CLOSURE_TRACE)
-        || activity::hooks() & activity::CAPTURE != 0
-    {
-        return Ok(None);
-    }
-    enter(context, function, registered(function.raw()), args)
-}
-
-/// [`native_entry`] for a closure that is not being debugged or traced, whose registered entry
-/// the caller has already looked up. Inlined, so the entry and the result stay in registers
-/// rather than going through the stack on the by-value path.
-#[inline(always)]
-fn enter<'s>(
-    context: &mut Cx<'s>,
-    function: Local<'s, Closure>,
-    entry: Option<Entry>,
-    args: &[Tagged<'s>],
-) -> R<Option<Local<'s>>> {
-    let tagged = args.iter().any(|arg| !arg.tag.is(handles::null()));
-    let value = match entry {
-        Some(Entry::Whole { code, .. }) if !tagged => {
-            // An entry whose closure returns invisibly clears the flag itself.
-            interp().visible = true;
-            code(context, args)?
-        }
-        Some(Entry::Whole { .. }) => return Ok(None),
-        Some(Entry::Routine(code, PlanIndex(index))) => {
-            let Some(&plan) = interp().routine_plans.get(usize::from(index)) else {
-                return Ok(None);
-            };
-            let Some(matched) = routine_arguments(context, function, plan, args)? else {
-                return Ok(None);
-            };
-            interp().visible = true;
-            handles::call_routine(context, code, &matched)?
-        }
-        None => return Ok(None),
-    };
-    if value.is_some() {
-        activity::count(Counter::NativeEntries);
-        if activity::enabled() {
-            handles::count_native_call(context, function, args);
-        }
-    }
-    Ok(value)
-}
-
-/// Runs the call of `function`, a closure marked [`gp::NATIVE_ENTRY`], natively from its
-/// unevaluated `arguments` when each is a constant or a variable, so the call builds no promise
-/// at all. `lookup` gives a variable's binding when reading it runs no R code
-/// ([`crate::effects::eager_argument`] in the caller's environment, or the slots of a caller
-/// that has none), and the entry reads a promise bound there only when its R body would read
-/// the argument and reading runs no code ([`resolved`]). When the native code declines, the
-/// caller builds the promises as usual.
-///
-/// From `compiled` code, the arguments of a closure GNU R's compiler inlines (see
-/// [`NATIVE_ENTRIES`]) are forced here, in order, whatever code that runs, because compiled GNU
-/// R forces them in the caller before the builtin runs. `lookup`'s second argument says
-/// whether such a forcing has run, since its R code can give a slot caller an environment.
-pub unsafe fn native_entry_by_value(
-    function: Sexp,
-    arguments: Sexp,
-    compiled: bool,
-    lookup: impl Fn(Sexp, bool) -> Option<Sexp>,
-) -> R<Option<Sexp>> {
-    // The boundary-call recorder sees closure calls only where their frames start.
-    if function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::CLOSURE_TRACE)
-        || activity::hooks() & activity::CAPTURE != 0
-    {
-        return Ok(None);
-    }
-    let mut tagged = false;
-    let mut cell = arguments;
-    while cell.kind() == SexpType::Pairlist {
-        let expression = cell.car();
-        tagged |= cell.tag() != nil();
-        if expression == missing_arg()
-            || expression == symbols().dots
-            || matches!(
-                expression.kind(),
-                SexpType::Language | SexpType::Promise | SexpType::Bytecode
-            )
-        {
-            return Ok(None);
-        }
-        cell = cell.cdr();
-    }
-    let entry = registered(function);
-    let forcing = compiled && !tagged && matches!(entry, Some(Entry::Whole { inlined: true, .. }));
-    let mut args: SmallVec<[Arg; 4]> = SmallVec::new();
-    // How many of `args` a forcing has rooted.
-    let mut rooted = 0;
-    let mut cell = arguments;
-    while cell.kind() == SexpType::Pairlist {
-        let expression = cell.car();
-        let value = if expression.kind() == SexpType::Symbol {
-            match lookup(expression, rooted > 0) {
-                Some(value)
-                    if forcing
-                        && value.kind() == SexpType::Promise
-                        && value.car() == values::unbound() =>
-                {
-                    // A chain that ends without code settles to what forcing would give, and
-                    // far more cheaply than an evaluation.
-                    match eval::settled_without_code(value)? {
-                        Some(value) => value,
-                        None => forced_keeping(&args[rooted..], value, &mut rooted)?,
-                    }
-                }
-                // Otherwise the binding goes through as it is: each entry resolves only the
-                // arguments its R body would read, so an argument it skips (`getOption`'s
-                // `default` when the option is set) stays an unsettled promise.
-                Some(value) if value != missing_arg() => value,
-                _ => return Ok(None),
-            }
-        } else {
-            expression
-        };
-        args.push(Arg {
-            tag: cell.tag(),
-            value,
-        });
-        cell = cell.cdr();
-    }
-    // The caller holds the closure, and the bindings and the call hold the arguments, until it
-    // releases the handle stack after the call.
-    handles::in_caller_scope(|context| {
-        let function = handles::held_closure(context, function);
-        let args = handles::tagged(context, &args);
-        enter(context, function, entry, args).map(|value| value.map(Local::raw))
-    })
-}
-
-/// The value of `promise`, forced after rooting `gathered`, the arguments read before it that
-/// no forcing has rooted yet, and rooted itself. The R code a forcing runs can rebind the
-/// variables those values came from (and the promise's own), which would leave them reachable
-/// only from the argument list. Only tier 0 forces here, and the instruction releases the
-/// handle stack after the call.
-#[inline(never)]
-unsafe fn forced_keeping(gathered: &[Arg], promise: Sexp, rooted: &mut usize) -> R<Sexp> {
-    handles::in_caller_scope(|context| {
-        for arg in gathered {
-            let value: Gc<'_> = Gc::adopt(arg.value);
-            context.root(value);
-        }
-        *rooted += gathered.len() + 1;
-        let promise: Gc<'_> = Gc::adopt(promise);
-        let promise = context.root(promise);
-        let value: Gc<'_> = Gc::adopt(eval::force_promise(promise.raw())?);
-        Ok(context.root(value).raw())
-    })
-}
-
-/// The routine's arguments for a call of `function`, a closure with an [`Entry::Routine`]: the
-/// call's arguments matched to the formals by exact name and then by position, each
-/// [`resolved`] or its formal's constant default, and arranged by `plan`. `None` when matching
-/// needs more than that, an argument is not a value yet, or the call supplies the formal the
-/// body tests with `missing()`.
-fn routine_arguments<'s>(
-    context: &mut Cx<'s>,
-    function: Local<'s, Closure>,
-    plan: RoutinePlan,
-    args: &[Tagged<'s>],
-) -> R<Option<SmallVec<[Tagged<'s>; MAX_ROUTINE_ARGUMENTS]>>> {
-    let Some(values) = routine_values(context, function, plan, args) else {
-        return Ok(None);
-    };
-    let mut routine_args = SmallVec::new();
-    for (source, value) in plan.sources[..plan.count].iter().zip(values) {
-        let value = match source {
-            Source::Formal(_) => value,
-            Source::Reciprocal(_) => match reciprocal(context, value)? {
-                Some(value) => value,
-                None => return Ok(None),
-            },
-        };
-        routine_args.push(Tagged {
-            tag: handles::null(),
-            value,
-        });
-    }
-    Ok(Some(routine_args))
-}
-
-/// The value of the formal behind each of `plan`'s sources ([`routine_arguments`]).
-fn routine_values<'s>(
-    context: &Cx<'s>,
-    function: Local<'s, Closure>,
-    plan: RoutinePlan,
-    args: &[Tagged<'s>],
-) -> Option<SmallVec<[Local<'s>; MAX_ROUTINE_ARGUMENTS]>> {
-    let mut formals: SmallVec<[(Gc<'_>, Gc<'_>); MAX_ROUTINE_ARGUMENTS]> = SmallVec::new();
-    let mut cell = function.read(context).formals();
-    while let Some(pair) = cell.downcast::<Pairlist>() {
-        formals.push((pair.tag(), pair.head()));
-        cell = pair.rest();
-    }
-    let mut matched: SmallVec<[Option<Local<'s>>; MAX_ROUTINE_ARGUMENTS]> =
-        SmallVec::from_elem(None, formals.len());
-    for arg in args.iter().filter(|arg| !arg.tag.is(handles::null())) {
-        let position = formals.iter().position(|&(name, _)| name.is(arg.tag))?;
-        let slot = matched.get_mut(position)?;
-        if slot.is_some() {
-            return None;
-        }
-        *slot = Some(arg.value);
-    }
-    let mut free = 0;
-    for arg in args.iter().filter(|arg| arg.tag.is(handles::null())) {
-        while matched.get(free).is_some_and(Option::is_some) {
-            free += 1;
-        }
-        *matched.get_mut(free)? = Some(arg.value);
-    }
-    if let Some(absent) = plan.absent
-        && matched
-            .get(usize::from(absent))
-            .is_some_and(Option::is_some)
-    {
-        return None;
-    }
-    let mut values = SmallVec::new();
-    for source in &plan.sources[..plan.count] {
-        let (Source::Formal(index) | Source::Reciprocal(index)) = *source;
-        let index = usize::from(index);
-        let (slot, &(_, default)) = (matched.get(index)?, formals.get(index)?);
-        let value = match slot {
-            Some(argument) => resolved(context, *argument)?,
-            None if handles::is_missing_argument(default) => return None,
-            None => handles::root_unless_permanent(context, default),
-        };
-        values.push(value);
-    }
-    Some(values)
-}
-
-/// `1/x` for a logical, integer or double `x` without attributes, which is no object, so `/`
-/// does not dispatch and keeps no attributes; `None` for any other `x`.
-fn reciprocal<'s>(context: &mut Cx<'s>, x: Local<'s>) -> R<Option<Local<'s>>> {
-    if handles::has_attributes(x) {
-        return Ok(None);
-    }
-    if let Some(x) = x.standard::<Real>() {
-        let result = context.alloc_unfilled::<Real>(x.len())?;
-        let result = result.fill(x.as_slice(context).iter().map(|&value| 1.0 / value));
-        return Ok(Some(result.finish().value()));
-    }
-    let integers = match x.r_type() {
-        SexpType::Logical => x.standard::<Logical>().map(|x| x.as_slice(context)),
-        SexpType::Integer => x.standard::<Integer>().map(|x| x.as_slice(context)),
-        _ => None,
-    };
-    let Some(integers) = integers else {
-        return Ok(None);
-    };
-    let length = integers.len();
-    let result = context.alloc_unfilled::<Real>(length)?;
-    let integers = match x.r_type() {
-        SexpType::Logical => x.standard::<Logical>().map(|x| x.as_slice(context)),
-        _ => x.standard::<Integer>().map(|x| x.as_slice(context)),
-    };
-    let result = result.fill(integers.unwrap_or_default().iter().map(|&value| {
-        if value == NA_INTEGER {
-            NA_REAL
-        } else {
-            1.0 / f64::from(value)
-        }
-    }));
-    Ok(Some(result.finish().value()))
-}
-
 /// The value an argument stands for when reading it runs no R code: a value, a forced promise's
 /// value, or what [`eval::settle_without_code`] reads from an unforced promise.
 #[inline]
 fn resolved<'s>(context: &Cx<'s>, argument: Local<'s>) -> Option<Local<'s>> {
     handles::settled_value(context, argument)
-}
-
-/// The values of exactly `N` arguments, all [`resolved`].
-#[inline]
-fn resolved_all<'s, const N: usize>(
-    context: &Cx<'s>,
-    args: &[Tagged<'s>],
-) -> Option<[Local<'s>; N]> {
-    if args.len() != N {
-        return None;
-    }
-    let mut values = [handles::null(); N];
-    for (slot, arg) in values.iter_mut().zip(args) {
-        *slot = resolved(context, arg.value)?;
-    }
-    Some(values)
-}
-
-/// `identical(x, y)` with every flag at its default.
-fn native_identical<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x, y]) = resolved_all::<2>(context, args) else {
-        return Ok(None);
-    };
-    let same = handles::identical(context, x, y);
-    handles::logical_constant(context, same as i32).map(Some)
 }
 
 /// The one element of a logical scalar `x`, or `Some(None)` when `x` is not one. `is.logical()`
@@ -1262,40 +592,10 @@ fn logical_scalar(context: &Cx<'_>, x: Local<'_>) -> Option<Option<i32>> {
     }
 }
 
-/// `isTRUE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && x`.
-fn native_is_true<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    let Some(element) = logical_scalar(context, x) else {
-        return Ok(None);
-    };
-    let truth = matches!(element, Some(value) if value != NA_LOGICAL && value != 0);
-    handles::logical_constant(context, truth as i32).map(Some)
-}
-
-/// `isFALSE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && !x`.
-fn native_is_false<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    let Some(element) = logical_scalar(context, x) else {
-        return Ok(None);
-    };
-    handles::logical_constant(context, (element == Some(0)) as i32).map(Some)
-}
-
 /// `unname(obj)` for a vector or `NULL` that is not an object, so that neither `names()` nor
 /// `dimnames()` nor their replacement functions dispatch. A value without names or dimnames is
 /// returned as it is, as the R body returns it; otherwise the copy that `names(obj) <- NULL` and
 /// `dimnames(obj) <- NULL` make, without those two attributes.
-fn native_unname<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([obj]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    unnamed(context, obj)
-}
-
 fn unnamed<'s>(context: &mut Cx<'s>, obj: Local<'s>) -> R<Option<Local<'s>>> {
     let vector = matches!(
         obj.r_type(),
@@ -1334,60 +634,8 @@ fn unnamed<'s>(context: &mut Cx<'s>, obj: Local<'s>) -> R<Option<Local<'s>>> {
     Ok(Some(copy.finish()))
 }
 
-/// `dim(x)[position]` for an `x` that is not an object, so `dim()` does not dispatch: `NULL`
-/// without a `dim`, `NA` past its end.
-fn dimension<'s>(
-    context: &mut Cx<'s>,
-    args: &[Tagged<'s>],
-    position: usize,
-) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    if handles::is_object(x) || matches!(x.r_type(), SexpType::Record | SexpType::I64) {
-        return Ok(None);
-    }
-    let dim = handles::get_attribute(context, x, handles::symbol(|symbols| symbols.dim));
-    if dim.r_type() == SexpType::Nil {
-        return Ok(Some(handles::null()));
-    }
-    let Some(dim) = dim.standard::<Integer>() else {
-        return Ok(None);
-    };
-    if handles::has_attributes(dim.value()) {
-        return Ok(None);
-    }
-    let extent = dim.as_slice().get(position).copied().unwrap_or(NA_INTEGER);
-    handles::integer(context, extent).map(Some)
-}
-
-/// `nrow(x)`: `dim(x)[1L]`.
-fn native_nrow<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    dimension(context, args, 0)
-}
-
-/// `ncol(x)`: `dim(x)[2L]`.
-fn native_ncol<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    dimension(context, args, 1)
-}
-
-/// `match(x, table)` with the default `nomatch` and `incomparables`.
-fn native_match<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x, table]) = resolved_all::<2>(context, args) else {
-        return Ok(None);
-    };
-    match positions(context, x, table, NA_INTEGER)? {
-        Some(Position::Scalar(position)) => handles::integer(context, position).map(Some),
-        Some(Position::Vector(positions)) => Ok(Some(positions)),
-        None => Ok(None),
-    }
-}
-
 /// `x %in% table`: `match(x, table, nomatch = 0L) > 0L`.
-fn native_in<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x, table]) = resolved_all::<2>(context, args) else {
-        return Ok(None);
-    };
+fn found_in<'s>(context: &mut Cx<'s>, x: Local<'s>, table: Local<'s>) -> R<Option<Local<'s>>> {
     match positions(context, x, table, 0)? {
         Some(Position::Scalar(position)) => {
             handles::logical_constant(context, (position > 0) as i32).map(Some)
@@ -1407,107 +655,6 @@ fn native_in<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s
         }
         None => Ok(None),
     }
-}
-
-/// `typeof(x)`: `.Internal(typeof(x))`.
-fn native_typeof<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    handles::type_of(context, x).map(Some)
-}
-
-/// `inherits(x, what, which)` for `what` a character vector and an `x` that is not an S4
-/// object, whose classes then come from its attributes without running R code.
-fn native_inherits<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let (x, what, which) = match args.len() {
-        2 => match resolved_all::<2>(context, args) {
-            Some([x, what]) => (x, what, None),
-            None => return Ok(None),
-        },
-        3 => match resolved_all::<3>(context, args) {
-            Some([x, what, which]) => (x, what, Some(which)),
-            None => return Ok(None),
-        },
-        _ => return Ok(None),
-    };
-    if handles::is_s4(x) || what.r_type() != SexpType::String {
-        return Ok(None);
-    }
-    let which = match which {
-        None => false,
-        Some(which)
-            if which.r_type() == SexpType::Logical && handles::length(context, which) == 1 =>
-        {
-            match handles::logical_scalar(context, which) {
-                NA_LOGICAL => return Ok(None),
-                which => which == 1,
-            }
-        }
-        Some(_) => return Ok(None),
-    };
-    crate::attribute_access::inherits(context, x, what, which).map(Some)
-}
-
-/// `inherits(x, class)` for the closures whose whole body is that call, for an `x` that is not
-/// an S4 object, whose classes are then those of its `class` attribute: an implicit class is
-/// never `"factor"` or `"data.frame"`.
-fn has_class<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>], class: &str) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    if handles::is_s4(x) {
-        return Ok(None);
-    }
-    let found = handles::inherits(context, x, class);
-    handles::logical_constant(context, found as i32).map(Some)
-}
-
-/// `is.factor(x)`: `inherits(x, "factor")`.
-fn native_is_factor<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    has_class(context, args, "factor")
-}
-
-/// `is.data.frame(x)`: `inherits(x, "data.frame")`.
-fn native_is_data_frame<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    has_class(context, args, "data.frame")
-}
-
-/// `is.vector(x, mode)`: `.Internal(is.vector(x, mode))`, for a `mode` that is one string.
-fn native_is_vector<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let (x, mode) = match args.len() {
-        1 => match resolved_all::<1>(context, args) {
-            Some([x]) => (x, handles::text_vector(context, &["any"])?.value()),
-            None => return Ok(None),
-        },
-        2 => match resolved_all::<2>(context, args) {
-            Some([x, mode]) => (x, mode),
-            None => return Ok(None),
-        },
-        _ => return Ok(None),
-    };
-    if mode.r_type() != SexpType::String
-        || handles::is_object(mode)
-        || handles::length(context, mode) != 1
-    {
-        return Ok(None);
-    }
-    kernel(
-        context,
-        crate::coerce::do_is_vector,
-        &[x, mode],
-        ClosureFrame::none(),
-    )
-    .map(Some)
-}
-
-/// `isNamespace(ns)`: `.Internal(isNamespaceEnv(ns))`.
-fn native_is_namespace<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([ns]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    let namespace = crate::envir::is_namespace_environment(context, ns.read(context));
-    handles::logical_constant(context, namespace as i32).map(Some)
 }
 
 /// What [`positions`] found.
@@ -1627,73 +774,28 @@ fn kernel_positions<'s>(
     Ok(Some(Position::Vector(positions)))
 }
 
-/// `x %||% y`: `if (is.null(x)) y else x`, which reads `y` only when `x` is `NULL`.
-fn native_or_else<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let [x, y] = args else {
-        return Ok(None);
-    };
-    let Some(left) = resolved(context, x.value) else {
-        return Ok(None);
-    };
-    if left.r_type() != SexpType::Nil {
-        return Ok(Some(left));
-    }
-    Ok(resolved(context, y.value))
-}
-
-/// `getOption(x, default)` of one option name. The R body reads `default` only when the option
-/// is unset.
-fn native_get_option<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let (x, default) = match args {
-        [x] => (x, None),
-        [x, default] => (x, Some(default)),
-        _ => return Ok(None),
-    };
-    let Some(name) = resolved(context, x.value).and_then(|name| name.standard::<Str>()) else {
-        return Ok(None);
-    };
-    if name.len() != 1 {
-        return Ok(None);
-    }
-    let name = name.get(context, 0);
-    if handles::is_na(name) || name.bytes().is_empty() {
-        return Ok(None);
-    }
-    let value = crate::envir::option_of(context, name);
-    match default {
-        Some(default) if value.r_type() == SexpType::Nil => Ok(resolved(context, default.value)),
-        _ => Ok(Some(handles::root_unless_permanent(context, value))),
-    }
-}
-
-/// `Sys.unsetenv(x)` of a character vector, which `as.character()` would leave as it is.
-fn native_sys_unsetenv<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([x]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
-    };
-    if x.r_type() != SexpType::String || handles::is_object(x) {
-        return Ok(None);
-    }
-    let value = kernel(
-        context,
-        crate::system::do_sys_unsetenv,
-        &[x],
-        ClosureFrame::global(),
-    )?;
-    interp().visible = false;
-    Ok(Some(value))
-}
-
 /// `readRDS(file)` for a path: the file read whole, inflated in one pass when it is gzip and
 /// unserialized from memory. The R body reads through a `gzfile()` connection, which hands the
 /// unserializer a few bytes at a time and costs about three times as much on the `Meta/*.rds`
 /// and `.rdx` files every namespace load reads. It declines for a path `gzfile()` would expand
 /// (`~`), a file it cannot open or read, an xz or bzip2 file, and a stream that does not
 /// unserialize, so the R body raises those errors and warnings itself.
-fn native_read_rds<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Local<'s>>> {
-    let Some([file]) = resolved_all::<1>(context, args) else {
-        return Ok(None);
+fn do_read_rds<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    if !is_default(context, frame, handles::symbol(|symbols| symbols.refhook)) {
+        return decline();
+    }
+    let Some(file) = argument(context, frame, handles::symbol(|symbols| symbols.file))? else {
+        return decline();
     };
+    match stored_value(context, file)? {
+        Some(value) => finish(context, frame, value, true),
+        None => decline(),
+    }
+}
+
+/// The value [`do_read_rds`] reads from the file named `file`, or `None` where it declines.
+fn stored_value<'s>(context: &mut Cx<'s>, file: Local<'s>) -> R<Option<Local<'s>>> {
     if handles::is_object(file) {
         return Ok(None);
     }
@@ -1733,10 +835,7 @@ fn native_read_rds<'s>(context: &mut Cx<'s>, args: &[Tagged<'s>]) -> R<Option<Lo
         return Ok(None);
     }
     match handles::unserialize(context, stream) {
-        Ok(value) => {
-            interp().visible = true;
-            Ok(Some(value))
-        }
+        Ok(value) => Ok(Some(value)),
         // The R body reads the same stream and reports the error against its own call.
         Err(Unwind::Error(_)) => Ok(None),
         Err(other) => Err(other),
@@ -1796,11 +895,6 @@ impl ClosureFrame {
     /// No frame at all, for a kernel that reads only its arguments.
     pub(crate) fn none() -> ClosureFrame {
         ClosureFrame(FrameKey::Env(nil()))
-    }
-
-    /// The global environment's frame.
-    pub(crate) fn global() -> ClosureFrame {
-        ClosureFrame(FrameKey::Env(values::global_env()))
     }
 
     /// The slot frame's position while it has no environment, or the environment it has, which
@@ -3741,14 +2835,37 @@ fn do_ifelse<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     finish(context, frame, value, true)
 }
 
-/// `isTRUE(x)` once the frame has forced `x`, for a call whose argument is not a value yet.
+/// `isTRUE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && x`.
 fn do_is_true<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
-    with_forced_x(context, args, native_is_true)
+    tests_scalar(
+        context,
+        args,
+        |element| matches!(element, Some(value) if value != NA_LOGICAL && value != 0),
+    )
 }
 
-/// `isFALSE(x)` once the frame has forced `x`.
+/// `isFALSE(x)`: `is.logical(x) && length(x) == 1L && !is.na(x) && !x`.
 fn do_is_false<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
-    with_forced_x(context, args, native_is_false)
+    tests_scalar(context, args, |element| element == Some(0))
+}
+
+/// Finishes the call with what `test` answers for the frame's `x` ([`logical_scalar`]).
+// Inlined into each entry, which is a call layer of its own.
+#[inline(always)]
+fn tests_scalar<'s>(
+    context: &mut Cx<'s>,
+    args: &Args<'_, 's>,
+    test: impl FnOnce(Option<i32>) -> bool,
+) -> R<Local<'s>> {
+    let frame = args.closure_frame();
+    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
+        return decline();
+    };
+    let Some(element) = logical_scalar(context, x) else {
+        return decline();
+    };
+    let value = handles::logical_constant(context, test(element) as i32)?;
+    finish(context, frame, value, true)
 }
 
 /// `x %in% table` once the frame has forced `x` and then `table`. The compiler inlines the
@@ -3761,17 +2878,7 @@ fn do_in<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     let Some(table) = argument(context, frame, handles::symbol(|symbols| symbols.table))? else {
         return decline();
     };
-    let args = [
-        Tagged {
-            tag: handles::null(),
-            value: x,
-        },
-        Tagged {
-            tag: handles::null(),
-            value: table,
-        },
-    ];
-    match native_in(context, &args)? {
+    match found_in(context, x, table)? {
         Some(value) => finish(context, frame, value, true),
         None => decline(),
     }
@@ -3825,25 +2932,6 @@ fn do_unlist<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
         frame,
     )?;
     finish(context, frame, value, true)
-}
-
-/// Finishes the call with what the native entry `code` answers for the frame's `x`, forced as
-/// the R body forces it first.
-// Inlined into each entry, which is a call layer of its own.
-#[inline(always)]
-fn with_forced_x<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>, code: NativeEntry) -> R<Local<'s>> {
-    let frame = args.closure_frame();
-    let Some(x) = argument(context, frame, handles::symbol(|symbols| symbols.x))? else {
-        return decline();
-    };
-    let args = [Tagged {
-        tag: handles::null(),
-        value: x,
-    }];
-    match code(context, &args)? {
-        Some(value) => finish(context, frame, value, true),
-        None => decline(),
-    }
 }
 
 /// `unname(obj, force)` once the frame has forced `obj`, with `force` left at its default.

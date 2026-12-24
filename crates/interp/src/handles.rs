@@ -16,7 +16,7 @@ pub use heap::handle::{
 use {
     crate::{
         PooledReference, TaskCallbackRoutine,
-        base_fast_paths::{ClosureFrame, RoutineEntry},
+        base_fast_paths::ClosureFrame,
         builtin_libraries::NativeCall,
         builtins::{Arg, BuiltinFn, Call},
         bytecode,
@@ -3607,16 +3607,15 @@ pub fn evaluate_arguments<'s>(
     Ok(())
 }
 
-/// Whether a call of the closure `function` may bind every argument to its value instead of a
-/// promise without matching arguments to formals first: the closure is effect-free
-/// ([`crate::effects::effect_free`]) and no formal's first read follows code that could run R
-/// code ([`crate::effects::settles_alone`]).
-pub fn binds_values_alone(_context: &mut Cx<'_>, function: Local<'_>) -> R<bool> {
-    // SAFETY: the function is rooted, and the analysis may compile its body, which allocates,
-    // as `&mut Cx` permits.
+/// The order words of the closure `function` ([`crate::effects::order_words`]) if it is
+/// effect-free, so that nothing but its own code can see the frame of a call
+/// ([`crate::effects::effect_free`]).
+pub fn effect_free<'a>(_context: &mut Cx<'_>, function: &'a Local<'_>) -> R<Option<&'a [i32]>> {
+    // SAFETY: the function is rooted, the analysis allocates, as `&mut Cx` permits, and an
+    // effect-free closure has order words.
     unsafe {
-        Ok(crate::effects::effect_free(function.raw())?
-            && crate::effects::settles_alone(crate::effects::order_words(function.raw())))
+        let holds = crate::effects::effect_free(function.raw())?;
+        Ok(holds.then(|| crate::effects::order_words(function.raw())))
     }
 }
 
@@ -6100,18 +6099,6 @@ pub fn call_kernel<'s>(
     }
 }
 
-/// The value of the direct routine `code` on `args`, or `None` when it declines.
-#[inline]
-pub fn call_routine<'s>(
-    context: &mut Cx<'s>,
-    code: RoutineEntry,
-    args: &[Tagged<'s>],
-) -> R<Option<Local<'s>>> {
-    // SAFETY: the handles keep the arguments alive, the routine may allocate, which `&mut Cx`
-    // permits, and its result is rooted before anything else allocates.
-    unsafe { Ok(code(raw_arguments(args))?.map(|value| rooted(context, value))) }
-}
-
 /// The value `argument` stands for when reading it runs no R code: a value, a forced promise's
 /// value, or what [`crate::eval::settle_without_code`] settles an unforced promise to; `None`
 /// for an empty argument or a promise whose reading would run code.
@@ -6150,26 +6137,6 @@ pub fn unserialize<'s>(context: &mut Cx<'s>, stream: &[u8]) -> R<Local<'s>> {
     unsafe {
         let value = crate::serialize::unserialize(stream, values::nil())?;
         Ok(rooted(context, value))
-    }
-}
-
-/// Records the call of `function` with `args` that a native entry finished, for a profile.
-#[cold]
-pub fn count_native_call(_context: &mut Cx<'_>, function: Local<'_, Closure>, args: &[Tagged<'_>]) {
-    // SAFETY: the closure and the arguments are rooted, and the profile only records them.
-    unsafe { crate::eval::count_package_call(function.raw(), None, raw_arguments(args)) }
-}
-
-/// Sets or clears the [`gp::NATIVE_ENTRY`] mark of `function`, and keeps a marked closure alive
-/// for the rest of the session.
-pub fn mark_native_entry(_context: &mut Cx<'_>, function: Local<'_, Closure>, marked: bool) {
-    // SAFETY: the closure is rooted, the mark is a header bit, and preserving it changes the
-    // heap's roots, which `&mut Cx` permits.
-    unsafe {
-        function.raw().set_gp_bits(gp::NATIVE_ENTRY, marked);
-        if marked {
-            crate::heap().preserve(function.raw());
-        }
     }
 }
 
@@ -6311,6 +6278,7 @@ pub fn call_with_plan<'s>(
             sources,
             raw_arguments(closure_call.args),
             closure_call.sys_parent.raw(),
+            &[],
         )?;
         if entered.header == crate::NO_SLOTS {
             return Ok(rooted(context, entered.value));

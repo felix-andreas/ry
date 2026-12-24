@@ -633,7 +633,7 @@ missing argument (`value_is_missing`, `reference_is_missing`, `symbol_is_missing
 binding of its formals and defaults (`bind_environment`, whose default promises are built after
 one `reserve` with the `_uncollected` allocators); the forcing of a typed call's arguments
 (`force_typed_arguments`); a frame's exit (`catch_return`, `run_on_exit`, `finish_frame`,
-`pop_frame`); and closure application (`apply_closure_in`): the native entry and the native tier
+`pop_frame`); and closure application (`apply_closure_in`): the native tier
 it tries first, the checks that choose a slot frame, and the general path that runs a heap frame
 or a frame that must be run whole (`run_heap_frame`, `run_general`, `run_closure_body`), whose raw
 names (`apply_closure`, `run_on_heap_frame`, `run_frame_general`) are thin entries; and the
@@ -654,10 +654,8 @@ holds what it names in `Held<T>` fields that the heap traces; and the S4 core's 
 (`methods_core.rs`: `new`, `initialize`, `validObject`, `is`, `extends`, the class, generic and
 method definitions and the metadata caches), which keep no raw entry but `is_lazy_load_promise`
 for the typed core and the ahead-of-time compiler; and the base and package fast paths
-(`base_fast_paths.rs`, `package_fast_paths.rs`: the prologues that run a closure's body natively
-and the native entries that replace a whole call), which keep raw only `native_entry_by_value`,
-the by-value entry tier 0 and the evaluator call while they hold the call's arguments, and the
-`ClosureFrame` constructors that name a running frame. A dispatched
+(`base_fast_paths.rs`, `package_fast_paths.rs`: the prologues that run a closure's body
+natively), which keep raw only the `ClosureFrame` constructors that name a running frame. A dispatched
 call's method variables cross into handles as `handles::MethodVariables`, a view over the
 dispatcher's pairs that every layer down to the frame push takes, so they are never copied.
 Entering and leaving a frame (`eval::enter`, `eval::leave`) stay `unsafe fn` by design: a frame's lifetime is not lexical, because `leave` truncates the handle stack to the mark

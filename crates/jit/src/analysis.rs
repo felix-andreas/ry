@@ -1473,13 +1473,6 @@ pub const NOTHING_NATIVE: &str = "compiled code would run nothing natively";
 /// it is decided before the body records anything.
 pub const NEVER_NATIVE: &str = "no instruction of the body could run natively";
 
-/// The refusal for the loop-free body of a closure with a native entry, such as `isTRUE`, which
-/// runs only for the calls the native code declines. Those are too few and too varied for
-/// compiled code to repay its compilation, and in a process that has compiled nothing else the
-/// first compile reads several megabytes of the code generator's own machine code into memory.
-/// It is final.
-pub const NATIVE_ENTRY: &str = "the closure's calls run natively";
-
 /// The refusal for a loop-free body that turned hot but runs too rarely for compiled code to
 /// repay its compilation. Like [`COLD`] it is not final: the body asks again after another
 /// threshold of entries, with its call rate measured afresh.
@@ -4709,11 +4702,6 @@ impl<'a> Builder<'a> {
         // Entering a frame is where a typed closure's arguments are checked.
         if annotations::is_typed(function) {
             return Err("the callee is typed");
-        }
-        // Tier 0's call runs such a closure in native code, without its body and without a
-        // frame, which costs less than any inlined frame of the body.
-        if function.has_gp(gp::NATIVE_ENTRY) {
-            return Err("the callee's calls run natively");
         }
         if code == self.code {
             return Err("the call is recursive");

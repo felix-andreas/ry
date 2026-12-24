@@ -1809,17 +1809,9 @@ impl<'p> Translator<'p> {
         if let Some((mode, forget)) = step {
             let result = if matches!(fast, Fast::Direct { .. }) {
                 let (given, count) = self.given_arguments(position);
-                // SAFETY: `code` is a compiled body, whose constants hold its feedback words.
-                let site = unsafe {
-                    let constants = self.frame.code.cdr();
-                    let words = values::ints(constants.element(bytecode::FEEDBACK));
-                    words.get(pc + 1).map_or(bytecode::GENERIC_SITE, |&word| {
-                        bytecode::plan_class(constants, pc, word)
-                    })
-                };
                 let pc = iconst(&mut self.builder, pc);
                 self.call(
-                    runtime::direct_call_entry(site),
+                    runtime::jit_direct_call as *const () as usize,
                     &[I64, I64, I64, I64],
                     Some(I32),
                     &[self.frame.activation, pc, given, count],

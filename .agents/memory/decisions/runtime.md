@@ -43,7 +43,7 @@
   - forcing a promise before the call, because handlers then see `sys.calls()` without the callee;
   - passing the caller's own promise for a forwarded formal, because `substitute()` shows the caller's expression;
   - binding values in a frame that forwards its formals to a builtin, because a warning handler can `substitute()` them;
-  - giving `lapply`'s function the element as a plain value, because `substitute()` and `sys.call()` see `X[[i]]`.
+  - giving the function of `lapply` or `mapply` the element as a plain value unless it is effect-free, because `substitute()` and `sys.call()` see `X[[i]]`. In `mapply`, a pooled argument reference instead cost more than a new promise (2,540 against 2,320 instructions per element, 1,980 with values).
 
   An early read needs a proof that nothing writes the variable first. Start every value as unknown, so that a missing case costs speed and never correctness. A purely static check demotes too much, since `x + y` may dispatch on `x`, and testing that arguments are plain is not enough, since forcing a promise runs code without dispatch.
 - **`GetFun` looks in the local frame first.** Frames gain bindings the compiler cannot see (`assign(envir = parent.frame())`, `<-` in a default), and those move no epoch.
@@ -66,6 +66,9 @@
 
 ## Measured and not taken
 
+- Specializing the call path by site class (40 copies): 0.1% fewer instructions, and 2.0% more L1 instruction misses and 5.7% more L2 instruction misses than one copy (finbench sample).
+- Rust bodies for base R closures (`identical`, `match`, `inherits`, `getOption` and ten more): no change on finbench (12,407M and 12,409M instructions), because the compiler already inlines the safe internals and planned calls are cheap.
+- Another nursery size: 1 MB to 32 MB is level with the default at best and 23% slower at worst on the finbench sample.
 - Constant-time `Sys.getenv` and `options`: 1.5 to 1.9% of a testthat run at best.
 - A leaner `format()`: 2.5% of one workload, already about 7x faster than GNU R.
 - A builtin path for `Rf_eval` and a cheaper protect stack: about 1.8%.

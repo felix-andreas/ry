@@ -22,8 +22,9 @@
 # The driver's frame encloses in the base environment, not the global one, so a script that
 # rebinds `+` or `length` at top level leaves the driver's own calls alone. A visible value is
 # printed the way R's top level prints it: base's `print` called on `x` in a frame that encloses
-# in the global environment, so a print method the script defines is found. A case that prints
-# the driver's frames (conditions__try_catch_fast_path) is recorded again after a change here.
+# in the global environment, so a print method the script defines is found. A case that shows a
+# call of the driver's frames prints only its head (`sys.calls()[[1]][1]`), so its outcome does not
+# depend on the text of this file.
 local({
   # <observe.R>
   observing <- nzchar(Sys.getenv("ORACLE_OBSERVE"))

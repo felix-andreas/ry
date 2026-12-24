@@ -76,7 +76,6 @@ impl Activity {
 define_metric_enum! {
     pub enum Counter {
         ClosureCalls => ("closure_calls", "closure calls"),
-        NativeEntries => ("native_entries", "closure calls run natively, without a frame"),
         InlinedCalls => ("inlined_calls", "closure calls inlined into compiled code, without a frame"),
         BuiltinCalls => ("builtin_calls", "builtin calls (outside inline fast paths)"),
         PromisesCreated => ("promises_created", "promises created"),

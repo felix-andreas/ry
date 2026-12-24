@@ -552,7 +552,7 @@ pub fn find_variable<'a>(
 
 /// What `...` holds in `env`, for a call that passes its arguments on or evaluates them: the raw
 /// entry of [`dots_value`].
-unsafe fn dots_binding(env: Sexp) -> R<Sexp> {
+pub unsafe fn dots_binding(env: Sexp) -> R<Sexp> {
     // The caller holds the environment, and releases the handle stack after it.
     handles::in_caller_scope(|context| {
         let environment = Local::<Environment>::adopt(env);
@@ -2257,7 +2257,7 @@ fn reference_is_missing(context: &Cx<'_>, reference: Gc<'_, Promise>) -> R<bool>
 /// A reference is reused once the call
 /// returns, so the paths that hand a frame's arguments on as promises run this first: S4
 /// dispatch, `NextMethod`, and `UseMethod` when the method does not take over the generic's
-/// slots ([`crate::dispatch::use_method_in_slots`]).
+/// slots ([`crate::dispatch::slot_dispatch`]).
 pub unsafe fn materialize_references(index: usize) -> R<()> {
     handles::with(|context| detach_frame_references(context, index))
 }
@@ -2556,16 +2556,6 @@ pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp)
             call_builtin_reusing(definition, call, function, &args, env, reusable)
         }
         SexpType::Closure => {
-            if function.has_gp(gp::NATIVE_ENTRY)
-                && let Some(value) = crate::base_fast_paths::native_entry_by_value(
-                    function,
-                    arguments,
-                    false,
-                    |symbol, _| crate::effects::eager_argument(symbol, env),
-                )?
-            {
-                return Ok(value);
-            }
             // The caller holds the call, the closure, the cells and the environment, and
             // releases the handle stack after it.
             handles::in_caller_scope(|context| {
@@ -2588,7 +2578,7 @@ pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp)
 }
 
 /// The closure `function` applied by `call` to the argument cells `arguments` from
-/// `environment`, as [`apply_call`] applies one that no native entry answered.
+/// `environment`.
 fn apply_closure_cells<'s>(
     context: &mut Cx<'s>,
     call: Local<'s>,
@@ -2610,12 +2600,8 @@ fn apply_closure_cells<'s>(
         .is_some_and(|call| call.rest().is(arguments));
     if own_cells && let Some((shape, sources)) = call_plan(context, function, call)? {
         let mark = interp().references_used;
-        let collected = collect_arguments::<EVALUATOR_REFERENCES, _>(
-            context,
-            arguments,
-            environment,
-            &mut args,
-        );
+        let collected =
+            collect_arguments::<REFERENCES, _>(context, arguments, environment, &mut args);
         let result = collected.and_then(|()| {
             let closure_call = ClosureCall {
                 call,
@@ -3389,17 +3375,14 @@ pub const COMPILED: u8 = 1;
 /// variable argument is bound to its value, or to the caller's own promise for it, instead of
 /// a new promise.
 pub const EAGER: u8 = 2;
-/// [`COMPILED`] for a callee that takes its arguments straight into slots
-/// ([`handles::call_with_plan`]): a variable is passed as an argument reference
-/// ([`environment_reference`]), which the calling instruction releases when the call returns.
+/// [`PROMISES`] for a callee that takes its arguments straight into slots
+/// ([`handles::call_with_plan`]): a variable, code or a constant is passed as an argument
+/// reference ([`environment_reference`]), which the caller releases when the call returns.
 pub const REFERENCES: u8 = 3;
-/// [`REFERENCES`] for the AST evaluator, which also passes a constant as a reference, so that
-/// the callee sees a promise for it as it does from GNU R's AST evaluator.
-pub const EVALUATOR_REFERENCES: u8 = 4;
 /// [`PROMISES`] for a callee that takes argument references ([`call_seeded`]): one that a slot
 /// frame's `...` holds passes on as it is. The modes below [`REFERENCES`] turn it into the
 /// promise it stands for, since their callees may keep an argument past the call.
-pub const PROMISES_PASSING_REFERENCES: u8 = 5;
+pub const PROMISES_PASSING_REFERENCES: u8 = 4;
 
 /// Appends the arguments of a closure call from `environment` with the argument cells
 /// `arguments` to `args`, as `MODE` passes them, with `...` expanded into what it holds. The
@@ -3445,12 +3428,12 @@ pub fn collect_arguments<'s, const MODE: u8, A: ArgumentSink<'s>>(
             context.root(value)
         } else if missing
             || (MODE != PROMISES
-                && MODE != EVALUATOR_REFERENCES
+                && MODE != REFERENCES
                 && MODE != PROMISES_PASSING_REFERENCES
                 && constant)
         {
             handles::root_unless_permanent(context, expression)
-        } else if (MODE == REFERENCES || MODE == EVALUATOR_REFERENCES)
+        } else if MODE == REFERENCES
             && match expression.downcast::<Symbol>() {
                 Some(symbol) => dot_dot_position(symbol.name().bytes()).is_none(),
                 None => kind != SexpType::Promise,
@@ -3710,7 +3693,7 @@ pub struct ClosureCall<'a, 's> {
     pub supplied: Option<handles::MethodVariables<'a, 's>>,
 }
 
-/// Applies a closure ([`apply_closure`]): a native entry or the native tier answers it, or its
+/// Applies a closure ([`apply_closure`]): the native tier answers it, or its
 /// frame is a slot frame from [`enter`] to [`leave`], or a fresh environment on the general
 /// path.
 pub fn apply_closure_in<'s>(
@@ -3726,7 +3709,7 @@ pub fn apply_closure_in<'s>(
 
 /// How a closure call goes on once [`prepare_closure_call`] has looked at it.
 enum Prepared<V> {
-    /// A native entry or the native tier answered it.
+    /// The native tier answered it.
     Done(V),
     /// Its arguments are bound in the slot frame, which [`enter`] pushes.
     Slots(SlotFrame),
@@ -3734,7 +3717,7 @@ enum Prepared<V> {
     Heap,
 }
 
-/// Answers a closure call natively when a native entry or the native tier takes it, and
+/// Answers a closure call natively when the native tier takes it, and
 /// otherwise binds its arguments in a slot frame when it gets one.
 #[inline(always)]
 fn prepare_closure_call<'s>(
@@ -3745,16 +3728,8 @@ fn prepare_closure_call<'s>(
         call,
         function,
         args,
-        supplied,
         ..
     } = closure_call;
-    let closure = function.read(context);
-    if closure.has_flag(gp::NATIVE_ENTRY)
-        && supplied.is_none()
-        && let Some(value) = crate::base_fast_paths::native_entry(context, function, args)?
-    {
-        return Ok(Prepared::Done(value));
-    }
     if crate::annotations::typed_closure(function.read(context)) {
         if let Some(value) = native_typed(context, closure_call)? {
             return Ok(Prepared::Done(value?));
@@ -5063,11 +5038,13 @@ pub unsafe fn bind_plan(
     sources: &[i32],
     args: &[Arg],
     sys_parent: Sexp,
+    method_vars: &[(Sexp, Sexp)],
 ) -> R<Entered> {
     if activity::hooks() & (activity::DEBUGGER | activity::MOVES) != 0
         || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP)
     {
-        let value = apply_closure(call, function, args, sys_parent, None)?;
+        let supplied = (!method_vars.is_empty()).then_some(method_vars);
+        let value = apply_closure(call, function, args, sys_parent, supplied)?;
         return Ok(Entered {
             value,
             header: crate::NO_SLOTS,
@@ -5090,7 +5067,7 @@ pub unsafe fn bind_plan(
         function,
         sys_parent,
         args,
-        &[],
+        method_vars,
         header,
         missing,
         promised,
@@ -5338,7 +5315,6 @@ sites! {
     OnExit = "on.exit",
     ObjectSystemCheck = "object-system check",
     NativeCode = "native code",
-    GenericCallNativeEntry = "generic call: native entry",
     GenericCallArguments = "generic call: arguments",
     GenericCall = "generic call",
     FunctionLookup = "function lookup",
@@ -5634,8 +5610,8 @@ pub unsafe fn run_frame(
 /// `None`, with nothing done, when the call needs the general path ([`apply_closure`]): an
 /// argument is named, there are more arguments than formals or a formal is `...`, the body
 /// keeps no entry record for these formals yet (the general path makes it), a formal left out
-/// has a default that is code not compiled to run on the slots, the closure has a native entry
-/// or a type signature, or a debugger, a move or the recorder watches calls.
+/// has a default that is code not compiled to run on the slots, the closure has a type
+/// signature, or a debugger, a move or the recorder watches calls.
 pub unsafe fn call_by_position(
     call: Sexp,
     function: Sexp,
@@ -5653,7 +5629,7 @@ pub unsafe fn call_by_position(
     if hooks & (activity::CAPTURE | activity::DEBUGGER | activity::MOVES) != 0
         || (hooks != 0 && !state.object_systems)
         || function == state.namespace_loader
-        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP | gp::NATIVE_ENTRY)
+        || function.has_gp(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP)
         // A closure without formals keys its type signature on its body.
         || formals == nil()
         || formals.has_gp(gp::TYPED_DEFINITION)
@@ -8725,7 +8701,7 @@ fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>
     // formals here, so the callee must allow every formal to be a value.
     let eager = no_calls(context, rest)
         && !crate::effects::calling_handler_established()
-        && handles::binds_values_alone(context, function)?;
+        && handles::effect_free(context, &function)?.is_some_and(crate::effects::settles_alone);
     let mut values = CallArgs::new();
     if eager {
         collect_arguments::<EAGER, _>(context, rest, environment, &mut values)?;

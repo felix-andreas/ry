@@ -1528,27 +1528,6 @@ fn native_diagnostics_agree_with_the_typed_core() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// A base closure with a native entry runs without a frame when the caller runs in a slot frame
-/// too: every call of `Sys.unsetenv` here passes a promise of a global variable from a function
-/// that runs in a slot frame, which the entry reads without forcing.
-#[test]
-fn native_entries_hold_in_slot_frames() {
-    const CALLS: u64 = 20_000;
-    let script = format!(
-        "name <- \"RY_SCENARIO_UNSET\"\n\
-         measure <- function(run) for (i in seq_len({CALLS})) run()\n\
-         measure(function() Sys.unsetenv(name))\n"
-    );
-    let Some((summary, _)) = profile_summary(&[("entries.R", &script)]) else {
-        return;
-    };
-    let native = summary_count(&summary, "closure calls run natively, without a frame");
-    assert!(
-        native >= CALLS,
-        "{native} closure calls ran natively, fewer than the script's {CALLS} calls of `Sys.unsetenv`"
-    );
-}
-
 /// Compiled code rebuilds the frame of an inlined call while the profile summary counts. A call
 /// that starts under the summary runs whole on the general path, which a half-run call cannot,
 /// so the rebuilt frame is pushed. The last ten calls of `inner` take a branch that never ran

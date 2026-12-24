@@ -1,5 +1,5 @@
-# A promise passed on through wrappers into a base closure with a native entry: the chain is
-# read without running code, and a chain that ends in code is forced inside the closure's frame.
+# A promise passed on through wrappers into a base closure: a chain that ends in code is forced
+# inside the closure's frame.
 g <- function(x) typeof(x)
 h <- function(y) g(y)
 v <- 1L

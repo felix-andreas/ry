@@ -817,7 +817,9 @@ View <- function(x, title) {
 .ry_remove_s4_placeholders <- function(state, names) {
   for (environment in list(state$ns, state$package_env)) {
     if (length(names) && !is.null(environment)) {
-      rm(list = names[names %in% names(environment)], envir = environment)
+      # A force removes a few names from a namespace that can hold many thousands.
+      present <- vapply(names, exists, NA, envir = environment, inherits = FALSE)
+      rm(list = names[present], envir = environment)
     }
   }
 }

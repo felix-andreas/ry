@@ -1,5 +1,5 @@
-# Forcing an argument of a base closure with a native entry can give the calling frame an
-# environment between the entry's lookups, and a later name is then read from that frame.
+# Forcing an argument of a base closure can give the calling frame an environment, and a later
+# name is then read from that frame.
 frame_of <- function(fun) {
   for (n in rev(seq_len(sys.nframe() - 1L))) if (identical(sys.function(n), fun)) return(sys.frame(n))
   stop("not running")

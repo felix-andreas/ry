@@ -156,10 +156,6 @@ unsafe fn start_from_image(
 ) -> R<()> {
     // The image was written by a start that had locked them.
     lock_base_bindings(false)?;
-    crate::handles::with(|context| {
-        crate::base_fast_paths::register_native_entries(context, crate::handles::base_namespace())
-    })?;
-    crate::handles::with(crate::base_fast_paths::register_routine_entries)?;
     mark_base_closures()?;
     crate::envir::clear_options()?;
     define_process_variables()?;

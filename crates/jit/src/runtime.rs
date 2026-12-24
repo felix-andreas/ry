@@ -892,10 +892,7 @@ pub unsafe extern "C" fn jit_step(activation: *mut Activation, pc: i64, mode: i3
 /// `given` holds `count` argument values the compiled caller computed for the site's
 /// arguments by position, `NULL` where it computed none ([`bytecode::simple_steps`]), or is
 /// null when it computed none at all.
-///
-/// Each site class has its own instance, whose frame push takes the class's facts as
-/// constants ([`direct_call_entry`]).
-pub unsafe extern "C" fn jit_direct_call<const SITE: u8>(
+pub unsafe extern "C" fn jit_direct_call(
     activation: *mut Activation,
     pc: i64,
     given: *const Option<Sexp>,
@@ -911,7 +908,7 @@ pub unsafe extern "C" fn jit_direct_call<const SITE: u8>(
         }
         let given = (!given.is_null()).then(|| std::slice::from_raw_parts(given, count as usize));
         match catch_unwind(AssertUnwindSafe(|| {
-            direct_call::<SITE>(&mut *activation, pc as usize, given)
+            direct_call(&mut *activation, pc as usize, given)
         })) {
             Ok(outcome) => outcome,
             Err(payload) => {
@@ -922,27 +919,8 @@ pub unsafe extern "C" fn jit_direct_call<const SITE: u8>(
     }
 }
 
-/// The address of [`jit_direct_call`]'s instance for the site class `class`
-/// ([`bytecode::plan_class`]).
-pub fn direct_call_entry(class: u8) -> usize {
-    let entry = DIRECT_CALLS.get(class as usize).unwrap_or(&DIRECT_CALLS[0]);
-    *entry as *const () as usize
-}
-
-type DirectCall = unsafe extern "C" fn(*mut Activation, i64, *const Option<Sexp>, i64) -> i32;
-
-/// The instances of [`jit_direct_call`] by site class, the generic one first.
-static DIRECT_CALLS: [DirectCall; 1 + bytecode::SITE_CLASSES] = direct_calls!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40);
-
-macro_rules! direct_calls {
-    ($($class:literal)*) => {
-        [$(jit_direct_call::<$class>),*]
-    };
-}
-use direct_calls;
-
 #[inline(always)]
-unsafe fn direct_call<const SITE: u8>(
+unsafe fn direct_call(
     activation: &mut Activation,
     pc: usize,
     given: Option<&[Option<Sexp>]>,
@@ -957,7 +935,7 @@ unsafe fn direct_call<const SITE: u8>(
             heap.root(*value);
         }
         let caller: *mut Activation = activation;
-        let stepped = bytecode::call_compiled::<SITE>(
+        let stepped = bytecode::call_compiled(
             &mut (*caller).stepper,
             machine,
             pc,

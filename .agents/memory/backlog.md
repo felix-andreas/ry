@@ -52,7 +52,6 @@ Leads to fold into the rework:
 - **Refusals with no finding:** a call from boundary code that the native entry declines, functions passed down more than `MAX_INLINE_DEPTH` calls, and a function without parameters whose body is a constant or a name (`interp::annotations::register_definition` has nothing to key it by).
 - `lower::SPECIALIZATIONS` lives for the session, and past `MAX_SPECIALIZATIONS` every new one refuses silently. Compiled closures are rooted for the session too.
 - `native::COMPILED_STD` and `Lowerer::builtin` are mirrored by hand, as is `gives_table_value`.
-- Compiled code calls `isTRUE` and the other native entries as full closures.
 - List functions that box every item: `List.sort_with` and the functions that return `Result`s or tuples.
 - **Fusion** leaves loops apart that share a carried variable or call a function that does not inline.
 - Next steps against Rust: `fib` (turn its second self call into a loop), `log_rank` (profile first), and `team_scores` (parse from offsets without cutting strings).

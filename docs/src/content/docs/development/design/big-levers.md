@@ -23,7 +23,7 @@ measured are somewhere else:
 | Typed ry against GNU R | 15x on kernels, 20x on five applications (typed times under the suites' 0.1 s floor) | One track among several, with no recorded score against Rust |
 | Edit to first test result, `ry test --watch` against `devtools::test()` | about 30x to 70x (2 s against 62 s, 1 s against 68 s, one code base) | Shipped, not a benchmark suite |
 | A call the compiler removes entirely | 37x to 68x (probes below) | Tier 1 runs under 3% of R-level time on eight of nine workloads |
-| A base R closure replaced by a native entry | 3.4x to 6.9x per function (probes below) | Ported one function at a time |
+| A base R closure with a native prologue | 3.4x to 6.9x per function (probes below) | Ported one function at a time |
 | A call that keeps R's semantics | 0.9x to 1.5x (probes below) | What the native execution model sets out to change |
 
 The ranked levers follow from that table:
@@ -74,7 +74,7 @@ ry is faster. Checksums agree on every probe.
 | `f(x)` on a tiny leaf function | 292 ns | 4.3 ns | 298 ns | 68 |
 | recursive `fib(24)`, per call | 308 ns | 8.3 ns | 283 ns | 37 |
 | `x[i] <- i` in a loop | 33 ns | 7.4 ns | 83 ns | 4.5 |
-| **A native entry replaces a base R closure** | | | | |
+| **A native prologue replaces a base R closure's body** | | | | |
 | `structure(list(...), class =)` | 4.3 µs | 0.62 µs | 0.63 µs | 6.9 |
 | `Map(f, a, b)`, per item | 1.22 µs | 0.25 µs | 0.28 µs | 4.8 |
 | `match.arg()` | 5.8 µs | 1.65 µs | 1.34 µs | 3.5 |
@@ -112,11 +112,11 @@ package suites give, so the probes are a fair miniature. Twenty-seven of the 55 
 The JIT decides three probes and nothing else. With those three removed, the geometric mean is
 1.67x with the JIT on and 1.74x with it off, and the interpreter alone is faster on 23 probes
 against 13. On the application suite, too, a run with the JIT on takes about 1% more instructions than one
-with it off. ry's 2x over GNU R comes from tier 0, the native entries and the
+with it off. ry's 2x over GNU R comes from tier 0, the native prologues and the
 kernels, not from compiled code.
 
 The factor tracks what was removed, not what was compiled. Where a whole call disappears, ry is 37
-to 68 times faster. Where a native entry replaces a few dozen interpreted calls, it is 3 to 7 times
+to 68 times faster. Where a native prologue replaces a few dozen interpreted calls, it is 3 to 7 times
 faster. Where the call survives with its environment, promises and argument matching, ry is level
 with GNU R whether or not the body is machine code.
 
@@ -482,7 +482,7 @@ bounded near 1.5x while levers 1 and 2 wait.
 **What it is.** The probes show where untyped ry has the most room per call: base R's closures
 over data frames cost tens to hundreds of microseconds on GNU R, and ry runs them 1.05x to 1.5x
 faster, because it interprets the same R code. A 10-row filter through `[.data.frame` takes 20 µs,
-`merge` on 100 rows 231 µs, `data.frame()` 105 µs. Where a native entry replaced a base closure,
+`merge` on 100 rows 231 µs, `data.frame()` 105 µs. Where a native prologue replaced a base closure's body,
 the factor is 3.4x to 6.9x (`structure`, `match.arg`, `stopifnot`, `Map`).
 
 The mechanism is settled: "Hot base R closures get hash-guarded native prologues" ported
@@ -498,7 +498,7 @@ that is slower than GNU R's, and port only what remains. The data-frame closures
 Their bodies are long sequences of small calls. The probes put most primitives at or ahead of
 GNU R's, and these closures still gain only 1.05x to 1.5x.
 
-**Who shows it works.** ry's own native entries, at 3x to 7x per function. Morandat and others
+**Who shows it works.** ry's own native prologues, at 3x to 7x per function. Morandat and others
 found GNU R spending 38% of its time in builtins and 29% in memory management
 ([ECOOP 2012](https://janvitek.org/pubs/ecoop12.pdf)), and Purdue FastR's 8.5x on shootout fell to
 1.7x on a suite dominated by library calls. Bun's second leg is the same idea: hot builtins in a
