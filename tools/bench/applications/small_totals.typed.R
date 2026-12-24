@@ -1,6 +1,5 @@
 # The typed twin of small_totals.R: the same report as a `DataFrame` pipeline, on a table built for
 # each day.
-# boundary: report
 totals <- function(rows: DataFrame{tag: character[], kind: character[], value: double[]}) -> DataFrame{tag: character[], amount: double[]} {
   rows |>
     DataFrame.filter(Expr.col("kind") == "A") |>
@@ -8,14 +7,20 @@ totals <- function(rows: DataFrame{tag: character[], kind: character[], value: d
     GroupBy.agg(amount = Expr.sum(Expr.col("value"))) |>
     DataFrame.sort("tag")
 }
+weigh <- function(amounts: List<F64>) -> F64 {
+  weighted: F64 <- 0.0
+  for (index in List.range(1, List.len(amounts))) {
+    weighted <- weighted + amounts[[index]] * Num.to_f64(index)
+  }
+  weighted
+}
 report <- function(tag: character[], kind: character[], value: double[], days: integer) -> F64 {
-  weighted <- 0
+  weighted: F64 <- 0.0
   for (day in seq_len(days)) {
     result <- totals(DataFrame(tag = tag, kind = kind, value = value + day))
-    amount <- result$amount
-    weighted <- weighted + sum(amount * seq_along(amount))
+    weighted <- weighted + weigh(List.from_r(result$amount))
   }
-  Num.from_r(weighted)
+  weighted
 }
 id <- seq_len(500L)
 tag <- sprintf("t%03d", id %% 100L)

@@ -1806,7 +1806,6 @@ fn fuzz_kernels_agree_with_the_polars_plans() {
             select: Select::Columns(columns),
             by: by.clone(),
             keyed,
-            ..Query::default()
         };
         let what = format!("seed {seed}: {grouped:?}");
         assert_same_output(

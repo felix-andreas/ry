@@ -214,6 +214,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 - A `|>` into `Expr.` after `*` takes only the last operand. A lint could say so.
 - Building a DataFrame copies every column. It takes 32 µs for 500 rows and four columns, half the time of a small pipeline, mostly in reading a string at a time.
 - `NaN %/% NA` in a table assignment can give `NA` on the kernel and `NaN` in the plan, at rare fuzz seeds.
+- On a one-row table, `sum`, `mean`, `median` or `var` of a date-time column after a filter that keeps nothing gives a value on the kernel, where the plan gives an error.
 
 ## Standard library and Arrays
 
