@@ -16,6 +16,11 @@ description: Release announcements and project news
   is `TRUE`, as in GNU R.
 - **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+- **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
+  takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
+  logger, made the end of a session wait on a full collection each time.
+- **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
+  another one runs and those of the end of the session.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
   mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
   and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.

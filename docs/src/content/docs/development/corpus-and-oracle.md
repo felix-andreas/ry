@@ -448,7 +448,8 @@ tests ry passes, and both suites' run times; process wall time, which adds start
 the package, follows it, and then the time each runtime spent collecting during the suite, as
 `gc.time()` reports it, with its share of the suite time. For pause distributions, set
 `RY_GC_LOG=<file>`: ry's runtime then appends one line per collection, giving its kind (`minor`,
-`intermediate` or `major`), its elapsed nanoseconds, the bytes of small objects and of large
+`intermediate`, `major`, or `repeated` for a `gc()` that traces only what changed since the last
+one), its elapsed nanoseconds, the bytes of small objects and of large
 vectors allocated since the previous collection, the old generation's bytes after it, and the
 process id. Every process of a run appends to the same file, so the process id tells a test
 suite's worker processes apart. Collections are deterministic: two runs of the same program in one
