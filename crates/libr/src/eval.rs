@@ -168,10 +168,7 @@ pub(crate) unsafe fn install_interpreter(runtime: &mut Runtime) {
             Ok(answer.map(|answer| rooted(context, answer)))
         },
         run_finalizers: |_| unsafe { crate::boundary::run_pending_finalizers() },
-        run_exit_finalizers: |_| unsafe {
-            crate::boundary::run_pending_finalizers();
-            crate::extptr::R_RunExitFinalizers();
-        },
+        run_exit_finalizers: |_| unsafe { crate::extptr::R_RunExitFinalizers() },
         run_task_callbacks: |_, expression, value, succeeded, visible| unsafe {
             run_task_callbacks(expression.raw(), value.raw(), succeeded, visible)
         },
