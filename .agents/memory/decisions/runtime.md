@@ -79,6 +79,29 @@ A cost per event fitted to native samples (50 files of each code base, release b
 
 The data misses have no single owner. Reads of long-lived objects are 35% of them, and what a function body owns (code words, constants, profiles, plans, lookup cells) is 12% on finbench and 22% on dsbench. Compare a design by the native time of a build, and use the table only to choose what to try.
 
+The same three code bases by purpose, in % of the time outside the collector (callgrind with the fitted costs, a helper's cost charged to its caller):
+
+| | finbench | dsbench | biobench |
+|---|---|---|---|
+| builtin bodies | 22.0 | 21.7 | 21.2 |
+| builtin entry | 6.7 | 6.6 | 6.3 |
+| R C API and `.Call` | 6.4 | 5.7 | 5.4 |
+| code in packages and libraries | 4.0 | 3.2 | 3.7 |
+| planned calls: frame in and out | 9.9 | 11.1 | 11.4 |
+| all other closure calls | 6.0 | 5.9 | 6.8 |
+| promises and argument references | 5.7 | 6.0 | 6.4 |
+| environments made for a frame | 2.7 | 3.0 | 3.4 |
+| variables and functions | 7.9 | 8.8 | 8.4 |
+| decoding and dispatch, all handlers | 10.4 | 11.2 | 10.3 |
+| S3 and S4 dispatch | 5.9 | 3.6 | 4.2 |
+| parsing and compiling | 1.8 | 4.1 | 3.8 |
+
+Decoding overlaps the other rows by about 3 points. Misses are 62 to 64% of the time (code 26%, data 36 to 37%) and instructions 26 to 29%, in every row alike. The builtin bodies are flat: 2,000 functions, of which the 50 largest hold 41 to 44%.
+
+- **Inlining closures can save 11 to 12%.** Frames, promises and the function lookup are 17.5 to 20.0%, and 60 to 64% of planned calls reach a callee of at most 40 operations that does not hand out its environment (76 to 80% at any size, 34 to 40% if the callee may not call). 99.5% of calls go to the site's first callee.
+- **Native code for generic bodies can save 14 to 15% on paper**: decoding, jumps and repeated type checks. 8.5 to 9.2 points of that are data misses, mostly on code words, and native code reads about 30 bytes per operation instead of 16. The 81% of steps that run in about 300 bodies would need about 1 MB of it.
+- **Both together end at 3.1x (finbench), 2.6x (dsbench) and 2.9x (biobench) of GNU R**, if they removed all they can. Builtins with their entry and the C API are the largest block after them, 33 to 35%.
+
 ## Measured and not taken
 
 - Specializing the call path by site class (40 copies): 0.1% fewer instructions, and 2.0% more L1 instruction misses and 5.7% more L2 instruction misses than one copy (finbench sample).
