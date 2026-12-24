@@ -919,7 +919,9 @@ pub unsafe extern "C" fn SETLEVELS(object: Sexp, value: c_int) -> c_int {
     let settable = match object.kind() {
         SexpType::Promise => PROMISE_LEVELS,
         SexpType::Symbol => !(gp::WATCHED | gp::BOUND_ELSEWHERE | gp::DISPATCH_VARIABLE),
-        SexpType::Pairlist => !(gp::WATCHED | gp::TYPED_DEFINITION),
+        SexpType::Binding => !gp::WATCHED,
+        // The formals or the body of a typed function.
+        SexpType::Pairlist | SexpType::Language => !gp::TYPED_DEFINITION,
         SexpType::Environment => gp::FRAME_LOCKED,
         _ => u16::MAX,
     };
