@@ -8701,7 +8701,7 @@ fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>
     // formals here, so the callee must allow every formal to be a value.
     let eager = no_calls(context, rest)
         && !crate::effects::calling_handler_established()
-        && handles::binds_values_alone(context, function)?;
+        && handles::effect_free(context, &function)?.is_some_and(crate::effects::settles_alone);
     let mut values = CallArgs::new();
     if eager {
         collect_arguments::<EAGER, _>(context, rest, environment, &mut values)?;
