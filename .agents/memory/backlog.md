@@ -70,11 +70,12 @@ Leads to fold into the rework:
 
 Each fix gets a fixture, a scenario or an oracle case. `git show origin/board:tasks/typed-perf-feedback-0.5.1.md` holds the performance reproduction.
 
-- **A conversion passed inline drops the typed callee to the interpreter**, 40x slower: `prefix(List.from_r(x), size)`. Force such arguments in order at the boundary. Where a call cannot be compiled, `ry check` says so at the call.
-- Accepted, then wrong at run time: an expression bound to a name or returned from a function is not checked where a verb uses it, and the result of `DataFrame.pivot` passes as any table type.
-- Rejected but valid: a list literal whose items have one type (a nominal record's field beside a binding typed by an alias; the message prints the same type twice), `DataFrame.join` on two keys, `DataFrame.concat` of a list, a record update from `Box<T>` to `Box<U>`, and tags in the tuples of a list literal. A check of one file reports "defined recursively" on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class.
-- Differences to settle: `unpivot` returns a factor where Polars gives text, `Expr.sum` and `sum()` differ in the last digit, `Expr.concat_str` gives `NA` for a missing part where `paste()` writes "NA", and `identical()` is `FALSE` for two equal tables.
-- Requests: expressions for absolute value, rounding and string length, a plain R copy of a whole package (`ry debug erase` takes one file), and a column that holds a tag.
+- **The branch `fix/table-types` holds nine of the reports and is not on main**: column expressions bound to a name, `DataFrame.join` on two keys, `DataFrame.concat` of a list, `#: @if-unknown DataFrame{...}` for the result of `DataFrame.pivot`, list literals of one type, tags in tuples, a record update from `Box<T>` to `Box<U>`, `unpivot` with text names, and `Expr.abs`, `Expr.round` and `Expr.str_len_chars`. Its fixtures and the `table` and `frames` tests pass; the oracle and the battery have not run on it. Left on it: a unit test of `Expr.round` against `round()`, scenarios for the strict messages, the `Box` update and the list of tuples, and the news.
+- **An R argument that stays lazy drops the callee to the interpreter silently**, as `f(g(1))` from R code where `f` runs other code before it reads the parameter. `RY_TYPED_LOG=1` names it and `ry check` does not.
+- **A check of one file reports "defined recursively"** on annotated functions, where the cycle runs through a top-level `if` binding and an R6 class. Not reproduced.
+- **`identical()` is `FALSE` for two equal DataFrames.** Compare them by their columns (`sort::identical` in `crates/interp`).
+- **`Expr.sum` and `sum()` differ in the last digit.** `decisions/frames.md` says values follow R. Measure a sum in extended precision and in row order against the kernels, or document the order.
+- **No plain R copy of a whole package**: `ry debug erase` takes one file.
 
 ## Checker
 
@@ -212,6 +213,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 - `ry migrate data-table` checks a name's uses in the same file only.
 - A `|>` into `Expr.` after `*` takes only the last operand. A lint could say so.
 - Building a DataFrame copies every column. It takes 32 µs for 500 rows and four columns, half the time of a small pipeline, mostly in reading a string at a time.
+- `NaN %/% NA` in a table assignment can give `NA` on the kernel and `NaN` in the plan, at rare fuzz seeds.
 
 ## Standard library and Arrays
 
@@ -224,6 +226,7 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 
 ## Robustness
 
+- `oracle/builtins__rep_times_coercion` takes 44 to 59 seconds, most of a run of its group. Shrink it.
 - **Not injectable:** allocation failure in the heap and the analysis, and read errors or partial writes in the server's files.
 - The simulator never opens `.Rtypes` buffers, changes the configuration, restarts the server or models idle preemption.
 - `oracle`'s `run_command` kills only the direct child, so a grandchild that holds the pipes hangs the run.

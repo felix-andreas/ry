@@ -486,7 +486,16 @@ Typed ry is strict, so a call from one typed function to another computes every 
 caller wrote, left to right, before the callee runs, even an argument the callee never uses. This
 is the one place where ry's runtime and GNU R running the erasure differ: GNU R computes such an
 argument only when the callee uses it. A missing argument the caller passes on stays missing, so
-`missing()` in the callee is `TRUE`, as in GNU R. An argument written in R code stays lazy, also
+`missing()` in the callee is `TRUE`, as in GNU R.
+
+R code that calls a typed function can write an argument in ry: a call of one of ry's own functions,
+such as `List.from_r(x)` or `Expr.col("price")`, also as `std::List.from_r(x)`, a list, record,
+tuple or tag literal, or a `match`. Such an argument is ry code, so it is strict too. It is computed at the
+call, after the entry checks and before the body, in the order the call writes the arguments, even
+when the callee never uses it. The R code inside it, such as `load()` in `List.from_r(load())`, runs
+then as well.
+
+Any other argument written in R code stays lazy, also
 when a typed function passes it on as `...` (one it names, such as `..1`, is computed first): R
 computes it where the body first reads the parameter, so an R call the body makes before that read can change what it is. With `y <- 1` and
 `rebind <- function() y <<- 100`, `twice <- function(x: F64) -> F64 { rebind(); x * 2 }` gives 200
@@ -6044,8 +6053,9 @@ interpreted
 The rule covers the function's body. How R code calls a native function is not checked, so these
 calls from the interpreter run in the interpreter with no finding:
 
-- a call that passes a function, or an argument that runs R code to compute (anything but a
-  constant, a variable, arithmetic of them, and list, record, tuple and tag literals of them);
+- a call that passes a function, or an argument that runs R code to compute, unless the body reads
+  that parameter before it runs other code. An argument written in ry, such as `List.from_r(x)`, a
+  constant, a variable and arithmetic of them run no such code;
 - a call that passes a variable to a native function that calls R, because that R code could change
   the variable before R would read the argument;
 - the first call of a native function that calls into a namespace R has not loaded yet, such as
