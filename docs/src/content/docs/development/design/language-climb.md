@@ -32,8 +32,8 @@ before anything else. Among the other scores, speed and friendliness weigh equal
   of each engine, and the geometric mean of typed ry's time over Rust's.
 - **Friendliness.** `tools/climb/friendly/*.R`. A case starts with `# expect: ok` or
   `# expect: CODE`. An `ok` case must pass strict mode and, on ry's runtime, print exactly its `#>`
-  lines; any other case must report exactly that one diagnostic code. A known gap gets a case first,
-  so it fails until a step fixes it.
+  lines; any other case must report exactly that one diagnostic code. A line `# strict: false` runs
+  a case without strict mode. A known gap gets a case first, so it fails until a step fixes it.
 - **Soundness.** A generator in `tools/climb/run.py` writes programs over `I64`, `F64`, `Bool`,
   `Str` and their lists that lean on unsuffixed literals, typed and untyped bindings, `if`, `match`
   arms, generic standard library calls and lambdas. Each program prints the `typeof()` of every
