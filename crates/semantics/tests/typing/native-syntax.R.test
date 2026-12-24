@@ -576,7 +576,8 @@ total <- List.walk([1.5, 2.5], total, \(acc, v) acc + v)
 #++++
 total: double
 total: Unknown
-49..66 error[type-mismatch] this function is passed `double`, but its parameter `acc` is used as an `F64`
+49..66 error[type-mismatch] this function is passed `double`, but its parameter `acc` is used as an `F64`. To make `total` an `F64`, annotate `total: F64 <- 0`
+  = 0..10 `total` was settled as `double` here, by the literal `0`
 
 #---- a_top_level_accumulator_meets_the_walk_that_reads_it_in_a_strict_file
 # typing: strict
