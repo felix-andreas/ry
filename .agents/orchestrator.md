@@ -27,7 +27,7 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 ## In flight
 
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs:
-  1. #849 (`perf/runtime-data`) deletes promise elision: package suites run in 0.946x of the time, and the code bases stay level with the single call path. CI run 51532505145 and a reviewer are on it; then you merge.
+  1. #849 (`perf/runtime-data`) deletes promise elision: package suites run in 0.946x of the time, and the code bases stay level with the single call path. The review found no bug, but CI run 51532505145 is red: `test_fuzz` of `interp` dies with a segmentation fault, in `fuzz_reference_chains_agree_with_forcing_each_reference` or `fuzz_parse_verdict_is_shared`. The worker finds the cause first; then a new CI run, then you merge.
   2. #850 (`perf/inline-closures`), the runtime rework (user, 12-23: "completely rework certain parts to make it much faster"). Goal: 3x on the code bases in a release build; the last one measured 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench). Decided from the cost split in `decisions/runtime.md`: a hot body gets a second form, one contiguous block with small callees spliced in, direct builtin calls and frames rebuilt on demand. No native code for generic bodies. Stop rule: the 20 hottest bodies of dsbench must get 15% faster in a quick build, or the worker stops and reports.
   3. After it: what the builtins share (result allocation, the C boundary). Inlining alone ends below 3x on dsbench.
   4. The small fixes from the review of #849 (a counter underflow in `crates/jit/src/native.rs` that aborts, stale notes, lost regression programs) ride in #850.
