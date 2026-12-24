@@ -2071,7 +2071,8 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
     };
     // A part is `piece` consecutive entries, which may span several runs: a hashed grouping
     // gives a run per partition, and a histogram per run would cost the slot count each time.
-    let mut parts: Vec<Vec<&[(u32, u32)]>> = vec![Vec::new()];
+    type Part<'a> = Vec<&'a [(u32, u32)]>;
+    let mut parts: Vec<Part> = vec![Part::new()];
     let mut filled = 0;
     for run in runs {
         let mut rest = run.as_slice();
@@ -2083,7 +2084,7 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
             filled += taken.len();
             rest = left;
             if filled == piece {
-                parts.push(Vec::new());
+                parts.push(Part::new());
                 filled = 0;
             }
         }
@@ -2108,7 +2109,7 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
     starts.push(position);
     let mut sorted: Vec<f64> = Vec::with_capacity(total);
     let target = Shared(sorted.as_mut_ptr());
-    let scatter = |(part, next): (&Vec<&[(u32, u32)]>, &mut Vec<usize>)| {
+    let scatter = |(part, next): (&Part, &mut Vec<usize>)| {
         for (row, slot) in part.iter().copied().flatten() {
             let position = &mut next[*slot as usize];
             // SAFETY: the parts' offsets for a slot are disjoint runs inside that slot's run, and

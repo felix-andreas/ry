@@ -9,7 +9,7 @@
 use {
     crate::{
         Result, factor, join,
-        kernel::{CodeValues, Codes, PARALLEL_ROWS, Shared, fill_rows, tasks, update_chunks},
+        kernel::{CodeValues, Codes, PARALLEL_ROWS, fill_rows, tasks, update_chunks},
         ops::inline_mask,
     },
     foldhash::fast::FixedState,
@@ -17,7 +17,10 @@ use {
     polars::prelude::{Column, DataType},
     polars_arrow::array::{Array, Utf8ViewArray, View},
     polars_core::runtime::THREAD_POOL,
-    std::hash::BuildHasher,
+    std::{
+        hash::BuildHasher,
+        sync::atomic::{AtomicU32, Ordering::Relaxed},
+    },
 };
 
 /// The word of an `NA` in a column of integers or date-times, which hold no such value.
@@ -143,8 +146,8 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
     } else {
         THREAD_POOL.current_num_threads().max(1)
     };
-    let mut numbers = vec![0u32; height];
-    let out = Shared(numbers.as_mut_ptr());
+    // Each row's number within its partition. A row belongs to one partition, so one task writes it.
+    let within: Vec<AtomicU32> = fill_rows(height, |_| AtomicU32::new(0));
     let partitions: Vec<HashTable<Entry>> = tasks(height, count, |partition| {
         let mut table: HashTable<Entry> = HashTable::new();
         for (row, hash) in keys.hashes.iter().enumerate() {
@@ -165,8 +168,7 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
                 })
                 .get()
                 .number;
-            // SAFETY: a row belongs to one partition, so one task writes it.
-            unsafe { out.write(row, number) };
+            within[row].store(number, Relaxed);
         }
         table
     });
@@ -176,13 +178,9 @@ pub(crate) fn number(keys: &RowKeys) -> (Vec<u32>, Index<'_>) {
         firsts.push(distinct);
         distinct += table.len() as u32;
     }
-    if count > 1 {
-        update_chunks(&mut numbers, |start, numbers| {
-            for (number, hash) in numbers.iter_mut().zip(&keys.hashes[start..]) {
-                *number += firsts[partition_of(*hash, count)];
-            }
-        });
-    }
+    let numbers = fill_rows(height, |row| {
+        firsts[partition_of(keys.hashes[row], count)] + within[row].load(Relaxed)
+    });
     let index = Index {
         keys,
         partitions,
