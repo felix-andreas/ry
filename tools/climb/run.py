@@ -10,8 +10,9 @@ It scores three things and prints one summary table:
   differs from its twin's scores nothing.
 - friendliness: the cases in friendly/, each a small program whose first line says what ry should
   do with it (`# expect: ok`, or `# expect: CODE` for the diagnostic it must report). An `ok` case
-  must pass strict mode and, on ry's runtime, print exactly its `#>` lines. Also the suffix burden:
-  how many `i64`/`f64` suffixes the typed corpus needs per 100 lines.
+  must pass strict mode and, on ry's runtime, print exactly its `#>` lines. A line
+  `# strict: false` runs a case without strict mode. Also the suffix burden: how many `i64`/`f64`
+  suffixes the typed corpus needs per 100 lines.
 - soundness: seeded random programs that strict mode accepts must run without a type error, and
   every value must have, at run time, the type the program declares for it.
 
@@ -101,7 +102,7 @@ def friendliness(ry, environment, name_filter):
     for path in cases:
         text = path.read_text()
         expect = text.splitlines()[0].removeprefix("# expect:").strip()
-        directory = project(f"friendly-{path.stem}", text)
+        directory = project(f"friendly-{path.stem}", text, strict="# strict: false" not in text.splitlines())
         codes = [code for code, _, _ in ry_check(ry, environment, directory)]
         problem = None
         if expect == "ok":
