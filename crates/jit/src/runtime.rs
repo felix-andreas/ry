@@ -462,8 +462,8 @@ unsafe fn prove(compiled: &Compiled, machine: &Machine<'_>, thorough: bool) -> b
     let checked = unsafe { proven_for(compiled, enclosure) };
     let sibling = !checked && sibling_of_checked(compiled, enclosure);
     if !thorough && (checked || sibling) {
-        // The epoch moves on any binding outside a function frame, which a test suite or a
-        // package load makes all the time, so most moves concern names no speculation uses.
+        // The epoch moves for every watched name, and most of those moves concern names no
+        // speculation of this body uses.
         let proven =
             epoch == compiled.epoch.get()
                 || compiled.speculations.iter().zip(&compiled.stamps).all(

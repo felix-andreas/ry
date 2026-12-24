@@ -9825,7 +9825,12 @@ unsafe fn push_planned_frame(
         && if (*row).effects_env == function.tag()
             && (*row).effects_epoch == (*heap).binding_epoch()
         {
-            (*row).flags & PLAN_EFFECT_FREE != 0
+            let holds = (*row).flags & PLAN_EFFECT_FREE != 0;
+            debug_assert!(
+                effects::effect_free(function).is_ok_and(|answer| answer == holds),
+                "a call plan keeps an answer its callee's proof does not give"
+            );
+            holds
         } else {
             match site_effect_free(row, function) {
                 Ok(holds) => holds,

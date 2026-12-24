@@ -776,8 +776,8 @@ its hot builtins in Zig and C++.[^bun]
   workload with the JIT off.
 - **Watchpoint sets per binding.** Today a compiled body checks its function speculations on every
   entry: one global binding epoch, and when that moved, the lookup stamp of each speculated symbol
-  (`valid` in `crates/jit/src/runtime.rs`). The epoch moves on every top-level binding, which a
-  package load or a test suite does constantly, so the per-symbol path runs often. A watched
+  (`valid` in `crates/jit/src/runtime.rs`). The epoch moves on every binding of a watched name,
+  which a package load or a test suite does constantly, so the per-symbol path runs often. A watched
   binding cell can instead list the compiled bodies that depend on it (the cell's third field
   holds nothing for an ordinary binding), and assigning or removing it invalidates them, so entry
   checks one flag. One R-specific check stays: a function frame can gain a binding that shadows

@@ -251,9 +251,9 @@ pub struct Heap {
     /// tenured object left pointing at a younger child.
     deeper: bool,
     known: WellKnown,
-    /// Bumped whenever the set of bindings outside function frames changes (a binding created or
-    /// removed, an enclosure replaced), so a cached lookup that resolved through those
-    /// environments knows it is still valid when the epoch is unchanged.
+    /// Bumped whenever a [`gp::WATCHED`] symbol gains or loses a binding, a watched binding is
+    /// assigned, or an enclosure is replaced. A proof made of many lookups watches every symbol it
+    /// looked up and stays valid while the epoch is unchanged.
     binding_epoch: u64,
     /// Bumped whenever an enclosure is replaced. A symbol's lookup stamp adds it to the symbol's
     /// own epoch, so a cache keyed by symbol sees both kinds of change.
@@ -2867,8 +2867,10 @@ impl Heap {
         }
         let cell =
             self.alloc_triple_keeping(SexpType::Binding, symbol, value, self.known.nil, Some(env))?;
-        if !env.has_gp(gp::FUNCTION_FRAME) || symbol.has_gp(gp::WATCHED) {
+        if symbol.has_gp(gp::WATCHED) {
             self.binding_epoch += 1;
+            bump_symbol_epoch(&mut self.enclosure_epoch, symbol);
+        } else if !env.has_gp(gp::FUNCTION_FRAME) {
             bump_symbol_epoch(&mut self.enclosure_epoch, symbol);
         }
         if self.is_symbol_frame(env) {
@@ -3224,7 +3226,9 @@ impl Heap {
         if env.has_gp(gp::FRAME_LOCKED) {
             return Err(HeapError::LockedEnvironmentRemove);
         }
-        self.binding_epoch += 1;
+        if symbol.has_gp(gp::WATCHED) {
+            self.binding_epoch += 1;
+        }
         bump_symbol_epoch(&mut self.enclosure_epoch, symbol);
         if self.is_symbol_frame(env) {
             let cell = symbol.cdr();
@@ -3377,8 +3381,8 @@ impl Heap {
         symbol.symbol_payload().method_row.set(row + 1);
     }
 
-    /// See the field: an unchanged epoch means no binding outside a function frame appeared or
-    /// disappeared, and no enclosure changed.
+    /// See the field: an unchanged epoch means no watched symbol gained or lost a binding and no
+    /// enclosure changed.
     pub fn binding_epoch(&self) -> u64 {
         self.binding_epoch
     }

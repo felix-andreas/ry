@@ -874,13 +874,18 @@ pub unsafe fn effect_free(function: Sexp) -> R<bool> {
     };
     if current {
         let epoch = heap.binding_epoch();
+        let unchanged = || {
+            let stamps = values::reals(proof.element(0));
+            (1..values::length(proof))
+                .all(|index| stamps[index].to_bits() == heap.lookup_stamp(proof.element(index)))
+        };
         if slot.stamp() == epoch {
+            if syntax::testing::invariants_enabled() {
+                assert!(unchanged(), "a proof depends on a name nothing watches");
+            }
             return Ok(proof_kind(proof) != Proof::Fails);
         }
-        let stamps = values::reals(proof.element(0));
-        let unchanged = (1..values::length(proof))
-            .all(|index| stamps[index].to_bits() == heap.lookup_stamp(proof.element(index)));
-        if unchanged {
+        if unchanged() {
             slot.set_stamp(epoch);
             return Ok(proof_kind(proof) != Proof::Fails);
         }

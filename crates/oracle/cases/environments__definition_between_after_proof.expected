@@ -1,0 +1,66 @@
+[stdout]
+| argument base 
+| argument base 
+| [1] 2
+| argument base 
+| argument base 
+| enclosing frame runs
+| argument frame 
+| argument frame 
+| [1] 2
+| enclosing frame runs
+| argument package 
+| package runs
+| argument package 
+| [1] 2
+| argument removed 
+| argument removed 
+| [1] 2
+| attached runs
+| argument attached 
+| attached runs
+| argument attached 
+| [1] 2
+| argument detached 
+| argument detached 
+| [1] 2
+| global runs
+| argument global 
+| global runs
+| argument global 
+| [1] 2
+| argument base again 
+| argument base again 
+| [1] 2
+| argument base 
+| [1] 2
+| argument package 
+| [1] 2
+| promised runs
+| argument promised 
+| [1] 2
+| read
+| active runs
+| argument active 
+| [1] 2
+| argument removed 
+| [1] 2
+| list2env runs
+| argument list2env 
+| [1] 2
+| [1] "default"
+| [1] "plain"   "default"
+| [1] "special" "plain"   "default"
+| [1] "plain"   "default"
+| [1] "default"
+| [1] "registered"
+| [1] 12502500
+| [1] 0
+| [1] 8e+06
+[messages]
+- The following object is masked from package:base:\n\n    length\n
+[warnings]
+[errors]
+[value]
+double
+| 8e+06
