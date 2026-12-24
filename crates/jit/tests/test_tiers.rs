@@ -3055,6 +3055,36 @@ fn fully_typed_closure_compiles_at_its_first_call() {
     });
 }
 
+#[test]
+fn a_redefined_callee_recompiles_its_caller() {
+    // A native function embeds the functions it calls, so each redefinition compiles the caller
+    // again. The last one cannot compile, after more functions were replaced than are in use.
+    with_interpreter(|| unsafe {
+        let outcomes = [Mode::Off, Mode::On, Mode::Stress].map(|mode| {
+            jit::install_mode(mode);
+            run("redefined_caller <- function(x: double) -> double { redefined(x) + abs(x) }");
+            let mut outcomes = Vec::new();
+            for step in 1..=5 {
+                run(&format!(
+                    "redefined <- function(x: double) -> double {{ sqrt(x) + {step} }}"
+                ));
+                outcomes.push(run("redefined_caller(4)"));
+            }
+            outcomes.push(run("abs <- function(x) 1000"));
+            outcomes.push(run("redefined_caller(4)"));
+            run(".Internal(remove(\"abs\", globalenv(), FALSE))");
+            outcomes.push(run("redefined_caller(4)"));
+            run(".Internal(remove(\"redefined\", globalenv(), FALSE))");
+            outcomes.push(run("redefined_caller(4)"));
+            outcomes
+        });
+        jit::install_mode(Mode::Off);
+        assert_eq!(outcomes[0][4], "11");
+        assert_eq!(outcomes[0], outcomes[1]);
+        assert_eq!(outcomes[0], outcomes[2]);
+    });
+}
+
 /// A type a random typed closure may declare for a formal: its annotation, expressions over the
 /// formal (written `@`) that give a number, arguments that pass its check, and arguments that
 /// fail it.

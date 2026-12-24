@@ -10,6 +10,7 @@ mod harness;
 
 use {
     harness::*,
+    heap::object::gp,
     std::{ffi::c_int, process::Command},
     syntax::testing::{SplitMix64, for_each_seed},
 };
@@ -147,6 +148,34 @@ fn calling_error_handler_runs_before_the_stack_unwinds() {
             .eval_text(code)
             .unwrap_or_else(|error| panic!("{code}: {error}"));
         assert_eq!(r.strings(value), vec![Some(expected.to_owned())], "{code}");
+    }
+}
+
+/// `LEVELS` shares its word with ry's own marks, and code compiled against a symbol goes wrong when
+/// native code clears them.
+#[test]
+fn set_levels_keeps_the_marks_of_symbols_bindings_and_environments() {
+    let r = r_with_base();
+    for (code, marks) in [
+        (
+            "quote(marked)",
+            gp::WATCHED | gp::BOUND_ELSEWHERE | gp::DISPATCH_VARIABLE,
+        ),
+        ("pairlist(1)", gp::WATCHED | gp::TYPED_DEFINITION),
+        ("new.env()", gp::DETACHED | gp::ENCLOSING),
+    ] {
+        let object = r.eval_text(code).expect(code);
+        let levels = || unsafe { (r.api().LEVELS)(object) };
+        // SAFETY: both types are the address of the same live object.
+        unsafe {
+            std::mem::transmute::<Sexp, heap::object::Sexp>(object).set_gp_bits(marks, true);
+        }
+        let before = levels();
+        for value in [0, before] {
+            unsafe { (r.api().SETLEVELS)(object, value) };
+            assert_eq!(levels() & c_int::from(marks), c_int::from(marks), "{code}");
+        }
+        assert_eq!(levels(), before, "{code}");
     }
 }
 
