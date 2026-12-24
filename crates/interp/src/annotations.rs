@@ -809,8 +809,7 @@ enum Holder {
 /// Checks the argument `value` that `holder` binds. A value the check converts replaces the
 /// binding.
 ///
-/// A promise may be the caller's own (a variable passed to an effect-free closure, or an
-/// element of `...`), where GNU R binds a new promise that forces it. So a converted value goes
+/// A promise may be the caller's own (an element of `...`), where GNU R binds a new promise that forces it. So a converted value goes
 /// into a new promise, and a shared unforced promise whose check may convert is wrapped in one
 /// before the check is registered: storing the conversion in the caller's promise would change
 /// the caller's variable, and fail the check of an outer typed frame that binds the same

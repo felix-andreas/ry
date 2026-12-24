@@ -594,12 +594,9 @@ pub unsafe fn slot_binding(env: Sexp, symbol: Sexp, forcing: bool) -> Option<Sex
     handles::reading(|context| {
         let frame = handles::pending_frame(context, Gc::adopt(env));
         let value = slot_content(frame, Gc::adopt(symbol))?;
-        // A slot can hold the value where a cell would hold the forced promise of an argument
-        // ([`elided_codes`]), which a reader of the binding itself expects.
-        if !forcing
-            && shows_no_code(value)
-            && frame.arguments().any(|(_, argument)| argument.is(value))
-        {
+        // A slot of an inlined frame holds the value where a cell would hold the forced promise
+        // of an argument ([`elided_codes`]), which a reader of the binding itself expects.
+        if !forcing && frame.role() == crate::FrameRole::Inlined && shows_no_code(value) {
             return None;
         }
         if handles::is_missing_argument(value)
@@ -1308,6 +1305,21 @@ pub fn peeked_variable<'c>(
     peeked_binding(visible_binding(context, symbol, environment).ok()??)
 }
 
+/// The value the variable `symbol` has from `environment`, or its promise when that has none
+/// yet. `None` when the symbol is unbound, missing or an active binding, whose errors and calls
+/// have to happen when something reads it.
+pub fn value_or_promise<'c>(
+    context: &'c Cx<'_>,
+    symbol: Gc<'_, Symbol>,
+    environment: Gc<'c, Environment>,
+) -> Option<Gc<'c>> {
+    let found = peeked_variable(context, symbol, environment)?;
+    match found.downcast::<Promise>() {
+        Some(promise) if !handles::is_unbound(promise.result()) => Some(promise.result()),
+        _ => Some(found),
+    }
+}
+
 /// The value `environment`'s own frame binds `symbol` to, read without forcing or calling
 /// anything, as [`peeked_variable`] reads it but without looking in an enclosing environment.
 pub fn peeked_frame_variable<'c>(
@@ -1623,14 +1635,13 @@ struct ElidedPromise<'s> {
 }
 
 /// The formals of the slot frame at `owner` whose arguments the call passed as values because
-/// the callee cannot see the difference: its promises were elided ([`crate::effects`]), or it
-/// runs without its body ([`run_inlined`]). A method that dispatches on an object from there,
-/// or anything else that gets hold of the frame's environment, can: `substitute()` reads the
-/// argument's code. The frame's record of its call still has it. A constant binds as itself.
+/// the frame runs without the closure's body ([`run_inlined`]). A function it calls that gets
+/// hold of the frame's environment sees the difference: `substitute()` reads the argument's
+/// code. The frame's record of its call has it. A constant binds as itself.
 fn elided_codes<'s>(context: &mut Cx<'s>, owner: usize) -> R<SmallVec<[ElidedPromise<'s>; 4]>> {
     let mut elided = SmallVec::new();
     let frame = handles::live_frame(context, owner);
-    if !frame.arguments().any(|(_, value)| shows_no_code(value)) {
+    if frame.role() != crate::FrameRole::Inlined {
         return Ok(elided);
     }
     let Some(function) = context.root(frame.function()).downcast::<Closure>() else {
@@ -3436,18 +3447,14 @@ pub const PROMISES: u8 = 0;
 /// A constant as its own value, as GNU R's byte code does (`PUSHCONSTARG`). Native code can
 /// tell: rlang's `env_dot_type()` reports such a `...` element as a value, not delayed.
 pub const COMPILED: u8 = 1;
-/// [`COMPILED`] for a call of an effect-free closure (see [`crate::effects`]) whose other
-/// arguments cannot assign a variable: a variable that has a value is bound to it instead of a
-/// new promise.
-pub const EAGER: u8 = 2;
 /// [`PROMISES`] for a callee that takes its arguments straight into slots
 /// ([`handles::call_with_plan`]): a variable, code or a constant is passed as an argument
 /// reference ([`environment_reference`]), which the caller releases when the call returns.
-pub const REFERENCES: u8 = 3;
+pub const REFERENCES: u8 = 2;
 /// [`PROMISES`] for a callee that takes argument references ([`call_seeded`]): one that a slot
 /// frame's `...` holds passes on as it is. The modes below [`REFERENCES`] turn it into the
 /// promise it stands for, since their callees may keep an argument past the call.
-pub const PROMISES_PASSING_REFERENCES: u8 = 4;
+pub const PROMISES_PASSING_REFERENCES: u8 = 3;
 
 /// Appends the arguments of a closure call from `environment` with the argument cells
 /// `arguments` to `args`, as `MODE` passes them, with `...` expanded into what it holds. The
@@ -3483,16 +3490,7 @@ pub fn collect_arguments<'s, const MODE: u8, A: ArgumentSink<'s>>(
             SexpType::Symbol | SexpType::Language | SexpType::Promise | SexpType::Bytecode
         );
         let missing = handles::is_missing_argument(expression);
-        let eager = match expression.downcast::<Symbol>() {
-            Some(symbol) if MODE == EAGER && !missing => {
-                crate::effects::eager_value(context, symbol, environment.read(context))
-                    .filter(crate::effects::has_value)
-            }
-            _ => None,
-        };
-        let value = if let Some(value) = eager {
-            context.root(value)
-        } else if missing
+        let value = if missing
             || (MODE != PROMISES
                 && MODE != REFERENCES
                 && MODE != PROMISES_PASSING_REFERENCES
@@ -4140,9 +4138,7 @@ fn native_typed<'s>(
 
 /// Forces, left to right, each argument promise that typed code wrote: a call from one typed
 /// function to another evaluates its arguments before the callee runs, as compiled typed code
-/// does, so the tiers agree on a typed program. An argument the typed caller names is its own
-/// even when the interpreter forwards the caller's promise for a variable (an effect-free
-/// callee's eager arguments). An argument written in R code, including one a typed function
+/// does, so the tiers agree on a typed program. An argument written in R code, including one a typed function
 /// passes on as `...`, stays lazy, and so does a missing one, as `missing()` reads it.
 fn force_typed_arguments(
     context: &mut Cx<'_>,
@@ -8761,39 +8757,14 @@ fn do_force_and_call<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>
     if function.r_type() != SexpType::Closure {
         return handles::apply_call(context, inner_call.value(), function, rest, environment);
     }
-    // As for a compiled call (see `op_call_generic`): a variable passes its value when no
-    // argument can assign and neither the callee nor a handler can run R code before it is read.
-    // Arguments are not matched to formals here, so the callee must allow every formal to be a
-    // value.
-    let eager = no_calls(context, rest)
-        && handles::effect_free(context, &function)?.is_some_and(crate::effects::settles_alone);
     let mut values = CallArgs::new();
-    if eager {
-        collect_arguments::<EAGER, _>(context, rest, environment, &mut values)?;
-    } else {
-        collect_arguments::<PROMISES, _>(context, rest, environment, &mut values)?;
-    }
+    collect_arguments::<PROMISES, _>(context, rest, environment, &mut values)?;
     for argument in values.iter().take(count) {
         if argument.value.r_type() == SexpType::Promise {
             handles::force(context, argument.value)?;
         }
     }
     handles::apply_closure_tagged(context, inner_call, function, &values, Some(environment))
-}
-
-/// Whether no argument expression in the pairlist `arguments` is a call.
-fn no_calls(context: &Cx<'_>, arguments: Local<'_>) -> bool {
-    let mut cell = arguments.read(context).downcast::<Pairlist>();
-    while let Some(current) = cell {
-        if matches!(
-            current.head().r_type(),
-            SexpType::Language | SexpType::Bytecode | SexpType::Promise
-        ) {
-            return false;
-        }
-        cell = current.rest().downcast::<Pairlist>();
-    }
-    true
 }
 
 /// The cells of the call after its first two arguments, when they hold exactly the arguments

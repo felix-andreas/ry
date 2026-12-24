@@ -3607,18 +3607,6 @@ pub fn evaluate_arguments<'s>(
     Ok(())
 }
 
-/// The order words of the closure `function` ([`crate::effects::order_words`]) if it is
-/// effect-free, so that nothing but its own code can see the frame of a call
-/// ([`crate::effects::effect_free`]).
-pub fn effect_free<'a>(_context: &mut Cx<'_>, function: &'a Local<'_>) -> R<Option<&'a [i32]>> {
-    // SAFETY: the function is rooted, the analysis allocates, as `&mut Cx` permits, and an
-    // effect-free closure has order words.
-    unsafe {
-        let holds = crate::effects::effect_free(function.raw())?;
-        Ok(holds.then(|| crate::effects::order_words(function.raw())))
-    }
-}
-
 /// The function `.Internal(name(...))` calls, if there is one.
 #[inline]
 pub fn internal_function<'s>(context: &Cx<'s>, name: Local<'_, Symbol>) -> Option<Local<'s>> {

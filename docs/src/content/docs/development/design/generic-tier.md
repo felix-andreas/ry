@@ -59,9 +59,8 @@ has quickened handlers and inline caches for variable reads, function lookups, f
 so the dispatch share is all a baseline tier could remove here.
 
 **The call is the cost to remove.** A closure call and its return take about 830 instructions in
-tier 0 for a callee without arguments. An established calling handler adds about 210 to that call
-and about 970 to a call with three arguments, because the arguments then need promises. A test
-suite runs every expectation under a calling handler. The
+tier 0 for a callee without arguments. An established calling handler adds about 210 to that
+call, and a test suite runs every expectation under one. The
 helpers of generic code are short (`function(x, name) x[[name]]`, a guard, a default), so the call
 often costs more than the callee's body.
 

@@ -638,7 +638,7 @@ it tries first, the checks that choose a slot frame, and the general path that r
 or a frame that must be run whole (`run_heap_frame`, `run_general`, `run_closure_body`), whose raw
 names (`apply_closure`, `run_on_heap_frame`, `run_frame_general`) are thin entries; and the
 collection of a closure call's arguments (`eval::collect_arguments`, one walk over the argument
-cells whose mode chooses promises, eager values or argument references, and tier 0's
+cells whose mode chooses promises or argument references, and tier 0's
 `collect_slot_arguments` over a slot frame), with the closure arms of the evaluator's call,
 `forceAndCall`, `lapply`'s forced call and tier 0's generic call, whose planned calls run through
 `handles::call_with_plan`; and the environment builtins of `envir.rs` (environments, bindings,

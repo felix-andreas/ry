@@ -234,7 +234,7 @@ refers to its steps.
 | Copy-and-patch JIT | CPython (PEP 744)[^pep-744] | **Reject** | The PEP calls it experimental and build-time only, with modest gains; a baseline that calls tier 0's handlers is simpler for ry |
 | Meta-tracing of an interpreter written in RPython | PyPy[^pypy] | **Reject** | A tracing JIT (rejected under LuaJIT), and it needs the interpreter written in RPython |
 | Per-signature method specialization driven by type inference | Julia | **Adopt for numeric code** (steps 2 and 4) | Typed ry and ahead-of-time call facts select per-signature compiled copies |
-| Environment elision, promise elision for strict effect-free arguments, contextual dispatch | Ř | **Adopt** (steps 2 and 4) | Several compiled versions of a closure per call context, chosen at the call |
+| Environment elision, contextual dispatch | Ř | **Adopt** (steps 2 and 4) | Several compiled versions of a closure per call context, chosen at the call. Promise elision for effect-free arguments is rejected, measured (`r-runtime.md`) |
 | Self-specializing AST nodes and partial evaluation | Truffle, Graal | **Reject as an architecture** | The specialization idea arrives as quickening (step 3) |
 | Counter-driven tier-up, call counting, background compilation, precompiled code replaced when hot | HotSpot[^hotspot], .NET[^dotnet-tiered] | **Adopt the policy** (step 4) | Tier thresholds, off-thread compiles, and install-time images that hot code outgrows, as .NET's ReadyToRun code is |
 | Lazy basic block versioning: compile a block per combination of value kinds at its entry, only when reached | YJIT[^lbbv] | **Adopt, as the baseline's second stage** (step 4) | Baseline blocks versioned on register kinds, once plain handler calls are measured |
@@ -960,9 +960,9 @@ compiled versions of a closure, each for a call context: which arguments are alr
 which are missing, and their types. The call site picks the most specific version that fits its
 context.[^rsh-contextual]
 
-**What ry adopts.** All three ideas, in steps 2 and 4 of the roadmap: environment elision, promise
-elision for arguments that are strict and free of effects, and contextual dispatch, with the call
-context computed at the call site. Ř's papers are also the evidence behind the runtime design's
+**What ry adopts.** Environment elision and contextual dispatch, in steps 2 and 4 of the roadmap,
+with the call context computed at the call site. Evaluating strict, effect-free arguments early is
+rejected, because it makes package suites slower (`r-runtime.md`). Ř's papers are also the evidence behind the runtime design's
 finding that R's cost is mostly semantic (environments, promises, argument matching) rather than
 instruction dispatch.
 

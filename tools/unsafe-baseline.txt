@@ -19,7 +19,7 @@
 2 crates/interp/src/base_fast_paths.rs
 17 crates/interp/src/builtin_libraries.rs
 17 crates/interp/src/builtins.rs
-425 crates/interp/src/bytecode.rs
+418 crates/interp/src/bytecode.rs
 2 crates/interp/src/callgrind.rs
 25 crates/interp/src/capture.rs
 22 crates/interp/src/code_image.rs
@@ -33,7 +33,6 @@
 45 crates/interp/src/deparse.rs
 68 crates/interp/src/dispatch.rs
 18 crates/interp/src/distributions.rs
-11 crates/interp/src/effects.rs
 9 crates/interp/src/element_access.rs
 23 crates/interp/src/envir.rs
 160 crates/interp/src/eval.rs
@@ -41,7 +40,7 @@
 15 crates/interp/src/file_removal.rs
 41 crates/interp/src/fork.rs
 16 crates/interp/src/format.rs
-343 crates/interp/src/handles.rs
+342 crates/interp/src/handles.rs
 13 crates/interp/src/help_server.rs
 17 crates/interp/src/image.rs
 23 crates/interp/src/interp.rs
