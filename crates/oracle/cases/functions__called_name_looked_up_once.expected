@@ -1,0 +1,28 @@
+[stdout]
+| read
+| run
+| [1] 1
+| read
+| run
+| [1] 1
+| defined
+| [1] 2
+| defined
+| no definition 
+| [1] 4
+| defined
+| [1] 5
+| [1] 5
+| defined
+| no definition 
+| [1] 3
+| forced
+| [1] 5
+| no argument 
+| argument "nchar" is missing, with no default 
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

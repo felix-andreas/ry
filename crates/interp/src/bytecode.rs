@@ -14638,7 +14638,12 @@ unsafe fn op_namespace(state: &mut Activation<'_, '_>, instruction: Instruction)
     let slot = instruction.operand(4);
     let cache = state.cache;
     let cached = if *cache.epochs.add(slot) == namespace_stamp(package, symbol) {
-        bound_value(*cache.slots.add(slot * 2 + 1))
+        let cell = *cache.slots.add(slot * 2 + 1);
+        if cell == nil() || cell.has_gp(gp::ACTIVE_BINDING) {
+            None
+        } else {
+            settled_value(cell.cdr())
+        }
     } else {
         None
     };
@@ -14677,17 +14682,14 @@ unsafe fn namespace_stamp(package: Sexp, symbol: Sexp) -> u64 {
         .wrapping_add(heap.lookup_stamp(symbols.exports))
 }
 
-/// The value a binding cell holds when reading it needs no evaluation: not an active binding,
-/// an unforced promise, or a missing or unbound value.
+/// The value of a binding's `content`, unless it is an unforced promise, missing or unbound.
 #[inline(always)]
-unsafe fn bound_value(cell: Sexp) -> Option<Sexp> {
-    if cell == nil() || cell.has_gp(gp::ACTIVE_BINDING) {
-        return None;
-    }
-    let mut value = cell.cdr();
-    if value.kind() == SexpType::Promise {
-        value = value.car();
-    }
+unsafe fn settled_value(content: Sexp) -> Option<Sexp> {
+    let value = if content.kind() == SexpType::Promise {
+        content.car()
+    } else {
+        content
+    };
     (value != unbound() && value != missing_arg()).then_some(value)
 }
 
@@ -14742,18 +14744,12 @@ unsafe fn op_guard(state: &mut Activation<'_, '_>, instruction: Instruction) -> 
     {
         return Ok(Flow::Next);
     }
-    let found = if instruction.operand(3) == 0 {
-        lookup_enclosing_function(symbol, enclosure, state.cache, slot)
+    let scope = if instruction.operand(3) == 0 {
+        enclosure
     } else {
-        lookup_function(
-            symbol,
-            state.env(Reify::Site(Site::FunctionGuard))?,
-            state.cache,
-            slot,
-            unbound(),
-        )
+        state.env(Reify::Site(Site::FunctionGuard))?
     };
-    if !matches!(found, Ok(function) if function == expected) {
+    if settled_function(symbol, scope, state.cache, slot) != Some(expected) {
         return Ok(Flow::Goto(instruction.operand(4)));
     }
     Ok(Flow::Next)
@@ -17108,7 +17104,7 @@ unsafe fn lookup_outside(
     }
     activity::count(Counter::LookupMisses);
     let _activity = activity::enter(Activity::Lookup, 0);
-    if let Some(cell) = resolve(symbol, enclosure, false)? {
+    if let Some(cell) = resolve(symbol, enclosure, false) {
         fill_cache(symbol, enclosure, cell, cache, slot);
     }
     holding(held, || {
@@ -17174,14 +17170,11 @@ unsafe fn lookup_function_outside(
     slot: usize,
     call: Sexp,
 ) -> R<Sexp> {
-    if let Some(cell) = cached_cell(symbol, enclosure, cache, slot) {
-        let mut value = cell.cdr();
-        if value.kind() == SexpType::Promise && value.car() != unbound() {
-            value = value.car();
-        }
-        if values::is_function(value) {
-            return Ok(value);
-        }
+    if let Some(cell) = cached_cell(symbol, enclosure, cache, slot)
+        && let Some(function) =
+            settled_value(cell.cdr()).filter(|value| values::is_function(*value))
+    {
+        return Ok(function);
     }
     lookup_function_missed(symbol, env, enclosure, cache, slot, call)
 }
@@ -17198,34 +17191,60 @@ unsafe fn lookup_function_missed(
 ) -> R<Sexp> {
     activity::count(Counter::LookupMisses);
     // The frames between `env` and `enclosure` do not bind `symbol`, so the cell `resolve`
-    // finds, which holds a function (forced, if it was a promise), is the answer.
-    if let Some(cell) = resolve(symbol, enclosure, true)? {
+    // finds, which holds a function, is the answer.
+    if let Some(cell) = resolve(symbol, enclosure, true) {
         fill_cache(symbol, enclosure, cell, cache, slot);
-        let mut value = cell.cdr();
-        if value.kind() == SexpType::Promise {
-            value = value.car();
-        }
-        if values::is_function(value) {
-            return Ok(value);
+        if let Some(function) =
+            settled_value(cell.cdr()).filter(|value| values::is_function(*value))
+        {
+            return Ok(function);
         }
     }
     eval::find_called_fun(symbol, env, call)
 }
 
-/// [`lookup_function`] for a symbol the frame cannot bind, walking from the frame's `enclosure`
-/// so the frame itself is neither needed nor probed. The cache is filled under the same first
-/// environment that is not a function frame as the guard's fast path reads it under.
-#[inline(always)]
-unsafe fn lookup_enclosing_function(
+/// The function a call of `symbol` from `scope` finds, when finding it runs no R code. `None`
+/// when a binding on the way is active or an unforced promise: the call that runs when a guard
+/// fails looks the function up again, and R code must see one lookup.
+#[inline(never)]
+unsafe fn settled_function(
     symbol: Sexp,
-    enclosure: Sexp,
+    mut scope: Sexp,
     cache: LookupCache,
     slot: usize,
-) -> R<Sexp> {
-    match outside_function_frames(symbol, enclosure, &mut *cache.hints.add(slot)) {
-        Ok(outside) => lookup_function_outside(symbol, enclosure, outside, cache, slot, unbound()),
-        Err(_) => eval::find_called_fun(symbol, enclosure, unbound()),
+) -> Option<Sexp> {
+    let hint = &mut *cache.hints.add(slot);
+    if let Ok(outside) = outside_function_frames(symbol, scope, hint) {
+        if let Some(cell) = resolve(symbol, outside, true) {
+            fill_cache(symbol, outside, cell, cache, slot);
+            return settled_value(cell.cdr());
+        }
+        scope = outside;
     }
+    // A function lookup skips a binding of any other value.
+    let heap = crate::heap();
+    while scope != heap.known().empty_env && scope != heap.known().nil {
+        let mut content = None;
+        if scope.has_gp(gp::SLOT_FRAME) {
+            content = eval::slot_binding(scope, symbol, true);
+        }
+        if content.is_none()
+            && let Some(cell) = heap.frame_cell(scope, symbol)
+        {
+            if cell.has_gp(gp::ACTIVE_BINDING) {
+                return None;
+            }
+            content = Some(cell.cdr());
+        }
+        if let Some(content) = content {
+            let value = settled_value(content)?;
+            if values::is_function(value) {
+                return Some(value);
+            }
+        }
+        scope = scope.enclosure();
+    }
+    None
 }
 
 /// Where a function frame binds a symbol ([`outside_function_frames`]).
@@ -17372,39 +17391,38 @@ unsafe fn fill_cache(symbol: Sexp, enclosure: Sexp, cell: Sexp, cache: LookupCac
 
 /// The cell a lookup from `enclosure` finds, when the result can be cached: the walk passes no
 /// function frame (whose bindings come and go without moving the epoch) and, for a function
-/// lookup, skips no binding (which could later start holding a function).
-unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> R<Option<Sexp>> {
+/// lookup, stops at a function without skipping a binding (which could later start holding one)
+/// or forcing a promise.
+unsafe fn resolve(symbol: Sexp, mut env: Sexp, function: bool) -> Option<Sexp> {
     let heap = crate::heap();
     let empty = heap.known().empty_env;
     while env != empty {
         // A walk past the namespace registry fails, which the uncached lookup reports.
         if env.has_gp(gp::FUNCTION_FRAME) || env == heap.known().nil {
-            return Ok(None);
+            return None;
         }
         let cell = if env == heap.known().global_env {
             match heap.global_cell(symbol) {
                 Some((cell, true)) => Some(cell),
-                _ => return Ok(None),
+                _ => return None,
             }
         } else {
             heap.frame_cell(env, symbol)
         };
         if let Some(cell) = cell {
             if cell.has_gp(gp::ACTIVE_BINDING) {
-                return Ok(None);
+                return None;
             }
             if !function {
-                return Ok(Some(cell));
+                return Some(cell);
             }
-            let mut value = cell.cdr();
-            if value.kind() == SexpType::Promise {
-                value = eval::force_promise(value)?;
-            }
-            return Ok(values::is_function(value).then_some(cell));
+            return settled_value(cell.cdr())
+                .filter(|value| values::is_function(*value))
+                .map(|_| cell);
         }
         env = env.enclosure();
     }
-    Ok(None)
+    None
 }
 
 // The `compiler` package's internals.
