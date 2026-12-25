@@ -74,6 +74,13 @@ source = "tools/bench/applications/sales.R"
 typed_source = "tools/bench/applications/sales.typed.R"
 
 [[programs]]
+id = "small_totals"
+display = "Small table totals"
+summary = "Filters 500 rows and totals them per tag, 5,000 times: the fixed cost of each table step, with rowsum in R and DataFrame in ry."
+source = "tools/bench/applications/small_totals.R"
+typed_source = "tools/bench/applications/small_totals.typed.R"
+
+[[programs]]
 id = "strings"
 display = "String handling"
 summary = "paste, sprintf, gsub, regmatches, splitting and padding, and the same through stringr."

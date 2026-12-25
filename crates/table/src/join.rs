@@ -14,20 +14,21 @@
 //! A rolling join first checks that `x` is sorted within each group of the leading join columns,
 //! with each rolling value at most once, and then binary searches each row of `i` in its group.
 //!
-//! Join columns of other types (doubles, strings, a mix), keys spread over many more codes than
-//! there are rows ([`indexable`]), rolling to the nearest value, and rolling over `NA`s give
-//! `None`, and the join runs as a Polars plan.
+//! Join columns of other types (doubles, strings, a mix) and keys spread over many more codes than
+//! there are rows ([`indexable`]) are numbered by a hash table over the smaller side
+//! ([`crate::numbering`]). Rolling joins to the nearest value and over `NA`s run as a Polars plan.
 
 use {
     crate::{
         Error, Result, Table, factor,
         kernel::{
-            Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, fill,
-            gather_column, integer_range, pack_map,
+            Buckets, CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill,
+            gather_column, integer_range, pack_map, sort, tasks, update_chunks,
         },
+        numbering::{KeyColumn, key_column, look_up, number},
         query::{Comparison, Join, Mult, On, Roll, Side, join_layout},
     },
-    polars::prelude::{Column, DataFrame, DataType, GroupsType, PlSmallStr},
+    polars::prelude::{Column, DataFrame, DataType},
     polars_arrow::bitmap::Bitmap,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
@@ -67,8 +68,22 @@ pub(crate) fn join(
             } else {
                 Side::X
             };
-            let Some(keys) = key_codes(x_frame, i_frame, on, built)? else {
-                return Ok(None);
+            let keys = match key_codes(x_frame, i_frame, on, built)? {
+                Some(keys) => keys,
+                None => {
+                    // The rows of `x` whose key `i` lacks share a code, which no row of `i` looks
+                    // for, so the smaller side can be the one that is numbered.
+                    let numbered = if i_height <= x_height {
+                        Side::I
+                    } else {
+                        Side::X
+                    };
+                    let conditions = on.iter().zip(types);
+                    match numbered_keys(x_frame, i_frame, conditions, numbered)? {
+                        Some(keys) => keys,
+                        None => return Ok(None),
+                    }
+                }
             };
             match built {
                 Side::I => scan_x(&keys, join.drop_unmatched),
@@ -139,10 +154,9 @@ impl Matches {
     }
 }
 
-/// Both sides' join columns coded into one integer per row, in `0..radix`. The codes cover the
-/// values of the built side, the one whose rows the join buckets: two rows on different sides
-/// have equal codes exactly when their keys are equal, `NA` included, and a row of the other side
-/// whose key the built side lacks has a code no built row has.
+/// Both sides' join columns coded into one integer per row, in `0..radix`. Two rows on different
+/// sides have equal codes exactly when their keys are equal, `NA` included. One side's values have
+/// a code each; a row of the other side whose key that side lacks has a code none of its rows has.
 struct Keys {
     x: Vec<u32>,
     i: Vec<u32>,
@@ -359,19 +373,14 @@ fn scan_x(keys: &Keys, drop_unmatched: bool) -> Matches {
     let run_length = x_height.div_ceil(runs).max(1);
     let run_range =
         |run: usize| (run * run_length).min(x_height)..((run + 1) * run_length).min(x_height);
-    let counts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        (0..runs)
-            .into_par_iter()
-            .map(|run| {
-                let mut counts = vec![0u32; i_height];
-                for code in &keys.x[run_range(run)] {
-                    for i_row in buckets.get(*code) {
-                        counts[*i_row as usize] += 1;
-                    }
-                }
-                counts
-            })
-            .collect()
+    let counts: Vec<Vec<u32>> = tasks(x_height, runs, |run| {
+        let mut counts = vec![0u32; i_height];
+        for code in &keys.x[run_range(run)] {
+            for i_row in buckets.get(*code) {
+                counts[*i_row as usize] += 1;
+            }
+        }
+        counts
     });
     // Output positions: `i` row major, run minor, so each row's matches stay in `x`'s order.
     let mut offsets = vec![0usize; i_height * runs];
@@ -394,22 +403,20 @@ fn scan_x(keys: &Keys, drop_unmatched: bool) -> Matches {
     let mut x_rows = vec![NO_ROW; total];
     let out = Shared(x_rows.as_mut_ptr());
     let offsets = &offsets;
-    THREAD_POOL.install(|| {
-        (0..runs).into_par_iter().for_each(|run| {
-            let range = run_range(run);
-            let mut next: Vec<usize> = (0..i_height)
-                .map(|i_row| offsets[i_row * runs + run])
-                .collect();
-            for (offset, code) in keys.x[range.clone()].iter().enumerate() {
-                for i_row in buckets.get(*code) {
-                    let slot = &mut next[*i_row as usize];
-                    // SAFETY: each run writes only the positions its counts reserved, which no
-                    // other run's reservation overlaps, and they lie inside `x_rows`.
-                    unsafe { out.write(*slot, (range.start + offset) as u32) };
-                    *slot += 1;
-                }
+    tasks(x_height, runs, |run| {
+        let range = run_range(run);
+        let mut next: Vec<usize> = (0..i_height)
+            .map(|i_row| offsets[i_row * runs + run])
+            .collect();
+        for (offset, code) in keys.x[range.clone()].iter().enumerate() {
+            for i_row in buckets.get(*code) {
+                let slot = &mut next[*i_row as usize];
+                // SAFETY: each run writes only the positions its counts reserved, which no other
+                // run's reservation overlaps, and they lie inside `x_rows`.
+                unsafe { out.write(*slot, (range.start + offset) as u32) };
+                *slot += 1;
             }
-        });
+        }
     });
     let i_rows = fill(total, |start, out| {
         let mut i_row = i_starts.partition_point(|position| *position <= start) - 1;
@@ -436,11 +443,8 @@ fn scan_i(keys: &Keys, drop_unmatched: bool) -> Matches {
             matched
         }
     };
-    let mut starts: Vec<usize> = THREAD_POOL.install(|| {
-        keys.i
-            .par_chunks(CHUNK_ROWS)
-            .map(|codes| codes.iter().map(|code| width(*code)).sum())
-            .collect()
+    let mut starts: Vec<usize> = chunks(keys.i.len(), |rows| {
+        keys.i[rows].iter().map(|code| width(*code)).sum()
     });
     let mut total = 0usize;
     for start in &mut starts {
@@ -451,33 +455,26 @@ fn scan_i(keys: &Keys, drop_unmatched: bool) -> Matches {
     let mut i_rows: Vec<u32> = Vec::with_capacity(total);
     let mut x_rows: Vec<u32> = Vec::with_capacity(total);
     let (i_out, x_out) = (Shared(i_rows.as_mut_ptr()), Shared(x_rows.as_mut_ptr()));
-    THREAD_POOL.install(|| {
-        keys.i
-            .par_chunks(CHUNK_ROWS)
-            .zip(starts.par_iter())
-            .enumerate()
-            .for_each(|(chunk, (codes, start))| {
-                let mut position = *start;
-                let mut write = |i_row: u32, x_row: u32| {
-                    // SAFETY: the chunk writes the positions from its start on, as many as it
-                    // counted, which end where the next chunk's start.
-                    unsafe {
-                        i_out.write(position, i_row);
-                        x_out.write(position, x_row);
-                    }
-                    position += 1;
-                };
-                for (offset, code) in codes.iter().enumerate() {
-                    let i_row = (chunk * CHUNK_ROWS + offset) as u32;
-                    let matched = buckets.get(*code);
-                    if matched.is_empty() && !drop_unmatched {
-                        write(i_row, NO_ROW);
-                    }
-                    for x_row in matched {
-                        write(i_row, *x_row);
-                    }
-                }
-            });
+    chunks(keys.i.len(), |rows| {
+        let mut position = starts[rows.start / CHUNK_ROWS];
+        let mut write = |i_row: u32, x_row: u32| {
+            // SAFETY: the chunk writes the positions from its start on, as many as it counted,
+            // which end where the next chunk's start.
+            unsafe {
+                i_out.write(position, i_row);
+                x_out.write(position, x_row);
+            }
+            position += 1;
+        };
+        for row in rows {
+            let matched = buckets.get(keys.i[row]);
+            if matched.is_empty() && !drop_unmatched {
+                write(row as u32, NO_ROW);
+            }
+            for x_row in matched {
+                write(row as u32, *x_row);
+            }
+        }
     });
     // SAFETY: the chunks' counts sum to `total`, and each chunk wrote every position it counted.
     unsafe {
@@ -580,25 +577,21 @@ where
     T: Copy + PartialOrd + Into<f64> + Send + Sync,
 {
     let x_height = x_values.len();
-    let chunk = PARALLEL_ROWS.max(x_height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
     // Each chunk checks the rows it holds against their predecessors, so chunk borders are checked
     // too, and lists where a new group starts.
-    let starts: Option<Vec<Vec<u32>>> = THREAD_POOL.install(|| {
-        (0..x_height.div_ceil(chunk))
-            .into_par_iter()
-            .map(|index| {
-                let mut starts = Vec::new();
-                for row in (index * chunk).max(1)..((index + 1) * chunk).min(x_height) {
-                    if keys.x[row] != keys.x[row - 1] {
-                        starts.push(row as u32);
-                    } else if x_values[row] <= x_values[row - 1] {
-                        return None;
-                    }
-                }
-                Some(starts)
-            })
-            .collect()
-    });
+    let starts: Option<Vec<Vec<u32>>> = chunks(x_height, |rows| {
+        let mut starts = Vec::new();
+        for row in rows.start.max(1)..rows.end {
+            if keys.x[row] != keys.x[row - 1] {
+                starts.push(row as u32);
+            } else if x_values[row] <= x_values[row - 1] {
+                return None;
+            }
+        }
+        Some(starts)
+    })
+    .into_iter()
+    .collect();
     let mut runs: Vec<Option<Range<u32>>> = vec![None; keys.radix as usize];
     let mut start = 0u32;
     let ends = starts?
@@ -653,15 +646,10 @@ fn assemble(x: &DataFrame, i: &DataFrame, on: &[On], matches: Matches) -> Result
     let keep = (matched.unset_bits() > 0).then_some(matched);
     if keep.is_some() {
         // An unmatched row gathers row 0, and its unset bit in `keep` then makes the value `NA`.
-        THREAD_POOL.install(|| {
-            x_rows
-                .par_iter_mut()
-                .with_min_len(PARALLEL_ROWS)
-                .for_each(|row| {
-                    if *row == NO_ROW {
-                        *row = 0;
-                    }
-                });
+        update_chunks(&mut x_rows, |_, rows| {
+            for row in rows.iter_mut().filter(|row| **row == NO_ROW) {
+                *row = 0;
+            }
         });
     }
     let layout = join_layout(&x.get_column_names(), &i.get_column_names(), on);
@@ -711,13 +699,10 @@ fn non_equi(
     mult: Mult,
 ) -> Result<Matches> {
     let (x_height, i_height) = (x.height(), i.height());
-    let equal: Vec<(On, Option<DataType>)> = on
-        .iter()
-        .zip(types)
-        .filter(|(condition, _)| condition.op == Comparison::Equal)
-        .map(|(condition, common)| (condition.clone(), common.clone()))
-        .collect();
-    let groups = equal_groups(x, i, &equal)?;
+    let equal = on.iter().zip(types);
+    let equal = equal.filter(|(condition, _)| condition.op == Comparison::Equal);
+    let groups = equal_groups(x, i, equal)?;
+    let count = groups.radix as usize;
     let ordering: Vec<&On> = on
         .iter()
         .filter(|condition| condition.op != Comparison::Equal)
@@ -738,11 +723,11 @@ fn non_equi(
         }
     }
     // The rows of `x` as `(order key, row)`, grouped and sorted by key within each group.
-    let mut starts = vec![0usize; groups.count + 1];
+    let mut starts = vec![0usize; count + 1];
     for group in &groups.x {
         starts[*group as usize + 1] += 1;
     }
-    for group in 0..groups.count {
+    for group in 0..count {
         starts[group + 1] += starts[group];
     }
     let mut sorted = vec![(0u64, 0u32); x_height];
@@ -752,22 +737,18 @@ fn non_equi(
         sorted[*slot] = (x_keys[row], row as u32);
         *slot += 1;
     }
-    let mut slices = Vec::with_capacity(groups.count);
+    let mut slices = Vec::with_capacity(count);
     let mut rest = sorted.as_mut_slice();
-    for group in 0..groups.count {
+    for group in 0..count {
         let (slice, tail) = rest.split_at_mut(starts[group + 1] - starts[group]);
         slices.push(slice);
         rest = tail;
     }
-    THREAD_POOL.install(|| {
-        slices.into_par_iter().for_each(|slice| {
-            if slice.len() > PARALLEL_ROWS {
-                slice.par_sort_unstable();
-            } else {
-                slice.sort_unstable();
-            }
-        });
-    });
+    if x_height < PARALLEL_ROWS {
+        slices.into_iter().for_each(<[_]>::sort_unstable);
+    } else {
+        THREAD_POOL.install(|| slices.into_par_iter().for_each(sort));
+    }
     let matches_of = |row: usize, found: &mut Vec<u32>| {
         found.clear();
         let group = groups.i[row] as usize;
@@ -811,28 +792,24 @@ fn non_equi(
         }
     };
     const CHUNK: usize = 1 << 12;
-    let parts: Vec<(Vec<u32>, Vec<u32>)> = THREAD_POOL.install(|| {
-        (0..i_height.div_ceil(CHUNK))
-            .into_par_iter()
-            .map(|chunk| {
-                let (mut i_rows, mut x_rows) = (Vec::new(), Vec::new());
-                let mut found = Vec::new();
-                for row in chunk * CHUNK..((chunk + 1) * CHUNK).min(i_height) {
-                    matches_of(row, &mut found);
-                    if found.is_empty() {
-                        if !drop_unmatched {
-                            i_rows.push(row as u32);
-                            x_rows.push(NO_ROW);
-                        }
-                        continue;
+    let parts: Vec<(Vec<u32>, Vec<u32>)> =
+        tasks(x_height + i_height, i_height.div_ceil(CHUNK), |chunk| {
+            let (mut i_rows, mut x_rows) = (Vec::new(), Vec::new());
+            let mut found = Vec::new();
+            for row in chunk * CHUNK..((chunk + 1) * CHUNK).min(i_height) {
+                matches_of(row, &mut found);
+                if found.is_empty() {
+                    if !drop_unmatched {
+                        i_rows.push(row as u32);
+                        x_rows.push(NO_ROW);
                     }
-                    i_rows.extend(std::iter::repeat_n(row as u32, found.len()));
-                    x_rows.extend_from_slice(&found);
+                    continue;
                 }
-                (i_rows, x_rows)
-            })
-            .collect()
-    });
+                i_rows.extend(std::iter::repeat_n(row as u32, found.len()));
+                x_rows.extend_from_slice(&found);
+            }
+            (i_rows, x_rows)
+        });
     let height = parts.iter().map(|(i_rows, _)| i_rows.len()).sum();
     let mut matches = Matches {
         i_rows: Vec::with_capacity(height),
@@ -845,77 +822,84 @@ fn non_equi(
     Ok(matches)
 }
 
-/// The rows of `x` and of `i` numbered by their values in the equality conditions, equal values
-/// sharing a number in `0..count`, `NA` matching `NA`.
-struct Groups {
-    x: Vec<u32>,
-    i: Vec<u32>,
-    count: usize,
-}
-
-fn equal_groups(x: &DataFrame, i: &DataFrame, equal: &[(On, Option<DataType>)]) -> Result<Groups> {
-    let (x_height, i_height) = (x.height(), i.height());
-    if equal.is_empty() {
-        return Ok(Groups {
-            x: vec![0; x_height],
-            i: vec![0; i_height],
-            count: 1,
-        });
-    }
+/// The rows of `x` and of `i` coded by their values in the equality conditions, over both sides.
+fn equal_groups<'a>(
+    x: &DataFrame,
+    i: &DataFrame,
+    equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)> + Clone,
+) -> Result<Keys> {
     let conditions: Vec<On> = equal
-        .iter()
+        .clone()
         .map(|(condition, _)| condition.clone())
         .collect();
-    if let Some(keys) = key_codes(x, i, &conditions, Side::X)? {
-        return Ok(Groups {
-            x: keys.x,
-            i: keys.i,
-            count: keys.radix as usize,
+    if conditions.is_empty() {
+        return Ok(Keys {
+            x: vec![0; x.height()],
+            i: vec![0; i.height()],
+            radix: 1,
         });
     }
-    // Other types, or codes spread too wide to index, are numbered by Polars' grouping over both
-    // sides stacked, with each pair of columns in its common type.
-    let mut columns = Vec::with_capacity(equal.len());
-    for (index, (condition, common)) in equal.iter().enumerate() {
-        let (mut x_column, mut i_column) = (
-            x.column(&condition.x)?.as_materialized_series().clone(),
-            i.column(&condition.i)?.as_materialized_series().clone(),
-        );
-        if let Some(common) = common {
-            x_column = x_column.cast(common)?;
-            i_column = i_column.cast(common)?;
-        }
-        let mut stacked = x_column.with_name(format!("{index}").into());
-        stacked.append(&i_column)?;
-        columns.push(Column::from(stacked));
+    if let Some(keys) = key_codes(x, i, &conditions, Side::X)? {
+        return Ok(keys);
     }
-    let names: Vec<PlSmallStr> = columns.iter().map(|column| column.name().clone()).collect();
-    let stacked = DataFrame::new(x_height + i_height, columns)?;
-    let grouping = stacked.group_by(names)?;
-    let mut numbers = vec![0u32; x_height + i_height];
-    let mut count = 0;
-    match &**grouping.get_groups() {
-        GroupsType::Idx(groups) => {
-            for rows in groups.all() {
-                for row in rows.iter() {
-                    numbers[*row as usize] = count;
-                }
-                count += 1;
-            }
+    numbered_keys(x, i, equal, Side::X)?
+        .ok_or_else(|| Error::Query("a join column has a type that cannot be matched".to_string()))
+}
+
+/// The join columns of any type coded as [`Keys`]: the distinct keys of the `numbered` side are
+/// numbered, and the other side's rows are looked up among them.
+fn numbered_keys<'a>(
+    x: &DataFrame,
+    i: &DataFrame,
+    equal: impl Iterator<Item = (&'a On, &'a Option<DataType>)>,
+    numbered: Side,
+) -> Result<Option<Keys>> {
+    let (mut x_columns, mut i_columns) = (Vec::new(), Vec::new());
+    for (condition, common) in equal {
+        let (x, i) = (x.column(&condition.x)?, i.column(&condition.i)?);
+        if factor::is_factor(x.dtype()) && factor::is_factor(i.dtype()) {
+            let Some(codes) = factor_codes(x, i) else {
+                return Ok(None);
+            };
+            x_columns.push(KeyColumn::Codes(codes.x));
+            i_columns.push(KeyColumn::Codes(codes.i));
+            continue;
         }
-        GroupsType::Slice { groups, .. } => {
-            for [first, len] in groups.iter() {
-                numbers[*first as usize..(*first + *len) as usize].fill(count);
-                count += 1;
+        let side = |column: &Column| match common {
+            Some(DataType::String) if factor::is_factor(column.dtype()) => {
+                key_column(&factor::text(column)?)
             }
-        }
+            Some(common) => key_column(&column.cast(common)?),
+            None => key_column(column),
+        };
+        let (Some(x_column), Some(i_column)) = (side(x)?, side(i)?) else {
+            return Ok(None);
+        };
+        x_columns.push(x_column);
+        i_columns.push(i_column);
     }
-    let i_numbers = numbers.split_off(x_height);
-    Ok(Groups {
-        x: numbers,
-        i: i_numbers,
-        count: count as usize,
-    })
+    let (x, i) = ((&x_columns[..], x.height()), (&i_columns[..], i.height()));
+    let (covered, other) = match numbered {
+        Side::X => (x, i),
+        Side::I => (i, x),
+    };
+    let (numbers, index) = number(covered.0, covered.1);
+    let others = look_up(&index, other.0, other.1);
+    let Some(radix) = index.distinct.checked_add(1) else {
+        return Ok(None);
+    };
+    Ok(Some(match numbered {
+        Side::X => Keys {
+            x: numbers,
+            i: others,
+            radix,
+        },
+        Side::I => Keys {
+            x: others,
+            i: numbers,
+            radix,
+        },
+    }))
 }
 
 /// The order key of an `NA`, below every other key.

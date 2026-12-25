@@ -8,7 +8,7 @@ use {
     syntax::testing::{SplitMix64, for_each_seed},
     table::{
         ColumnType, Schema, Table,
-        convert::{self, NA_INTEGER, NA_REAL, RVector, is_na_real, to_r, to_series},
+        convert::{NA_INTEGER, NA_REAL, RVector, is_na_real, to_r, to_series},
         factor, ffi, io, ops,
         polars::prelude::{IntoColumn, PlSmallStr},
         query::{
@@ -1492,8 +1492,8 @@ fn random_table(rng: &mut SplitMix64, rows: usize) -> Table {
     ])
 }
 
-/// `table` with a character column `g4` whose rows are numbered by distinct string, as the R
-/// bridge numbers them, so grouping by it takes the kernels' string digit.
+/// `table` with a character column `g4` that has few or many distinct strings, some of them too
+/// long for a string view to hold inline.
 fn with_string_key(rng: &mut SplitMix64, mut table: Table) -> Table {
     let rows = table.height();
     let distinct = if rng.chance(1, 4) {
@@ -1506,39 +1506,22 @@ fn with_string_key(rng: &mut SplitMix64, mut table: Table) -> Table {
             // Reversed digits make the strings' order differ from their order of appearance.
             (!rng.chance(1, 10)).then(|| {
                 let number = rng.below(distinct);
-                format!("k{}", number.to_string().chars().rev().collect::<String>())
+                let digits: String = number.to_string().chars().rev().collect();
+                match number % 3 {
+                    0 => format!("a string of {digits}"),
+                    _ => format!("k{digits}"),
+                }
             })
         })
         .collect();
-    let mut numbers = std::collections::HashMap::new();
-    let mut first_rows = Vec::new();
-    let mut distinct: Vec<&str> = Vec::new();
-    let codes: Vec<u32> = values
-        .iter()
-        .enumerate()
-        .map(|(row, value)| match value {
-            None => 0,
-            Some(value) => *numbers.entry(value.as_str()).or_insert_with(|| {
-                first_rows.push(row as u32);
-                distinct.push(value);
-                first_rows.len() as u32
-            }),
-        })
-        .collect();
-    let column =
-        convert::strings_from_codes(PlSmallStr::from("g4"), distinct.iter().copied(), &codes)
-            .expect("the codes index the distinct strings");
-    assert_eq!(
-        to_r(&column).expect("a string column converts"),
-        RVector::Character(values.clone()),
-        "strings_from_codes",
-    );
+    let values = RVector::Character(values);
     table
-        .set_column(column.into_column())
+        .set_column(
+            to_series(PlSmallStr::from("g4"), values)
+                .expect("strings convert")
+                .into_column(),
+        )
         .expect("the column has the table's height");
-    table
-        .set_string_codes("g4", codes, first_rows)
-        .expect("the codes fit the column");
     table
 }
 
@@ -1645,11 +1628,14 @@ fn random_aggregate(rng: &mut SplitMix64) -> Expr {
         Aggregate::Median,
         Aggregate::Sd,
         Aggregate::Var,
+        Aggregate::Count,
+        Aggregate::NUnique,
     ];
-    let arg = |rng: &mut SplitMix64| match rng.below(4) {
+    let arg = |rng: &mut SplitMix64| match rng.below(5) {
         0 => column("v"),
         1 => column("w"),
         2 => column("z"),
+        3 => Expr::Integer(rng.below(9) as i32 - 4),
         _ => binary(BinaryOp::Multiply, column("v"), Expr::Integer(2)),
     };
     if rng.chance(1, 10) {
@@ -1744,7 +1730,8 @@ fn assert_same_output(
 
 fn assert_same_vector(kernel: RVector, plan: RVector, what: &str) {
     match (&kernel, &plan) {
-        (RVector::Double(left), RVector::Double(right)) => {
+        (RVector::Double(left), RVector::Double(right))
+        | (RVector::Date(left), RVector::Date(right)) => {
             assert_eq!(left.len(), right.len(), "{what}: length");
             for (row, (left, right)) in left.iter().zip(right).enumerate() {
                 let same = if is_na_real(*left) || is_na_real(*right) {
@@ -1802,11 +1789,23 @@ fn fuzz_kernels_agree_with_the_polars_plans() {
             };
             columns.push(named(&format!("a{index}"), expr));
         }
+        let selected = match rng.below(4) {
+            0 => Rows::Filter(binary(
+                BinaryOp::Less,
+                column("v"),
+                Expr::Integer(rng.below(50) as i32),
+            )),
+            1 => Rows::Order(vec![SortKey {
+                expr: column("g1"),
+                descending: rng.chance(1, 2),
+            }]),
+            _ => Rows::All,
+        };
         let grouped = Query {
+            rows: selected,
             select: Select::Columns(columns),
             by: by.clone(),
             keyed,
-            ..Query::default()
         };
         let what = format!("seed {seed}: {grouped:?}");
         assert_same_output(
@@ -1936,6 +1935,521 @@ fn fuzz_kernels_agree_with_the_polars_plans() {
                 &format!("{what}, column {name}"),
             );
         }
+    });
+}
+
+/// A constant is one value however many rows the query has: `sum(5)` is 5 and `var(5)` is `NA`.
+#[test]
+fn an_aggregate_of_a_constant_sees_one_value() {
+    let five = || Box::new(Expr::Integer(5));
+    let of_five = |function| aggregate(function, Expr::Integer(5));
+    let less = binary(BinaryOp::Less, column("x"), Expr::Integer(3));
+    let order = SortKey {
+        expr: column("x"),
+        descending: true,
+    };
+    for rows in [Rows::All, Rows::Filter(less), Rows::Order(vec![order])] {
+        for by in [vec![], vec![named("x", column("x"))]] {
+            for execute in [execute, execute_with_plans_only] {
+                let query = Query {
+                    rows: rows.clone(),
+                    select: Select::Columns(vec![
+                        named("sum", of_five(Aggregate::Sum)),
+                        named("count", of_five(Aggregate::Count)),
+                        named("length", of_five(Aggregate::Length)),
+                        named("median", of_five(Aggregate::Median)),
+                        named("var", of_five(Aggregate::Var)),
+                        named("cor", Expr::Correlation(five(), five())),
+                    ]),
+                    by: by.clone(),
+                    ..Query::default()
+                };
+                let what = format!("{query:?}");
+                let mut table = frame(vec![("x", ints(&[1, 2, 3, 4, 5]))]);
+                let Output::Table(mut result) =
+                    execute(&mut table, query).expect("the query runs").output
+                else {
+                    panic!("the query gives a table");
+                };
+                for (name, value) in [("sum", 5), ("count", 1), ("length", 1)] {
+                    let values = vec![value; result.height()];
+                    assert_eq!(get(&mut result, name), ints(&values), "{name} in {what}");
+                }
+                let height = result.height();
+                assert_same_vector(
+                    get(&mut result, "median"),
+                    doubles(&vec![5.0; height]),
+                    &what,
+                );
+                for name in ["var", "cor"] {
+                    assert_same_vector(
+                        get(&mut result, name),
+                        doubles(&vec![NA_REAL; height]),
+                        &what,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Selecting nothing but a choice between two literals keeps the rows in the order the query
+/// gives them.
+#[test]
+fn an_ordered_choice_between_literals_stays_ordered() {
+    let choice = Expr::IfElse(
+        Box::new(binary(BinaryOp::Greater, column("x"), Expr::Integer(3))),
+        Box::new(Expr::Integer(1)),
+        Box::new(Expr::Integer(0)),
+    );
+    let query = Query {
+        rows: Rows::Order(vec![SortKey {
+            expr: column("x"),
+            descending: true,
+        }]),
+        select: Select::Columns(vec![named("large", choice)]),
+        ..Query::default()
+    };
+    let mut table = frame(vec![("x", ints(&[1, 2, 3, 4, 5]))]);
+    for execute in [execute, execute_with_plans_only] {
+        let Output::Table(mut ordered) = execute(&mut table, query.clone())
+            .expect("the query runs")
+            .output
+        else {
+            panic!("the query gives a table");
+        };
+        assert_eq!(get(&mut ordered, "large"), ints(&[1, 1, 0, 0, 0]));
+    }
+}
+
+/// A pivot of no rows is a table of no rows, whatever the type of its index.
+#[test]
+fn a_table_of_no_rows_pivots_to_no_rows() {
+    let time = RVector::Datetime {
+        seconds: vec![],
+        zone: None,
+    };
+    for index in [time, ints(&[]), doubles(&[]), strings(&[])] {
+        let empty = frame(vec![("t", index), ("k", strings(&[])), ("v", doubles(&[]))]);
+        let cast = ops::dcast(&empty, &["t"], "k", "v", Some(Aggregate::Sum))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let cast = output_table(cast);
+        assert_eq!((cast.height(), names(&cast)), (0, vec!["t".to_owned()]));
+    }
+}
+
+/// A sample of a large table that finds few distinct keys may miss a rare one.
+#[test]
+fn a_rare_key_among_few_is_a_group_of_its_own() {
+    const RARE: usize = 123_456;
+    let keys = (0..200_000).map(|row| {
+        Some(if row == RARE {
+            "rare"
+        } else {
+            ["a", "b"][row % 2]
+        })
+    });
+    for rare in [true, false] {
+        let keys = keys
+            .clone()
+            .map(|key| key.filter(|key| rare || *key != "rare"));
+        let mut table = frame(vec![(
+            "key",
+            RVector::Character(keys.map(|key| key.map(str::to_owned)).collect()),
+        )]);
+        let query = Query {
+            select: Select::Columns(vec![named("n", Expr::Count)]),
+            by: vec![named("key", column("key"))],
+            ..Query::default()
+        };
+        let mut grouped = run_table(&mut table, query);
+        let last = if rare { "rare" } else { "NA" };
+        assert_eq!(get(&mut grouped, "key"), strings(&["a", "b", last]));
+        assert_eq!(get(&mut grouped, "n"), ints(&[99_999, 100_000, 1]));
+    }
+}
+
+/// Joins on keys of every type give the rows a nested loop over both tables finds: each row of `i`
+/// in turn, with its matches in `x`'s order. Keys match by value: a factor by its label, also
+/// against a string, an integer against the double that equals it, and `NA` and `NaN` each only
+/// themselves.
+#[test]
+fn fuzz_joins_against_a_reference() {
+    const NAMES: [&str; 7] = [
+        "integer", "double", "string", "factor", "date", "time", "logical",
+    ];
+    let random_side = |rng: &mut SplitMix64, rows: usize| {
+        let labels = ["", "a", "b", "a label past twelve bytes", "\u{e9}"];
+        let integers: Vec<i32> = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_INTEGER,
+                1 => 2_000_000_000,
+                _ => rng.below(5) as i32 - 2,
+            })
+            .collect();
+        let numbers: Vec<f64> = (0..rows)
+            .map(|_| match rng.below(10) {
+                0 => NA_REAL,
+                1 => f64::NAN,
+                2 => -0.0,
+                3 => 1e300,
+                _ => rng.below(8) as f64 / 2.0 - 2.0,
+            })
+            .collect();
+        let strings = (0..rows)
+            .map(|_| (!rng.chance(1, 8)).then(|| labels[rng.below(labels.len())].to_owned()))
+            .collect();
+        let codes: Vec<i32> = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_INTEGER,
+                _ => 1 + rng.below(3) as i32,
+            })
+            .collect();
+        let shift = rng.below(3);
+        let days = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_REAL,
+                _ => rng.below(5) as f64,
+            })
+            .collect();
+        let times = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_REAL,
+                _ => rng.below(5) as f64 * 0.25 - 0.5,
+            })
+            .collect();
+        let logicals = (0..rows)
+            .map(|_| [0, 1, NA_INTEGER][rng.below(3)])
+            .collect();
+        let columns = [
+            ints(&integers),
+            doubles(&numbers),
+            RVector::Character(strings),
+            factor(&codes, &labels[shift..shift + 3]),
+            RVector::Date(days),
+            RVector::Datetime {
+                seconds: times,
+                zone: None,
+            },
+            RVector::Logical(logicals),
+        ];
+        let mut named: Vec<(&str, RVector)> = NAMES.into_iter().zip(columns).collect();
+        let row_numbers: Vec<i32> = (0..rows as i32).collect();
+        named.push(("row", ints(&row_numbers)));
+        named
+    };
+    // A key value as text, so that values of two types compare.
+    let texts = |vector: &RVector| -> Vec<String> {
+        let number = |value: f64| match value {
+            value if is_na_real(value) => "NA".to_owned(),
+            value if value.is_nan() => "NaN".to_owned(),
+            value => format!("{}", value + 0.0),
+        };
+        let label =
+            |value: Option<&String>| value.map_or("NA".to_owned(), |text| format!("{text:?}"));
+        match vector {
+            RVector::Integer(values) | RVector::Logical(values) => values
+                .iter()
+                .map(|value| match *value {
+                    NA_INTEGER => "NA".to_owned(),
+                    value => number(f64::from(value)),
+                })
+                .collect(),
+            RVector::Double(values)
+            | RVector::Date(values)
+            | RVector::Datetime {
+                seconds: values, ..
+            } => values.iter().map(|value| number(*value)).collect(),
+            RVector::Character(values) => {
+                values.iter().map(|value| label(value.as_ref())).collect()
+            }
+            RVector::Factor { codes, levels } => codes
+                .iter()
+                .map(|code| label(usize::try_from(*code).ok().map(|code| &levels[code - 1])))
+                .collect(),
+        }
+    };
+    for_each_seed(400, |seed| {
+        let mut rng = SplitMix64(seed);
+        let (x_rows, i_rows) = match seed % 100 {
+            99 => (70_000, 1 + rng.below(20)),
+            _ => (rng.below(40), rng.below(40)),
+        };
+        let x = random_side(&mut rng, x_rows);
+        let i = random_side(&mut rng, i_rows);
+        let pairs: Vec<(usize, usize)> = (0..1 + rng.below(3))
+            .map(|_| match rng.below(11) {
+                0 => (0, 1),
+                1 => (1, 0),
+                2 => (2, 3),
+                3 => (3, 2),
+                same => (same - 4, same - 4),
+            })
+            .collect();
+        let x_texts: Vec<Vec<String>> = pairs.iter().map(|(key, _)| texts(&x[*key].1)).collect();
+        let i_texts: Vec<Vec<String>> = pairs.iter().map(|(_, key)| texts(&i[*key].1)).collect();
+        let drop_unmatched = rng.chance(1, 2);
+        let mult = [Mult::All, Mult::First, Mult::Last][rng.below(3)];
+        let mut expected: Vec<(i32, i32)> = Vec::new();
+        for i_row in 0..i_rows {
+            let matches: Vec<i32> = (0..x_rows)
+                .filter(|x_row| {
+                    let mut keys = x_texts.iter().zip(&i_texts);
+                    keys.all(|(x, i)| x[*x_row] == i[i_row])
+                })
+                .map(|x_row| x_row as i32)
+                .collect();
+            let kept = match mult {
+                Mult::All => &matches[..],
+                Mult::First => &matches[..matches.len().min(1)],
+                Mult::Last => &matches[matches.len().saturating_sub(1)..],
+            };
+            expected.extend(kept.iter().map(|x_row| (*x_row, i_row as i32)));
+            if kept.is_empty() && !drop_unmatched {
+                expected.push((NA_INTEGER, i_row as i32));
+            }
+        }
+        let on: Vec<On> = pairs
+            .iter()
+            .map(|(x, i)| On::equal(NAMES[*x], NAMES[*i]))
+            .collect();
+        let what = format!("seed {seed}: {on:?}, {mult:?}, drop_unmatched {drop_unmatched}");
+        let joined = Query {
+            rows: Rows::Join(Join {
+                other: frame(i),
+                on,
+                drop_unmatched,
+                roll: Roll::None,
+                mult,
+                each_i: false,
+            }),
+            ..Query::default()
+        };
+        let output =
+            execute(&mut frame(x), joined).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let Output::Table(mut joined) = output.output else {
+            panic!("{what}: a join gives a table");
+        };
+        let (x_found, i_found): (Vec<i32>, Vec<i32>) = expected.into_iter().unzip();
+        assert_eq!(get(&mut joined, "row"), ints(&x_found), "{what}: rows of x");
+        assert_eq!(
+            get(&mut joined, "i.row"),
+            ints(&i_found),
+            "{what}: rows of i"
+        );
+    });
+}
+
+#[test]
+fn many_distinct_keys_join_and_group() {
+    const KEYS: usize = 90_000;
+    let rows = 200_000;
+    let label = |key: usize| match key % 3 {
+        0 => format!("k{key}"),
+        _ => format!("a label past twelve bytes {key}"),
+    };
+    let strings = |keys: std::ops::Range<usize>| {
+        RVector::Character(keys.map(|key| Some(label(key % KEYS))).collect())
+    };
+    let x = [
+        ("key", strings(0..rows)),
+        ("row", ints(&(0..rows as i32).collect::<Vec<i32>>())),
+    ];
+    let i = [
+        ("key", strings(10..KEYS)),
+        ("i_row", ints(&(10..KEYS as i32).collect::<Vec<i32>>())),
+    ];
+    let joined = Query {
+        rows: Rows::Join(Join {
+            other: frame(i.to_vec()),
+            on: vec![On::equal("key", "key")],
+            drop_unmatched: false,
+            roll: Roll::None,
+            mult: Mult::All,
+            each_i: false,
+        }),
+        ..Query::default()
+    };
+    let mut joined = run_table(&mut frame(x.to_vec()), joined);
+    let expected: Vec<i32> = (10..KEYS)
+        .flat_map(|key| (key..rows).step_by(KEYS))
+        .map(|row| row as i32)
+        .collect();
+    assert_eq!(get(&mut joined, "row"), ints(&expected));
+
+    let grouped = Query {
+        select: Select::Columns(vec![named(
+            "first",
+            aggregate(Aggregate::Min, column("row")),
+        )]),
+        by: vec![named("key", column("key"))],
+        ..Query::default()
+    };
+    let mut grouped = run_table(&mut frame(x.to_vec()), grouped);
+    assert_eq!(get(&mut grouped, "key"), strings(0..KEYS));
+    assert_eq!(
+        get(&mut grouped, "first"),
+        ints(&(0..KEYS as i32).collect::<Vec<i32>>())
+    );
+}
+
+/// A comparison of a character, date or factor column with a literal or another column.
+fn random_comparison(rng: &mut SplitMix64) -> Expr {
+    let ops = [
+        BinaryOp::Equal,
+        BinaryOp::NotEqual,
+        BinaryOp::Less,
+        BinaryOp::LessEqual,
+        BinaryOp::Greater,
+        BinaryOp::GreaterEqual,
+    ];
+    let labels = [
+        "",
+        "k1",
+        "k3",
+        "a string of 0",
+        "a string of 00",
+        "\u{e9}",
+        "z",
+    ];
+    let label = Expr::Character(labels[rng.below(labels.len())].into());
+    let (left, right) = match rng.below(6) {
+        0 => (column("g4"), column("other")),
+        1 => (column("day"), Expr::Date(rng.below(12) as i32 - 3)),
+        2 => (column("day"), column("day")),
+        3 => (column("g2"), Expr::Character("a".into())),
+        _ => (column("g4"), label),
+    };
+    let op = ops[rng.below(ops.len())];
+    if rng.chance(1, 3) {
+        binary(op, right, left)
+    } else {
+        binary(op, left, right)
+    }
+}
+
+/// Filters, orders and positions, alone and in front of selected columns and groups, give the
+/// same table through the kernels as through the Polars plans.
+#[test]
+fn fuzz_row_selection_agrees_with_the_polars_plans() {
+    for_each_seed(300, |seed| {
+        let mut rng = SplitMix64(seed);
+        let rows = if seed % 50 == 49 {
+            70_000 + rng.below(70_000)
+        } else {
+            rng.below(200)
+        };
+        let table = random_table(&mut rng, rows);
+        let mut table = with_string_key(&mut rng, table);
+        let strings = ["", "k1", "a string of 0", "a string of 00", "\u{e9}", "z"];
+        let other = (0..rows)
+            .map(|_| (!rng.chance(1, 8)).then(|| strings[rng.below(strings.len())].to_owned()))
+            .collect();
+        let days = (0..rows)
+            .map(|_| match rng.below(8) {
+                0 => NA_REAL,
+                _ => rng.below(12) as f64 - 3.0,
+            })
+            .collect();
+        let zeros: Vec<f64> = (0..rows)
+            .map(|_| [0.0, -0.0, -1.0, f64::NAN, NA_REAL][rng.below(5)])
+            .collect();
+        for (name, vector) in [
+            ("other", RVector::Character(other)),
+            ("day", RVector::Date(days)),
+            ("s", RVector::Double(zeros)),
+        ] {
+            let series = to_series(name.into(), vector).expect("the vector converts");
+            table
+                .set_column(series.into_column())
+                .expect("the column has the table's height");
+        }
+
+        let every = ["g1", "g2", "g3", "g4", "v", "w", "z", "other", "day", "s"];
+        let condition = |rng: &mut SplitMix64| match rng.below(4) {
+            0 => binary(BinaryOp::Less, column("v"), Expr::Integer(20)),
+            1 => Expr::Unary(
+                UnaryOp::IsNa,
+                Box::new(column(every[rng.below(every.len())])),
+            ),
+            _ => random_comparison(rng),
+        };
+        let selection = match rng.below(8) {
+            0..3 => {
+                let left = condition(&mut rng);
+                Rows::Filter(match rng.below(4) {
+                    0 => binary(BinaryOp::And, left, condition(&mut rng)),
+                    1 => binary(BinaryOp::Or, left, condition(&mut rng)),
+                    2 => Expr::Unary(UnaryOp::Not, Box::new(left)),
+                    _ => left,
+                })
+            }
+            3..6 => Rows::Order(
+                (0..1 + rng.below(4))
+                    .map(|_| SortKey {
+                        expr: if rng.chance(1, 6) {
+                            random_row_wise(&mut rng, 1)
+                        } else {
+                            column(every[rng.below(every.len())])
+                        },
+                        descending: rng.chance(1, 2),
+                    })
+                    .collect(),
+            ),
+            6 => {
+                let past_the_end = usize::from(rng.chance(1, 8));
+                let length = if rows == 0 { 0 } else { rng.below(2 * rows) };
+                Rows::Positions(
+                    (0..length)
+                        .map(|_| rng.below(rows + past_the_end) as u32)
+                        .collect(),
+                )
+            }
+            _ => Rows::All,
+        };
+        let (select, by) = match rng.below(3) {
+            0 => (Select::All, Vec::new()),
+            1 => {
+                let columns = (0..1 + rng.below(3)).map(|index| {
+                    let expr = match rng.below(5) {
+                        0 => random_comparison(&mut rng),
+                        1 => Expr::Character("constant".into()),
+                        // Not a whole random expression: a constant part that occurs twice fails
+                        // a debug assertion of the planner.
+                        2 => binary(BinaryOp::Divide, column("w"), random_row_wise(&mut rng, 0)),
+                        _ => column(every[rng.below(every.len())]),
+                    };
+                    named(&format!("c{index}"), expr)
+                });
+                (Select::Columns(columns.collect()), Vec::new())
+            }
+            _ => {
+                let mut keys: Vec<&str> = every.to_vec();
+                let by = (0..1 + rng.below(2)).map(|_| {
+                    let key = keys.swap_remove(rng.below(keys.len()));
+                    named(key, column(key))
+                });
+                let by = by.collect();
+                let columns = vec![named("a", random_aggregate(&mut rng))];
+                (Select::Columns(columns), by)
+            }
+        };
+        let query = Query {
+            rows: selection,
+            select,
+            by,
+            keyed: rng.chance(1, 2),
+        };
+        let what = match rows {
+            0..=200 => format!("seed {seed}: {query:?}"),
+            _ => format!("seed {seed}"),
+        };
+        let (mut kernel, mut plan) = (table.fork(), table.fork());
+        assert_same_output(
+            execute(&mut kernel, query.clone()),
+            execute_with_plans_only(&mut plan, query),
+            &what,
+        );
     });
 }
 

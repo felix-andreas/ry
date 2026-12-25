@@ -13,8 +13,8 @@ use {
         factor::{self, Levels},
         io::write_double,
         kernel::{
-            CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, fill, gather_column,
-            pack_map, pack_rows,
+            CHUNK_ROWS, CodeValues, Codes, PARALLEL_ROWS, Shared, Vector, chunks, fill, fill_rows,
+            gather_column, pack_map, pack_rows, sort, tasks, update_chunks,
         },
         query::{Aggregate, Executed, Output, Query, Select, Warning, build, execute},
     },
@@ -25,7 +25,7 @@ use {
         UniqueKeepStrategy,
     },
     polars_arrow::{
-        array::Array,
+        array::{Array, View},
         bitmap::{Bitmap, MutableBitmap},
     },
     polars_buffer::Buffer,
@@ -62,8 +62,9 @@ const MSD_BITS: u32 = 16;
 const CACHE_BITS: u32 = 12;
 /// Past this many distinct strings in a run the cache mostly misses, so the run stops using it.
 const CACHED_DISTINCT: usize = 1 << (CACHE_BITS - 2);
-/// The longest string a view holds inline.
-const INLINE_BYTES: u32 = 12;
+/// Below this many keys one comparison sort is faster than the passes of a radix sort, whose
+/// counters alone outnumber the keys.
+const SHORT_SORT: usize = 1 << 12;
 /// Up to this many strings, `%chin%` compares each value against every string in the set.
 const SHORT_SET: usize = 8;
 
@@ -90,23 +91,17 @@ pub fn view_rows(table: &Table, search: &str, sort: Option<(&str, bool)>) -> Res
         true => (0..height).collect(),
         false => {
             let needle = search.to_lowercase();
-            let matches: Vec<Vec<bool>> = THREAD_POOL.install(|| {
-                table
-                    .frame()
-                    .columns()
-                    .par_iter()
-                    .map(|column| {
-                        let text = factor::text(column)?;
-                        Ok(text
-                            .str()?
-                            .iter()
-                            .map(|value| {
-                                value.is_some_and(|value| contains_ignoring_case(value, &needle))
-                            })
-                            .collect())
-                    })
-                    .collect::<Result<_>>()
-            })?;
+            let columns = table.frame().columns();
+            let matches = tasks(table.height(), columns.len(), |column| {
+                let text = factor::text(&columns[column])?;
+                Ok(text
+                    .str()?
+                    .iter()
+                    .map(|value| value.is_some_and(|value| contains_ignoring_case(value, &needle)))
+                    .collect())
+            })
+            .into_iter()
+            .collect::<Result<Vec<Vec<bool>>>>()?;
             (0..height)
                 .filter(|&row| matches.iter().any(|column| column[row as usize]))
                 .collect()
@@ -188,15 +183,7 @@ pub fn set_column_order(table: &mut Table, first: &[&str]) -> Result<()> {
 /// The first row of each distinct combination of `by` (every column when `by` is empty), in
 /// their original order, as `unique(x, by = ...)` does.
 pub fn unique_rows(table: &Table, by: &[&str]) -> Result<Table> {
-    let subset: Vec<String> = subset(table, by)?;
-    let frame = table.frame();
-    if let Some(digits) = key_digits(frame, &subset)?
-        && let Some(rows) = first_rows(&digits, frame.height())
-    {
-        return Ok(Table::from_normalized(gather_frame(frame, &rows)?));
-    }
-    let unique = frame.unique_stable(Some(&subset), UniqueKeepStrategy::First, None)?;
-    Ok(Table::from_normalized(unique))
+    unique_rows_keeping(table, by, Keep::First)
 }
 
 /// Which of the rows that share a key a distinct-rows step keeps.
@@ -222,37 +209,50 @@ impl Keep {
 /// The distinct rows by `by` (every column when empty) in their original order, keeping the
 /// first, the last, or none of the rows that share a key.
 pub fn unique_rows_keeping(table: &Table, by: &[&str], keep: Keep) -> Result<Table> {
+    let rows = kept_rows(table, by, keep)?;
+    Ok(Table::from_normalized(gather_frame(table.frame(), &rows)?))
+}
+
+/// The rows [`unique_rows_keeping`] keeps, ascending.
+fn kept_rows(table: &Table, by: &[&str], keep: Keep) -> Result<Vec<u32>> {
+    let (subset, height) = (subset(table, by)?, table.height());
+    if let Some(digits) = key_digits(table.frame(), &subset)? {
+        return Ok(match keep {
+            Keep::First => first_rows(&digits, height),
+            Keep::Last | Keep::None => {
+                let sorted = sorted_rows(&digits, height);
+                let mut rows: Vec<u32> = sorted
+                    .chunk_by(|left, right| same_key(&digits, *left, *right))
+                    .filter(|run| keep == Keep::Last || run.len() == 1)
+                    .filter_map(|run| run.last().copied())
+                    .collect();
+                sort(&mut rows);
+                rows
+            }
+        });
+    }
     let strategy = match keep {
-        Keep::First => return unique_rows(table, by),
+        Keep::First => UniqueKeepStrategy::First,
         Keep::Last => UniqueKeepStrategy::Last,
         Keep::None => UniqueKeepStrategy::None,
     };
-    let subset = subset(table, by)?;
-    let unique = table.frame().unique_stable(Some(&subset), strategy, None)?;
-    Ok(Table::from_normalized(unique))
+    let index = PlSmallStr::from_static("__ry_row");
+    let kept = table
+        .frame()
+        .select(subset.iter().cloned())?
+        .with_row_index(index.clone(), None)?
+        .unique_stable(Some(&subset), strategy, None)?;
+    Ok(kept.column(&index)?.idx()?.into_no_null_iter().collect())
 }
 
 /// Whether each row repeats an earlier row's `by` values (every column when `by` is empty), as
 /// R's `duplicated()` marks a row: the first of each combination is `false`, or the last one with
 /// `from_last`, as `fromLast = TRUE` marks it.
 pub fn duplicated_rows(table: &Table, by: &[&str], from_last: bool) -> Result<Vec<bool>> {
-    let subset = subset(table, by)?;
-    let keep = if from_last {
-        UniqueKeepStrategy::Last
-    } else {
-        UniqueKeepStrategy::First
-    };
-    let index = PlSmallStr::from_static("__ry_row");
-    let first = table
-        .frame()
-        .select(subset.iter().cloned())?
-        .with_row_index(index.clone(), None)?
-        .unique_stable(Some(&subset), keep, None)?;
+    let keep = if from_last { Keep::Last } else { Keep::First };
     let mut duplicated = vec![true; table.height()];
-    for row in first.column(&index)?.idx()?.into_no_null_iter() {
-        if let Some(slot) = duplicated.get_mut(row as usize) {
-            *slot = false;
-        }
+    for row in kept_rows(table, by, keep)? {
+        duplicated[row as usize] = false;
     }
     Ok(duplicated)
 }
@@ -749,14 +749,10 @@ fn dense_ids(digits: &[Digit], height: usize) -> Option<(Vec<u32>, Vec<IdxSize>)
         })
     });
     let mut distinct = packed.clone();
-    THREAD_POOL.install(|| distinct.par_sort_unstable());
+    sort(&mut distinct);
     distinct.dedup();
-    let ids: Vec<u32> = THREAD_POOL.install(|| {
-        packed
-            .par_iter()
-            .with_min_len(CHUNK_ROWS)
-            .map(|code| distinct.partition_point(|probe| probe < code) as u32)
-            .collect()
+    let ids: Vec<u32> = fill_rows(height, |row| {
+        distinct.partition_point(|probe| *probe < packed[row]) as u32
     });
     let mut firsts = vec![0 as IdxSize; distinct.len()];
     for (row, id) in ids.iter().enumerate().rev() {
@@ -1090,11 +1086,8 @@ fn run_ids(columns: &[Column], length: usize, first: u32) -> Result<Vec<u32>> {
         }
         mark_changes(column, &mut changed)?;
     }
-    let counts: Vec<u32> = THREAD_POOL.install(|| {
-        changed
-            .par_chunks(CHUNK_ROWS)
-            .map(|chunk| chunk.iter().filter(|changed| **changed).count() as u32)
-            .collect()
+    let counts = chunks(length, |rows| {
+        changed[rows].iter().filter(|changed| **changed).count() as u32
     });
     let mut bases = Vec::with_capacity(counts.len());
     let mut total = first;
@@ -1103,17 +1096,12 @@ fn run_ids(columns: &[Column], length: usize, first: u32) -> Result<Vec<u32>> {
         total += count;
     }
     let mut ids = vec![0u32; length];
-    THREAD_POOL.install(|| {
-        ids.par_chunks_mut(CHUNK_ROWS)
-            .zip(changed.par_chunks(CHUNK_ROWS))
-            .zip(bases.par_iter())
-            .for_each(|((out, changed), base)| {
-                let mut id = *base;
-                for (slot, changed) in out.iter_mut().zip(changed) {
-                    id += u32::from(*changed);
-                    *slot = id;
-                }
-            });
+    update_chunks(&mut ids, |start, out| {
+        let mut id = bases[start / CHUNK_ROWS];
+        for (slot, changed) in out.iter_mut().zip(&changed[start..]) {
+            id += u32::from(*changed);
+            *slot = id;
+        }
     });
     Ok(ids)
 }
@@ -1121,19 +1109,13 @@ fn run_ids(columns: &[Column], length: usize, first: u32) -> Result<Vec<u32>> {
 /// Sets `changed[row]` where the column's value at `row` differs from the one before it.
 fn mark_changes(column: &Column, changed: &mut [bool]) -> Result<()> {
     fn mark(changed: &mut [bool], differs: impl Fn(usize) -> bool + Sync) {
-        THREAD_POOL.install(|| {
-            changed
-                .par_chunks_mut(CHUNK_ROWS)
-                .enumerate()
-                .for_each(|(index, chunk)| {
-                    let start = index * CHUNK_ROWS;
-                    for (offset, slot) in chunk.iter_mut().enumerate() {
-                        let row = start + offset;
-                        if row > 0 && differs(row) {
-                            *slot = true;
-                        }
-                    }
-                });
+        update_chunks(changed, |start, chunk| {
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                let row = start + offset;
+                if row > 0 && differs(row) {
+                    *slot = true;
+                }
+            }
         });
     }
     fn valid(validity: Option<&Bitmap>, row: usize) -> bool {
@@ -1195,7 +1177,7 @@ fn mark_changes(column: &Column, changed: &mut [bool]) -> Result<()> {
     Ok(())
 }
 
-fn code_at(values: &CodeValues, row: usize) -> u32 {
+pub(crate) fn code_at(values: &CodeValues, row: usize) -> u32 {
     match values {
         CodeValues::U8(values) => u32::from(values[row]),
         CodeValues::U16(values) => u32::from(values[row]),
@@ -1303,10 +1285,8 @@ pub(crate) fn sort_frame(frame: &DataFrame, by: &[(&str, bool)]) -> Result<DataF
             }
         }
     }
-    if !digits.is_empty()
-        && let Some(rows) = sorted_rows(&digits, frame.height())
-    {
-        return gather_frame(frame, &rows);
+    if !digits.is_empty() {
+        return gather_frame(frame, &sorted_rows(&digits, frame.height()));
     }
     let options = SortMultipleOptions::default()
         .with_order_descending_multi(by.iter().map(|(_, descending)| *descending))
@@ -1315,16 +1295,58 @@ pub(crate) fn sort_frame(frame: &DataFrame, by: &[(&str, bool)]) -> Result<DataF
     Ok(frame.sort(by.iter().map(|(name, _)| *name), options)?)
 }
 
+/// The rows of a query's `order`: sorted by the columns, each ascending or descending, with `NA`
+/// and `NaN` last either way and ties in row order. `None` when a column has a type the coding
+/// does not cover.
+pub(crate) fn order_rows(by: &[(Column, bool)], height: usize) -> Result<Option<Vec<u32>>> {
+    let mut digits = Vec::with_capacity(by.len());
+    for (column, descending) in by {
+        let Some(mut digit) = order_digits(column, *descending)? else {
+            return Ok(None);
+        };
+        // A double column codes `NA` as 0 and `NaN` as 1, any other only `NA` as 0.
+        let first = 1 + u64::from(matches!(column.dtype(), DataType::Float64));
+        let Some(last) = digit.top.checked_add(1) else {
+            return Ok(None);
+        };
+        if chunks(height, |rows| {
+            digit.codes[rows].iter().any(|code| *code < first)
+        })
+        .contains(&true)
+        {
+            update_chunks(&mut digit.codes, |_, codes| {
+                for code in codes {
+                    *code = if *code < first { last } else { *code };
+                }
+            });
+            digit = Digit::new(digit.codes, last);
+        }
+        digits.push(digit);
+    }
+    Ok(Some(sorted_rows(&digits, height)))
+}
+
 /// One sort column coded as an integer per row whose order is the sort's: `NA` is 0 and comes
-/// first, and the other codes fit in `bits` bits.
+/// first, and no code is above `top`, which fits in `bits` bits.
 ///
 /// Coding the columns this way is what makes sorting fast: the codes of every sort column and
 /// the row number pack into one `u64` or `u128`, and one parallel sort of those integers orders
 /// the rows. A string column codes as its rank among the column's distinct strings, which
 /// replaces string comparisons in the sort by one hash lookup per row.
-struct Digit {
-    codes: Vec<u64>,
+pub(crate) struct Digit {
+    pub(crate) codes: Vec<u64>,
+    pub(crate) top: u64,
     bits: u32,
+}
+
+impl Digit {
+    fn new(codes: Vec<u64>, top: u64) -> Digit {
+        Digit {
+            codes,
+            top,
+            bits: u64::BITS - top.leading_zeros(),
+        }
+    }
 }
 
 /// The sort columns coded as [`Digit`]s, or `None` when a column has a type the coding does not
@@ -1340,7 +1362,8 @@ fn key_digits(frame: &DataFrame, names: &[String]) -> Result<Option<Vec<Digit>>>
     Ok(Some(digits))
 }
 
-fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
+/// The column coded as a [`Digit`], or `None` when it has a type the coding does not cover.
+pub(crate) fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
     if u32::try_from(column.len()).is_err() {
         return Ok(None);
     }
@@ -1348,10 +1371,6 @@ fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
     if matches!(column.dtype(), DataType::Date | DataType::Datetime(..)) {
         return order_digits(&column.to_physical_repr(), descending);
     }
-    let digit = |codes: Vec<u64>, top: u64| Digit {
-        codes,
-        bits: u64::BITS - top.leading_zeros(),
-    };
     Ok(Some(match Vector::of(column) {
         Some(Vector::Integer { values, validity }) => {
             let (low, high) = valid_range(&values, validity.as_ref(), i64::from);
@@ -1364,25 +1383,13 @@ fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
                     (i64::from(values[row]) - low) as u64 + 1
                 }
             });
-            digit(codes, (high - low).max(0) as u64 + 1)
+            Digit::new(codes, (high - low).max(0) as u64 + 1)
         }
         Some(Vector::Double { values, validity }) => {
             // `NA` is 0 and `NaN` is 1, both before every number, as `setorder` places them.
             let number = |row: usize| valid(validity.as_ref(), row) && !values[row].is_nan();
-            let (low, high) = THREAD_POOL.install(|| {
-                (0..values.len())
-                    .into_par_iter()
-                    .with_min_len(CHUNK_ROWS)
-                    .filter(|row| number(*row))
-                    .map(|row| ordered_bits(values[row]))
-                    .fold(
-                        || (u64::MAX, 0u64),
-                        |(low, high), bits| (low.min(bits), high.max(bits)),
-                    )
-                    .reduce(
-                        || (u64::MAX, 0u64),
-                        |left, right| (left.0.min(right.0), left.1.max(right.1)),
-                    )
+            let (low, high) = range_of(values.len(), (u64::MAX, 0), |row| {
+                number(row).then(|| ordered_bits(values[row]))
             });
             let Some(top) = high.saturating_sub(low).checked_add(2) else {
                 return Ok(None);
@@ -1398,7 +1405,7 @@ fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
                     ordered_bits(values[row]) - low + 2
                 }
             });
-            digit(codes, top)
+            Digit::new(codes, top)
         }
         Some(Vector::Logical { values, validity }) => {
             let codes = fill_rows(values.len(), |row| {
@@ -1408,7 +1415,7 @@ fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
                     1 + u64::from(values.get_bit(row) != descending)
                 }
             });
-            digit(codes, 2)
+            Digit::new(codes, 2)
         }
         None if factor::is_factor(column.dtype()) => {
             let (Some(codes), Some(levels)) = (Codes::of(column), factor::levels(column.dtype()))
@@ -1425,19 +1432,18 @@ fn order_digits(column: &Column, descending: bool) -> Result<Option<Digit>> {
                     u64::from(code_at(&codes.values, row)) + 1
                 }
             });
-            digit(values, levels)
+            Digit::new(values, levels)
         }
         None if matches!(column.dtype(), DataType::String) => {
             let (mut codes, distinct) = string_ranks(column)?;
             if descending {
-                THREAD_POOL.install(|| {
-                    codes
-                        .par_iter_mut()
-                        .filter(|code| **code != 0)
-                        .for_each(|code| *code = distinct + 1 - *code);
+                update_chunks(&mut codes, |_, codes| {
+                    for code in codes.iter_mut().filter(|code| **code != 0) {
+                        *code = distinct + 1 - *code;
+                    }
                 });
             }
-            digit(codes, distinct)
+            Digit::new(codes, distinct)
         }
         None => return Ok(None),
     }))
@@ -1463,56 +1469,52 @@ fn string_ranks(column: &Column) -> Result<(Vec<u64>, u64)> {
         THREAD_POOL.current_num_threads().max(1)
     };
     let run_length = length.div_ceil(runs).max(1);
-    let numbered: Vec<(Vec<&str>, Vec<u32>)> = THREAD_POOL.install(|| {
-        (0..length)
-            .step_by(run_length)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|start| {
-                let mut inline: foldhash::HashMap<u128, u32> = foldhash::HashMap::default();
-                let mut cache = vec![(0u128, u32::MAX); 1 << CACHE_BITS];
-                let mut long: foldhash::HashMap<&str, u32> = foldhash::HashMap::default();
-                let mut distinct: Vec<&str> = Vec::new();
-                let views = array.views();
-                let local = (start..(start + run_length).min(length))
-                    .map(|row| {
-                        if !array.is_valid(row) {
-                            return u32::MAX;
-                        }
-                        let view = views[row];
-                        // A string of up to 12 bytes lives inside its 16-byte view, so the view
-                        // (with the bytes past the string masked off) identifies it without
-                        // reading or hashing the string itself.
-                        if view.length <= INLINE_BYTES {
-                            let bits = view.as_u128() & inline_mask(view.length);
-                            let cached = distinct.len() <= CACHED_DISTINCT;
-                            let slot = &mut cache[cache_slot(bits)];
-                            if cached && slot.0 == bits && slot.1 != u32::MAX {
-                                return slot.1;
-                            }
-                            let number = match inline.get(&bits) {
-                                Some(number) => *number,
-                                None => {
-                                    let number = distinct.len() as u32;
-                                    distinct.push(array.value(row));
-                                    inline.insert(bits, number);
-                                    number
-                                }
-                            };
-                            *slot = (bits, number);
+    // A short column pays for no larger cache than it has rows.
+    let cache_bits = length.max(2).ilog2().min(CACHE_BITS);
+    let numbered: Vec<(Vec<&str>, Vec<u32>)> = tasks(length, length.div_ceil(run_length), |run| {
+        let start = run * run_length;
+        let mut inline: foldhash::HashMap<u128, u32> = foldhash::HashMap::default();
+        let mut cache = vec![(0u128, u32::MAX); 1 << cache_bits];
+        let mut long: foldhash::HashMap<&str, u32> = foldhash::HashMap::default();
+        let mut distinct: Vec<&str> = Vec::new();
+        let views = array.views();
+        let local = (start..(start + run_length).min(length))
+            .map(|row| {
+                if !array.is_valid(row) {
+                    return u32::MAX;
+                }
+                let view = views[row];
+                // A string of up to 12 bytes lives inside its 16-byte view, so the view (with
+                // the bytes past the string masked off) identifies it without reading or hashing
+                // the string itself.
+                if view.length <= View::MAX_INLINE_SIZE {
+                    let bits = view.as_u128() & inline_mask(view.length);
+                    let cached = distinct.len() <= CACHED_DISTINCT;
+                    let slot = &mut cache[cache_slot(bits, cache_bits)];
+                    if cached && slot.0 == bits && slot.1 != u32::MAX {
+                        return slot.1;
+                    }
+                    let number = match inline.get(&bits) {
+                        Some(number) => *number,
+                        None => {
+                            let number = distinct.len() as u32;
+                            distinct.push(array.value(row));
+                            inline.insert(bits, number);
                             number
-                        } else {
-                            let value = array.value(row);
-                            *long.entry(value).or_insert_with(|| {
-                                distinct.push(value);
-                                (distinct.len() - 1) as u32
-                            })
                         }
+                    };
+                    *slot = (bits, number);
+                    number
+                } else {
+                    let value = array.value(row);
+                    *long.entry(value).or_insert_with(|| {
+                        distinct.push(value);
+                        (distinct.len() - 1) as u32
                     })
-                    .collect();
-                (distinct, local)
+                }
             })
-            .collect()
+            .collect();
+        (distinct, local)
     });
     // Ordering by the first bytes as an integer first makes almost every comparison an integer
     // one, and the integer order agrees with byte order because the zero padding of a short
@@ -1521,25 +1523,24 @@ fn string_ranks(column: &Column) -> Result<(Vec<u64>, u64)> {
         .iter()
         .flat_map(|(distinct, _)| distinct.iter().map(|value| (prefix_key(value), *value)))
         .collect();
-    THREAD_POOL.install(|| sorted.par_sort_unstable());
+    sort(&mut sorted);
     sorted.dedup_by(|right, left| right.1 == left.1);
-    let mut ranks = vec![0u64; length];
-    THREAD_POOL.install(|| {
-        ranks
-            .par_chunks_mut(run_length)
-            .zip(numbered.par_iter())
-            .for_each(|(out, (distinct, local))| {
-                let translation: Vec<u64> = distinct
-                    .iter()
-                    .map(|value| {
-                        sorted.partition_point(|other| *other < (prefix_key(value), *value)) as u64
-                            + 1
-                    })
-                    .collect();
-                for (slot, number) in out.iter_mut().zip(local) {
-                    *slot = translation.get(*number as usize).copied().unwrap_or(0);
-                }
-            });
+    let translations: Vec<Vec<u64>> = tasks(length, numbered.len(), |run| {
+        numbered[run]
+            .0
+            .iter()
+            .map(|value| {
+                sorted.partition_point(|other| *other < (prefix_key(value), *value)) as u64 + 1
+            })
+            .collect()
+    });
+    let ranks = fill(length, |start, out| {
+        for (offset, slot) in out.iter_mut().enumerate() {
+            let row = start + offset;
+            let run = row / run_length;
+            let number = numbered[run].1[row - run * run_length];
+            slot.write(translations[run].get(number as usize).copied().unwrap_or(0));
+        }
     });
     Ok((ranks, sorted.len() as u64))
 }
@@ -1553,37 +1554,50 @@ fn prefix_key(value: &str) -> u128 {
     u128::from_be_bytes(bytes)
 }
 
-/// The cache entry for an inline view's bits: a multiplicative hash of both halves.
-fn cache_slot(bits: u128) -> usize {
+/// The entry for an inline view's bits in a cache of 2^`cache_bits` entries: a multiplicative hash
+/// of both halves.
+fn cache_slot(bits: u128, cache_bits: u32) -> usize {
     let mixed = (bits as u64 ^ (bits >> 64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    (mixed >> (u64::BITS - CACHE_BITS)) as usize
+    (mixed >> (u64::BITS - cache_bits)) as usize
 }
 
 /// The mask that keeps a view's length and the first `length` bytes of its inline string.
-fn inline_mask(length: u32) -> u128 {
-    if length >= INLINE_BYTES {
+pub(crate) fn inline_mask(length: u32) -> u128 {
+    if length >= View::MAX_INLINE_SIZE {
         u128::MAX
     } else {
         (1u128 << (32 + 8 * length)) - 1
     }
 }
 
-/// The rows in the order the digits sort them, ties in row order, or `None` when the digits and
-/// the row number need more than 128 bits.
-fn sorted_rows(digits: &[Digit], height: usize) -> Option<Vec<u32>> {
+/// The rows in the order the digits sort them, ties in row order.
+fn sorted_rows(digits: &[Digit], height: usize) -> Vec<u32> {
     let bits: u32 = digits.iter().map(|digit| digit.bits).sum();
     if bits + ROW_BITS <= u64::BITS {
-        Some(sort_packed::<u64>(digits, height))
-    } else if bits + ROW_BITS <= u128::BITS {
-        Some(sort_packed::<u128>(digits, height))
-    } else {
-        None
+        return sort_packed::<u64>(digits, height);
     }
+    if bits + ROW_BITS <= u128::BITS {
+        return sort_packed::<u128>(digits, height);
+    }
+    // The digits do not pack into one integer, so the rows compare digit by digit.
+    let compare = |left: &u32, right: &u32| {
+        digits
+            .iter()
+            .map(|digit| digit.codes[*left as usize].cmp(&digit.codes[*right as usize]))
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| left.cmp(right))
+    };
+    let mut rows: Vec<u32> = (0..height as u32).collect();
+    if height < PARALLEL_ROWS {
+        rows.sort_unstable_by(compare);
+    } else {
+        THREAD_POOL.install(|| rows.par_sort_unstable_by(compare));
+    }
+    rows
 }
 
-/// The first row of each distinct combination of the digits, in row order, or `None` when the
-/// digits need more than 96 bits.
-fn first_rows(digits: &[Digit], height: usize) -> Option<Vec<u32>> {
+/// The first row of each distinct combination of the digits, in row order.
+fn first_rows(digits: &[Digit], height: usize) -> Vec<u32> {
     let bits: u32 = digits.iter().map(|digit| digit.bits).sum();
     if dense(bits, height) {
         let mut rows: Vec<u32> = dense_first_rows(digits, height, bits)
@@ -1591,22 +1605,21 @@ fn first_rows(digits: &[Digit], height: usize) -> Option<Vec<u32>> {
             .filter(|row| *row != u32::MAX)
             .collect();
         rows.sort_unstable();
-        return Some(rows);
+        return rows;
     }
-    let sorted = sorted_rows(digits, height)?;
-    let same = |left: u32, right: u32| {
-        digits
-            .iter()
-            .all(|digit| digit.codes[left as usize] == digit.codes[right as usize])
-    };
+    let sorted = sorted_rows(digits, height);
     let mut rows: Vec<u32> = sorted
-        .iter()
-        .enumerate()
-        .filter(|(index, row)| *index == 0 || !same(sorted[index - 1], **row))
-        .map(|(_, row)| *row)
+        .chunk_by(|left, right| same_key(digits, *left, *right))
+        .filter_map(|run| run.first().copied())
         .collect();
-    THREAD_POOL.install(|| rows.par_sort_unstable());
-    Some(rows)
+    sort(&mut rows);
+    rows
+}
+
+fn same_key(digits: &[Digit], left: u32, right: u32) -> bool {
+    digits
+        .iter()
+        .all(|digit| digit.codes[left as usize] == digit.codes[right as usize])
 }
 
 /// Whether a key of `bits` bits takes the dense path: it fits `DENSE_BITS`, and its table is not
@@ -1660,20 +1673,17 @@ fn distinct_count(digits: &[Digit], height: usize) -> usize {
         let words: Vec<AtomicU64> = (0..(1usize << bits).div_ceil(64))
             .map(|_| AtomicU64::new(0))
             .collect();
-        THREAD_POOL.install(|| {
-            (0..height)
-                .into_par_iter()
-                .with_min_len(CHUNK_ROWS)
-                .for_each(|row| {
-                    let key = digits
-                        .iter()
-                        .fold(0u64, |key, digit| (key << digit.bits) | digit.codes[row]);
-                    let word = &words[(key >> 6) as usize];
-                    let bit = 1u64 << (key & 63);
-                    if word.load(Ordering::Relaxed) & bit == 0 {
-                        word.fetch_or(bit, Ordering::Relaxed);
-                    }
-                })
+        chunks(height, |rows| {
+            for row in rows {
+                let key = digits
+                    .iter()
+                    .fold(0u64, |key, digit| (key << digit.bits) | digit.codes[row]);
+                let word = &words[(key >> 6) as usize];
+                let bit = 1u64 << (key & 63);
+                if word.load(Ordering::Relaxed) & bit == 0 {
+                    word.fetch_or(bit, Ordering::Relaxed);
+                }
+            }
         });
         return words
             .iter()
@@ -1682,7 +1692,7 @@ fn distinct_count(digits: &[Digit], height: usize) -> usize {
     }
     fn count_sorted<T: Packed>(digits: &[Digit], height: usize) -> usize {
         let mut keys: Vec<T> = packed_keys(digits, height, false);
-        THREAD_POOL.install(|| keys.par_sort_unstable());
+        sort(&mut keys);
         keys.windows(2).filter(|pair| pair[0] != pair[1]).count() + usize::from(height > 0)
     }
     if bits <= u64::BITS {
@@ -1750,9 +1760,14 @@ fn packed_keys<T: Packed>(digits: &[Digit], height: usize, with_row: bool) -> Ve
 }
 
 fn sort_packed<T: Packed>(digits: &[Digit], height: usize) -> Vec<u32> {
-    let keys: Vec<T> = packed_keys(digits, height, true);
-    let bits: u32 = digits.iter().map(|digit| digit.bits).sum();
-    let keys = radix_sort(keys, ROW_BITS, ROW_BITS + bits);
+    let mut keys: Vec<T> = packed_keys(digits, height, true);
+    if height < SHORT_SORT {
+        // The row number makes every key distinct, so tied rows keep their order.
+        keys.sort_unstable();
+    } else {
+        let bits: u32 = digits.iter().map(|digit| digit.bits).sum();
+        keys = radix_sort(keys, ROW_BITS, ROW_BITS + bits);
+    }
     fill_rows(height, |index| keys[index].low_row())
 }
 
@@ -1780,7 +1795,7 @@ fn radix_sort<T: Packed>(mut keys: Vec<T>, low: u32, high: u32) -> Vec<T> {
         // independently. The row number below `low` makes every key distinct, so an unstable
         // sort of a bucket still keeps tied rows in row order.
         let Some(ends) = counting_pass(&keys, &mut spare, high - MSD_BITS, MSD_BITS) else {
-            THREAD_POOL.install(|| keys.par_sort_unstable());
+            sort(&mut keys);
             return keys;
         };
         let mut buckets = Vec::with_capacity(ends.len());
@@ -1832,31 +1847,29 @@ fn counting_pass<T: Packed>(
     // Each task keeps a count and a start per digit, so a wide digit gets fewer, longer tasks:
     // with 16 bits a task's tables are a megabyte, and a task shorter than its table spends
     // more time on the table than on its keys.
-    let tasks = if length < PARALLEL_ROWS {
+    let wanted = if length < PARALLEL_ROWS {
         1
     } else {
         let per_thread = if bits > 11 { 1 } else { 4 };
         (THREAD_POOL.current_num_threads().max(1) * per_thread).min((length / buckets).max(1))
     };
-    let task_length = length.div_ceil(tasks).max(1);
+    let task_length = length.div_ceil(wanted).max(1);
     let mask = (buckets - 1) as u64;
-    let counts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        keys.par_chunks(task_length)
-            .map(|slice| {
-                let mut counts = vec![0u32; buckets];
-                for key in slice {
-                    counts[key.digit(shift, mask)] += 1;
-                }
-                counts
-            })
-            .collect()
+    let slice = |task: usize| &keys[task * task_length..((task + 1) * task_length).min(length)];
+    let task_count = length.div_ceil(task_length);
+    let counts: Vec<Vec<u32>> = tasks(length, task_count, |task| {
+        let mut counts = vec![0u32; buckets];
+        for key in slice(task) {
+            counts[key.digit(shift, mask)] += 1;
+        }
+        counts
     });
-    let mut starts = vec![0usize; counts.len() * buckets];
+    let mut starts = vec![vec![0usize; buckets]; task_count];
     let mut ends = Vec::with_capacity(buckets);
     let mut position = 0usize;
     for bucket in 0..buckets {
         for (task, counts) in counts.iter().enumerate() {
-            starts[task * buckets + bucket] = position;
+            starts[task][bucket] = position;
             position += counts[bucket] as usize;
         }
         ends.push(position);
@@ -1871,31 +1884,27 @@ fn counting_pass<T: Packed>(
         return None;
     }
     let target = Shared(out.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        keys.par_chunks(task_length)
-            .zip(starts.par_chunks_mut(buckets))
-            .for_each(|(slice, next)| {
-                for key in slice {
-                    let slot = &mut next[key.digit(shift, mask)];
-                    // SAFETY: the counts reserve each task a run of positions per digit that no
-                    // other task's run overlaps, all of them inside `out`, which is as long as
-                    // `keys`, and the task writes each position once.
-                    unsafe { target.write(*slot, *key) };
-                    *slot += 1;
-                }
-            });
+    tasks(length, task_count, |task| {
+        let mut next = starts[task].clone();
+        for key in slice(task) {
+            let slot = &mut next[key.digit(shift, mask)];
+            // SAFETY: the counts reserve each task a run of positions per digit that no other
+            // task's run overlaps, all of them inside `out`, which is as long as `keys`, and the
+            // task writes each position once.
+            unsafe { target.write(*slot, *key) };
+            *slot += 1;
+        }
     });
     Some(ends)
 }
 
-fn gather_frame(frame: &DataFrame, rows: &[u32]) -> Result<DataFrame> {
-    let columns: Vec<Column> = THREAD_POOL.install(|| {
-        frame
-            .columns()
-            .par_iter()
-            .map(|column| gather_column(column, rows, None, column.name().clone()))
-            .collect::<Result<_>>()
-    })?;
+pub(crate) fn gather_frame(frame: &DataFrame, rows: &[u32]) -> Result<DataFrame> {
+    let columns = tasks(rows.len(), frame.width(), |column| {
+        let column = &frame.columns()[column];
+        gather_column(column, rows, None, column.name().clone())
+    })
+    .into_iter()
+    .collect::<Result<Vec<Column>>>()?;
     Ok(DataFrame::new(rows.len(), columns)?)
 }
 
@@ -1908,22 +1917,25 @@ fn valid_range<T: Copy + Sync>(
     validity: Option<&Bitmap>,
     widen: impl Fn(T) -> i64 + Sync,
 ) -> (i64, i64) {
-    let (low, high) = THREAD_POOL.install(|| {
-        (0..values.len())
-            .into_par_iter()
-            .with_min_len(CHUNK_ROWS)
-            .filter(|row| valid(validity, *row))
-            .map(|row| widen(values[row]))
-            .fold(
-                || (i64::MAX, i64::MIN),
-                |(low, high), value| (low.min(value), high.max(value)),
-            )
-            .reduce(
-                || (i64::MAX, i64::MIN),
-                |left, right| (left.0.min(right.0), left.1.max(right.1)),
-            )
+    let (low, high) = range_of(values.len(), (i64::MAX, i64::MIN), |row| {
+        valid(validity, row).then(|| widen(values[row]))
     });
     if low > high { (0, 0) } else { (low, high) }
+}
+
+/// The least and the greatest of the rows' values, or `empty` when no row has one.
+fn range_of<T: Copy + Ord + Send + Sync>(
+    rows: usize,
+    empty: (T, T),
+    value: impl Fn(usize) -> Option<T> + Sync,
+) -> (T, T) {
+    let widen = |left: (T, T), right: (T, T)| (left.0.min(right.0), left.1.max(right.1));
+    chunks(rows, |rows| {
+        rows.filter_map(&value)
+            .fold(empty, |range, value| widen(range, (value, value)))
+    })
+    .into_iter()
+    .fold(empty, widen)
 }
 
 /// A double's bits rearranged so that unsigned order is numeric order, with `-0.0` equal to
@@ -1935,14 +1947,6 @@ fn ordered_bits(value: f64) -> u64 {
     } else {
         bits | (1 << 63)
     }
-}
-
-fn fill_rows<R: Send>(length: usize, value: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    fill(length, |start, out| {
-        for (offset, slot) in out.iter_mut().enumerate() {
-            slot.write(value(start + offset));
-        }
-    })
 }
 
 /// The type a column stacked from these pieces takes: the widest of logical, integer, double and

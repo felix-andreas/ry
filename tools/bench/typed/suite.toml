@@ -131,6 +131,13 @@ typed_source = "tools/bench/applications/sales.typed.R"
 rust_source = "tools/bench/typed/sales.rs"
 
 [[programs]]
+id = "small_totals"
+display = "Small table totals"
+summary = "Filters 500 rows and totals them per tag, 5,000 times: the fixed cost of each table step."
+typed_source = "tools/bench/applications/small_totals.typed.R"
+rust_source = "tools/bench/typed/small_totals.rs"
+
+[[programs]]
 id = "team_scores"
 display = "Row validation"
 summary = "Parses 60,000 comma-separated rows, rejects the invalid ones and totals scores per team: parsing, failures as values and a dictionary."

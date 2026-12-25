@@ -110,7 +110,7 @@
 65 crates/stats/src/routines.rs
 2 crates/stats/src/spline.rs
 1 crates/stats/src/stats.rs
-5 crates/table/src/convert.rs
+4 crates/table/src/convert.rs
 4 crates/table/src/factor.rs
 6 crates/table/src/ffi.rs
 6 crates/table/src/group.rs

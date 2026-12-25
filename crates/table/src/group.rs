@@ -4,13 +4,12 @@
 //! of first appearance, which is what made multi-key and high-cardinality groupings slower than
 //! data.table. These kernels code the grouping columns into one integer per row instead: each
 //! column is a digit of a mixed-radix number, with `NA` as digit zero, a factor's level `l` as
-//! `l + 1` and an integer `v` as `v - min + 1`. A character column is a digit only when the table
-//! carries its [`StringCodes`](crate::StringCodes), which the R bridge takes from R's interned
-//! strings: the digit is the string's code, or for `keyby` its rank among the distinct strings.
+//! `l + 1` and an integer `v` as `v - min + 1`. A character column's digit is the string's rank
+//! among the column's distinct strings, and a date or a double is coded as a sort codes it.
 //! Comparing codes compares the keys in `keyby` order (`NA` first), so a sorted result only sorts
-//! the groups. When the next column would
-//! carry the code past 64 bits, the code so far is replaced by its rank among the distinct codes,
-//! which keeps the order and is below the row count, so any number of grouping columns fits.
+//! the groups. When the next column would carry the code past 64 bits, the code so far is replaced
+//! by its rank among the distinct codes, which keeps the order and is below the row count, so any
+//! number of grouping columns fits.
 //!
 //! When the codes span at most [`DENSE_CODES`] values, they index the group states directly, and
 //! each thread accumulates a contiguous run of rows that is merged in row order afterwards. Wider
@@ -26,19 +25,20 @@
 
 use {
     crate::{
-        ColumnType, Result, Schema, StringCodes, Table,
+        ColumnType, Result, Schema, Table,
         kernel::{
-            CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and, fill,
-            gather_column,
+            CHUNK_ROWS, CodeValues, Codes, Evaluator, PARALLEL_ROWS, Shared, Value, Vector, and,
+            chunks, fill, fill_rows, gather_column, sort, tasks, update_chunks,
         },
-        query::{Aggregate, Expr, Query, Rows, Select, SortKey},
+        numbering::{key_column, mix, number},
+        ops::order_digits,
+        query::{Aggregate, Expr, Query, Rows, Select, SortKey, UnaryOp, column_references},
     },
     polars::prelude::{Column, DataFrame, PlSmallStr},
     polars_arrow::bitmap::Bitmap,
     polars_buffer::Buffer,
     polars_core::runtime::THREAD_POOL,
     rayon::prelude::*,
-    std::sync::Arc,
 };
 
 /// The widest code range whose group states are indexed by code directly. Each thread holds one
@@ -91,19 +91,14 @@ pub(crate) fn aggregate(
         schema,
         rows: None,
     };
-    let keys = if query.by.is_empty() {
-        None
-    } else {
-        match group_keys(table, schema, &query.by, query.keyed)? {
-            Some(keys) => Some(keys),
-            None => return Ok(None),
-        }
-    };
-    if let (Some((sort, top)), Some(keys)) = (order, &keys) {
+    if let Some((sort, top)) = order {
+        let Some(keys) = group_keys(frame, schema, &query.by, query.keyed)? else {
+            return Ok(None);
+        };
         return top_k(
             frame,
             &evaluator,
-            keys,
+            &keys,
             &query.by,
             query.keyed,
             sort,
@@ -127,18 +122,20 @@ pub(crate) fn aggregate(
         };
         aggregations.push(aggregation);
     }
-    let grouping = match &keys {
-        // A query without `by` has one group, which needs no row codes.
-        None => whole(height, &aggregations),
-        Some(keys) => {
-            let Some((codes, radix)) = row_codes(keys, height) else {
-                return Ok(None);
-            };
-            // With nearly one group per row, every per-row and per-group buffer is as large as
-            // a column of the input, so each is released as soon as the next step no longer
-            // needs it.
-            group(&codes, radix, &aggregations, None)
-        }
+    let grouping = if query.by.is_empty() {
+        // One group needs no row codes.
+        whole(height, &aggregations)
+    } else {
+        let Some(keys) = group_keys(frame, schema, &query.by, query.keyed)? else {
+            return Ok(None);
+        };
+        let Some((codes, radix)) = row_codes(&keys, height) else {
+            return Ok(None);
+        };
+        drop(keys);
+        // With nearly one group per row, every per-row and per-group buffer is as large as a
+        // column of the input, so each is released as soon as the next step no longer needs it.
+        group(&codes, radix, &aggregations, None)
     };
     let order = output_order(&grouping, query.keyed, height);
     let first_rows: Vec<u32> = order
@@ -202,23 +199,21 @@ enum DigitSource {
         values: Bitmap,
         validity: Option<Bitmap>,
     },
-    /// A character column's [`StringCodes`], with `ranks[code]` the digit of each code when the
-    /// digits must follow the strings' order, as `keyby`'s do.
-    Strings {
-        codes: Arc<StringCodes>,
-        ranks: Option<Vec<u32>>,
-    },
+    /// The digits themselves, in the order of the values: what a date or double column is coded
+    /// as, and a character column when the output is ordered by key.
+    Coded(Vec<u64>),
+    /// The digits themselves, in no order: what a character column is coded as otherwise.
+    Numbered(Vec<u32>),
 }
 
-/// The grouping columns as digits, or `None` when a group is computed, is a double or a string
-/// without [`StringCodes`].
+/// The grouping columns as digits, or `None` when a group is computed or has a type without a
+/// coding.
 fn group_keys(
-    table: &Table,
+    frame: &DataFrame,
     schema: &Schema,
     by: &[(PlSmallStr, Expr)],
     keyed: bool,
 ) -> Result<Option<Keys>> {
-    let frame = table.frame();
     let mut digits = Vec::with_capacity(by.len());
     for (_, expr) in by {
         let Expr::Column(name) = expr else {
@@ -270,32 +265,32 @@ fn group_keys(
                     radix: 3,
                 }
             }
-            Some(ColumnType::Character) => {
-                let Some(codes) = table.string_codes(name) else {
+            // `keyby` places `NaN` after every number, and its code is before them.
+            Some(ColumnType::Double) if keyed => return Ok(None),
+            Some(ColumnType::Character) if !keyed => {
+                let Some((numbers, distinct)) = numbered(column)? else {
                     return Ok(None);
                 };
-                // Only the distinct strings are sorted, which is what keeps this cheaper than
-                // hashing every row's string.
-                let ranks = if keyed {
-                    let strings = column.as_materialized_series().str()?;
-                    let mut order: Vec<u32> = (1..=codes.first_rows.len() as u32).collect();
-                    order.sort_unstable_by_key(|code| {
-                        strings.get(codes.first_rows[*code as usize - 1] as usize)
-                    });
-                    let mut ranks = vec![0; codes.first_rows.len() + 1];
-                    for (rank, code) in order.into_iter().enumerate() {
-                        ranks[code as usize] = rank as u32 + 1;
-                    }
-                    Some(ranks)
-                } else {
-                    None
+                Digit {
+                    source: DigitSource::Numbered(numbers),
+                    radix: u64::from(distinct),
+                }
+            }
+            Some(
+                ColumnType::Character
+                | ColumnType::Date
+                | ColumnType::Datetime
+                | ColumnType::Double,
+            ) => {
+                let Some(coded) = order_digits(column, false)? else {
+                    return Ok(None);
+                };
+                let Some(radix) = coded.top.checked_add(1) else {
+                    return Ok(None);
                 };
                 Digit {
-                    radix: codes.first_rows.len() as u64 + 1,
-                    source: DigitSource::Strings {
-                        codes: Arc::clone(codes),
-                        ranks,
-                    },
+                    source: DigitSource::Coded(coded.codes),
+                    radix,
                 }
             }
             _ => return Ok(None),
@@ -323,14 +318,7 @@ fn row_codes(keys: &Keys, height: usize) -> Option<(Vec<u64>, u64)> {
             Some(product) => product,
             None => fits(rank(&mut codes))?,
         };
-        let chunk =
-            PARALLEL_ROWS.max(height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
-        THREAD_POOL.install(|| {
-            codes
-                .par_chunks_mut(chunk)
-                .enumerate()
-                .for_each(|(index, out)| append_digit(out, index * chunk, digit));
-        });
+        update_chunks(&mut codes, |start, out| append_digit(out, start, digit));
     }
     Some((codes, radix))
 }
@@ -343,27 +331,17 @@ fn rank(codes: &mut [u64]) -> u64 {
     if height == 0 {
         return 0;
     }
-    let mut pairs: Vec<u128> = THREAD_POOL.install(|| {
-        codes
-            .par_iter()
-            .enumerate()
-            .map(|(row, code)| (u128::from(*code) << 32) | row as u128)
-            .collect()
+    let mut pairs: Vec<u128> = fill(height, |start, out| {
+        for (offset, slot) in out.iter_mut().enumerate() {
+            let row = start + offset;
+            slot.write((u128::from(codes[row]) << 32) | row as u128);
+        }
     });
-    THREAD_POOL.install(|| pairs.par_sort_unstable());
+    sort(&mut pairs);
     let code_at = |position: usize| (pairs[position] >> 32) as u64;
-    let chunk = PARALLEL_ROWS.max(height.div_ceil(THREAD_POOL.current_num_threads().max(1) * 4));
-    let chunks = height.div_ceil(chunk);
-    let changes: Vec<u64> = THREAD_POOL.install(|| {
-        (0..chunks)
-            .into_par_iter()
-            .map(|index| {
-                let positions = (index * chunk).max(1)..((index + 1) * chunk).min(height);
-                positions
-                    .filter(|position| code_at(*position) != code_at(position - 1))
-                    .count() as u64
-            })
-            .collect()
+    let begins = |position: usize| position > 0 && code_at(position) != code_at(position - 1);
+    let changes: Vec<u64> = chunks(height, |positions| {
+        positions.filter(|position| begins(*position)).count() as u64
     });
     let firsts: Vec<u64> = changes
         .iter()
@@ -375,20 +353,15 @@ fn rank(codes: &mut [u64]) -> u64 {
         .collect();
     let distinct = firsts.last().copied().unwrap_or(0) + changes.last().copied().unwrap_or(0) + 1;
     let out = Shared(codes.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        (0..chunks).into_par_iter().for_each(|index| {
-            let mut rank = firsts[index];
-            #[allow(clippy::needless_range_loop)]
-            for position in index * chunk..((index + 1) * chunk).min(height) {
-                if position > 0 && code_at(position) != code_at(position - 1) {
-                    rank += 1;
-                }
-                let row = pairs[position] as u32 as usize;
-                // SAFETY: the pairs hold every row exactly once, so each row is written by one
-                // position only.
-                unsafe { out.write(row, rank) };
-            }
-        });
+    chunks(height, |positions| {
+        let mut rank = firsts[positions.start / CHUNK_ROWS];
+        for position in positions {
+            rank += u64::from(begins(position));
+            let row = pairs[position] as u32 as usize;
+            // SAFETY: the pairs hold every row exactly once, so each row is written by one
+            // position only.
+            unsafe { out.write(row, rank) };
+        }
     });
     distinct
 }
@@ -423,14 +396,9 @@ fn append_digit(out: &mut [u64], start: usize, digit: &Digit) {
                 u64::from(values.get_bit(row)) + 1
             });
         }
-        DigitSource::Strings { codes, ranks } => {
-            let codes = &codes.codes;
-            match ranks {
-                Some(ranks) => append_digits(out, start, radix, &None, |row| {
-                    u64::from(ranks[codes[row] as usize])
-                }),
-                None => append_digits(out, start, radix, &None, |row| u64::from(codes[row])),
-            }
+        DigitSource::Coded(codes) => append_digits(out, start, radix, &None, |row| codes[row]),
+        DigitSource::Numbered(numbers) => {
+            append_digits(out, start, radix, &None, |row| u64::from(numbers[row]));
         }
     }
 }
@@ -707,14 +675,6 @@ fn dense_by_code(
     }
 }
 
-fn hash(code: u64) -> u64 {
-    // splitmix64's finalizer: cheap, and every input bit affects every output bit.
-    let mut value = code.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
-}
-
 fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) -> Grouping {
     let height = codes.len();
     let threads = THREAD_POOL.current_num_threads().max(1);
@@ -728,7 +688,7 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
         if bits == 0 {
             0
         } else {
-            (hash(code) >> (64 - bits)) as usize
+            (mix(code) >> (64 - bits)) as usize
         }
     };
     let chunks = if height < PARALLEL_ROWS {
@@ -741,17 +701,12 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
 
     // Count each chunk's rows per partition, then lay partitions out one after another, each
     // holding its chunks in order, so a partition lists its rows in ascending order.
-    let counts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        (0..chunks)
-            .into_par_iter()
-            .map(|chunk| {
-                let mut counts = vec![0u32; partitions];
-                for code in &codes[range(chunk)] {
-                    counts[partition_of(*code)] += 1;
-                }
-                counts
-            })
-            .collect()
+    let counts: Vec<Vec<u32>> = tasks(height, chunks, |chunk| {
+        let mut counts = vec![0u32; partitions];
+        for code in &codes[range(chunk)] {
+            counts[partition_of(*code)] += 1;
+        }
+        counts
     });
     let mut offsets = vec![vec![0usize; partitions]; chunks];
     let mut bounds = Vec::with_capacity(partitions + 1);
@@ -768,25 +723,20 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
     let mut row_codes: Vec<u64> = Vec::with_capacity(height);
     let rows_out = Shared(rows.as_mut_ptr());
     let codes_out = Shared(row_codes.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        offsets
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(chunk, mut cursor)| {
-                for row in range(chunk) {
-                    let code = codes[row];
-                    let partition = partition_of(code);
-                    let position = cursor[partition];
-                    cursor[partition] += 1;
-                    // SAFETY: the offsets give every (chunk, partition) pair its own range of
-                    // positions, sized by the counts, so every position below `height` is written
-                    // exactly once.
-                    unsafe {
-                        rows_out.write(position, row as u32);
-                        codes_out.write(position, code);
-                    }
-                }
-            });
+    tasks(height, chunks, |chunk| {
+        let mut cursor = offsets[chunk].clone();
+        for row in range(chunk) {
+            let code = codes[row];
+            let partition = partition_of(code);
+            let position = cursor[partition];
+            cursor[partition] += 1;
+            // SAFETY: the offsets give every (chunk, partition) pair its own range of positions,
+            // sized by the counts, so every position below `height` is written exactly once.
+            unsafe {
+                rows_out.write(position, row as u32);
+                codes_out.write(position, code);
+            }
+        }
     });
     // SAFETY: the scatter above wrote every position in `0..height`.
     unsafe {
@@ -794,31 +744,26 @@ fn hashed(codes: &[u64], aggregations: &[Aggregation], top: Option<&Ranking>) ->
         row_codes.set_len(height);
     }
 
-    let parts: Vec<(Vec<u32>, Vec<u64>, Vec<State>)> = THREAD_POOL.install(|| {
-        (0..partitions)
-            .into_par_iter()
-            .map(|partition| {
-                let span = bounds[partition]..bounds[partition + 1];
-                let rows = &rows[span.clone()];
-                let codes = &row_codes[span];
-                let (slots, first_rows, slot_codes) = number_groups(codes, rows);
-                let mut states: Vec<State> = aggregations
-                    .iter()
-                    .map(|aggregation| State::new(aggregation, first_rows.len(), top))
-                    .collect();
-                for (aggregation, state) in aggregations.iter().zip(&mut states) {
-                    update(
-                        state,
-                        aggregation,
-                        top,
-                        rows.len(),
-                        |index| rows[index] as usize,
-                        |index| slots[index] as usize,
-                    );
-                }
-                (first_rows, slot_codes, states)
-            })
-            .collect()
+    let parts: Vec<(Vec<u32>, Vec<u64>, Vec<State>)> = tasks(height, partitions, |partition| {
+        let span = bounds[partition]..bounds[partition + 1];
+        let rows = &rows[span.clone()];
+        let codes = &row_codes[span];
+        let (slots, first_rows, slot_codes) = number_groups(codes, rows);
+        let mut states: Vec<State> = aggregations
+            .iter()
+            .map(|aggregation| State::new(aggregation, first_rows.len(), top))
+            .collect();
+        for (aggregation, state) in aggregations.iter().zip(&mut states) {
+            update(
+                state,
+                aggregation,
+                top,
+                rows.len(),
+                |index| rows[index] as usize,
+                |index| slots[index] as usize,
+            );
+        }
+        (first_rows, slot_codes, states)
     });
     drop(rows);
     drop(row_codes);
@@ -857,7 +802,7 @@ fn number_groups(codes: &[u64], rows: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<u64>) 
     let mut first_rows = Vec::new();
     let mut slot_codes = Vec::new();
     for (code, row) in codes.iter().zip(rows) {
-        let mut position = hash(*code) as usize & mask;
+        let mut position = mix(*code) as usize & mask;
         let slot = loop {
             let entry = &mut table[position];
             if entry.0 == *code {
@@ -906,34 +851,12 @@ fn output_order(grouping: &Grouping, keyed: bool, height: usize) -> Vec<u32> {
             unsafe { marks_out.write(first_rows[slot] as usize, slot as u32) };
         }
     };
-    if groups < PARALLEL_ROWS {
-        write(0..groups);
-    } else {
-        THREAD_POOL.install(|| {
-            (0..groups.div_ceil(PARALLEL_ROWS))
-                .into_par_iter()
-                .for_each(|chunk| {
-                    write(chunk * PARALLEL_ROWS..((chunk + 1) * PARALLEL_ROWS).min(groups));
-                });
-        });
-    }
-    let parts: Vec<Vec<u32>> = THREAD_POOL.install(|| {
-        marks
-            .par_chunks(PARALLEL_ROWS)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .copied()
-                    .filter(|slot| *slot != NO_ROW)
-                    .collect()
-            })
-            .collect()
-    });
-    let mut order = Vec::with_capacity(groups);
-    for part in parts {
-        order.extend(part);
-    }
-    order
+    chunks(groups, write);
+    chunks(height, |rows| {
+        let marked = marks[rows].iter().copied();
+        marked.filter(|slot| *slot != NO_ROW).collect::<Vec<u32>>()
+    })
+    .concat()
 }
 
 fn sort_by_key<K: Ord + Send>(slots: &mut [u32], key: impl Fn(&u32) -> K + Sync + Send) {
@@ -1026,6 +949,8 @@ enum Function {
     Var,
     Sd,
     Median,
+    /// The distinct values, of an input that numbers its values.
+    Distinct,
     Correlation,
     /// The best rows of each group under a [`Ranking`].
     Top,
@@ -1053,6 +978,12 @@ enum Input {
 
 impl Aggregation {
     fn of(expr: &Expr, evaluator: &Evaluator, height: usize) -> Option<Aggregation> {
+        // `sum(5)` is 5: a constant is one value, not one per row, which the plan computes.
+        let varies = |arg: &Expr| {
+            let mut columns = Vec::new();
+            column_references(arg, &mut columns);
+            !columns.is_empty()
+        };
         let (function, arg, na_rm) = match expr {
             Expr::Count => {
                 return Some(Aggregation {
@@ -1065,8 +996,8 @@ impl Aggregation {
                 function,
                 arg,
                 na_rm,
-            } => (*function, arg, *na_rm),
-            Expr::Correlation(x, y) => {
+            } if varies(arg) => (*function, arg, *na_rm),
+            Expr::Correlation(x, y) if varies(x) && varies(y) => {
                 let (
                     Vector::Double {
                         values: x,
@@ -1103,8 +1034,32 @@ impl Aggregation {
             Aggregate::First => Function::First,
             Aggregate::Last => Function::Last,
             Aggregate::Length => Function::Count,
-            // Counting the values that are not missing, or the distinct ones, is left to Polars.
-            Aggregate::Count | Aggregate::NUnique => return None,
+            Aggregate::Count => {
+                let present = Expr::Unary(
+                    UnaryOp::Not,
+                    Box::new(Expr::Unary(UnaryOp::IsNa, arg.clone())),
+                );
+                let present = evaluator.eval(&present)?.cast(ColumnType::Integer)?;
+                let Vector::Integer { values, validity } = present.into_vector(height)? else {
+                    return None;
+                };
+                return Some(Aggregation {
+                    function: Function::Sum,
+                    input: Input::Integer { values, validity },
+                    na_rm: false,
+                });
+            }
+            Aggregate::NUnique if na_rm => return None,
+            Aggregate::NUnique => {
+                return Some(Aggregation {
+                    function: Function::Distinct,
+                    input: Input::Double {
+                        values: distinct_numbers(evaluator, arg, height)?,
+                        validity: None,
+                    },
+                    na_rm: false,
+                });
+            }
             Aggregate::Median => Function::Median,
             Aggregate::Sd => Function::Sd,
             Aggregate::Var => Function::Var,
@@ -1161,6 +1116,32 @@ impl Aggregation {
             na_rm,
         })
     }
+}
+
+/// Each row's value of `arg` as its number among the distinct values. `None` for a type that is not
+/// coded, and for many rows, where the plan's hash set per group beats sorting each group's numbers.
+fn distinct_numbers(evaluator: &Evaluator, arg: &Expr, height: usize) -> Option<Buffer<f64>> {
+    if height >= PARALLEL_ROWS {
+        return None;
+    }
+    let column = match arg {
+        Expr::Column(name) => evaluator.frame.column(name).ok()?.clone(),
+        _ => {
+            let vector = evaluator.eval(arg)?.into_vector(height)?;
+            vector.into_column(PlSmallStr::EMPTY)
+        }
+    };
+    let (numbers, _) = numbered(&column).ok()??;
+    Some(fill_rows(height, |row| f64::from(numbers[row])).into())
+}
+
+/// The column's values numbered, equal values sharing a number below the returned count.
+fn numbered(column: &Column) -> Result<Option<(Vec<u32>, u32)>> {
+    Ok(key_column(column)?.map(|values| {
+        let columns = [values];
+        let (numbers, index) = number(&columns, column.len());
+        (numbers, index.distinct)
+    }))
 }
 
 /// An aggregate's argument evaluated as doubles.
@@ -1265,7 +1246,7 @@ impl State {
                 moments: vec![Moments::default(); slots],
                 missing: Flags::new(slots),
             },
-            Function::Median => State::Values {
+            Function::Median | Function::Distinct => State::Values {
                 slots,
                 runs: Vec::new(),
                 missing: Flags::new(slots),
@@ -2007,38 +1988,34 @@ fn finish(aggregation: &Aggregation, state: &State, order: &[u32]) -> Vector {
                     validity: Some(Bitmap::new_zeroed(groups)),
                 };
             };
-            // A counting sort puts each group's values together, and the groups' medians are then
-            // selected in place, in parallel.
+            // A counting sort puts each group's values together, and each group is then selected or
+            // sorted in place.
             let (starts, mut sorted) = sort_by_slot(runs, *slots, values);
-            let mut groups: Vec<&mut [f64]> = Vec::with_capacity(*slots);
-            let mut rest = sorted.as_mut_slice();
-            for slot in 0..*slots {
-                let (group, tail) = rest.split_at_mut(starts[slot + 1] - starts[slot]);
-                groups.push(group);
-                rest = tail;
+            if aggregation.function == Function::Distinct {
+                let distinct = by_group(&mut sorted, &starts, |_, group| {
+                    group.sort_unstable_by(f64::total_cmp);
+                    group.chunk_by(|left, right| left == right).count() as i32
+                });
+                return Vector::Integer {
+                    values: Buffer::from(gather_slots(order, |slot| distinct[slot])),
+                    validity: None,
+                };
             }
-            let by_slot: Vec<Option<f64>> = THREAD_POOL.install(|| {
-                groups
-                    .into_par_iter()
-                    .enumerate()
-                    .map(|(slot, group)| {
-                        if missing.get(slot) || group.is_empty() {
-                            return None;
-                        }
-                        let (middle, even) = (group.len() / 2, group.len() % 2 == 0);
-                        let (below, upper, _) =
-                            group.select_nth_unstable_by(middle, f64::total_cmp);
-                        let upper = *upper;
-                        Some(if even {
-                            let lower = below.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                            (lower + upper) / 2.0
-                        } else {
-                            upper
-                        })
-                    })
-                    .collect()
+            let medians = by_group(&mut sorted, &starts, |slot, group| {
+                if missing.get(slot) || group.is_empty() {
+                    return None;
+                }
+                let (middle, even) = (group.len() / 2, group.len() % 2 == 0);
+                let (below, upper, _) = group.select_nth_unstable_by(middle, f64::total_cmp);
+                let upper = *upper;
+                Some(if even {
+                    let lower = below.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    (lower + upper) / 2.0
+                } else {
+                    upper
+                })
             });
-            let medians = gather_slots(order, |slot| by_slot[slot]);
+            let medians = gather_slots(order, |slot| medians[slot]);
             let validity: Bitmap = medians.iter().map(Option::is_some).collect();
             Vector::Double {
                 values: Buffer::from(
@@ -2057,6 +2034,31 @@ fn finish(aggregation: &Aggregation, state: &State, order: &[u32]) -> Vector {
     }
 }
 
+/// What `run` gives for each group of `sorted`, whose groups begin at `starts`, in parallel when
+/// the values are many.
+fn by_group<R: Send>(
+    sorted: &mut [f64],
+    starts: &[usize],
+    run: impl Fn(usize, &mut [f64]) -> R + Sync,
+) -> Vec<R> {
+    let total = sorted.len();
+    let mut groups = Vec::with_capacity(starts.len());
+    let mut rest = sorted;
+    for bounds in starts.windows(2) {
+        let (group, tail) = rest.split_at_mut(bounds[1] - bounds[0]);
+        groups.push(group);
+        rest = tail;
+    }
+    if total < PARALLEL_ROWS {
+        let groups = groups.into_iter().enumerate();
+        return groups.map(|(slot, group)| run(slot, group)).collect();
+    }
+    THREAD_POOL.install(|| {
+        let groups = groups.into_par_iter().enumerate();
+        groups.map(|(slot, group)| run(slot, group)).collect()
+    })
+}
+
 /// Counting-sorts the `values` of `(row, slot)` entries, given as lists in row order, by slot,
 /// keeping their order within a slot. Returns the sorted values and where each slot's run starts,
 /// with the total length appended.
@@ -2072,7 +2074,8 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
     };
     // A part is `piece` consecutive entries, which may span several runs: a hashed grouping
     // gives a run per partition, and a histogram per run would cost the slot count each time.
-    let mut parts: Vec<Vec<&[(u32, u32)]>> = vec![Vec::new()];
+    type Part<'a> = Vec<&'a [(u32, u32)]>;
+    let mut parts: Vec<Part> = vec![Part::new()];
     let mut filled = 0;
     for run in runs {
         let mut rest = run.as_slice();
@@ -2084,22 +2087,17 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
             filled += taken.len();
             rest = left;
             if filled == piece {
-                parts.push(Vec::new());
+                parts.push(Part::new());
                 filled = 0;
             }
         }
     }
-    let mut next: Vec<Vec<usize>> = THREAD_POOL.install(|| {
-        parts
-            .par_iter()
-            .map(|part| {
-                let mut counts = vec![0usize; slots];
-                for (_, slot) in part.iter().copied().flatten() {
-                    counts[*slot as usize] += 1;
-                }
-                counts
-            })
-            .collect()
+    let mut next: Vec<Vec<usize>> = tasks(total, parts.len(), |part| {
+        let mut counts = vec![0usize; slots];
+        for (_, slot) in parts[part].iter().copied().flatten() {
+            counts[*slot as usize] += 1;
+        }
+        counts
     });
     let mut starts = Vec::with_capacity(slots + 1);
     let mut position = 0;
@@ -2114,20 +2112,20 @@ fn sort_by_slot(runs: &[Vec<(u32, u32)>], slots: usize, values: &[f64]) -> (Vec<
     starts.push(position);
     let mut sorted: Vec<f64> = Vec::with_capacity(total);
     let target = Shared(sorted.as_mut_ptr());
-    THREAD_POOL.install(|| {
-        parts
-            .par_iter()
-            .zip(next.par_iter_mut())
-            .for_each(|(part, next)| {
-                for (row, slot) in part.iter().copied().flatten() {
-                    let position = &mut next[*slot as usize];
-                    // SAFETY: the parts' offsets for a slot are disjoint runs inside that slot's
-                    // run, and the runs cover `0..total` exactly once.
-                    unsafe { target.write(*position, values[*row as usize]) };
-                    *position += 1;
-                }
-            });
-    });
+    let scatter = |(part, next): (&Part, &mut Vec<usize>)| {
+        for (row, slot) in part.iter().copied().flatten() {
+            let position = &mut next[*slot as usize];
+            // SAFETY: the parts' offsets for a slot are disjoint runs inside that slot's run, and
+            // the runs cover `0..total` exactly once.
+            unsafe { target.write(*position, values[*row as usize]) };
+            *position += 1;
+        }
+    };
+    if parts.len() == 1 {
+        parts.iter().zip(&mut next).for_each(scatter);
+    } else {
+        THREAD_POOL.install(|| parts.par_iter().zip(&mut next).for_each(scatter));
+    }
     // SAFETY: the scatter wrote every element in `0..total`.
     unsafe { sorted.set_len(total) };
     (starts, sorted)

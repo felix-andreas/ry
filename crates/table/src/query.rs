@@ -15,14 +15,15 @@ use {
         factor::{self, Levels},
         group, join,
         kernel::{Evaluator, Vector, integer_divide, modulo, scatter, scatters, selected_rows},
+        ops::{gather_frame, order_rows},
     },
     polars::prelude::{
-        AnyValue, AsOfOptions, AsofStrategy, ChunkAgg, Column, DataFrame, DataType, Duration,
-        ExplodeOptions, Expr as PolarsExpr, Field, Float64Chunked, Int32Chunked, IntoColumn,
-        IntoLazy, JoinType, LazyFrame, MaintainOrderJoin, NULL, NamedFrom, PlSmallStr, RoundMode,
-        Scalar, Series, SortMultipleOptions, StringChunked, StrptimeOptions, TimeUnit, TimeZone,
-        UnionArgs, by_name, coalesce, col, concat, concat_str, int_range, len, lit, pearson_corr,
-        when,
+        AnyValue, AsOfOptions, AsofStrategy, ChunkAgg, ChunkFull, Column, DataFrame, DataType,
+        Duration, ExplodeOptions, Expr as PolarsExpr, Field, Float64Chunked, Int32Chunked,
+        IntoColumn, IntoLazy, JoinType, LazyFrame, MaintainOrderJoin, NULL, NamedFrom, PlSmallStr,
+        RoundMode, Scalar, Series, SortMultipleOptions, StringChunked, StrptimeOptions, TimeUnit,
+        TimeZone, UnionArgs, by_name, coalesce, col, concat, concat_str, int_range, len, lit,
+        pearson_corr, when,
     },
     polars_arrow::bitmap::{Bitmap, MutableBitmap},
     std::{collections::HashSet, fmt, sync::Arc},
@@ -797,11 +798,33 @@ fn run(
             Rows::Positions(positions) => positions.is_sorted(),
             Rows::Order(_) | Rows::Join(_) => false,
         };
-    let kernel = if kernels {
-        group::aggregate(table, &schema, &query)?
-    } else {
-        None
-    };
+    let mut kernel = None;
+    if kernels {
+        kernel = match group::aggregate(table, &schema, &query)? {
+            Some(frame) => Some(frame),
+            None => computed_columns(table, &schema, &query)?,
+        };
+        let whole_rows = matches!(query.select, Select::All);
+        if kernel.is_none()
+            && (query.by.is_empty() || !whole_rows)
+            && let Some(rows) = selected(table, &schema, &query.rows)?
+        {
+            if !whole_rows {
+                let subset = gather_frame(&referenced(table.frame(), &query)?, &rows)?;
+                let query = Query {
+                    rows: Rows::All,
+                    ..query
+                };
+                return run(
+                    &mut Table::from_normalized(subset),
+                    query,
+                    kernels,
+                    warnings,
+                );
+            }
+            kernel = Some(gather_frame(table.frame(), &rows)?);
+        }
+    }
     let frame = match kernel {
         Some(frame) => frame,
         None => match staged(table, &schema, &query)? {
@@ -823,6 +846,119 @@ fn run(
         result = result.with_key(table.key().to_vec());
     }
     Ok(Output::Table(result))
+}
+
+/// The rows a filter, an order or positions select, in their order, or `None` when the kernels do
+/// not cover them and the plan has to select them.
+fn selected(table: &Table, schema: &Schema, rows: &Rows) -> Result<Option<Vec<u32>>> {
+    let (frame, height) = (table.frame(), table.height());
+    let evaluator = Evaluator {
+        frame,
+        schema,
+        rows: None,
+    };
+    match rows {
+        Rows::All | Rows::Join(_) => Ok(None),
+        Rows::Filter(filter) => {
+            expect_logical(Typer { schema }.expr(filter)?, "a row filter")?;
+            let filter = evaluator.eval(filter);
+            Ok(filter.and_then(|filter| selected_rows(filter, height)))
+        }
+        Rows::Order(keys) => {
+            let mut by = Vec::with_capacity(keys.len());
+            for key in keys {
+                Typer { schema }.expr(&key.expr)?;
+                let column = match &key.expr {
+                    Expr::Column(name) => frame.column(name)?.clone(),
+                    expr => {
+                        let mut names = HashSet::new();
+                        column_references(expr, &mut names);
+                        let value = evaluator.eval(expr);
+                        let vector = value.and_then(|value| value.into_vector(height));
+                        // A constant has one value, not one per row, which is the plan's to
+                        // report.
+                        let Some(vector) = vector.filter(|_| !names.is_empty()) else {
+                            return Ok(None);
+                        };
+                        vector.into_column(PlSmallStr::EMPTY)
+                    }
+                };
+                by.push((column, key.descending));
+            }
+            order_rows(&by, height)
+        }
+        // A position past the end is the plan's to report.
+        Rows::Positions(positions) => Ok(positions
+            .iter()
+            .all(|row| (*row as usize) < height)
+            .then(|| positions.clone())),
+    }
+}
+
+/// The columns `j` and `by` read, so that a query gathers only those of the rows it selects. A
+/// query that reads none keeps one, which carries the number of rows.
+fn referenced(frame: &DataFrame, query: &Query) -> Result<DataFrame> {
+    let mut names = HashSet::new();
+    match &query.select {
+        Select::Columns(columns) => {
+            for (_, expr) in columns {
+                column_references(expr, &mut names);
+            }
+        }
+        Select::Value(expr) => column_references(expr, &mut names),
+        Select::All | Select::Assign(_) => return Ok(frame.clone()),
+    }
+    for (_, expr) in &query.by {
+        column_references(expr, &mut names);
+    }
+    if names.is_empty() {
+        names.extend(frame.columns().first().map(|column| column.name().clone()));
+    }
+    let columns = frame.columns().iter();
+    let columns = columns.filter(|column| names.contains(column.name()));
+    Ok(DataFrame::new(frame.height(), columns.cloned().collect())?)
+}
+
+/// The columns of a query over every row that computes them row by row, or `None` when an output
+/// is outside what the kernels cover, or when all of them collapse, which gives one row.
+fn computed_columns(table: &Table, schema: &Schema, query: &Query) -> Result<Option<DataFrame>> {
+    let (frame, height) = (table.frame(), table.height());
+    if !query.by.is_empty() || !matches!(query.rows, Rows::All) {
+        return Ok(None);
+    }
+    let value = PlSmallStr::from_static("V1");
+    let outputs: Vec<(&PlSmallStr, &Expr)> = match &query.select {
+        Select::Columns(columns) => columns.iter().map(|(name, expr)| (name, expr)).collect(),
+        Select::Value(expr) => vec![(&value, expr)],
+        Select::All | Select::Assign(_) => return Ok(None),
+    };
+    let names: HashSet<&PlSmallStr> = outputs.iter().map(|(name, _)| *name).collect();
+    if names.len() != outputs.len() || outputs.iter().all(|(_, expr)| collapses(expr)) {
+        return Ok(None);
+    }
+    let evaluator = Evaluator {
+        frame,
+        schema,
+        rows: None,
+    };
+    let mut columns = Vec::with_capacity(outputs.len());
+    for (name, expr) in outputs {
+        Typer { schema }.expr(expr)?;
+        columns.push(match expr {
+            Expr::Column(source) => frame.column(source)?.clone().with_name(name.clone()),
+            Expr::Character(text) => {
+                StringChunked::full(name.clone(), text.as_str(), height).into_column()
+            }
+            _ => {
+                let value = evaluator.eval(expr);
+                let Some(vector) = value.and_then(|value| value.into_vector(height)) else {
+                    return Ok(None);
+                };
+                vector.into_column(name.clone())
+            }
+        });
+    }
+    Ok(Some(DataFrame::new(height, columns)?))
 }
 
 /// `j` and `by` can name either side of a join by prefix: `x.t` is `x`'s own `t`, even where the
@@ -1656,6 +1792,9 @@ fn rows(
                 exprs.push(value);
                 descending.push(key.descending);
             }
+            // The planner removes a sort whose order it judges unobserved, and it misjudges a
+            // selected `ifelse` between two literals, which then lists its rows unsorted.
+            let plan = plan.with_check_order(false);
             let options = SortMultipleOptions::default()
                 .with_order_descending_multi(descending)
                 .with_nulls_last(true)

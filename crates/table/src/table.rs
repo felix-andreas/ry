@@ -18,6 +18,7 @@ pub mod io;
 mod join;
 mod kernel;
 pub mod lazy;
+mod numbering;
 pub mod ops;
 pub mod query;
 
@@ -39,8 +40,6 @@ use {
 pub enum Error {
     #[error("the frame has no column `{0}`")]
     NoColumn(String),
-    #[error("the string codes given for column `{0}` do not fit it")]
-    InvalidStringCodes(String),
     #[error("column `{name}` has {found} rows, but the frame has {expected}")]
     Length {
         name: String,
@@ -264,21 +263,9 @@ pub struct Table {
     frame: DataFrame,
     /// The columns the table is sorted by, as `setkey` leaves it. Keyed joins use it.
     key: Vec<PlSmallStr>,
-    /// Character columns whose rows are already numbered by distinct string, so grouping by them
-    /// reads an integer per row instead of hashing strings.
-    string_codes: Vec<(PlSmallStr, Arc<StringCodes>)>,
     /// The columns an equality filter has selected rows of since they last changed, and how the
     /// next such filter finds its rows.
     equality_filters: Vec<(PlSmallStr, EqualityFilter)>,
-}
-
-/// A character column's rows numbered by distinct string: `codes[row]` is 0 for `NA` and
-/// otherwise one more than the order in which that string first appears.
-#[derive(Debug)]
-pub struct StringCodes {
-    pub(crate) codes: Vec<u32>,
-    /// The first row of each distinct string, indexed by its code minus one.
-    pub(crate) first_rows: Vec<u32>,
 }
 
 /// How an equality filter on one column finds its rows.
@@ -318,7 +305,6 @@ impl Table {
         Ok(Table {
             frame: DataFrame::new(height, columns)?,
             key: Vec::new(),
-            string_codes: Vec::new(),
             equality_filters: Vec::new(),
         })
     }
@@ -341,7 +327,6 @@ impl Table {
         Ok(Table {
             frame: DataFrame::new(height, converted)?,
             key: Vec::new(),
-            string_codes: Vec::new(),
             equality_filters: Vec::new(),
         })
     }
@@ -482,18 +467,16 @@ impl Table {
         sorted.rechunk_mut_par();
         self.frame = sorted;
         self.key = columns.iter().copied().map(PlSmallStr::from).collect();
-        self.string_codes.clear();
         self.equality_filters.clear();
         Ok(())
     }
 
     /// Records that the column `name` changed: a key that includes it no longer holds, and
-    /// neither do its string codes or its row index.
+    /// neither does its row index.
     fn forget_column(&mut self, name: &str) {
         if self.key.iter().any(|column| column == name) {
             self.key.clear();
         }
-        self.string_codes.retain(|(column, _)| column != name);
         self.equality_filters.retain(|(column, _)| column != name);
     }
 
@@ -526,46 +509,6 @@ impl Table {
         }
     }
 
-    /// Numbers the rows of the character column `name` by distinct string, as
-    /// [`StringCodes`] describes. A caller that already knows which rows hold the same string,
-    /// as R's interned strings tell the bridge for free, saves every grouping by the column a
-    /// pass that hashes the strings. Rows with equal codes must hold equal strings.
-    pub fn set_string_codes(
-        &mut self,
-        name: &str,
-        codes: Vec<u32>,
-        first_rows: Vec<u32>,
-    ) -> Result<()> {
-        let column = self
-            .frame
-            .column(name)
-            .map_err(|_| Error::NoColumn(name.to_string()))?;
-        let valid = column.dtype() == &DataType::String
-            && codes.len() == self.frame.height()
-            && codes
-                .iter()
-                .all(|code| (*code as usize) <= first_rows.len())
-            && first_rows
-                .iter()
-                .all(|row| (*row as usize) < self.frame.height());
-        if !valid {
-            return Err(Error::InvalidStringCodes(name.to_string()));
-        }
-        self.string_codes.retain(|(column, _)| column != name);
-        self.string_codes.push((
-            PlSmallStr::from(name),
-            Arc::new(StringCodes { codes, first_rows }),
-        ));
-        Ok(())
-    }
-
-    pub(crate) fn string_codes(&self, name: &str) -> Option<&Arc<StringCodes>> {
-        self.string_codes
-            .iter()
-            .find(|(column, _)| column == name)
-            .map(|(_, codes)| codes)
-    }
-
     /// Wraps a frame whose columns already hold R dtypes, such as one gathered from other tables'
     /// columns, without [`Table::new`]'s scan of every integer column for `i32::MIN`.
     pub(crate) fn from_normalized(mut frame: DataFrame) -> Table {
@@ -573,7 +516,6 @@ impl Table {
         Table {
             frame,
             key: Vec::new(),
-            string_codes: Vec::new(),
             equality_filters: Vec::new(),
         }
     }

@@ -16,6 +16,17 @@ description: Release announcements and project news
   is `TRUE`, as in GNU R.
 - **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
   `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+- **`ifelse()` between two literals keeps the order of a sorted query.**
+  `DT[order(-x), .(large = ifelse(x > 3L, 1L, 0L))]` gave the column in the order of the unsorted
+  rows. A join on a factor, a string and a comparison (`on = .(f, s, v <= w)`) stopped with "cannot
+  cast extension types to String".
+- **Operations on small DataFrames take microseconds.** On 500 rows, a filter, a sort, a join and a
+  grouped sum take 20 to 30 microseconds each, where they took 0.2 to 1 millisecond, and
+  `DataFrame.unique` takes 46 where it took 2,400. A pipeline that builds such a table, filters,
+  groups and sorts it runs 13 times as fast.
+- **Large tables group faster by text and doubles.** Grouping 2 million rows by a text column takes
+  0.08 seconds instead of 0.2 with 200,000 groups, and 0.16 instead of 1.2 when every row is a group
+  of its own.
 - **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
   takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
   logger, made the end of a session wait on a full collection each time: 3 s instead of 32 on a code
