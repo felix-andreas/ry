@@ -950,7 +950,7 @@ unsafe fn identical_attributes(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn TYPEOF(object: Sexp) -> c_int {
-    interp::builtins::visible_type(heap::handle::Gc::adopt(object)) as c_int
+    object.kind() as c_int
 }
 
 #[unsafe(no_mangle)]

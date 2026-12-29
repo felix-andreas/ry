@@ -587,6 +587,20 @@ macro_rules! impl_copy_handle {
                 unsafe { self.raw.kind() }
             }
 
+            /// Whether this is a primitive called with the values of its arguments.
+            #[inline]
+            pub fn takes_values(self) -> bool {
+                // SAFETY: the handle guarantees its object is live.
+                unsafe { self.raw.takes_values() }
+            }
+
+            /// Whether this is a primitive called with the expressions of its arguments.
+            #[inline]
+            pub fn takes_expressions(self) -> bool {
+                // SAFETY: the handle guarantees its object is live.
+                unsafe { self.raw.takes_expressions() }
+            }
+
             /// Whether more than one object refers to this one. An element of a shared list is
             /// still reachable through that list's other owners even when this is false.
             #[inline]

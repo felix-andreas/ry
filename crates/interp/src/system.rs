@@ -3697,11 +3697,16 @@ fn walk(
     true
 }
 
-/// `path`, found in `directory`, as a listing shows it: relative to the directory, or in full
-/// with the directory as the caller wrote it, a trailing separator included. Only Windows adds no
-/// second one.
+/// `path`, which [`walk`] found in `directory`, as a listing shows it.
 fn listed(directory: &str, path: &Path, full: bool) -> String {
     let relative = slashed(path.strip_prefix(directory).unwrap_or(path));
+    listed_name(directory, relative, full)
+}
+
+/// The entry `relative` of `directory` as a listing shows it: as it is, or in full with the
+/// directory as the caller wrote it, a trailing separator included. Only Windows adds no second
+/// one.
+fn listed_name(directory: &str, relative: String, full: bool) -> String {
     let ends =
         directory.ends_with(['/', '\\']) || (directory.len() == 2 && directory.ends_with(':'));
     match full {
@@ -3760,7 +3765,7 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
                 {
                     continue;
                 }
-                names.push(listed(&directory, Path::new(dots), full));
+                names.push(listed_name(&directory, dots.to_owned(), full));
             }
         }
         for path in paths {

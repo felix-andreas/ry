@@ -126,6 +126,7 @@ Each has a pinned fixture that shows the wrong output.
 - **S3 and frames.** A builtin generic passes promises of the call's code where GNU R passes values. `nargs()` evaluated in another function's frame is 0. An out-of-bounds `v[[k]]` is signalled a frame deeper. `integer` and the other vector constructors are builtins, so errors show a frame less.
 - **Assignment.** `x[{x <- obj; 1}] <- v` decides on dispatch before the subscript runs. `*tmp*` does not exist during the assignment. A replacement closure that keeps its `value` promise sees later changes.
 - **Small differences.** `tracemem()` reports nothing; `` lapply(list(1), `repeat`) `` loops forever; `debug()` prints less than GNU R; `names(x)[9] <- "a"` names `*vtmp*` in the call of its error at top level; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
+- **Package tests that fail under ry and pass under GNU R.** evaluate: the error of `3()` records the call `3()` instead of the calling frame, and plots that fall back to `pdf()` give no warning. roxygen2: `[foobar]` parses as an Array literal instead of a syntax error. sessioninfo: a path from `loaded_packages()` does not exist. shiny: `#line` directives give a `srcfilecopy` instead of a `srcfilealias`, and `runTests()` prints differently in two places.
 - A native fast path does not call a replaced base helper: with `unique` rebound in base, `setdiff()` skips it.
 - **Parser.** `'\ud800'` becomes U+FFFD without a warning.
 - **Left from the long fuzz run.** Each is one small cause:

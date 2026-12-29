@@ -6570,7 +6570,7 @@ pub fn assign_attribute<'s>(
             let value = time_series_attribute(context, object.get(), value)?;
             return set_attribute(context, object, name, value);
         }
-        values::check_attributable(crate::builtins::visible_type(object.get().read(context)))?;
+        values::check_attributable(object.get().read(context).r_type())?;
     }
     if name.is(symbol(|symbols| symbols.comment))
         && !matches!(value.r_type(), SexpType::Nil | SexpType::String)

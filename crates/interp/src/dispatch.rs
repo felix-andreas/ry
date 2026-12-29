@@ -1795,7 +1795,7 @@ pub(crate) unsafe fn apply_method(
 ) -> R<Sexp> {
     match method.kind() {
         SexpType::Closure => apply_closure(call, method, args, sys_parent, Some(vars)),
-        SexpType::Builtin => {
+        SexpType::Builtin | SexpType::Special if method.takes_values() => {
             let definition = eval::builtin_def(method)?;
             let mut forced = Vec::with_capacity(args.len());
             for arg in args {

@@ -2978,7 +2978,7 @@ impl ElementCalls {
             // an enclosing function's `...`, or has none to read, which is an error.
             Some(frame)
                 if plain.is_some()
-                    && matches!(call.arg(1).kind(), SexpType::Closure | SexpType::Builtin)
+                    && (call.arg(1).kind() == SexpType::Closure || call.arg(1).takes_values())
                     && eval::slot_dots(frame).is_some() =>
             {
                 eval::slot_register(frame, index_symbol).map(|slot| (frame, slot))

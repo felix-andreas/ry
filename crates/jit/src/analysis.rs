@@ -3158,7 +3158,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Op::BranchUnlessBuiltin => match state.registers[operand(0)] {
-                Ty::Fun(function) if function.kind() == SexpType::Builtin => Action::FallThrough,
+                Ty::Fun(function) if function.takes_values() => Action::FallThrough,
                 Ty::Fun(_) | Ty::Closure(..) => {
                     self.push_edge(operand(1), state);
                     return Ok(Action::Branch);

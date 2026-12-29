@@ -3125,8 +3125,7 @@ unsafe fn compiled_internal(inner: Sexp) -> R<Option<Sexp>> {
     let Some(function) = crate::builtins::internal_function(inner.car()) else {
         return Ok(None);
     };
-    if function.kind() != SexpType::Builtin || eval::builtin_def(function)?.generic != Generic::None
-    {
+    if !function.takes_values() || eval::builtin_def(function)?.generic != Generic::None {
         return Ok(None);
     }
     let args = values::pairlist_items(inner.cdr());
@@ -5523,7 +5522,7 @@ impl Compiler {
                     .map(|cell| forced_value(cell.cdr()));
                 if !use_formal(index)
                     || list.is_none_or(|list| {
-                        list.kind() != SexpType::Builtin || values::primitive_name(list) != "list"
+                        !list.takes_values() || values::primitive_name(list) != "list"
                     })
                 {
                     return Ok(None);
@@ -5644,7 +5643,7 @@ impl Compiler {
         let Some(function) = self.enclosing_function(symbol) else {
             return Ok(None);
         };
-        if function.kind() != SexpType::Builtin {
+        if !function.takes_values() {
             return Ok(None);
         }
         let definition = eval::builtin_def(function)?;
@@ -6225,9 +6224,7 @@ impl Compiler {
     /// Whether a call of `primitive` with `args` can evaluate its subject first, which is what a
     /// dispatch-or-eval special such as `[` does.
     unsafe fn eager_subject(&self, primitive: Sexp, args: &[(Sexp, Sexp)]) -> R<bool> {
-        if primitive.kind() != SexpType::Special
-            || !eval::builtin_def(primitive)?.is_dispatch_or_eval()
-        {
+        if !primitive.takes_expressions() || !eval::builtin_def(primitive)?.is_dispatch_or_eval() {
             return Ok(false);
         }
         let Some(((_, subject), rest)) = args.split_first() else {
@@ -10541,7 +10538,7 @@ unsafe fn call_builtin_fast(state: &mut Activation<'_, '_>, at: usize) -> Option
 #[inline(always)]
 unsafe fn element_builtin(state: &Activation<'_, '_>, at: usize) -> Option<bool> {
     let function = *state.registers.add(*state.code.add(at + 2) as usize);
-    if function.kind() != SexpType::Special {
+    if !function.takes_expressions() {
         return None;
     }
     let symbol = (*state.interp)
@@ -11035,7 +11032,7 @@ unsafe fn use_method_in_place(state: &mut Activation<'_, '_>, at: usize) -> Opti
     let position = interp.slot_owner as usize;
     if !state.in_slots()
         || state.resume_base == NO_RESUMES
-        || function.kind() != SexpType::Special
+        || !function.takes_expressions()
         || position + 1 != interp.frames.len()
         || *state.code.add(next) as u32 != const { op_word(Op::Return) }
         || *state.code.add(next + 1) as usize != instruction.operand(0)
@@ -11657,7 +11654,7 @@ unsafe fn op_branch_unless_builtin(
     _state: &mut Activation<'_, '_>,
     instruction: Instruction,
 ) -> R<Flow> {
-    if instruction.input(0).kind() != SexpType::Builtin {
+    if !instruction.input(0).takes_values() {
         return Ok(Flow::Goto(instruction.operand(1)));
     }
     Ok(Flow::Next)
@@ -11909,12 +11906,12 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
     {
         value
     } else if state.in_slots()
-        && function.kind() == SexpType::Special
+        && function.takes_expressions()
         && let Some(value) = slot_special_call(state, instruction, function, call)?
     {
         value
     } else if state.in_slots()
-        && function.kind() == SexpType::Builtin
+        && function.takes_values()
         && let Some(value) = slot_builtin_call(state, call, function, None)?
     {
         value
@@ -11924,7 +11921,7 @@ unsafe fn op_call_generic(state: &mut Activation<'_, '_>, instruction: Instructi
         // for it.
         let head = call.car();
         let env = if state.in_slots()
-            && function.kind() == SexpType::Special
+            && function.takes_expressions()
             && (head == symbols().double_colon || head == symbols().triple_colon)
         {
             crate::heap().known().base_env
@@ -12691,7 +12688,8 @@ unsafe fn call_do_call(
     }
     let in_slots = state.in_slots();
     let (target, head) = match what.kind() {
-        SexpType::Closure | SexpType::Builtin => (what, what),
+        SexpType::Closure => (what, what),
+        _ if what.takes_values() => (what, what),
         SexpType::String if length(what) == 1 && what.element(0) != values::na_string() => {
             let symbol = values::install_charsxp(what.element(0))?;
             let start = if in_slots {
@@ -12712,7 +12710,9 @@ unsafe fn call_do_call(
     // A builtin dispatches only on an object, so from slots it runs when no argument is one.
     let dispatches = match target.kind() {
         SexpType::Closure => false,
-        SexpType::Builtin => in_slots && eval::builtin_def(target)?.generic != Generic::None,
+        _ if target.takes_values() => {
+            in_slots && eval::builtin_def(target)?.generic != Generic::None
+        }
         _ => return Ok(None),
     };
     let count = length(list);
@@ -12907,7 +12907,7 @@ unsafe fn slot_substitute(
     call: Sexp,
 ) -> R<Option<Sexp>> {
     let arguments = call.cdr();
-    if function.kind() != SexpType::Special
+    if !function.takes_expressions()
         || arguments == nil()
         || arguments.cdr() != nil()
         || arguments.tag() != nil()
@@ -13010,7 +13010,7 @@ unsafe fn slot_special_answer(
                 return Ok(None);
             }
             match crate::builtins::internal_function(argument.car()) {
-                Some(internal) if internal.kind() == SexpType::Builtin => {
+                Some(internal) if internal.takes_values() => {
                     slot_builtin_call(state, argument, internal, None)
                 }
                 _ => Ok(None),
@@ -13762,7 +13762,7 @@ unsafe fn op_call_rebinding(state: &mut Activation<'_, '_>, instruction: Instruc
         && let Some(slot) = slot_named(state, target)
     {
         let value = match function.kind() {
-            SexpType::Builtin => slot_builtin_call(state, call, function, Some(slot))?,
+            _ if function.takes_values() => slot_builtin_call(state, call, function, Some(slot))?,
             SexpType::Closure => slot_call_moving(state, instruction, function, target, slot)?,
             _ => None,
         };
@@ -16140,7 +16140,7 @@ fn replace_variable<'f, 's>(
         return Ok(false);
     }
     let builtin = match function.r_type() {
-        SexpType::Builtin => {
+        _ if function.takes_values() => {
             // An object with a replacement method dispatches to it, and `complex_assign` calls
             // the method with the `*tmp*` and value promises it expects. Without a method the
             // builtin replaces as it does for any other value.
@@ -16160,7 +16160,7 @@ fn replace_variable<'f, 's>(
             }
             Some(definition)
         }
-        SexpType::Special => {
+        _ if function.takes_expressions() => {
             // A special such as `[<-` evaluates its own arguments, so only its direct entry can
             // take the registers; anything that entry declines goes to `complex_assign`.
             let definition = handles::builtin_definition(function)?;
@@ -16180,7 +16180,7 @@ fn replace_variable<'f, 's>(
         SexpType::Closure if replacement_constants(context, setter_call) => None,
         _ => return Ok(false),
     };
-    let special = function.r_type() == SexpType::Special;
+    let special = function.takes_expressions();
     handles::modifying(context, target)?;
     if matches!(home, Home::Slot(_)) {
         // The first argument register still holds the value the previous run of this

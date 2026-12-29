@@ -2381,7 +2381,7 @@ impl Lowering<'_> {
         // or a call passed as code could bring, so its arguments count as read at the call.
         let forced_at_call = called_symbol(call.car()).is_some_and(|symbol| {
             is_base_value(symbol, function)
-                && (function.kind() == SexpType::Builtin
+                && (function.takes_values()
                     || FORCING_BASE_FUNCTIONS.contains(&&*rvalues::symbol_name(symbol)))
         }) && arguments.iter().all(|argument| {
             !matches!(argument.passed, Passed::Code)

@@ -1904,12 +1904,20 @@ impl Heap {
         Ok(object)
     }
 
-    pub unsafe fn alloc_primitive(&mut self, kind: SexpType, index: u32) -> HeapResult<Sexp> {
+    /// The primitive at `index` of the builtin table. `kind` is the type R code and C code see;
+    /// `takes_values` says how it is called.
+    pub unsafe fn alloc_primitive(
+        &mut self,
+        kind: SexpType,
+        takes_values: bool,
+        index: u32,
+    ) -> HeapResult<Sexp> {
         let Some(size) = object_size(kind, 0) else {
             return Err(HeapError::TooLong);
         };
         let object = self.allocate(kind, size, &[])?;
         object.set_primitive_index(index);
+        object.set_flag(flag_bits::TAKES_VALUES, takes_values);
         Ok(object)
     }
 

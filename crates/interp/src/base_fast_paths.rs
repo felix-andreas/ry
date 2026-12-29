@@ -1267,7 +1267,7 @@ fn do_reduce<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     let Some(function) = argument(context, frame, handles::symbol(|symbols| symbols.f))? else {
         return decline();
     };
-    if !matches!(function.r_type(), SexpType::Closure | SexpType::Builtin) {
+    if function.r_type() != SexpType::Closure && !function.takes_values() {
         return decline();
     }
     // The R body reads `right` before `accumulate` when `init` is missing, and after otherwise.

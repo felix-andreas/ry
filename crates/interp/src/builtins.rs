@@ -8,7 +8,6 @@
 
 use {
     crate::{
-        handles::{self, Gc},
         interp,
         unwind::{R, error, error_in},
         values::{self, nil},
@@ -163,8 +162,8 @@ pub struct BuiltinDef {
     /// Whether a call of the builtin is ry code (`own_arguments::is_own`): at registration for
     /// every builtin of ry's own packages, and by [`BuiltinDef::written_in_ry`] for one in base.
     pub own: bool,
-    /// The type R code and C code see where it differs from `kind`, which says how ry calls the
-    /// builtin: set by [`BuiltinDef::seen_as`] and read through [`visible_type`].
+    /// The type of the primitive's object where it differs from `kind`, which says how ry calls
+    /// the builtin: set by [`BuiltinDef::seen_as`].
     pub seen_as: Option<SexpType>,
     /// Whether the builtin only fills in for a closure of base R in a host that never loads it:
     /// set by [`BuiltinDef::stand_in`]. `.Primitive` and the deparser do not know it.
@@ -603,12 +602,14 @@ unsafe fn register_in(definitions: &[BuiltinDef], env: Sexp) {
             "more builtins than a profile summary has counters for"
         );
         let index = state.builtins.len() as u32;
-        let object_kind = match definition.kind {
-            Kind::Builtin | Kind::Internal => SexpType::Builtin,
-            Kind::Special | Kind::InternalSpecial => SexpType::Special,
-        };
+        let takes_values = matches!(definition.kind, Kind::Builtin | Kind::Internal);
+        let object_kind = definition.seen_as.unwrap_or(if takes_values {
+            SexpType::Builtin
+        } else {
+            SexpType::Special
+        });
         let object = heap
-            .alloc_primitive(object_kind, index)
+            .alloc_primitive(object_kind, takes_values, index)
             .unwrap_or_else(|failure| panic!("cannot create `{}`: {failure}", definition.name));
         // A primitive lives as long as the session, so the heap's global roots keep it instead of
         // a trace over every builtin on each collection.
@@ -644,16 +645,6 @@ fn index_key(name: &'static str, internal: bool) -> &'static str {
     } else {
         name
     }
-}
-
-/// The type of `object` as `typeof`, `TYPEOF` and a serialized stream report it.
-#[inline]
-pub fn visible_type(object: Gc<'_>) -> SexpType {
-    let kind = object.r_type();
-    handles::primitive_index(object)
-        .and_then(|index| interp().builtin(index))
-        .and_then(|definition| definition.seen_as)
-        .unwrap_or(kind)
 }
 
 /// The internal function `.Internal(name(...))` calls, if any.

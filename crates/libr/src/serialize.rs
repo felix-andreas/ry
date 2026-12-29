@@ -630,13 +630,7 @@ impl Writer<'_, '_> {
                     levels = 0;
                 }
             }
-            let flags = pack_flags(
-                interp::builtins::visible_type(heap::handle::Gc::adopt(object)).code(),
-                levels,
-                object.is_object(),
-                has_attr,
-                has_tag,
-            );
+            let flags = pack_flags(kind.code(), levels, object.is_object(), has_attr, has_tag);
             match kind {
                 SexpType::Pairlist
                 | SexpType::Language

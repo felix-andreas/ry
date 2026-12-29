@@ -2236,7 +2236,7 @@ fn store_attribute<'s, N: Kind>(
         unlink_attribute(object, name);
         return Ok(());
     }
-    values::check_attributable(crate::builtins::visible_type(object.read(context)))?;
+    values::check_attributable(object.read(context).r_type())?;
     let symbols = values::symbols();
     let value = inner(context, value);
     let value = if value.is(object) {
