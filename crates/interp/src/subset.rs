@@ -7870,7 +7870,7 @@ fn bind<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, by_row: bool) -> R<L
                 let name = expression.read(context).name();
                 bound_names.set(context, offset, name);
             } else if deparse_level == 2 {
-                let text = handles::deparse_one_line(context, item.expression);
+                let text = handles::deparse_abbreviated(context, item.expression);
                 handles::set_text(context, bound_names, offset, &text)?;
             } else {
                 bound_names.set(context, offset, handles::blank());

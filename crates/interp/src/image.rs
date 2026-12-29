@@ -16,7 +16,10 @@
 //! image is written.
 
 use {
-    crate::{builtin_libraries, bytecode, dispatch, format, heap, interp, unwind::R, values::nil},
+    crate::{
+        builtin_libraries, bytecode, dispatch, fast_paths::FastPaths, format, heap, interp,
+        unwind::R, values::nil,
+    },
     heap::{
         Fixed, ImageError, Relocation,
         image::{ImageOrder, Reader, Writer},
@@ -52,7 +55,7 @@ pub unsafe fn host_environment() -> Option<Sexp> {
 /// The start-up image's format stamp. Its last byte goes up whenever what an image holds or
 /// how it lays it out changes, so that an image from an older format reads as stale and is
 /// written again rather than misread.
-pub const MAGIC: &[u8; 8] = b"RYSTART\x09";
+pub const MAGIC: &[u8; 8] = b"RYSTART\x0a";
 
 /// Whether the file at `path` is a start-up image the runtime build `identity` loads: one of this
 /// format that the same build wrote. A missing or unreadable file is not.
@@ -625,6 +628,14 @@ unsafe fn save_state(roots: &mut Vec<Sexp>) -> Vec<u8> {
         out.u32(root(object));
     }
 
+    let columns = globals.fast_paths.columns();
+    out.u32(columns[0].len() as u32);
+    for column in columns {
+        for &object in column {
+            out.u32(root(object));
+        }
+    }
+
     let mut extends: Vec<_> = globals.s4_extends.iter().collect();
     extends.sort_unstable_by(|left, right| left.0.cmp(right.0));
     out.u32(extends.len() as u32);
@@ -706,6 +717,15 @@ unsafe fn restore_state(
     for _ in 0..input.u32()? {
         globals.keep.push(root(&mut input)?);
     }
+
+    let count = input.u32()?;
+    let mut columns = [const { Vec::new() }; 4];
+    for column in &mut columns {
+        for _ in 0..count {
+            column.push(root(&mut input)?);
+        }
+    }
+    globals.fast_paths = FastPaths::from_columns(columns);
 
     globals.s4_extends.clear();
     for _ in 0..input.u32()? {

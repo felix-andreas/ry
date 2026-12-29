@@ -13,6 +13,7 @@ use {
         builtins::{BuiltinDef, internal},
         envir::{self, frame_of, sys_parent_number},
         eval,
+        fast_paths::Definition,
         handles::{self, Args, safe},
         interp,
         unwind::R,
@@ -145,7 +146,6 @@ fn do_package_fast_paths<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Loc
     let Some(namespace) = args.value(1).downcast::<Environment>() else {
         return Ok(handles::null());
     };
-    let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     for &(owner, _release, name, internal_name, expected) in FAST_PATHS {
         if owner != package {
             continue;
@@ -155,7 +155,8 @@ fn do_package_fast_paths<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Loc
             continue;
         };
         let function = handles::force(context, function)?;
-        install_prologue(context, function, name, internal_name, expected, print)?;
+        let definition = Definition::of(context, function);
+        install_prologue(context, definition, name, internal_name, expected)?;
     }
     Ok(handles::null())
 }

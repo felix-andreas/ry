@@ -114,11 +114,8 @@ impl PrintOptions {
             width: format::width_option(),
             na_string: "NA".into(),
             na_string_noquote: "<NA>".into(),
-            max: if max == nil() {
-                99999
-            } else {
-                values::as_integer_scalar(max).max(0) as usize
-            },
+            // `NA`, which is negative here, and a negative limit are the default.
+            max: usize::try_from(values::as_integer_scalar(max)).unwrap_or(99999),
             use_source: true,
             env,
             call_args: Vec::new(),
@@ -403,7 +400,7 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
         out(&format!("{}{empty}\n", if named { "named " } else { "" }));
         return Ok(());
     }
-    let shown = count.min(options.max);
+    let shown = elements_shown(count, options);
     let names = values::names(vector);
     let na = if vector.kind() == SexpType::String && !options.quote {
         &options.na_string_noquote
@@ -458,6 +455,16 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
         ));
     }
     Ok(())
+}
+
+/// How many of the `count` elements of a vector or list are printed. GNU R prints one element over
+/// the limit too, in place of the note that it left one out.
+fn elements_shown(count: usize, options: &PrintOptions) -> usize {
+    if count <= options.max.saturating_add(1) {
+        count
+    } else {
+        options.max
+    }
 }
 
 /// The start of the note that `max.print` cut a printout short. R 4.5 also names the `max`
@@ -1082,12 +1089,7 @@ unsafe fn print_list(list: Sexp, options: &PrintOptions, tag: &mut String) -> R<
     }
     let names = values::names(list);
     let saved = tag.len();
-    // GNU R prints the whole list when it is at most one element over `max`.
-    let shown = if count <= options.max.saturating_add(1) {
-        count
-    } else {
-        options.max
-    };
+    let shown = elements_shown(count, options);
     for index in 0..shown {
         let element = list.element(index);
         // GNU R prints an `NA` name as `$<NA>`.

@@ -2274,8 +2274,12 @@ fn do_register_namespace<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> 
 
 fn do_unregister_namespace<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let symbol = registry_symbol(context, arguments.value(0))?;
+    let namespace = eval::frame_content(context, handles::namespace_registry(), symbol)?;
     if !handles::remove_binding(context, handles::namespace_registry(), symbol)? {
         return Err(arguments.error("namespace not registered"));
+    }
+    if let Some(namespace) = namespace.and_then(|namespace| namespace.downcast::<Environment>()) {
+        interp().globals.fast_paths.forget_environment(namespace);
     }
     Ok(handles::null())
 }

@@ -1,9 +1,9 @@
 //! The methods package's native core: class queries, object creation and validation.
 //!
 //! GNU R's methods package is R code over a few C routines, and its per-call cost is that R
-//! code: `new()` runs about forty R calls before it returns. Each function this module speeds up
-//! keeps its R body, and when the methods namespace loads, [`install_fast_paths`] puts a native fast path
-//! (`methods_core.R`) in front of it. A fast path either does the function's whole work, with the
+//! code: `new()` runs about forty R calls before it returns. When the methods namespace loads,
+//! [`install_fast_paths`] has each function this module speeds up run a native fast path
+//! (`methods_core.R`) in front of its R body, which stays as it is ([`crate::fast_paths`]). A fast path either does the function's whole work, with the
 //! same value and the same effects, or returns without any observable effect and lets the R body
 //! run. So it bails out wherever it would have to run R code someone could observe (a validity
 //! method, a coerce method, a user's `initialize` method, a promise that is not a plain value),
@@ -15,12 +15,12 @@ use {
     crate::{
         builtins::{BuiltinDef, internal},
         eval,
+        fast_paths::Definition,
         handles::{
             self, Args, Binding, Chars, Closure, Cx, Environment, Gc, Integer, Language, List,
             Local, Owned, Pairlist, Pointer, Promise, Real, Str, Symbol, safe,
         },
         interp,
-        session::FNV_OFFSET,
         unwind::{R, error},
         values,
     },
@@ -112,9 +112,9 @@ const CHECK_AT_ASSIGNMENT: &[u64] = &[0x15ad_4bda_a44c_c570];
 /// than a silent loss of speed.
 pub(crate) const BUNDLED_VERSION: &str = include_str!("../../../tools/base-r/VERSION");
 
-/// Puts the fast paths of `methods_core.R` in front of the functions of the methods namespace
-/// `namespace` they were made for, changing each closure in place so that every reference to it
-/// gets the fast path. On the bundled version of the package every fast path must install.
+/// Makes the functions of the methods namespace `namespace` run the fast paths of
+/// `methods_core.R` in front of their bodies. On the bundled version of the package every fast
+/// path must install.
 pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) -> R<()> {
     let prologues = handles::eval_text(context, include_str!("methods_core.R"), namespace)?;
     let templates = handles::eval_text(context, METHODS_TEMPLATES, namespace)?;
@@ -126,7 +126,6 @@ pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environ
             && first(context, version) == BUNDLED_VERSION.trim().as_bytes()
     });
     let names = names_strings(context, prologues)?;
-    let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     let mut missed = Vec::new();
     for index in 0..handles::length(context, prologues) {
         let Some(names) = names.filter(|names| index < names.len()) else {
@@ -150,50 +149,16 @@ pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environ
             .find(|(known, _)| *known == name)
             .map_or(&[][..], |&(_, hashes)| hashes);
         let prologue = handles::item(context, prologues, index)?;
-        let mut prologue_hash = FNV_OFFSET;
-        handles::stable_hash(context, prologue, &mut prologue_hash);
         let (mut seen, mut installed) = (false, false);
         for closure in closures {
-            let Some(closure) = closure.downcast::<Closure>() else {
+            let Some(definition) = Definition::of(context, closure) else {
                 continue;
             };
             seen = true;
-            let Some(source) = handles::closure_source(closure.read(context)) else {
-                continue;
-            };
-            let mut body = context.root(source);
-            // ry builds its bundled base R itself, so the methods namespace it saved holds the
-            // closures with their fast paths already in front: hash the original body behind it.
-            // A fast path saved by an older `methods_core.R` is replaced, so editing a fast path
-            // needs no rebuild of base R.
-            let mut already = false;
-            if let Some([(_, statement), (_, original)]) = call_args::<2>(context, body, "{")? {
-                let mut statement_hash = FNV_OFFSET;
-                handles::stable_hash(context, statement, &mut statement_hash);
-                if statement_hash == prologue_hash {
-                    body = original;
-                    already = true;
-                } else if calls_fast_path(statement.read(context)) {
-                    body = original;
-                }
-            }
-            let formals = context.root(closure.read(context).formals());
-            let mut hash = FNV_OFFSET;
-            handles::stable_hash(context, formals, &mut hash);
-            handles::stable_hash(context, body, &mut hash);
-            if print {
-                eprintln!("{name} {hash:#018x}");
-            }
-            if !expected.contains(&hash) {
+            if !expected.contains(&definition.hash(context, &name)) {
                 continue;
             }
-            if !already {
-                let brace = symbol_named(context, b"{")?;
-                let tail = handles::cons(context, handles::null(), body, handles::null())?;
-                let statements = handles::cons(context, handles::null(), prologue, tail)?;
-                let block = handles::language(context, brace.value(), statements)?;
-                handles::set_closure_body(context, closure, block.value());
-            }
+            definition.install_in_front(context, prologue)?;
             installed = true;
         }
         // The source build of the package calls this before it defines its generics, so
@@ -207,18 +172,10 @@ pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environ
         namespace,
         known(|symbols| symbols.check_at_assignment),
     )?;
-    if let Some(check) = check.and_then(|check| check.downcast::<Closure>()) {
-        let formals = context.root(check.read(context).formals());
-        let body = handles::closure_source(check.read(context)).map(|body| context.root(body));
-        let mut hash = FNV_OFFSET;
-        handles::stable_hash(context, formals, &mut hash);
-        if let Some(body) = body {
-            handles::stable_hash(context, body, &mut hash);
-        }
-        if print {
-            eprintln!("checkAtAssignment {hash:#018x}");
-        }
-        if CHECK_AT_ASSIGNMENT.contains(&hash) {
+    if let Some(check) = check
+        && let Some(definition) = Definition::of(context, check)
+    {
+        if CHECK_AT_ASSIGNMENT.contains(&definition.hash(context, "checkAtAssignment")) {
             interp().globals.answered_slot_check = check.raw();
         } else {
             missed.push("checkAtAssignment".into());
@@ -232,34 +189,6 @@ pub fn install_fast_paths<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environ
         )));
     }
     Ok(())
-}
-
-/// Whether `expression` calls one of the `.Internal(ryS4...)` fast paths, which marks the first
-/// statement of a body as a fast path an older ry put there.
-fn calls_fast_path(expression: Gc<'_>) -> bool {
-    let Some(call) = expression.downcast::<Language>() else {
-        return false;
-    };
-    if call
-        .head()
-        .is(handles::symbol(|symbols| symbols.dot_internal))
-        && call
-            .rest()
-            .downcast::<Pairlist>()
-            .and_then(|argument| argument.head().downcast::<Language>())
-            .and_then(|inner| inner.head().downcast::<Symbol>())
-            .is_some_and(|function| function.name().bytes().starts_with(b"ryS4"))
-    {
-        return true;
-    }
-    let mut cell = call.rest();
-    while let Some(pair) = cell.downcast::<Pairlist>() {
-        if calls_fast_path(pair.head()) {
-            return true;
-        }
-        cell = pair.rest();
-    }
-    false
 }
 
 /// Every method of the `initialize` generic the namespace holds: the generic's `default` slot
@@ -5733,13 +5662,25 @@ fn find_inherited_method<'s>(
 }
 
 /// Whether `method` is the default `initialize` method or a copy of it that inherited dispatch
-/// cached for some class. Only those carry the native prologue (`install_fast_paths`), so its
-/// `.Internal(ryS4Initialize(...))` call identifies them without comparing whole bodies.
+/// cached for some class: those share the code [`install_fast_paths`] found, apart from a copy
+/// that a package saved with its own tables, which has equal code.
 fn is_default_initialize<'s>(context: &mut Cx<'s>, method: Local<'s>) -> R<bool> {
-    let Some(body) = closure_expression(context, method) else {
+    let Some(definition) = Definition::of(context, method) else {
         return Ok(false);
     };
-    let Some([(_, prologue), _]) = call_args::<2>(context, body, "{")? else {
+    if let Some(running) = definition.running(context) {
+        return calls_initialize(context, running);
+    }
+    Ok(FAST_PATHS
+        .iter()
+        .find(|(name, _)| *name == "initialize")
+        .is_some_and(|(_, hashes)| hashes.contains(&definition.hash(context, "initialize"))))
+}
+
+/// Whether `running`, what a method of the package runs, opens with the fast path of
+/// `initialize`.
+fn calls_initialize<'s>(context: &mut Cx<'s>, running: Local<'s>) -> R<bool> {
+    let Some([(_, prologue), _]) = call_args::<2>(context, running, "{")? else {
         return Ok(false);
     };
     let Some([(_, condition), _]) = call_args::<2>(context, prologue, "if")? else {

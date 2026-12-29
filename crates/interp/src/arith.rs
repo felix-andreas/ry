@@ -5394,9 +5394,7 @@ unsafe fn math2_values(
             value
         };
     }
-    for message in rmath::take_warnings() {
-        conditions::warning(message)?;
-    }
+    crate::distributions::signal_raised()?;
     if produced_nan {
         conditions::warning("NaNs produced")?;
     }

@@ -1408,6 +1408,17 @@ unsafe fn do_any_duplicated(call: &Call<'_>) -> R<Sexp> {
 /// classed objects by what `mtfrm()` makes of them. Strings match a Date as the dates they spell.
 pub(crate) unsafe fn do_match(call: &Call<'_>) -> R<Sexp> {
     let (mut x, mut table) = (call.arg(0), call.arg(1));
+    let matchable =
+        |object: Sexp| object.is_object() || object == nil() || object.kind().is_vector();
+    if !(matchable(x) && matchable(table)) {
+        return Err(error("'match' requires vector arguments"));
+    }
+    let nomatch = values::as_integer_scalar_warning(call.arg(2))?;
+    // GNU R answers for an empty side before it converts either, so a list such as a POSIXlt has
+    // an answer per element of the list.
+    if length(x) == 0 || length(table) == 0 {
+        return values::integer_vector(&vec![nomatch; length(x)]);
+    }
     let spells_dates = |text: Sexp, dates: Sexp| {
         text.kind() == SexpType::String && values::inherits(dates, "Date")
     };
@@ -1426,14 +1437,7 @@ pub(crate) unsafe fn do_match(call: &Call<'_>) -> R<Sexp> {
     }
     let x = match_operand(x, call)?;
     let table = match_operand(table, call)?;
-    let nomatch = values::as_integer_scalar_warning(call.arg(2))?;
     let count = length(x);
-    if count == 0 {
-        return alloc(SexpType::Integer, 0);
-    }
-    if length(table) == 0 {
-        return values::integer_vector(&vec![nomatch; count]);
-    }
     let string_code = SexpType::String.code();
     let kind = if x.kind().code() >= string_code || table.kind().code() >= string_code {
         SexpType::String

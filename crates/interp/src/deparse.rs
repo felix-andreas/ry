@@ -45,6 +45,9 @@ pub mod options {
     pub const TYPED_SIGNATURES: u32 = 1 << 20;
 }
 
+/// GNU R's `MAX_Cutoff`, the longest line it breaks at.
+const MAX_CUTOFF: usize = 8180;
+
 /// Deparses to lines at the default cutoff.
 pub unsafe fn deparse_lines(object: Sexp, cutoff: usize, opts: u32) -> Vec<String> {
     deparse_lines_with(object, cutoff, opts, true)
@@ -123,6 +126,21 @@ pub unsafe fn deparse_first_line(object: Sexp) -> String {
 /// A deparse joined into one line, as GNU R's `deparse1line` gives it to coercion.
 pub unsafe fn deparse_one_line(object: Sexp) -> String {
     join_one_line(deparse_lines(object, 60, options::SIMPLE))
+}
+
+/// `object` on one line, cut to its first ten bytes with `...` after them when there are more, as
+/// `cbind(deparse.level = 2)` names a column.
+pub unsafe fn deparse_abbreviated(object: Sexp) -> String {
+    const KEPT: usize = 10;
+    let mut text = deparse_lines(object, MAX_CUTOFF, options::SIMPLE)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    if text.len() > KEPT {
+        text.truncate(text.floor_char_boundary(KEPT));
+        text.push_str("...");
+    }
+    text
 }
 
 /// The parenthesized arguments of an "unused argument" message, as GNU R deparses the

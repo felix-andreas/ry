@@ -8561,8 +8561,8 @@ pub(crate) unsafe fn switch_alternative(
     let default = defaults.next();
     if let (Some(first), Some(second)) = (default, defaults.next()) {
         return Err(duplicate_defaults_error(
-            &deparse::deparse_one_line(first.value),
-            &deparse::deparse_one_line(second.value),
+            &deparse::deparse_abbreviated(first.value),
+            &deparse::deparse_abbreviated(second.value),
         ));
     }
     for (position, arg) in alternatives.iter().enumerate() {

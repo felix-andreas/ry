@@ -2248,8 +2248,8 @@ struct Encoder<'a> {
 impl Encoder<'_> {
     unsafe fn code(&mut self, code: Sexp, depth: u32) -> Result<(), Unencodable> {
         use crate::bytecode::{
-            EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, SLOTS, SOURCE,
-            profile,
+            EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, RUNNING, SLOTS,
+            SOURCE, profile,
         };
         if depth > MAX_DEPTH {
             return Err(Unencodable("code nested too deeply"));
@@ -2273,6 +2273,10 @@ impl Encoder<'_> {
         let count = length(constants);
         if count < FIRST_CONSTANT {
             return Err(Unencodable("a code object without its fixed constants"));
+        }
+        // Its constants are not parts of the function's body, so an image has no way to name them.
+        if constants.element(RUNNING) != nil() {
+            return Err(Unencodable("a native fast path"));
         }
         let shapes = shape_constants(words)?;
         let guards = guard_constants(words)?;
@@ -2633,8 +2637,8 @@ struct Decoder<'a, 'b> {
 impl Decoder<'_, '_> {
     unsafe fn code(&mut self, depth: u32) -> R<Sexp> {
         use crate::bytecode::{
-            EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, SLOTS, SOURCE,
-            TIER1, profile, tier,
+            EPOCHS, FEEDBACK, FIRST_CONSTANT, HINTS, LOOPS, PROFILE, REGISTERS, RUNNING, SLOTS,
+            SOURCE, TIER1, profile, tier,
         };
         if depth > MAX_DEPTH {
             return Err(error("the code image nests too deeply"));
@@ -2730,6 +2734,7 @@ impl Decoder<'_, '_> {
         heap.set_element(constants, TIER1, nil());
         heap.set_element(constants, HINTS, hints);
         heap.set_element(constants, SLOTS, slots);
+        heap.set_element(constants, RUNNING, nil());
         for index in 0..constant_count {
             let constant = self.value(depth + 1)?;
             heap.set_element(constants, FIRST_CONSTANT + index, constant);

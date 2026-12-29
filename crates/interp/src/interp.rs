@@ -70,6 +70,7 @@ pub mod element_access;
 pub mod envir;
 pub mod eval;
 pub mod extensions;
+pub mod fast_paths;
 pub mod file_removal;
 #[cfg(unix)]
 pub mod fork;

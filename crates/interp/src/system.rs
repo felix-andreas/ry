@@ -70,7 +70,9 @@ pub const BUILTINS: &[BuiltinDef] = &[
     }),
     internal("readRenviron", 1, do_read_renviron).invisible(),
     internal("debug", 3, |call| unsafe {
-        debugged_function(call)?.set_gp_bits(gp::CLOSURE_DEBUG, true);
+        let function = debugged_function(call)?;
+        function.set_gp_bits(gp::CLOSURE_DEBUG, true);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
@@ -80,11 +82,14 @@ pub const BUILTINS: &[BuiltinDef] = &[
             crate::conditions::warning_call(call.call, "argument is not being debugged")?;
         }
         function.set_gp_bits(gp::CLOSURE_DEBUG, false);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
     internal("debugonce", 3, |call| unsafe {
-        debugged_function(call)?.set_gp_bits(gp::CLOSURE_STEP, true);
+        let function = debugged_function(call)?;
+        function.set_gp_bits(gp::CLOSURE_STEP, true);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
@@ -5772,8 +5777,7 @@ impl Converter {
                         Some(character) => {
                             let code = u32::from(character);
                             let text = match (substitute, code > 0xFFFF) {
-                                ("Unicode", false) => format!("<U+{code:04X}>"),
-                                ("Unicode", true) => format!("<U+{code:08X}>"),
+                                ("Unicode", _) => format!("<U+{code:04X}>"),
                                 (_, false) => format!("\\u{code:04x}"),
                                 (_, true) => format!("\\U{code:08x}"),
                             };
