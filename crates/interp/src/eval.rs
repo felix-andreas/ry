@@ -10317,6 +10317,17 @@ pub fn complex_assign<'s>(
     superassign: bool,
     evaluated: &[Local<'s>],
 ) -> R<()> {
+    for (base, place) in [
+        (handles::base_namespace(), "namespace"),
+        (handles::base_environment(), "environment"),
+    ] {
+        if environment.is(base) {
+            return Err(handles::error_in(
+                whole,
+                format!("cannot do complex assignments in base {place}"),
+            ));
+        }
+    }
     let mut getters: SmallVec<[Local<'s, Language>; 4]> = SmallVec::new();
     let mut inner = target;
     while let Some(getter) = inner.downcast::<Language>() {

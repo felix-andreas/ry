@@ -15865,6 +15865,8 @@ fn store_element_of<'s, T: Stored + Growable>(
     let bare = vector.value().attributes(context).r_type() == SexpType::Nil;
     let position = match element_position(context, vector, index) {
         Some(Position::At(position)) => position,
+        // The replacement call reports what `options(check.bounds = TRUE)` warns about.
+        Some(Position::Named(_)) if interp().check_bounds => return Ok(None),
         Some(Position::Named(name)) => {
             // Appending a name: `x` grows in place where it has room when nothing else sees it,
             // as the replacement call would extend `x` itself, and is otherwise copied with room
@@ -15881,7 +15883,7 @@ fn store_element_of<'s, T: Stored + Growable>(
     // Assigning one past the end of a vector without attributes appends, in place where a
     // previous growth left room, and otherwise into a vector with room to grow, so repeated
     // appends are amortized (see `subset::grow`).
-    let appends = position == count as f64 + 1.0 && bare;
+    let appends = position == count as f64 + 1.0 && bare && !interp().check_bounds;
     // NaN fails both comparisons, and `x[[2.7]]` truncates to the second element.
     if !appends && !(position >= 1.0 && position < count as f64 + 1.0) {
         return Ok(None);

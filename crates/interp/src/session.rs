@@ -156,7 +156,7 @@ unsafe fn start_from_image(
     locale_failures: &[&str],
 ) -> R<()> {
     // The image was written by a start that had locked them.
-    lock_base_bindings(false)?;
+    lock_base(false)?;
     mark_base_closures()?;
     crate::envir::clear_options()?;
     define_process_variables()?;
@@ -167,7 +167,7 @@ unsafe fn start_from_image(
         "detach(pos = 2L); .AutoloadEnv <- as.environment(\"Autoloads\")",
         base_env(),
     )?;
-    lock_base_bindings(true)?;
+    lock_base(true)?;
     // utils' hook also assigns `osVersion`, this machine's, into its sealed namespace.
     eval_text(
         "local(for (name in c(\"utils\", \"grDevices\", \"stats\")) { \
@@ -337,16 +337,21 @@ unsafe fn define_process_variables() -> R<()> {
     (interp().extensions.graphics.define_device_variables)()
 }
 
-/// Locks, or with `false` unlocks, every binding of the base environment but the graphics
-/// device variables, as GNU R does once base's profile has run: `T <<- 0` in a function fails
-/// with "cannot change value of locked binding for 'T'".
-unsafe fn lock_base_bindings(lock: bool) -> R<()> {
+/// Locks, or with `false` unlocks, the base environment, its namespace and every binding in them
+/// but the graphics device variables, as GNU R does once base's profile has run: `T <<- 0` in a
+/// function fails with "cannot change value of locked binding for 'T'", and
+/// `assign("t2", 0, baseenv())` with "cannot add binding of 't2' to the base environment".
+unsafe fn lock_base(lock: bool) -> R<()> {
     let heap = crate::heap();
     let open = [values::install(".Device")?, values::install(".Devices")?];
     for symbol in heap.bound_symbols(base_env()) {
         if let Some(cell) = heap.frame_cell(base_env(), symbol) {
             cell.set_gp_bits(gp::BINDING_LOCKED, lock && !open.contains(&symbol));
         }
+    }
+    let known = heap.known();
+    for environment in [known.base_env, known.base_namespace] {
+        environment.set_gp_bits(gp::FRAME_LOCKED, lock);
     }
     Ok(())
 }
@@ -412,7 +417,7 @@ unsafe fn start_slowly(
     mark_base_closures()?;
     handles::with(install_register_s3_methods)?;
     source_file(&format!("{home}/library/base/R/Rprofile"), base_env())?;
-    lock_base_bindings(true)?;
+    lock_base(true)?;
     eval_text(".OptRequireMethods()", global_env())?;
     // GNU R's order: the site profile, then the user profile, both after `methods` loads.
     if let Some(site) = site_profile {

@@ -4675,6 +4675,12 @@ pub fn define_binding(
     Ok(context.define(environment, symbol, value)?)
 }
 
+/// The error GNU R's checked `VECTOR_ELT` raises where C code takes the first expression of an
+/// empty `expression()`.
+pub fn no_first_expression() -> Unwind {
+    error("attempt access index 0/0 in VECTOR_ELT")
+}
+
 /// Stores `value` in `binding`.
 pub fn assign_binding(
     context: &mut Cx<'_>,

@@ -777,6 +777,10 @@ pub struct Interp {
     /// `options(matprod =, ry.blas =)`, which every matrix product reads, kept here by
     /// `set_option` as GNU R keeps `R_Matprod`, so a product does not walk the options.
     pub product_options: linalg::ProductOptions,
+    /// Whether `options(check.bounds =)` asks for a warning when an assignment lengthens a
+    /// vector, kept here by `set_option` so that an append does not walk the options.
+    pub check_bounds: bool,
+    pub warned_strings_as_factors: bool,
     /// The lowest address of the stack segment the interpreter runs on, or 0 before the first
     /// closure call learns it (see `eval::on_large_stack`).
     pub stack_floor: usize,
@@ -1019,6 +1023,8 @@ pub unsafe fn install(heap_pointer: *mut Heap, hooks: Hooks) {
         depth: 0,
         max_depth: 5000,
         product_options: linalg::ProductOptions::default(),
+        check_bounds: false,
+        warned_strings_as_factors: false,
         stack_floor: 0,
         stack_ceiling: 0,
         started: std::time::Instant::now(),

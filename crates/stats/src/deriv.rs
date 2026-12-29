@@ -21,11 +21,10 @@ use {
 pub unsafe fn do_d(call: &NativeCall<'_>) -> R<Sexp> {
     let mut expression = call.arg(0);
     if expression.kind() == SexpType::Expression {
-        expression = if length(expression) > 0 {
-            values::list_elt(expression, 0)
-        } else {
-            nil()
-        };
+        if length(expression) == 0 {
+            return Err(call.error("attempt access index 0/0 in VECTOR_ELT"));
+        }
+        expression = values::list_elt(expression, 0);
     }
     if !matches!(
         expression.kind(),
@@ -64,11 +63,10 @@ pub unsafe fn do_d(call: &NativeCall<'_>) -> R<Sexp> {
 pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
     let mut expression = call.arg(0);
     if expression.kind() == SexpType::Expression {
-        expression = if length(expression) > 0 {
-            values::list_elt(expression, 0)
-        } else {
-            nil()
-        };
+        if length(expression) == 0 {
+            return Err(call.error("attempt access index 0/0 in VECTOR_ELT"));
+        }
+        expression = values::list_elt(expression, 0);
     }
     let names_argument = call.arg(1);
     if names_argument.kind() != SexpType::String || length(names_argument) == 0 {

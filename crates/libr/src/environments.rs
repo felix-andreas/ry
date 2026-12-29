@@ -355,6 +355,13 @@ unsafe fn base_binds_missing_arg(env: Sexp, symbol: Sexp) -> bool {
 pub unsafe extern "C" fn R_removeVarFromFrame(symbol: Sexp, env: Sexp) {
     enter(|| {
         let env = environment(env, "R_removeVarFromFrame")?;
+        let known = runtime().heap.known();
+        if env == known.base_namespace {
+            return Err(error("cannot remove variables from base namespace"));
+        }
+        if env == known.base_env {
+            return Err(error("cannot remove variables from the base environment"));
+        }
         runtime().heap.remove_binding(env, symbol)?;
         Ok(())
     })
@@ -784,10 +791,15 @@ pub unsafe extern "C" fn R_MakeActiveBinding(symbol: Sexp, function: Sexp, env: 
             return Err(error("not a function"));
         }
         let env = environment(env, "makeActiveBinding")?;
-        if let Some(cell) = runtime().heap.frame_cell(env, symbol)
-            && !cell.has_gp(gp::ACTIVE_BINDING)
-        {
-            return Err(error("symbol already has a regular binding"));
+        let known = runtime().heap.known();
+        let in_base = env == known.base_env || env == known.base_namespace;
+        match runtime().heap.frame_cell(env, symbol) {
+            Some(cell) if !cell.has_gp(gp::ACTIVE_BINDING) => {
+                return Err(error("symbol already has a regular binding"));
+            }
+            // GNU R makes one in the base environment although that is locked.
+            None if in_base => runtime().heap.define_base_variable(symbol, function)?,
+            _ => {}
         }
         let cell = rebind(symbol, function, env)?;
         cell.set_gp_bits(gp::ACTIVE_BINDING, true);
