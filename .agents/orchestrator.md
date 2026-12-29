@@ -27,11 +27,11 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 
 ## In flight
 
-- **Work has stopped (user, 12-24)**, with one exception: on 12-29 the user asked for an agent to fix issue 856. Start nothing else, the second worker included, until the user says to continue.
-- **Issue worker** session_0111kWqF9EjCbztjSDfvSQiU: 23 differences from GNU R 4.6.2, #857 (`fix/issue-856`, 637aba61). A reviewer reads it, CI run 52550341690 is running, and the worker runs the package test suites. Merge when all three are clean. Answer on and close the issue only if the user agrees.
+- **Work has stopped (user, 12-24).** Nothing runs and the scheduled check-in is switched off. Start nothing, the second worker included, until the user says to continue.
+- **Issue 856** is on main (#857) and open on GitHub: answer on and close it only if the user agrees. Its worker session_0111kWqF9EjCbztjSDfvSQiU is done.
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs is idle, not stale: never archive it. When the user continues, it finishes `fix/table-types` (64bba25f): seven 0.5.1 reports, no oracle run or battery, no pull request. The speed work on the code bases pauses at 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench): the side-by-side in `decisions/runtime.md` shows that only closures and interpretation are worth 10%, and no native experiment there gave more than 5%. A redesign starts again only on a native experiment that shows 10%.
 - **Second worker, only when the user continues**, and after the weekly usage limit resets on 12-28 10:00 UTC. The Antigravity agent has stopped, and the user said 12-23: "you can pick up their work". Brief, in this order: what is left of the 0.5.1 reports, the backtick formal, the collector design and the cut of the development docs (all in `backlog.md`). It stays out of the execution core in `crates/interp` and `crates/jit`. The rework's code block needs the collector to mark a code object, so the two agree on that boundary first. The orphan branch `board` is the old message board, kept for its task files.
-- **Main** is green as of 9e66f1f5: CI run 51687765899 passed on the same code, with all three stress seeds.
+- **Main** is green as of a437d1b0: CI run 52572848607 passed on the same code, with all three stress seeds.
 - **The user owes** `git pull && just accept` (activates the split ci.yml and release.yml; the test job of release dry run 51354531194 hit the 90-minute limit without it, while the Linux archive built fine), then the VS Code extension of 0.5.1, which is unpublished.
 
 User-only items, never asked again: a history rewrite that drops an old customer-project name, the Marketplace trusted-publishing policy, the Zed listing, a real Windows run, and deleting the remote branches `feat/runtime-stats`, `runtime-packages-round4` and `fix/forced-promise-fields`.
