@@ -1,0 +1,17 @@
+[stdout]
+| [1] FALSE
+| [1] TRUE
+| character(0)
+| [1] FALSE
+| [1] TRUE
+| [1] "no newline" "a"          "b"         
+| [1] FALSE
+| [1] "a"
+| [1] FALSE
+| [1] FALSE
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 0L

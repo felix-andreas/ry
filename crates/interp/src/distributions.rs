@@ -301,9 +301,13 @@ impl Deviates for SessionDeviates {
     }
 }
 
-unsafe fn raise_warnings() -> R<()> {
-    for message in take_warnings() {
-        warning(message)?;
+/// Signals what the functions of `numeric::rmath` reported since the last call.
+pub(crate) unsafe fn signal_raised() -> R<()> {
+    for raised in take_raised() {
+        match raised {
+            Raised::Warning(message) => warning(message)?,
+            Raised::Error(message) => return Err(error(message)),
+        }
     }
     Ok(())
 }
@@ -392,7 +396,7 @@ unsafe fn math<K: Kernel>(args: &[Arg], interface: Interface) -> R<Sexp> {
         Some(nan_produced) => nan_produced,
         None => math_loop::<K>(&values, flags, out),
     };
-    raise_warnings()?;
+    signal_raised()?;
     if nan_produced {
         warning("NaNs produced")?;
     }
@@ -653,7 +657,7 @@ unsafe fn random_vector<S: Sampler>(args: &[Arg], interface: Interface, integer:
         // As in GNU R, an error leaves `.Random.seed` as it was before the first draw.
         outcome?;
         random::put_rng_state()?;
-        raise_warnings()?;
+        signal_raised()?;
         if reals(result).iter().any(|value| value.is_nan()) {
             warning("NAs produced")?;
         }
@@ -1027,7 +1031,7 @@ pub fn rchisq(deviates: &mut impl Deviates, df: f64) -> R<f64> {
 }
 
 pub fn rnchisq(deviates: &mut impl Deviates, df: f64, lambda: f64) -> R<f64> {
-    if !df.is_finite() || !lambda.is_finite() || df < 0.0 || lambda < 0.0 {
+    if df.is_nan() || !lambda.is_finite() || df < 0.0 || lambda < 0.0 {
         return Ok(f64::NAN);
     }
     if lambda == 0.0 {
@@ -2645,9 +2649,12 @@ mod tests {
 
     #[test]
     fn non_integer_counts_warn() {
-        take_warnings();
+        take_raised();
         assert_eq!(dbinom(1.5, 3.0, 0.5, false), 0.0);
-        assert_eq!(take_warnings(), ["non-integer x = 1.500000"]);
+        assert_eq!(
+            take_raised(),
+            [Raised::Warning("non-integer x = 1.500000".to_owned())]
+        );
     }
 
     fn uniform(picks: &mut SplitMix64) -> f64 {

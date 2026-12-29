@@ -1,0 +1,14 @@
+[stdout]
+| [1] "a<U+1F604>b<U+20AC>"
+| [1] "a\\U0001f604b\\u20ac"
+| [1] "a<f0><9f><98><84>b<e2><82><ac>"
+| [1] "a<U+10FFFF>b<U+20AC>"
+| [1] "aUnicodeb"
+| [1] "ac99b"
+| [1] "a<e9>b"
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

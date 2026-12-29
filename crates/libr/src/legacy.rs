@@ -17,6 +17,7 @@ use {
         vectors::sexp_type,
     },
     heap::object::{Sexp, SexpType, gp},
+    interp::bytecode,
     std::ffi::c_int,
 };
 
@@ -280,6 +281,10 @@ pub unsafe extern "C" fn SET_FORMALS(closure: Sexp, formals: Sexp) {
         runtime()
             .heap
             .set_car(checked(closure, SexpType::Closure, "SET_FORMALS")?, formals);
+        // Compiled code numbers its variables by the formals.
+        runtime()
+            .heap
+            .set_cdr(closure, bytecode::closure_body(closure));
         Ok(())
     })
 }
@@ -301,6 +306,7 @@ pub unsafe extern "C" fn SET_CLOENV(closure: Sexp, env: Sexp) {
         runtime()
             .heap
             .set_tag(checked(closure, SexpType::Closure, "SET_CLOENV")?, env);
+        bytecode::drop_fast_path(closure);
         Ok(())
     })
 }
@@ -318,6 +324,7 @@ pub unsafe extern "C" fn SET_RDEBUG(object: Sexp, value: c_int) {
         object.gp() & !gp::CLOSURE_DEBUG
     };
     object.set_gp(bits);
+    bytecode::drop_fast_path(object);
 }
 
 #[unsafe(no_mangle)]
@@ -333,6 +340,7 @@ pub unsafe extern "C" fn SET_RSTEP(object: Sexp, value: c_int) {
         object.gp() & !gp::CLOSURE_STEP
     };
     object.set_gp(bits);
+    bytecode::drop_fast_path(object);
 }
 
 /// `ENVFLAGS(env)`: an environment's general-purpose bits, where GNU R keeps its locked flag.

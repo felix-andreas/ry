@@ -45,6 +45,9 @@ pub mod options {
     pub const TYPED_SIGNATURES: u32 = 1 << 20;
 }
 
+/// GNU R's `MAX_Cutoff`, the longest line it breaks at.
+const MAX_CUTOFF: usize = 8180;
+
 /// Deparses to lines at the default cutoff.
 pub unsafe fn deparse_lines(object: Sexp, cutoff: usize, opts: u32) -> Vec<String> {
     deparse_lines_with(object, cutoff, opts, true)
@@ -123,6 +126,21 @@ pub unsafe fn deparse_first_line(object: Sexp) -> String {
 /// A deparse joined into one line, as GNU R's `deparse1line` gives it to coercion.
 pub unsafe fn deparse_one_line(object: Sexp) -> String {
     join_one_line(deparse_lines(object, 60, options::SIMPLE))
+}
+
+/// `object` on one line, cut to its first ten bytes with `...` after them when there are more, as
+/// `cbind(deparse.level = 2)` names a column.
+pub unsafe fn deparse_abbreviated(object: Sexp) -> String {
+    const KEPT: usize = 10;
+    let mut text = deparse_lines(object, MAX_CUTOFF, options::SIMPLE)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    if text.len() > KEPT {
+        text.truncate(text.floor_char_boundary(KEPT));
+        text.push_str("...");
+    }
+    text
 }
 
 /// The parenthesized arguments of an "unused argument" message, as GNU R deparses the
@@ -470,8 +488,11 @@ impl Deparser {
             SexpType::Nil => self.print("NULL"),
             SexpType::Symbol => {
                 let name = symbol_name(object);
-                // The empty symbol, `R_MissingArg`, prints as nothing even when quoted.
-                if !name.is_empty() {
+                // The empty symbol, `R_MissingArg`, prints as nothing even when quoted, but it
+                // indents the line it starts, as the last argument of `x[i, ]` can.
+                if name.is_empty() {
+                    self.print("");
+                } else {
                     let quoted = self.opts & options::QUOTE_EXPRESSIONS != 0;
                     if quoted {
                         self.print("quote(");
@@ -1018,14 +1039,15 @@ impl Deparser {
             // A primitive's name and a `%op%` follow `backtick`, as an argument's tag does, and
             // any other function's name is written in backticks.
             let primitive = crate::builtins::primitive(&name_text).is_some();
-            let quoted = if matches!(name, b"[<-" | b"[[<-" | b"$<-" | b"@<-") {
+            let subassign = matches!(name, b"[<-" | b"[[<-" | b"$<-" | b"@<-");
+            let quoted = if subassign {
                 format!("`{name_text}`")
             } else if primitive || user_binop {
                 tag_text(&name_text, self.backtick)
             } else {
                 quote_name(&name_text)
             };
-            self.plain_call(&quoted, primitive, arguments);
+            self.plain_call(&quoted, primitive && !subassign, arguments);
             return;
         }
         // A call whose function is itself an expression.
@@ -1360,8 +1382,8 @@ impl Deparser {
     unsafe fn plain_call(&mut self, name: &str, primitive: bool, arguments: Sexp) {
         self.print(name);
         self.print("(");
-        // GNU R keeps a braced `if` on one line inside the arguments of a call to a
-        // primitive (`c`, `list`, `quote`), but breaks it inside any other call's.
+        // GNU R keeps a braced `if` on one line inside the arguments of a call to a primitive
+        // (`c`, `list`, `quote`), but breaks it inside those of any other call and of `[<-`.
         if primitive {
             self.in_list += 1;
         }

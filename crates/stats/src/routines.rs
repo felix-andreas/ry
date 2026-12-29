@@ -4007,7 +4007,7 @@ fn moving_average(x: &[f64], length: usize) -> Vec<f64> {
     let mut sum: f64 = x[..length].iter().sum();
     result.push(sum / length as f64);
     for j in 1..count {
-        sum = sum - x[j - 1] + x[j + length - 1];
+        sum += x[j + length - 1] - x[j - 1];
         result.push(sum / length as f64);
     }
     result
@@ -4153,11 +4153,11 @@ fn loess_estimate(
 fn robustness_weights(y: &[f64], fitted: &[f64]) -> Vec<f64> {
     let n = y.len();
     let residuals: Vec<f64> = (0..n).map(|i| (y[i] - fitted[i]).abs()).collect();
-    let mut sorted = residuals.clone();
-    sorted.sort_by(f64::total_cmp);
-    let middle1 = n / 2 + 1;
-    let middle2 = n - middle1 + 1;
-    let cmad = 3.0 * (sorted[middle1 - 1] + sorted[middle2 - 1]);
+    let mut ordered = residuals.clone();
+    let upper = n / 2 + 1;
+    let lower = n - upper + 1;
+    partial_sort(&mut ordered, &[upper, lower]);
+    let cmad = (ordered[upper - 1] + ordered[lower - 1]) * 3.0;
     let (high, low) = (0.999 * cmad, 0.001 * cmad);
     residuals
         .iter()
@@ -4171,6 +4171,101 @@ fn robustness_weights(y: &[f64], fitted: &[f64]) -> Vec<f64> {
             }
         })
         .collect()
+}
+
+/// STL's partial quicksort: puts the elements at the 1-based `wanted` positions in their sorted
+/// place. It relies on `wanted` being ascending, and `robustness_weights` asks for the upper middle
+/// before the lower one, as GNU R does. The lower one can then hold a value that is not the median,
+/// and the published weights depend on which value it is, so this follows the same steps.
+fn partial_sort(values: &mut [f64], wanted: &[usize]) {
+    // The scans below run off the ends when nothing compares.
+    if values.iter().any(|value| value.is_nan()) || values.len() < 2 || wanted.is_empty() {
+        return;
+    }
+    // A range of positions, and the range of `wanted` that may lie in it. All bounds are 1-based
+    // and inclusive, and the second range is empty when its start is past its end.
+    let mut pending: Vec<[usize; 4]> = Vec::new();
+    let [mut start, mut end, mut first, mut last] = [1, values.len(), 1, wanted.len()];
+    let mut partition = true;
+    loop {
+        if partition || end - start > 10 {
+            let (mut low, mut high) = (start, end);
+            let middle = usize::midpoint(start, end);
+            if values[start - 1] > values[middle - 1] {
+                values.swap(start - 1, middle - 1);
+            }
+            if values[end - 1] < values[middle - 1] {
+                values.swap(end - 1, middle - 1);
+                if values[start - 1] > values[middle - 1] {
+                    values.swap(start - 1, middle - 1);
+                }
+            }
+            let pivot = values[middle - 1];
+            loop {
+                high -= 1;
+                if values[high - 1] <= pivot {
+                    low += 1;
+                    while values[low - 1] < pivot {
+                        low += 1;
+                    }
+                    if low > high {
+                        break;
+                    }
+                    values.swap(low - 1, high - 1);
+                }
+            }
+            // The larger side waits, and the smaller one is next.
+            let lower_is_smaller = high - start <= end - low;
+            let (all_first, all_last) = (first, last);
+            if lower_is_smaller {
+                let waiting = [low, end];
+                end = high;
+                while first <= last && wanted[last - 1] > end {
+                    last -= 1;
+                }
+                let split = if first > last { all_first } else { last + 1 };
+                pending.push([waiting[0], waiting[1], split, all_last]);
+            } else {
+                let waiting = [start, high];
+                start = low;
+                while first <= last && wanted[first - 1] < start {
+                    first += 1;
+                }
+                let split = if first > last { all_last } else { first - 1 };
+                pending.push([waiting[0], waiting[1], all_first, split]);
+            }
+            partition = false;
+            if first <= last {
+                continue;
+            }
+        } else if start == 1 {
+            // A short range at the front has no smaller neighbor to stop an insertion.
+            partition = start < end;
+            if partition {
+                continue;
+            }
+        } else {
+            for position in start..end {
+                let value = values[position];
+                let mut hole = position;
+                while values[hole - 1] > value {
+                    values[hole] = values[hole - 1];
+                    hole -= 1;
+                }
+                values[hole] = value;
+            }
+        }
+        loop {
+            let Some(range) = pending.pop() else {
+                return;
+            };
+            [start, end, first, last] = range;
+            if first <= last {
+                break;
+            }
+        }
+        partition = false;
+    }
 }
 
 /// `rWishart(n, df, Sigma)`: `n` Wishart draws by the Bartlett decomposition. Each draw fills an

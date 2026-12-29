@@ -2,7 +2,7 @@
 //! holds GNU R's result for every `(x, nu)` of the grid below, in x-major order, as the bits of
 //! the double (generated with `writeBin` from `Rscript`).
 
-use numeric::rmath::{bessel_i, bessel_j, bessel_k, bessel_y, take_warnings};
+use numeric::rmath::{bessel_i, bessel_j, bessel_k, bessel_y, take_raised};
 
 const XS: [f64; 21] = [
     0.0,
@@ -42,7 +42,7 @@ fn check(name: &str, expected: &[u64], function: impl Fn(f64, f64) -> f64) {
             mismatches.push(format!("{name}({x:e}, {nu}): got {got:e}, GNU R {want:e}"));
         }
     }
-    take_warnings();
+    take_raised();
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 

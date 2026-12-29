@@ -114,11 +114,8 @@ impl PrintOptions {
             width: format::width_option(),
             na_string: "NA".into(),
             na_string_noquote: "<NA>".into(),
-            max: if max == nil() {
-                99999
-            } else {
-                values::as_integer_scalar(max).max(0) as usize
-            },
+            // `NA`, which is negative here, and a negative limit are the default.
+            max: usize::try_from(values::as_integer_scalar(max)).unwrap_or(99999),
             use_source: true,
             env,
             call_args: Vec::new(),
@@ -234,13 +231,14 @@ pub unsafe fn print_value(value: Sexp, options: &PrintOptions, tag: &mut String)
         }
         SexpType::Pairlist => {
             let list = values::pairlist_to_list(value)?;
-            print_list(list, options, tag)?;
+            // GNU R prints a pairlist in full, whatever `max` is.
+            print_list(list, length(list), options, tag)?;
         }
         SexpType::List => {
             if let Some(dims) = values::dims(value).filter(|dims| dims.len() > 1) {
                 print_list_array(value, &dims, options)?;
             } else {
-                print_list(value, options, tag)?;
+                print_list(value, elements_shown(length(value), options), options, tag)?;
                 return Ok(());
             }
         }
@@ -294,8 +292,7 @@ fn dimension_title(title: Option<Cow<'_, str>>) -> String {
 unsafe fn print_primitive(value: Sexp) -> R<()> {
     let name = values::primitive_name(value);
     // Primitives print their formals from `.ArgsEnv` when there are any.
-    let mut header = String::from("function ");
-    let mut found = false;
+    let mut header = String::new();
     for env_name in [".ArgsEnv", ".GenericArgsEnv"] {
         let symbol = values::install(env_name)?;
         let env = eval::find_var_in_frame(symbol, values::base_namespace())?;
@@ -322,16 +319,12 @@ unsafe fn print_primitive(value: Sexp) -> R<()> {
                 );
                 header = lines.first().cloned().unwrap_or_default();
                 header = header.trim_end().to_owned();
-                header.push(' ');
-                found = true;
+                header.push_str("  ");
                 break;
             }
         }
     }
-    if !found {
-        header = "function () ".to_owned();
-    }
-    out(&format!("{header} .Primitive(\"{name}\")\n"));
+    out(&format!("{header}.Primitive(\"{name}\")\n"));
     Ok(())
 }
 
@@ -403,7 +396,7 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
         out(&format!("{}{empty}\n", if named { "named " } else { "" }));
         return Ok(());
     }
-    let shown = count.min(options.max);
+    let shown = elements_shown(count, options);
     let names = values::names(vector);
     let na = if vector.kind() == SexpType::String && !options.quote {
         &options.na_string_noquote
@@ -447,6 +440,10 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
             line.push_str(&pad_measured(item, measures[index], width, right));
             used += width + options.gap;
         }
+        if items.is_empty() {
+            // GNU R labels the line all the same, one column wider than it labels a short one.
+            line.push_str(" [1]");
+        }
         line.push('\n');
         out(&line);
     }
@@ -458,6 +455,16 @@ pub unsafe fn print_vector(vector: Sexp, options: &PrintOptions) -> R<()> {
         ));
     }
     Ok(())
+}
+
+/// How many of the `count` elements of a vector or list are printed. GNU R prints one element over
+/// the limit too, in place of the note that it left one out.
+fn elements_shown(count: usize, options: &PrintOptions) -> usize {
+    if count <= options.max.saturating_add(1) {
+        count
+    } else {
+        options.max
+    }
 }
 
 /// The start of the note that `max.print` cut a printout short. R 4.5 also names the `max`
@@ -527,6 +534,9 @@ unsafe fn print_named_vector(
                 text.push_str(&" ".repeat(options.gap));
             }
         }
+        text.push('\n');
+    }
+    if items.is_empty() {
         text.push('\n');
     }
     out(&text);
@@ -644,6 +654,10 @@ pub unsafe fn print_matrix(
     options: &PrintOptions,
     top: bool,
 ) -> R<()> {
+    if rows == 0 && cols == 0 {
+        out("<0 x 0 matrix>\n");
+        return Ok(());
+    }
     if !top {
         return print_matrix_rows(matrix, rows, cols, rows, true, options);
     }
@@ -695,10 +709,6 @@ unsafe fn print_matrix_rows(
     cells: bool,
     options: &PrintOptions,
 ) -> R<()> {
-    if rows == 0 && cols == 0 && cells {
-        out("<0 x 0 matrix>\n");
-        return Ok(());
-    }
     let dimnames = get_attr(matrix, symbols().dimnames);
     let (row_names, col_names) = if dimnames.kind() == SexpType::List && length(dimnames) == 2 {
         (dimnames.element(0), dimnames.element(1))
@@ -792,7 +802,7 @@ unsafe fn print_matrix_rows(
         })
         .collect();
     if cols == 0 {
-        // GNU R prints the row labels alone, under the column title line of named dimnames.
+        // GNU R prints every row's label alone, under the column title line of named dimnames.
         let mut text = String::new();
         if titled {
             text.push_str(&" ".repeat(row_label_width));
@@ -801,7 +811,7 @@ unsafe fn print_matrix_rows(
         }
         text.push_str(&pad(&row_title, row_label_width, false));
         text.push('\n');
-        for label in &row_labels[..shown] {
+        for label in &row_labels {
             text.push_str(label);
             text.push('\n');
         }
@@ -1069,7 +1079,8 @@ unsafe fn summarize_cell(element: Sexp, options: &PrintOptions) -> R<String> {
     })
 }
 
-unsafe fn print_list(list: Sexp, options: &PrintOptions, tag: &mut String) -> R<()> {
+/// Prints the first `shown` elements of `list`.
+unsafe fn print_list(list: Sexp, shown: usize, options: &PrintOptions, tag: &mut String) -> R<()> {
     let count = length(list);
     if count == 0 {
         let names = values::names(list);
@@ -1082,12 +1093,6 @@ unsafe fn print_list(list: Sexp, options: &PrintOptions, tag: &mut String) -> R<
     }
     let names = values::names(list);
     let saved = tag.len();
-    // GNU R prints the whole list when it is at most one element over `max`.
-    let shown = if count <= options.max.saturating_add(1) {
-        count
-    } else {
-        options.max
-    };
     for index in 0..shown {
         let element = list.element(index);
         // GNU R prints an `NA` name as `$<NA>`.
@@ -1127,6 +1132,9 @@ unsafe fn print_list(list: Sexp, options: &PrintOptions, tag: &mut String) -> R<
             print_value(element, options, tag)?;
         }
         tag.truncate(saved);
+        out("\n");
+    }
+    if shown == 0 {
         out("\n");
     }
     if shown < count {

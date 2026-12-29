@@ -911,6 +911,16 @@ SEXP rytest_api_extras(void)
             return mkString(label);                                                            \
     } while (0)
 
+/* The type of x as the inline TYPEOF compiled into a package and as libR's function report it. */
+SEXP rytest_types(SEXP x)
+{
+    SEXP out = PROTECT(allocVector(INTSXP, 2));
+    INTEGER(out)[0] = TYPEOF(x);
+    INTEGER(out)[1] = (TYPEOF)(x);
+    UNPROTECT(1);
+    return out;
+}
+
 static SEXP cell_agreement(SEXP x)
 {
     AGREE("CAR", CAR(x), (CAR)(x));
@@ -1682,6 +1692,7 @@ SEXP rytest_destructor_count(void);
 
 static const R_CallMethodDef call_entries[] = {
     {"rytest_sum", (DL_FUNC) &rytest_sum, 1},
+    {"rytest_types", (DL_FUNC) &rytest_types, 1},
     {"rytest_maphash_fill", (DL_FUNC) &rytest_maphash_fill, 0},
     {"rytest_maphash", (DL_FUNC) &rytest_maphash, 0},
     {"rytest_make_list", (DL_FUNC) &rytest_make_list, 1},

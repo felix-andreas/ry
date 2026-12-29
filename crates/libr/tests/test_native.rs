@@ -27,6 +27,32 @@ fn brio_built_against_ry_headers_reads_and_writes_files() {
     brio_round_trip(&r);
 }
 
+/// C code sorts primitives by their type, as rlang's `is_primitive_lazy` does, so the inline
+/// `TYPEOF` gives GNU R's answer where ry calls a primitive the other way.
+#[test]
+fn c_code_sees_the_types_gnu_r_gives_primitives() {
+    const SPECIAL: c_int = 7;
+    const BUILTIN: c_int = 8;
+    let r = r();
+    rytest(&r);
+    for (names, code) in [
+        (
+            &["log", "rep", "round", "signif", "call", "quote", "[", "if"][..],
+            SPECIAL,
+        ),
+        (
+            &["(", "browser", "sum", "exp", "length", "+", "c"][..],
+            BUILTIN,
+        ),
+    ] {
+        for name in names {
+            let function = r.eval_expression(r.symbol(name)).expect(name);
+            let types = r.call("rytest_types", &[function]).expect(name);
+            assert_eq!(r.integers(types), vec![code; 2], "TYPEOF({name})");
+        }
+    }
+}
+
 #[test]
 fn routines_return_correct_values() {
     let r = r();

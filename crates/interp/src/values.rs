@@ -3,6 +3,7 @@
 
 use {
     crate::{
+        fast_paths::FastPaths,
         handles::{self, Alt, Cx, Gc, Local, Owned},
         interp, records, standard_library,
         unwind::{R, error},
@@ -330,6 +331,8 @@ pub struct Globals {
     /// The call's argument `X[[i]]`, which every element's argument reference names, so a
     /// released reference keeps it ([`crate::eval::return_references`]); nil before.
     pub element_argument: Sexp,
+    /// What functions run in place of their bodies.
+    pub fast_paths: FastPaths,
 }
 
 impl Globals {
@@ -349,6 +352,7 @@ impl Globals {
             host_environment: Sexp::dangling(),
             element_call: Sexp::dangling(),
             element_argument: Sexp::dangling(),
+            fast_paths: FastPaths::default(),
         }
     }
 
@@ -379,6 +383,7 @@ impl Globals {
         for &object in &self.keep {
             marker.mark(object);
         }
+        self.fast_paths.trace(marker);
         for &extends in self.s4_extends.values() {
             marker.mark(extends);
         }

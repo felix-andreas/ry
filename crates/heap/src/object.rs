@@ -314,6 +314,10 @@ pub(crate) mod flag_bits {
     pub const VALID_UTF8: u8 = 1 << 6;
     /// Every list element is inert (`is_inert`), so dead-list release skips walking elements (safe to overcount).
     pub const INERT_ELEMENTS: u8 = 1 << 6;
+    /// A primitive that is called with the values of its arguments rather than their expressions;
+    /// shares bit 6. The kind of a primitive is the type GNU R reports, which says nothing about
+    /// how ry calls it: `log` is a special there because it matches its arguments itself.
+    pub const TAKES_VALUES: u8 = 1 << 6;
     /// Held in `R_PreserveObject` so frame release can skip it from the header alone.
     pub const PRECIOUS: u8 = 1 << 7;
 }
@@ -708,6 +712,21 @@ impl Sexp {
         pub(crate) has_inert_elements => flag_bits::INERT_ELEMENTS;
         pub is_array => flag_bits::ARRAY, set pub set_array;
         pub is_altrep => flag_bits::ALTREP;
+    }
+
+    pub unsafe fn is_primitive(self) -> bool {
+        matches!(self.kind(), SexpType::Builtin | SexpType::Special)
+    }
+
+    /// Whether this is a primitive called with the values of its arguments
+    /// ([`flag_bits::TAKES_VALUES`]).
+    pub unsafe fn takes_values(self) -> bool {
+        self.is_primitive() && self.flags() & flag_bits::TAKES_VALUES != 0
+    }
+
+    /// Whether this is a primitive called with the expressions of its arguments.
+    pub unsafe fn takes_expressions(self) -> bool {
+        self.is_primitive() && self.flags() & flag_bits::TAKES_VALUES == 0
     }
 
     pub unsafe fn has_gp(self, bits: u16) -> bool {

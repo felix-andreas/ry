@@ -1,0 +1,119 @@
+[stdout]
+| ( builtin function function .Primitive("(")
+| { special function function .Primitive("{")
+| if special function function .Primitive("if")
+| for special function function .Primitive("for")
+| while special function function .Primitive("while")
+| repeat special function function .Primitive("repeat")
+| break special function function .Primitive("break")
+| next special function function .Primitive("next")
+| function special function function .Primitive("function")
+| return special function function .Primitive("return")
+| switch special function function function (EXPR, ...)  .Primitive("switch")
+| && special function function .Primitive("&&")
+| || special function function .Primitive("||")
+| <- special function function .Primitive("<-")
+| <<- special function function .Primitive("<<-")
+| = special function function .Primitive("=")
+| [ special function function .Primitive("[")
+| [[ special function function .Primitive("[[")
+| $ special function function .Primitive("$")
+| @ special function function .Primitive("@")
+| [<- special function function .Primitive("[<-")
+| [[<- special function function .Primitive("[[<-")
+| $<- special function function .Primitive("$<-")
+| @<- special function function .Primitive("@<-")
+| quote special function function function (expr)  .Primitive("quote")
+| substitute special function function function (expr, env)  .Primitive("substitute")
+| missing special function function function (x)  .Primitive("missing")
+| on.exit special function function function (expr = NULL, add = FALSE, after = TRUE)  .Primitive("on.exit")
+| UseMethod special function function function (generic, object)  .Primitive("UseMethod")
+| expression special function function function (...)  .Primitive("expression")
+| call special function function function (name, ...)  .Primitive("call")
+| browser builtin function function function (text = "", condition = NULL, expr = TRUE, skipCalls = 0L)  .Primitive("browser")
+| log special function function function (x, base = exp(1))  .Primitive("log")
+| round special function function function (x, digits = 0, ...)  .Primitive("round")
+| signif special function function function (x, digits = 6)  .Primitive("signif")
+| rep special function function function (x, ...)  .Primitive("rep")
+| forceAndCall special function function function (n, FUN, ...)  .Primitive("forceAndCall")
+| .Internal special function function function (call)  .Primitive(".Internal")
+| c builtin function function function (...)  .Primitive("c")
+| list builtin function function function (...)  .Primitive("list")
+| + builtin function function function (e1, e2)  .Primitive("+")
+| sum builtin function function function (..., na.rm = FALSE)  .Primitive("sum")
+| max builtin function function function (..., na.rm = FALSE)  .Primitive("max")
+| seq_len builtin function function function (length.out)  .Primitive("seq_len")
+| seq_along builtin function function function (along.with)  .Primitive("seq_along")
+| names<- builtin function function function (x, value)  .Primitive("names<-")
+| is.function builtin function function function (x)  .Primitive("is.function")
+| is.na builtin function function function (x)  .Primitive("is.na")
+| invisible builtin function function function (x = NULL)  .Primitive("invisible")
+| interactive builtin function function function ()  .Primitive("interactive")
+| environment<- builtin function function function (fun, value)  .Primitive("environment<-")
+| .C builtin function function function (.NAME, ..., NAOK = FALSE, DUP = TRUE, PACKAGE, ENCODING)  .Primitive(".C")
+| .Call builtin function function function (.NAME, ..., PACKAGE)  .Primitive(".Call")
+| .External builtin function function function (.NAME, ..., PACKAGE)  .Primitive(".External")
+| .Primitive builtin function function function (name)  .Primitive(".Primitive")
+| standardGeneric builtin function function function (f, fdef)  .Primitive("standardGeneric")
+| as.call builtin function function function (x)  .Primitive("as.call")
+| as.environment builtin function function function (x)  .Primitive("as.environment")
+| lazyLoadDBfetch builtin function function function (key, file, compressed, hook)  .Primitive("lazyLoadDBfetch")
+| xtfrm builtin function function function (x)  .Primitive("xtfrm")
+| exp builtin function function function (x)  .Primitive("exp")
+| cumsum builtin function function function (x)  .Primitive("cumsum")
+| %*% builtin function function function (x, y)  .Primitive("%*%")
+| : builtin function function .Primitive(":")
+| ~ special function function .Primitive("~")
+|  [1] 58 0a 00 00 00 02 00 04 06 02 00 02 03 00 00 00 00 13 00 00 00 04 00 00 00
+| [26] 07 00 00 00 03 6c 6f 67 00 00 00 08 00 00 00 01 28 00 00 00 07 00 00 00 03
+| [51] 72 65 70 00 00 00 07 00 00 00 04 63 61 6c 6c
+| function (x, base = exp(1))  
+| .Primitive("(") 
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
+| [1] "cannot set an attribute on a 'builtin'"
+| 08 BUILTINSXP 
+| [1] "cannot set an attribute on a 'builtin'"
+| 08 BUILTINSXP 
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| [1] 2
+| 
+| [1] 4
+| [1] "0 arguments passed to '(' which requires 1"
+| [1] 3
+| [1] 3
+| [1] 1 2 1 2
+| [1] 1.2
+| [[1]]
+| [1] 1 1 1
+| 
+| [[2]]
+| [1] 2 2
+| 
+| [[3]]
+| [1] 3
+| 
+| [1] 2
+| [1] TRUE
+| [1] 0
+| [1] TRUE
+[messages]
+[warnings]
+[errors]
+[value]
+logical
+| TRUE

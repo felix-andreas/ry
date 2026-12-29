@@ -3484,7 +3484,7 @@ unsafe fn read_call(walk: &mut LeadingReads, call: Sexp, depth: usize) -> bool {
     };
     let callee = resolved.function;
     let strict = match callee.kind() {
-        SexpType::Builtin => true,
+        SexpType::Builtin | SexpType::Special => callee.takes_values(),
         SexpType::Closure => annotations::is_typed(callee),
         _ => false,
     };

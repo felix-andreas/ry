@@ -70,7 +70,9 @@ pub const BUILTINS: &[BuiltinDef] = &[
     }),
     internal("readRenviron", 1, do_read_renviron).invisible(),
     internal("debug", 3, |call| unsafe {
-        debugged_function(call)?.set_gp_bits(gp::CLOSURE_DEBUG, true);
+        let function = debugged_function(call)?;
+        function.set_gp_bits(gp::CLOSURE_DEBUG, true);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
@@ -80,11 +82,14 @@ pub const BUILTINS: &[BuiltinDef] = &[
             crate::conditions::warning_call(call.call, "argument is not being debugged")?;
         }
         function.set_gp_bits(gp::CLOSURE_DEBUG, false);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
     internal("debugonce", 3, |call| unsafe {
-        debugged_function(call)?.set_gp_bits(gp::CLOSURE_STEP, true);
+        let function = debugged_function(call)?;
+        function.set_gp_bits(gp::CLOSURE_STEP, true);
+        crate::bytecode::drop_fast_path(function);
         Ok(nil())
     })
     .invisible(),
@@ -361,6 +366,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
         }
         Ok(nil())
     })
+    .seen_as(SexpType::Builtin)
     .invisible(),
     builtin("tracemem", 1, |call| unsafe {
         scalar_string(&format!("<{:p}>", call.arg(0).as_ptr()))
@@ -2283,7 +2289,8 @@ unsafe fn require_posixlt(value: Sexp, checks: PosixltChecks) -> R<Sexp> {
 
 /// The instants a POSIXlt's wall-clock fields name in the zone `tz`.
 fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -> R<Vec<f64>> {
-    let mut seconds = posixlt_seconds(context, list)?;
+    let wall = wall_clock(context, list)?;
+    let mut seconds = wall.whole;
     let zone = resolve_zone(tz);
     // GNU R converts UTC and GMT itself rather than through `mktime`, which ignores `isdst`.
     let name = if tz.is_empty() {
@@ -2301,7 +2308,7 @@ fn posixlt_instants<'s>(context: &mut Cx<'s>, list: Local<'s, List>, tz: &str) -
             let flag = isdst.at(context, position);
             if flag.is_nan() { -1 } else { flag as i32 }
         };
-        *value = clock.local_to_utc(*value, flag);
+        *value = clock.local_to_utc(*value, flag) + wall.fraction[position];
     }
     Ok(seconds)
 }
@@ -2376,7 +2383,16 @@ impl<'s> Column<'s> {
 }
 
 /// A POSIXlt's wall-clock fields as seconds since the epoch read as UTC.
-fn posixlt_seconds<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<Vec<f64>> {
+struct WallClock {
+    /// Whole seconds, or the non-finite value of a time without an instant.
+    whole: Vec<f64>,
+    /// The rest of each second. It is apart because an instant since 1970 holds a fraction to only
+    /// about 2e-7, and rounds 59.99999999 up to the next minute.
+    fraction: Vec<f64>,
+}
+
+/// The [`WallClock`] of a POSIXlt, its fields recycled to the longest.
+fn wall_clock<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<WallClock> {
     // `wday` and `yday` are derived, so only formatting needs them present.
     require_nonempty_components(context, list, [0, 1, 2, 3, 4, 5, 8].into_iter())?;
     let mut columns = [Column::Missing; 6];
@@ -2389,7 +2405,8 @@ fn posixlt_seconds<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<Vec<f64
         .max()
         .unwrap_or(0);
     let [second, minute, hour, day, month, year] = columns;
-    let mut seconds = Vec::with_capacity(count);
+    let mut whole = Vec::with_capacity(count);
+    let mut fraction = Vec::with_capacity(count);
     for position in 0..count {
         let second = second.at(context, position);
         let minute = minute.at(context, position);
@@ -2398,23 +2415,26 @@ fn posixlt_seconds<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<Vec<f64
         let month = month.at(context, position);
         let year = year.at(context, position);
         if !second.is_finite() {
-            seconds.push(second);
+            whole.push(second);
+            fraction.push(0.0);
             continue;
         }
         if [minute, hour, day, month, year]
             .iter()
             .any(|value| value.is_nan())
         {
-            seconds.push(NA_REAL);
+            whole.push(NA_REAL);
+            fraction.push(0.0);
             continue;
         }
         let total_months = year as i64 * 12 + month as i64;
         let year = 1900 + total_months.div_euclid(12);
         let month = total_months.rem_euclid(12) + 1;
         let days = days_from_civil(year, month, 1) + day as i64 - 1;
-        seconds.push(days as f64 * 86400.0 + hour * 3600.0 + minute * 60.0 + second);
+        whole.push(days as f64 * 86400.0 + hour * 3600.0 + minute * 60.0 + second.floor());
+        fraction.push(second - second.floor());
     }
-    Ok(seconds)
+    Ok(WallClock { whole, fraction })
 }
 
 /// Normalizes out-of-range POSIXlt fields, or with `fill_only` recycles every field to the
@@ -2477,22 +2497,23 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
         let mut wall = handles::with(|context| {
             let list = handles::adopt(context, list);
             let list = posixlt_list(context, list, WHOLE_POSIXLT)?;
-            posixlt_seconds(context, list)
+            wall_clock(context, list)
         })?;
         let seconds = list.element(0);
-        let leap: Vec<bool> = (0..wall.len())
-            .map(|position| {
-                let second = crate::arith::real_at(seconds, position % length(seconds));
-                (60.0..61.0).contains(&second) && wall[position].is_finite()
-            })
-            .collect();
-        for (instant, &leap) in wall.iter_mut().zip(&leap) {
-            *instant -= f64::from(u8::from(leap));
+        for (position, instant) in wall.whole.iter_mut().enumerate() {
+            let second = crate::arith::real_at(seconds, position % length(seconds));
+            if (60.0..61.0).contains(&second) && instant.is_finite() {
+                *instant -= 1.0;
+                wall.fraction[position] += 1.0;
+            }
         }
-        let full = posixlt_from_seconds(&wall, "UTC")?;
+        let full = posixlt_from_seconds(&wall.whole, "UTC")?;
         crate::heap().root(full);
-        for (second, &leap) in values::reals_mut(full.element(0)).iter_mut().zip(&leap) {
-            *second += f64::from(u8::from(leap));
+        for (second, fraction) in values::reals_mut(full.element(0))
+            .iter_mut()
+            .zip(&wall.fraction)
+        {
+            *second += fraction;
         }
         let exists = |position: usize| values::ints(full.element(1))[position] != NA_INTEGER;
         for (field, missing) in [(8, -1), (10, NA_INTEGER)] {
@@ -2511,7 +2532,7 @@ unsafe fn balance_posixlt(list: Sexp, fill_only: bool, classed: bool) -> R<Sexp>
         }
         if length(list) > 9 {
             let given = list.element(9);
-            for position in 0..wall.len() {
+            for position in 0..wall.whole.len() {
                 let known = exists(position) && values::ints(full.element(8))[position] >= 0;
                 let zone = if known {
                     given.element(position % length(given))
@@ -2644,7 +2665,7 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
     let formats = arguments.value(1);
     let list = posixlt_list(context, arguments.value(0), WHOLE_POSIXLT)?;
     require_nonempty_components(context, list, 0..list.len())?;
-    let seconds = posixlt_seconds(context, list)?;
+    let seconds = wall_clock(context, list)?.whole;
     let format_count = handles::length(context, formats);
     let Some(formats) = handles::dense::<Str>(context, formats)?.filter(|_| format_count > 0)
     else {
@@ -2758,7 +2779,12 @@ fn do_format_posixlt<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Lo
                         };
                         let digits = digits.min(6);
                         let replacement = if digits > 0 {
-                            let second = second_column.at(context, index);
+                            let mut second = second_column.at(context, index);
+                            // Whole seconds beyond a leap second carry into the minute.
+                            if !(0.0..61.0).contains(&second) {
+                                second =
+                                    second.floor().rem_euclid(60.0) + (second - second.floor());
+                            }
                             let scale = 10f64.powi(digits);
                             let truncated = (second * scale).trunc() / scale;
                             format!(
@@ -3465,7 +3491,7 @@ fn do_posixlt_to_date<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<L
         zoned: false,
     };
     let list = posixlt_list(context, arguments.value(0), checks)?;
-    let seconds = posixlt_seconds(context, list)?;
+    let seconds = wall_clock(context, list)?.whole;
     let second_column = Column::of(context, list, 0)?;
     let mut result = context.alloc::<Real>(seconds.len())?;
     for (index, &value) in seconds.iter().enumerate() {
@@ -3635,16 +3661,17 @@ unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
 }
 
 /// The entries below `directory`, in the order the system lists them. A directory is listed
-/// itself only on request, and is descended into when `recursive`.
+/// itself only on request, and is descended into when `recursive`. `false` when `directory` cannot
+/// be read.
 fn walk(
     directory: &Path,
     recursive: bool,
     include_dirs: bool,
     output: &mut Vec<PathBuf>,
     all: bool,
-) {
+) -> bool {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
+        return false;
     };
     for entry in entries.flatten() {
         if !all && entry.file_name().as_encoded_bytes().starts_with(b".") {
@@ -3667,6 +3694,26 @@ fn walk(
             output.push(path);
         }
     }
+    true
+}
+
+/// `path`, which [`walk`] found in `directory`, as a listing shows it.
+fn listed(directory: &str, path: &Path, full: bool) -> String {
+    let relative = slashed(path.strip_prefix(directory).unwrap_or(path));
+    listed_name(directory, relative, full)
+}
+
+/// The entry `relative` of `directory` as a listing shows it: as it is, or in full with the
+/// directory as the caller wrote it, a trailing separator included. Only Windows adds no second
+/// one.
+fn listed_name(directory: &str, relative: String, full: bool) -> String {
+    let ends =
+        directory.ends_with(['/', '\\']) || (directory.len() == 2 && directory.ends_with(':'));
+    match full {
+        false => relative,
+        true if cfg!(windows) && ends => format!("{directory}{relative}"),
+        true => format!("{directory}/{relative}"),
+    }
 }
 
 unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
@@ -3675,17 +3722,21 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
         return Err(error("invalid 'path' argument"));
     }
     let pattern = match call.arg(1) {
-        pattern if pattern.kind() == SexpType::String && length(pattern) > 0 => {
+        pattern if pattern == nil() => None,
+        pattern if pattern.kind() == SexpType::String && length(pattern) == 0 => None,
+        // `None` for `NA_character_`, which matches no name rather than every one.
+        pattern
+            if pattern.kind() == SexpType::String && values::string_at(pattern, 0).is_some() =>
+        {
             values::first_string(pattern)
         }
-        pattern if pattern.kind() == SexpType::String || pattern == nil() => None,
         _ => return Err(error("invalid 'pattern' argument")),
     };
-    let all = values::require_flag(call.arg(2), "all.files")?;
+    let all = values::strict_flag(call.arg(2), call.call)?;
     let full = values::require_flag(call.arg(3), "full.names")?;
     let recursive = values::strict_flag(call.arg(4), call.call)?;
     let ignore_case = values::require_flag(call.arg(5), "ignore.case")?;
-    let include_dirs = values::require_flag(call.arg(6), "include.dirs")?;
+    let include_dirs = values::strict_flag(call.arg(6), call.call)?;
     let no_dots = values::require_flag(call.arg(7), "no..")?;
     // R 4.5 added `fixed`, which matches the pattern as a literal string.
     let fixed = values::require_flag(call.arg(8), "fixed")?;
@@ -3700,25 +3751,21 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
         };
         let directory = crate::connections::expand_path(&directory);
         let mut paths = Vec::new();
-        walk(
+        let readable = walk(
             Path::new(&directory),
             recursive,
             include_dirs,
             &mut paths,
             all,
         );
-        if all && !recursive && !no_dots {
+        if readable && all && !recursive && !no_dots {
             for dots in [".", ".."] {
                 if let Some(pattern) = &pattern
                     && !pattern.matches(dots)?
                 {
                     continue;
                 }
-                names.push(if full {
-                    format!("{directory}/{dots}")
-                } else {
-                    dots.into()
-                });
+                names.push(listed_name(&directory, dots.to_owned(), full));
             }
         }
         for path in paths {
@@ -3731,15 +3778,7 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
             {
                 continue;
             }
-            let shown = if full {
-                slashed(&path)
-            } else {
-                match path.strip_prefix(&directory) {
-                    Ok(relative) => slashed(relative),
-                    Err(_) => name.into_owned(),
-                }
-            };
-            names.push(shown);
+            names.push(listed(&directory, &path, full));
         }
     }
     crate::sort::sort_strings(&mut names);
@@ -3779,13 +3818,7 @@ unsafe fn do_list_dirs(call: &Call<'_>) -> R<Sexp> {
         let mut paths = Vec::new();
         walk(Path::new(&directory), recursive, true, &mut paths, true);
         for path in paths.into_iter().filter(|path| path.is_dir()) {
-            names.push(if full {
-                slashed(&path)
-            } else {
-                path.strip_prefix(&directory)
-                    .map(slashed)
-                    .unwrap_or_default()
-            });
+            names.push(listed(&directory, &path, full));
         }
     }
     crate::sort::sort_strings(&mut names);
@@ -5750,7 +5783,7 @@ impl Converter {
     /// `bytes` converted, or `None` when they hold a sequence the target cannot represent and
     /// there is no substitute. A substitute of "byte" writes `<xx>` for each offending byte,
     /// "Unicode" and "c99" write the code point of an offending UTF-8 character, and any other
-    /// text replaces each offending byte.
+    /// text, or one of these two in another encoding, replaces each offending byte.
     fn convert(
         &mut self,
         bytes: &[u8],
@@ -5772,8 +5805,7 @@ impl Converter {
                         Some(character) => {
                             let code = u32::from(character);
                             let text = match (substitute, code > 0xFFFF) {
-                                ("Unicode", false) => format!("<U+{code:04X}>"),
-                                ("Unicode", true) => format!("<U+{code:08X}>"),
+                                ("Unicode", _) => format!("<U+{code:04X}>"),
                                 (_, false) => format!("\\u{code:04x}"),
                                 (_, true) => format!("\\U{code:08x}"),
                             };
@@ -5786,7 +5818,7 @@ impl Converter {
                         }
                     }
                 }
-                "byte" | "Unicode" | "c99" => {
+                "byte" => {
                     output.extend_from_slice(format!("<{:02x}>", rest.first()?).as_bytes());
                     1
                 }

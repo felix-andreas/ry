@@ -43,7 +43,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     builtin(".cache_class", 2, safe!(do_cache_class)),
     builtin(".isMethodsDispatchOn", -1, safe!(do_is_methods_dispatch_on)),
     builtin("isS4", 1, safe!(do_is_s4)),
-    internal("setS4Object", 3, do_set_s4_object),
+    internal("setS4Object", 3, safe!(do_set_s4_object)),
     internal("standardGeneric", -1, do_standard_generic),
 ];
 
@@ -1795,7 +1795,7 @@ pub(crate) unsafe fn apply_method(
 ) -> R<Sexp> {
     match method.kind() {
         SexpType::Closure => apply_closure(call, method, args, sys_parent, Some(vars)),
-        SexpType::Builtin => {
+        SexpType::Builtin | SexpType::Special if method.takes_values() => {
             let definition = eval::builtin_def(method)?;
             let mut forced = Vec::with_capacity(args.len());
             for arg in args {
@@ -3404,20 +3404,54 @@ unsafe fn this_generic(name: Sexp) -> R<Sexp> {
     Ok(nil())
 }
 
-unsafe fn do_set_s4_object(call: &Call<'_>) -> R<Sexp> {
-    let object = call.arg(0);
-    let flag = values::strict_flag(call.arg(1), call.call)?;
-    // `complete` is read as an integer, 2 asking for the S3 value or nothing.
-    if values::as_integer_scalar_warning(call.arg(2))? == crate::NA_INTEGER {
+fn do_set_s4_object<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
+    let flag = handles::strict_flag(context, arguments, 1)?;
+    let complete = handles::integer_scalar_warning(context, arguments.value(2))?;
+    if complete == crate::NA_INTEGER {
         return Err(error("invalid 'complete' argument"));
     }
-    let result = if values::maybe_shared(object) {
-        values::shallow_duplicate(object)?
-    } else {
-        object
-    };
-    result.set_gp_bits(gp::S4_OBJECT, flag);
-    Ok(result)
+    as_s4(context, arguments.value(0), flag, complete)
+}
+
+/// `object` with its S4 bit set (`flag`) or cleared, GNU R's `asS4`. A `complete` other than 0
+/// clears it by turning the object into the S3 object it holds. When it holds none, 1 is an error
+/// and any other value leaves the object as it is.
+pub fn as_s4<'s>(
+    context: &mut Cx<'s>,
+    object: Local<'s>,
+    flag: bool,
+    complete: i32,
+) -> R<Local<'s>> {
+    if is_s4(object) == flag {
+        return Ok(object);
+    }
+    let mut changed = attributes_unshared(context, object)?;
+    if flag {
+        handles::mark_s4(context, &mut changed);
+        return Ok(changed.finish());
+    }
+    if complete != 0 {
+        if object.r_type() == SexpType::Object {
+            let data = context.root(crate::subset::s4_data_part(context, object));
+            if data.r_type() != SexpType::Nil && !is_s4(data) {
+                return Ok(data);
+            }
+            if complete != 1 {
+                return Ok(changed.finish());
+            }
+            let class = class_of(context, object)?;
+            let class = handles::first_string(context, class).unwrap_or_default();
+            return Err(error(format!(
+                "object of class \"{class}\" does not correspond to a valid S3 object"
+            )));
+        }
+        let s3_class = handles::install_bytes(context, b".S3Class")?;
+        let class = context.root(get_attribute(context, object, s3_class));
+        set_class(context, &mut changed, class)?;
+        handles::remove_attribute(context, &mut changed, s3_class);
+    }
+    handles::unmark_s4(context, &mut changed);
+    Ok(changed.finish())
 }
 
 // The class builtins.

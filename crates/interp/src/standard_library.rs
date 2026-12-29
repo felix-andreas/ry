@@ -1029,7 +1029,7 @@ impl Callback {
             formals: None,
             leaf: None,
         };
-        if function.kind() == SexpType::Builtin {
+        if function.takes_values() {
             let definition = eval::builtin_def(function)?;
             if is_leaf(definition.name) {
                 callback.leaf = Some(definition.function);

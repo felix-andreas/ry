@@ -2207,7 +2207,7 @@ unsafe fn plan_at<'a>(
     dots: Option<&'a [Sexp]>,
 ) -> Result<Plan<'a>, Refusal> {
     let constants = code.cdr();
-    let source = constants.element(bytecode::SOURCE);
+    let source = bytecode::compiled_from(code);
     let (formals, enclosure, locals, global) = match frame {
         Frame::Closure { formals, enclosure } => {
             // A body that reflects on its frame can bind any symbol, which slots cannot model.
@@ -3158,7 +3158,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Op::BranchUnlessBuiltin => match state.registers[operand(0)] {
-                Ty::Fun(function) if function.kind() == SexpType::Builtin => Action::FallThrough,
+                Ty::Fun(function) if function.takes_values() => Action::FallThrough,
                 Ty::Fun(_) | Ty::Closure(..) => {
                     self.push_edge(operand(1), state);
                     return Ok(Action::Branch);

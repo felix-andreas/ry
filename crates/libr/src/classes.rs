@@ -20,6 +20,7 @@ use {
         object::{Sexp, SexpType, gp},
         strings::Encoding,
     },
+    interp::{dispatch, handles},
     std::ffi::{c_char, c_int},
 };
 
@@ -260,37 +261,14 @@ pub unsafe fn new_object(class_def: Sexp) -> ApiResult<Sexp> {
     Ok(value)
 }
 
-/// `Rf_asS4(x, flag, complete)`: `x` with its S4 bit set (`flag`) or cleared. Clearing it with
-/// `complete` turns an S4 object that extends a basic type into that basic type, through
-/// `methods`.
+/// `Rf_asS4(x, flag, complete)`: `x` with its S4 bit set (`flag`) or cleared, as `asS4()` does.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Rf_asS4(object: Sexp, flag: Rboolean, complete: c_int) -> Sexp {
     enter(|| {
-        let flag = flag != 0;
-        if flag == object.has_gp(gp::S4_OBJECT) {
-            return Ok(object);
-        }
-        let object = if object.refcount() > 1 {
-            let copy = crate::memory::duplicate(object, false)?;
-            runtime().heap.root(copy);
-            copy
-        } else {
-            object
-        };
-        if flag {
-            object.set_gp_bits(gp::S4_OBJECT, true);
-            return Ok(object);
-        }
-        if complete != 0 && object.kind() == SexpType::Object {
-            let data = call_namespaced("methods", "getDataPart", &[object]);
-            return match data {
-                Ok(data) => Ok(data),
-                Err(unwind) if complete == 1 => Err(unwind),
-                Err(_) => Ok(object),
-            };
-        }
-        object.set_gp_bits(gp::S4_OBJECT, false);
-        Ok(object)
+        handles::with_result(|context| {
+            let object = handles::adopt(context, object);
+            Ok(dispatch::as_s4(context, object, flag != 0, complete)?.raw())
+        })
     })
 }
 

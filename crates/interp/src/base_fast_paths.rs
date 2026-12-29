@@ -1,12 +1,13 @@
 //! Native fast paths for hot base R closures. Validation code calls `match.arg`, `stopifnot`,
 //! `structure`, `setdiff` and `format()` at every API boundary, and their R bodies spend most of
 //! their time in a dozen nested closure calls (`sys.function`, `formals`, `eval`, `identical`,
-//! `tryCatch`) that each cost a full call. When base loads, [`install_all`] puts a one-call prologue
-//! in front of each body, `.Internal(ryMatchArg())` and so on. The prologue either finishes the
-//! call with the result and the effects the R body would have, by returning from the closure's
-//! frame as `return()` does, or changes nothing observable and lets the R body run. A prologue
-//! forces only arguments the R body forces, in the same order, and a forced promise keeps its
-//! value, so the R body that runs after a declined fast path sees the same arguments.
+//! `tryCatch`) that each cost a full call. When base loads, [`install_all`] has each function run a
+//! one-call prologue in front of its body, `.Internal(ryMatchArg())` and so on, which its body does
+//! not show ([`crate::fast_paths`]). The prologue either finishes the call with the result and the
+//! effects the R body would have, by returning from the closure's frame as `return()` does, or
+//! changes nothing observable and lets the R body run. A prologue forces only arguments the R body
+//! forces, in the same order, and a forced promise keeps its value, so the R body that runs after
+//! a declined fast path sees the same arguments.
 //!
 //! Each fast path follows the code of one GNU R release, so it is installed only when the loaded
 //! function is exactly that code, recognised by its hash; any other version keeps its own body.
@@ -16,10 +17,9 @@ use {
         builtins::{BuiltinDef, BuiltinFn, Call, internal},
         conditions,
         eval::{self, Reify, Site},
+        fast_paths::Definition,
         handles::{self, Args, Tagged, safe},
-        interp,
-        session::FNV_OFFSET,
-        sort,
+        interp, sort,
         system::{DateFromText, date_from_text},
         unwind::{R, Unwind, error},
         values::{self, nil},
@@ -152,34 +152,25 @@ const NESTED_FAST_PATHS: &[(&str, &str, &str, u64)] = &[
     ),
 ];
 
-/// Puts the fast paths in front of the base namespace's functions, changing each closure in
-/// place so that every reference to it gets the fast path. ry builds its bundled base R itself,
-/// so the namespace it saved already holds the prologues; on that version every fast path must
-/// install, so a mismatch is an error rather than a silent loss of speed.
+/// Gives the base namespace's functions their fast paths. ry's bundled base R is the release they
+/// were written against, so there a function that differs is an error rather than a silent loss
+/// of speed.
 pub fn install_all<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) -> R<()> {
-    let print = std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some();
     let bundled =
         crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim();
     let mut missed = Vec::new();
     for &(name, internal_name, expected) in FAST_PATHS {
-        let installed = match bound_value(context, namespace, name)? {
-            Some(function) => {
-                install_prologue(context, function, name, internal_name, expected, print)?
-            }
-            None => false,
-        };
-        if !installed {
+        let definition = bound_definition(context, namespace, name)?;
+        if !install_prologue(context, definition, name, internal_name, expected)? {
             missed.push(name);
         }
     }
     for &(outer, inner, internal_name, expected) in NESTED_FAST_PATHS {
-        let installed = match bound_value(context, namespace, outer)? {
-            Some(function) => {
-                install_nested_prologue(context, function, inner, internal_name, expected, print)?
-            }
-            None => false,
+        let definition = match bound_definition(context, namespace, outer)? {
+            Some(outer) => nested_definition(context, &outer, inner)?,
+            None => None,
         };
-        if !installed {
+        if !install_prologue(context, definition, inner, internal_name, expected)? {
             missed.push(inner);
         }
     }
@@ -193,31 +184,18 @@ pub fn install_all<'s>(context: &mut Cx<'s>, namespace: Local<'s, Environment>) 
     Ok(())
 }
 
-/// Whether `namespace` binds every function [`install_all`] gives a fast path.
-pub fn all_bound(context: &mut Cx<'_>, namespace: Local<'_, Environment>) -> R<bool> {
-    let outer = NESTED_FAST_PATHS.iter().map(|&(outer, ..)| outer);
-    for name in FAST_PATHS.iter().map(|&(name, ..)| name).chain(outer) {
-        let symbol = handles::install_bytes(context, name.as_bytes())?;
-        let bound = handles::frame_binding(context, namespace, symbol)
-            .is_some_and(|binding| !handles::is_unbound(binding.content()));
-        if !bound {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The value `namespace` binds to `name` in its own frame, forced; `None` when it binds none.
-fn bound_value<'s>(
+/// The definition of the function `namespace` binds to `name` in its own frame, forced.
+fn bound_definition<'s>(
     context: &mut Cx<'s>,
     namespace: Local<'s, Environment>,
     name: &str,
-) -> R<Option<Local<'s>>> {
+) -> R<Option<Definition<'s>>> {
     let symbol = handles::install_bytes(context, name.as_bytes())?;
-    crate::methods::frame_forced(context, namespace, symbol)
+    let function = crate::methods::frame_forced(context, namespace, symbol)?;
+    Ok(function.and_then(|function| Definition::of(context, function)))
 }
 
-/// Whether `body` opens with a fast-path prologue that reads the closure's frame as an
+/// Whether `body`, the expression a closure runs, opens with a prologue that reads the frame as an
 /// environment: it evaluates code there or defines variables in it, so such a closure gets no
 /// slot frame, which would be reified on every call. Every other prologue reads its formals and
 /// finishes the call through [`ClosureFrame`], which serves a slot frame without reifying it.
@@ -257,47 +235,26 @@ pub fn prologue_needs_environment(body: Gc<'_>) -> bool {
     })
 }
 
-/// Puts `.Internal(<internal_name>())` in front of the body of `function` when its formals and
-/// body hash to `expected`, changing the closure in place. Returns whether the closure has the
-/// prologue, which it may already have when it was saved in an image.
+/// Makes a function run `.Internal(<internal_name>())` in front of its body when its
+/// `definition` hashes to `expected`. Returns whether it does.
 pub(crate) fn install_prologue<'s>(
     context: &mut Cx<'s>,
-    function: Local<'s>,
+    definition: Option<Definition<'s>>,
     name: &str,
     internal_name: &str,
     expected: u64,
-    print: bool,
 ) -> R<bool> {
-    let Some(function) = function.downcast::<Closure>() else {
+    let Some(definition) = definition else {
         return Ok(false);
     };
-    let closure = function.read(context);
-    let Some(body) = handles::closure_source(closure) else {
-        return Ok(false);
+    let hashed = if name == "Sys.which" {
+        configured_which_as_bundled(context, definition.body)?
+    } else {
+        definition.body
     };
-    let formals = context.root(closure.formals());
-    let body = context.root(body);
-    let Some(block) = with_prologue(context, formals, body, name, internal_name, expected, print)?
-    else {
+    if definition.hash_with(context, name, hashed) != expected {
         return Ok(false);
-    };
-    if !block.is(body) {
-        handles::set_closure_body(context, function, block);
     }
-    Ok(true)
-}
-
-/// `body` with `.Internal(<internal_name>())` in front when `formals` and `body` hash to
-/// `expected`, or `body` itself when it opens with that prologue already; `None` otherwise.
-pub(crate) fn with_prologue<'s>(
-    context: &mut Cx<'s>,
-    formals: Local<'s>,
-    body: Local<'s>,
-    name: &str,
-    internal_name: &str,
-    expected: u64,
-    print: bool,
-) -> R<Option<Local<'s>>> {
     let internal = handles::install_bytes(context, internal_name.as_bytes())?;
     let inner = handles::language(
         context,
@@ -306,128 +263,9 @@ pub(crate) fn with_prologue<'s>(
     )?;
     let inner = handles::cons(context, handles::null(), inner.value(), handles::null())?;
     let dot_internal = handles::permanent_symbol(|symbols| symbols.dot_internal);
-    let prologue = handles::language(context, dot_internal.value(), inner)?.value();
-    let statements = two_statements(body.read(context))
-        .map(|(first, second)| (context.root(first), context.root(second)));
-    let already = statements.is_some_and(|(first, _)| handles::identical(context, first, prologue));
-    let original = match statements {
-        Some((_, second)) if already => second,
-        _ => body,
-    };
-    // A base tree keeps the prologues of the build that wrote it, among them ones in front of
-    // closures this body defines. The hash is of GNU R's code, and the body goes on without
-    // them: `install_all` then gives the inner closures the prologues this build has.
-    let plain = without_nested_prologues(context, original)?;
-    let hashed = if name == "Sys.which" {
-        configured_which_as_bundled(context, plain)?
-    } else {
-        plain
-    };
-    let mut hash = FNV_OFFSET;
-    handles::stable_hash(context, formals, &mut hash);
-    handles::stable_hash(context, hashed, &mut hash);
-    if print {
-        eprintln!("{name} {hash:#018x}");
-    }
-    if hash != expected {
-        return Ok(None);
-    }
-    if already && plain.is(original) {
-        return Ok(Some(body));
-    }
-    let rest = handles::cons(context, handles::null(), plain, handles::null())?;
-    let rest = handles::cons(context, handles::null(), prologue, rest)?;
-    let brace = handles::permanent_symbol(|symbols| symbols.brace);
-    Ok(Some(
-        handles::language(context, brace.value(), rest)?.value(),
-    ))
-}
-
-/// The two statements of a block `{ first; second }`, the shape a fast path's prologue gives a
-/// body.
-fn two_statements(code: Gc<'_>) -> Option<(Gc<'_>, Gc<'_>)> {
-    let block = code.downcast::<Language>()?;
-    if !block.head().is(handles::symbol(|symbols| symbols.brace)) {
-        return None;
-    }
-    let first = block.rest().downcast::<Pairlist>()?;
-    let second = first.rest().downcast::<Pairlist>()?;
-    (second.rest().r_type() == SexpType::Nil).then(|| (first.head(), second.head()))
-}
-
-/// `body` without the prologues installed in front of the closures it defines: `body` itself
-/// when no such closure has one, a copy otherwise.
-fn without_nested_prologues<'s>(context: &mut Cx<'s>, body: Local<'s>) -> R<Local<'s>> {
-    fn defines_prologue(code: Gc<'_>) -> bool {
-        if code.r_type() != SexpType::Language {
-            return false;
-        }
-        let mut rest = code;
-        while matches!(rest.r_type(), SexpType::Pairlist | SexpType::Language)
-            && let Some((item, _, next)) = handles::cell_fields(rest)
-        {
-            if prologue_original(item).is_some() || defines_prologue(item) {
-                return true;
-            }
-            rest = next;
-        }
-        false
-    }
-    fn strip<'s>(context: &mut Cx<'s>, code: Local<'s>) {
-        if code.r_type() != SexpType::Language {
-            return;
-        }
-        let mut rest = code;
-        while matches!(rest.r_type(), SexpType::Pairlist | SexpType::Language)
-            && let Some((item, _, next)) = handles::cell_fields(rest.read(context))
-        {
-            let original = prologue_original(item).map(|original| context.root(original));
-            let item = context.root(item);
-            let next = context.root(next);
-            let item = match original {
-                Some(original) => {
-                    match rest.downcast::<Pairlist>() {
-                        Some(cell) => handles::set_head(context, cell, original),
-                        None => {
-                            if let Some(call) = rest.downcast::<Language>() {
-                                handles::set_call_head(context, call, original);
-                            }
-                        }
-                    }
-                    original
-                }
-                None => item,
-            };
-            strip(context, item);
-            rest = next;
-        }
-    }
-    if !defines_prologue(body.read(context)) {
-        return Ok(body);
-    }
-    let copy = handles::deep_copy(context, body)?.finish();
-    strip(context, copy);
-    Ok(copy)
-}
-
-/// The original body of a `{ .Internal(ryX()); original }` block, the shape a fast path's
-/// prologue gives a body.
-fn prologue_original(code: Gc<'_>) -> Option<Gc<'_>> {
-    let (first, original) = two_statements(code)?;
-    let call = first.downcast::<Language>()?;
-    if !call
-        .head()
-        .is(handles::symbol(|symbols| symbols.dot_internal))
-    {
-        return None;
-    }
-    let inner = call
-        .rest()
-        .downcast::<Pairlist>()?
-        .head()
-        .downcast::<Language>()?;
-    let name = inner.head().downcast::<Symbol>()?;
-    name.name().bytes().starts_with(b"ry").then_some(original)
+    let prologue = handles::language(context, dot_internal.value(), inner)?;
+    definition.install_in_front(context, prologue.value())?;
+    Ok(true)
 }
 
 /// `Sys.which`'s `body` as ry's bundled base R has it. GNU R's configure writes the path of the
@@ -492,55 +330,21 @@ fn configured_which_as_bundled<'s>(context: &mut Cx<'s>, body: Local<'s>) -> R<L
     Ok(copy)
 }
 
-/// Puts the prologue in front of the closure that `outer`'s body defines as
-/// `inner <- function(...) ...`, by changing that `function` expression, so every closure the
-/// outer function makes from it gets the fast path. Returns whether the expression has it.
-fn install_nested_prologue<'s>(
+/// The definition of the closure that the body of `outer` makes as `inner <- function(...) ...`.
+fn nested_definition<'s>(
     context: &mut Cx<'s>,
-    outer: Local<'s>,
+    outer: &Definition<'s>,
     inner: &str,
-    internal_name: &str,
-    expected: u64,
-    print: bool,
-) -> R<bool> {
-    let Some(outer) = outer.downcast::<Closure>() else {
-        return Ok(false);
-    };
+) -> R<Option<Definition<'s>>> {
     let name = handles::install_bytes(context, inner.as_bytes())?;
     // `function(formals, body, srcref)`
-    let parts = handles::closure_source(outer.read(context))
-        .and_then(|source| find_function_definition(source, name))
-        .and_then(|definition| {
+    Ok(
+        find_function_definition(outer.body.read(context), name).and_then(|definition| {
             let formals = definition.rest().downcast::<Pairlist>()?;
             let body = formals.rest().downcast::<Pairlist>()?;
-            Some((formals.head(), body))
-        })
-        .map(|(formals, body_cell)| {
-            (
-                context.root(formals),
-                context.root(body_cell.head()),
-                context.root(body_cell),
-            )
-        });
-    let Some((formals, body, body_cell)) = parts else {
-        return Ok(false);
-    };
-    let Some(block) = with_prologue(
-        context,
-        formals,
-        body,
-        inner,
-        internal_name,
-        expected,
-        print,
-    )?
-    else {
-        return Ok(false);
-    };
-    if !block.is(body) {
-        handles::set_head(context, body_cell, block);
-    }
-    Ok(true)
+            Some(outer.nested(context.root(formals.head()), context.root(body.head())))
+        }),
+    )
 }
 
 /// The `function(...)` expression assigned to `name` by an `name <- function(...)` anywhere in
@@ -1463,7 +1267,7 @@ fn do_reduce<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
     let Some(function) = argument(context, frame, handles::symbol(|symbols| symbols.f))? else {
         return decline();
     };
-    if !matches!(function.r_type(), SexpType::Closure | SexpType::Builtin) {
+    if function.r_type() != SexpType::Closure && !function.takes_values() {
         return decline();
     }
     // The R body reads `right` before `accumulate` when `init` is missing, and after otherwise.
@@ -3880,13 +3684,13 @@ fn nth<'a>(context: &'a Cx<'_>, list: Gc<'a>, position: usize) -> Gc<'a> {
     }
 }
 
-/// The statements of the R body behind the prologue of the closure running in frame `index`,
-/// which is `{ .Internal(ryX()); original }`, so a fast path can run some of them as they are.
+/// The statements of the R body of the closure running in frame `index`, so a fast path can run
+/// some of them as they are.
 fn original_statements<'s>(context: &Cx<'s>, index: usize) -> R<Local<'s>> {
     let Some(body) = handles::closure_source(handles::live_frame(context, index).function()) else {
         return Err(error("internal error: a fast path's closure has no source"));
     };
-    Ok(context.root(tail(context, nth(context, body, 2), 1)))
+    Ok(context.root(tail(context, body, 1)))
 }
 
 /// Runs the R body's `name <- function(...) ...` statement at `position` of `statements` in the

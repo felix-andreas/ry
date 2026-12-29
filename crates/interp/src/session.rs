@@ -8,7 +8,8 @@ use {
     crate::{
         builtins::{BuiltinDef, internal},
         conditions, eval,
-        handles::{self, Args, Cx, Local, Symbol, safe},
+        fast_paths::{self, Definition},
+        handles::{self, Args, Cx, Environment, Local, Symbol, safe},
         interp, print, scope,
         unwind::{Jump, R, Unwind, error},
         values::{self, base_env, base_namespace, global_env, length, nil},
@@ -25,8 +26,8 @@ pub const BUILTINS: &[BuiltinDef] = &[internal("mkUnbound", 1, safe!(do_mk_unbou
 pub struct StartOptions {
     /// `commandArgs()`.
     pub command_args: Vec<String>,
-    /// Sources the site profile (`R_PROFILE`, else `R_HOME/etc/Rprofile.site`), which
-    /// `--vanilla` and `--no-site-file` turn off.
+    /// Sources the site profile (`R_PROFILE`, else `R_HOME/etc/Rprofile.site`) into the global
+    /// environment, which `--vanilla` and `--no-site-file` turn off.
     pub site_profile: bool,
     /// Sources the user profile (`R_PROFILE_USER`, else `./.Rprofile`, else `~/.Rprofile`) into
     /// the global environment, which `--vanilla` and `--no-init-file` turn off.
@@ -155,7 +156,7 @@ unsafe fn start_from_image(
     locale_failures: &[&str],
 ) -> R<()> {
     // The image was written by a start that had locked them.
-    lock_base_bindings(false)?;
+    lock_base(false)?;
     mark_base_closures()?;
     crate::envir::clear_options()?;
     define_process_variables()?;
@@ -166,7 +167,7 @@ unsafe fn start_from_image(
         "detach(pos = 2L); .AutoloadEnv <- as.environment(\"Autoloads\")",
         base_env(),
     )?;
-    lock_base_bindings(true)?;
+    lock_base(true)?;
     // utils' hook also assigns `osVersion`, this machine's, into its sealed namespace.
     eval_text(
         "local(for (name in c(\"utils\", \"grDevices\", \"stats\")) { \
@@ -220,7 +221,7 @@ unsafe fn start_from_image(
         }
         crate::heap().set_enclosure(global_env(), methods);
         if let Some(site) = site_profile {
-            source_file(&site, base_env())?;
+            source_file(&site, global_env())?;
         }
         eval_text(REMOVE_LIBRARY_SITE, global_env())?;
         if let Some(user) = user_profile {
@@ -336,16 +337,21 @@ unsafe fn define_process_variables() -> R<()> {
     (interp().extensions.graphics.define_device_variables)()
 }
 
-/// Locks, or with `false` unlocks, every binding of the base environment but the graphics
-/// device variables, as GNU R does once base's profile has run: `T <<- 0` in a function fails
-/// with "cannot change value of locked binding for 'T'".
-unsafe fn lock_base_bindings(lock: bool) -> R<()> {
+/// Locks, or with `false` unlocks, the base environment, its namespace and every binding in them
+/// but the graphics device variables, as GNU R does once base's profile has run: `T <<- 0` in a
+/// function fails with "cannot change value of locked binding for 'T'", and
+/// `assign("t2", 0, baseenv())` with "cannot add binding of 't2' to the base environment".
+unsafe fn lock_base(lock: bool) -> R<()> {
     let heap = crate::heap();
     let open = [values::install(".Device")?, values::install(".Devices")?];
     for symbol in heap.bound_symbols(base_env()) {
         if let Some(cell) = heap.frame_cell(base_env(), symbol) {
             cell.set_gp_bits(gp::BINDING_LOCKED, lock && !open.contains(&symbol));
         }
+    }
+    let known = heap.known();
+    for environment in [known.base_env, known.base_namespace] {
+        environment.set_gp_bits(gp::FRAME_LOCKED, lock);
     }
     Ok(())
 }
@@ -409,13 +415,13 @@ unsafe fn start_slowly(
     }
     source_base(home)?;
     mark_base_closures()?;
-    install_register_s3_methods()?;
+    handles::with(install_register_s3_methods)?;
     source_file(&format!("{home}/library/base/R/Rprofile"), base_env())?;
-    lock_base_bindings(true)?;
+    lock_base(true)?;
     eval_text(".OptRequireMethods()", global_env())?;
     // GNU R's order: the site profile, then the user profile, both after `methods` loads.
     if let Some(site) = site_profile {
-        source_file(&site, base_env())?;
+        source_file(&site, global_env())?;
     }
     eval_text(REMOVE_LIBRARY_SITE, global_env())?;
     if let Some(user) = user_profile {
@@ -439,7 +445,7 @@ unsafe fn start_slowly(
             })?;
         }
     }
-    install_os_version()?;
+    handles::with(install_os_version)?;
     crate::standard_library::attach_package()?;
     for name in locale_failures {
         conditions::warning_call(nil(), format!("Setting {name} failed, using \"C\""))?;
@@ -473,48 +479,29 @@ unsafe fn mark_base_closures() -> R<()> {
 /// together with `register_s3_methods.R`.
 const GNU_REGISTER_S3_METHODS: u64 = 0x54a3_acc7_9c94_1f6c;
 
-/// Replaces base R's `registerS3methods()` with `register_s3_methods.R`, which runs its two
-/// per-method loops natively: they cost every namespace load about a millisecond per hundred S3
-/// methods in R, which is most of the time `stats`, `utils` and the packages a script imports
-/// take to load. The copy follows one GNU R release, so it replaces base R's function only when
-/// that is exactly the code it was made from, recognised by its hash; any other keeps its own.
-/// ry's bundled base R is that release, so there a mismatch is an error rather than a silent
-/// loss of speed.
-unsafe fn install_register_s3_methods() -> R<()> {
-    let symbol = values::install("registerS3methods")?;
-    let original = eval::value_of(eval::find_var_in_frame(symbol, base_namespace())?)?;
-    if original.kind() != SexpType::Closure {
+/// Makes base R's `registerS3methods()` run the body of `register_s3_methods.R`, which does its
+/// two per-method loops natively: they cost every namespace load about a millisecond per hundred
+/// S3 methods in R, which is most of the time `stats`, `utils` and the packages a script imports
+/// take to load. The copy follows one GNU R release, so it stands in for base R's function only
+/// when that is exactly the code it was made from, recognised by its hash.
+fn install_register_s3_methods<'s>(context: &mut Cx<'s>) -> R<()> {
+    let namespace = handles::base_namespace();
+    let Some(definition) = recognized_function(
+        context,
+        namespace,
+        "registerS3methods",
+        GNU_REGISTER_S3_METHODS,
+    )?
+    else {
         return Ok(());
-    }
-    let mut hash = FNV_OFFSET;
-    stable_hash(original.car(), &mut hash);
-    stable_hash(crate::bytecode::closure_body(original), &mut hash);
-    if std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some() {
-        eprintln!("registerS3methods {hash:#018x}");
-    }
-    let replacement = eval_text(include_str!("register_s3_methods.R"), base_namespace())?;
-    // ry builds its bundled base R itself, so the base namespace it saved holds the replacement
-    // already, while a build from the source release defines GNU R's own function.
-    let mut replacement_hash = FNV_OFFSET;
-    stable_hash(replacement.car(), &mut replacement_hash);
-    stable_hash(
-        crate::bytecode::closure_body(replacement),
-        &mut replacement_hash,
-    );
-    if hash == replacement_hash {
-        return Ok(());
-    }
-    if hash != GNU_REGISTER_S3_METHODS {
-        if crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim() {
-            return Err(crate::unwind::error(format!(
-                "base R's registerS3methods() hashes to {hash:#018x}, not the GNU R {} \
-                 function register_s3_methods.R copies",
-                crate::methods_core::BUNDLED_VERSION.trim()
-            )));
-        }
-        return Ok(());
-    }
-    eval::define(symbol, replacement, base_namespace())
+    };
+    let replacement =
+        handles::eval_text(context, include_str!("register_s3_methods.R"), namespace)?;
+    let Some(replacement) = Definition::of(context, replacement) else {
+        return Err(error("register_s3_methods.R does not define a function"));
+    };
+    fast_paths::install(context, &definition, replacement.body);
+    Ok(())
 }
 
 /// GNU R 4.6.2's `utils:::.osVersion()`, as [`stable_hash`] of its formals and body. Setting
@@ -523,47 +510,51 @@ const GNU_OS_VERSION: u64 = 0x1e6d_407c_5956_7ebd;
 
 /// Puts the native `ryOsVersion` in front of `utils:::.osVersion()`, which utils' `.onLoad` calls
 /// on every start (the start-up image runs that hook again) and which otherwise starts two shells.
-/// The image holds the patched closure, so only a start from it gains.
-unsafe fn install_os_version() -> R<()> {
-    let registry = crate::heap().known().namespace_registry;
-    let utils = eval::find_var_in_frame(values::install("utils")?, registry)?;
-    if utils.kind() != SexpType::Environment {
+/// The image holds the fast path, so only a start from it gains.
+fn install_os_version(context: &mut Cx<'_>) -> R<()> {
+    let utils = handles::registered_namespace(context, "utils")?;
+    let Some(utils) = utils.and_then(|utils| utils.downcast::<Environment>()) else {
         return Ok(());
-    }
-    let original = eval::value_of(eval::find_var_in_frame(
-        values::install(".osVersion")?,
-        utils,
-    )?)?;
-    if original.kind() != SexpType::Closure {
+    };
+    let Some(definition) = recognized_function(context, utils, ".osVersion", GNU_OS_VERSION)?
+    else {
         return Ok(());
-    }
-    let body = crate::bytecode::closure_body(original);
-    let mut hash = FNV_OFFSET;
-    stable_hash(original.car(), &mut hash);
-    stable_hash(body, &mut hash);
-    if std::env::var_os("RY_PRINT_FAST_PATH_HASHES").is_some() {
-        eprintln!(".osVersion {hash:#018x}");
-    }
-    if hash != GNU_OS_VERSION {
-        if crate::system::r_version().number() == crate::methods_core::BUNDLED_VERSION.trim() {
-            return Err(crate::unwind::error(format!(
-                "utils' .osVersion() hashes to {hash:#018x}, not the GNU R {} function \
-                 install_os_version patches",
-                crate::methods_core::BUNDLED_VERSION.trim()
-            )));
-        }
-        return Ok(());
-    }
-    let prologue = eval_text(
+    };
+    let prologue = handles::eval_text(
+        context,
         "quote(if (!is.null(version <- .Internal(ryOsVersion()))) return(version))",
-        base_env(),
+        handles::base_namespace(),
     )?;
-    let block = values::lcons(
-        values::install("{")?,
-        values::cons(prologue, values::cons(body, nil())?)?,
-    )?;
-    crate::heap().set_cdr(original, block);
-    Ok(())
+    definition.install_in_front(context, prologue)
+}
+
+/// The definition of the function `namespace` binds to `name` when it hashes to `expected`. ry's
+/// bundled base R is the release the hash is from, so there a mismatch is an error rather than a
+/// silent loss of speed.
+fn recognized_function<'s>(
+    context: &mut Cx<'s>,
+    namespace: Local<'s, Environment>,
+    name: &str,
+    expected: u64,
+) -> R<Option<Definition<'s>>> {
+    let symbol = handles::install_bytes(context, name.as_bytes())?;
+    let Some(definition) = crate::methods::frame_forced(context, namespace, symbol)?
+        .and_then(|function| Definition::of(context, function))
+    else {
+        return Ok(None);
+    };
+    let hash = definition.hash(context, name);
+    if hash == expected {
+        return Ok(Some(definition));
+    }
+    let bundled = crate::methods_core::BUNDLED_VERSION.trim();
+    if crate::system::r_version().number() == bundled {
+        return Err(error(format!(
+            "{name}() hashes to {hash:#018x}, not GNU R {bundled}'s function, whose fast path is \
+             in session.rs"
+        )));
+    }
+    Ok(None)
 }
 
 pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -631,40 +622,11 @@ pub(crate) unsafe fn stable_hash(object: Sexp, hash: &mut u64) {
     }
 }
 
-/// Runs the base package's `R/base` file and puts the fast paths in front of base's functions.
-/// A built tree's file is the lazy loader, whose first expression binds every base function, and
-/// the fast paths go in right after it, before any of those functions runs: the tree keeps the
-/// prologues of the build that wrote it, and this build may lack the builtin one of them names.
-/// While base R is being built the file is base's whole source, which defines the functions as
-/// it runs, so the fast paths go in after it.
+/// Runs the base package's `R/base` file, which binds base's functions, and gives them their fast
+/// paths.
 unsafe fn source_base(home: &str) -> R<()> {
-    let install_fast_paths = || {
-        crate::handles::with(|context| {
-            crate::base_fast_paths::install_all(context, crate::handles::base_namespace())
-        })
-    };
-    let path = format!("{home}/library/base/R/base");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|failure| error(format!("cannot open file '{path}': {failure}")))?;
-    let expressions = crate::lower::parse_text(&text, &path)?;
-    crate::heap().root(expressions);
-    let namespace = base_namespace();
-    let mut installed = false;
-    for index in 0..length(expressions) {
-        scope(|| eval::eval(expressions.element(index), namespace))?;
-        if index == 0
-            && crate::handles::with(|context| {
-                crate::base_fast_paths::all_bound(context, crate::handles::base_namespace())
-            })?
-        {
-            install_fast_paths()?;
-            installed = true;
-        }
-    }
-    if !installed {
-        install_fast_paths()?;
-    }
-    Ok(())
+    source_file(&format!("{home}/library/base/R/base"), base_namespace())?;
+    handles::with(|context| crate::base_fast_paths::install_all(context, handles::base_namespace()))
 }
 
 /// Evaluates every expression of a file in `env`, without printing, as GNU R sources its startup

@@ -288,22 +288,35 @@ pub unsafe extern "C" fn Rf_reEnc(
         }
         if utf8(from) && to == Encoding::Latin1 {
             let mut converted = Vec::new();
-            for character in String::from_utf8_lossy(bytes).chars() {
-                match u8::try_from(character as u32) {
-                    Ok(byte) => converted.push(byte),
-                    Err(_) if substitute == 2 => {
-                        converted.extend(format!("<U+{:04X}>", character as u32).bytes())
+            for chunk in bytes.utf8_chunks() {
+                for character in chunk.valid().chars() {
+                    match u8::try_from(character) {
+                        Ok(byte) => converted.push(byte),
+                        Err(_) => {
+                            let mut encoded = [0; 4];
+                            let encoded = character.encode_utf8(&mut encoded).as_bytes();
+                            push_substitutes(&mut converted, encoded, substitute);
+                        }
                     }
-                    Err(_) if substitute == 1 => {
-                        converted.extend(format!("<{:02x}>", character as u32).bytes())
-                    }
-                    Err(_) => converted.push(b'?'),
                 }
+                push_substitutes(&mut converted, chunk.invalid(), substitute);
             }
             return arena_c_string(&converted);
         }
         Ok(text)
     })
+}
+
+/// Adds what `Rf_reEnc`'s argument `subst` puts in place of each byte it could not convert.
+fn push_substitutes(converted: &mut Vec<u8>, skipped: &[u8], substitute: c_int) {
+    for byte in skipped {
+        match substitute {
+            1 => converted.extend(format!("<{byte:02x}>").bytes()),
+            2 => converted.push(b'.'),
+            3 => converted.push(b'?'),
+            _ => {}
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

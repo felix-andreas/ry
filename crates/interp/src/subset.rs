@@ -1243,21 +1243,23 @@ struct SubsetArgs<'s> {
     exact: Option<Local<'s>>,
 }
 
-/// Splits a builtin's arguments into the object, the subscripts, and `drop`/`exact`.
+/// Splits a builtin's arguments into the object, the subscripts, and `drop`/`exact`. Only `[[`
+/// `takes_exact`; for `[` it is a subscript like any other, and so is a second argument of
+/// either name.
 ///
 /// # Safety
 ///
 /// The caller keeps the call's arguments rooted until the context's scope ends.
-unsafe fn subset_args<'s>(context: &Cx<'s>, call: &Call<'_>) -> SubsetArgs<'s> {
+unsafe fn subset_args<'s>(context: &Cx<'s>, call: &Call<'_>, takes_exact: bool) -> SubsetArgs<'s> {
     let mut object = None;
     let mut indices = SmallVec::new();
     let mut drop = None;
     let mut exact = None;
     for arg in call.args {
         let value = handles::held(context, arg.value);
-        if arg.tag == symbols().drop {
+        if arg.tag == symbols().drop && drop.is_none() {
             drop = Some(value);
-        } else if arg.tag == symbols().exact {
+        } else if arg.tag == symbols().exact && takes_exact && exact.is_none() {
             exact = Some(value);
         } else if object.is_none() {
             object = Some(value);
@@ -1294,7 +1296,7 @@ unsafe fn do_subset(call: &Call<'_>) -> R<Sexp> {
                 return element(context, object, position).map(Local::raw);
             }
         }
-        let arguments = subset_args(context, call);
+        let arguments = subset_args(context, call, false);
         let drop = match arguments.drop {
             Some(drop) => handles::logical_scalar(context, drop) != 0,
             None => true,
@@ -2599,7 +2601,7 @@ unsafe fn do_subset2(call: &Call<'_>) -> R<Sexp> {
                 return element(context, object, position).map(Local::raw);
             }
         }
-        let arguments = subset_args(context, call);
+        let arguments = subset_args(context, call, true);
         let object = arguments.object;
         if arguments.indices.is_empty() {
             return Err(call.error("no index specified"));
@@ -4845,6 +4847,14 @@ fn grow_in_caller<'s, T: Growable>(
     pad: bool,
 ) -> R<Grown<'s, T>> {
     let count = vector.len();
+    // The warning can run R code that keeps `vector`, so the claim on it ends there.
+    let owned = match interp().check_bounds {
+        true => {
+            warn_enlarging(context, vector.value(), new_length)?;
+            None
+        }
+        false => owned,
+    };
     let mut owned = match owned {
         Some(mut owned) => {
             // A full vector fails the header test, which spares it the call.
@@ -4908,6 +4918,23 @@ fn grow_in_caller<'s, T: Growable>(
         vector: result,
         names,
     })
+}
+
+/// What `options(check.bounds = TRUE)` reports for a vector that an assignment lengthens. GNU R
+/// lengthens the names by the same function, which warns again.
+#[cold]
+fn warn_enlarging<'s>(context: &mut Cx<'s>, vector: Local<'s>, new_length: usize) -> R<()> {
+    let count = handles::length(context, vector);
+    let named = names_of(context, vector)?.r_type() != SexpType::Nil;
+    for _ in 0..1 + usize::from(named) {
+        conditions::warn(
+            context,
+            format!(
+                "assignment outside vector/list limits (extending from {count} to {new_length})"
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// Writes `new_names` from position `count` into the names of the grown `vector`, which gets
@@ -5215,7 +5242,9 @@ pub(crate) fn assign_subset2<'s>(
     }
     if matches!(object.r_type(), SexpType::Pairlist | SexpType::Language) {
         let list = pairlist_to_list(context, object)?;
-        let result = assign_subset2(context, list, indices, value, call)?;
+        let result = lengthening_quietly(context, |context| {
+            assign_subset2(context, list, indices, value, call)
+        })?;
         let result = standard::<List>(result)?;
         let mut result = handles::list_to_pairlist(context, result, object.r_type(), true)?;
         // The call keeps its attributes, such as a formula's class and environment, and a
@@ -5788,7 +5817,9 @@ pub(crate) fn assign_dollar<'s>(
         }
         let extent = handles::length(context, list);
         let position = scalar::<Real>(context, found.unwrap_or(extent) as f64 + 1.0)?;
-        let assigned = assign_subset2(context, list, &[position], value, call)?;
+        let assigned = lengthening_quietly(context, |context| {
+            assign_subset2(context, list, &[position], value, call)
+        })?;
         if found.is_some() {
             return Ok(assigned);
         }
@@ -5808,7 +5839,21 @@ pub(crate) fn assign_dollar<'s>(
     let mut index = context.alloc::<Str>(1)?;
     index.set(context, 0, name);
     let index = index.finish().value();
-    assign_subset2(context, list, &[index], value, call)
+    lengthening_quietly(context, |context| {
+        assign_subset2(context, list, &[index], value, call)
+    })
+}
+
+/// Runs an assignment that GNU R makes without `EnlargeVector`, which is what
+/// `options(check.bounds = TRUE)` watches: a `$<-`, or a `[[<-` on a pairlist or a call.
+fn lengthening_quietly<'s>(
+    context: &mut Cx<'s>,
+    assign: impl FnOnce(&mut Cx<'s>) -> R<Local<'s>>,
+) -> R<Local<'s>> {
+    let checks = std::mem::replace(&mut interp().check_bounds, false);
+    let assigned = assign(context);
+    interp().check_bounds = checks;
+    assigned
 }
 
 /// `vector`, which has attributes and no names, one element longer: `value`, named `name`.
@@ -6525,7 +6570,7 @@ pub fn assign_attribute<'s>(
             let value = time_series_attribute(context, object.get(), value)?;
             return set_attribute(context, object, name, value);
         }
-        values::check_attributable(object.get().r_type())?;
+        values::check_attributable(object.get().read(context).r_type())?;
     }
     if name.is(symbol(|symbols| symbols.comment))
         && !matches!(value.r_type(), SexpType::Nil | SexpType::String)
@@ -7870,7 +7915,7 @@ fn bind<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>, by_row: bool) -> R<L
                 let name = expression.read(context).name();
                 bound_names.set(context, offset, name);
             } else if deparse_level == 2 {
-                let text = handles::deparse_one_line(context, item.expression);
+                let text = handles::deparse_abbreviated(context, item.expression);
                 handles::set_text(context, bound_names, offset, &text)?;
             } else {
                 bound_names.set(context, offset, handles::blank());

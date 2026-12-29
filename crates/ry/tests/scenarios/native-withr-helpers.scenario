@@ -15,11 +15,11 @@ file check.R
 |     get_envvar = "ryWithrGetEnvvar", set_envvar = "ryWithrSetEnvvar",
 |     get_options = "ryWithrGetOptions", set_options = "ryWithrSetOptions",
 |     reset_options = "ryWithrResetOptions", reset_gettext_cache = "ryWithrResetGettextCache")
-| native <- function(f, internal) identical(body(f)[[2]], call(".Internal", call(internal)))
+| native <- function(f, internal) identical(.Internal(ryRunningExpression(f))[[2]], call(".Internal", call(internal)))
 | namespace <- asNamespace("withr")
 | cat("withr", format(packageVersion("withr")), "native helpers:",
 |     all(mapply(function(name, internal) native(namespace[[name]], internal), names(helpers), helpers)), "\n")
-| r_body <- body(namespace$set_envvar)[[3]]
+| r_body <- unserialize(serialize(body(namespace$set_envvar), NULL))
 | exact <- new.env()
 | exact$set_envvar <- namespace$set_envvar
 | body(exact$set_envvar) <- r_body
@@ -53,6 +53,6 @@ expect stdout "withr 3.0.3 native helpers: TRUE"
 expect stdout "exact copy: TRUE changed copy: FALSE"
 expect stdout "inside: inside after: unset"
 
-run ry load --runtime ry -e "cat('loaded:', identical(body(withr:::set_envvar)[[2]], quote(.Internal(ryWithrSetEnvvar()))), '\\n')"
+run ry load --runtime ry -e "cat('loaded:', identical(.Internal(ryRunningExpression(withr:::set_envvar))[[2]], quote(.Internal(ryWithrSetEnvvar()))), '\\n')"
 expect exit 0
 expect stdout "loaded: TRUE"

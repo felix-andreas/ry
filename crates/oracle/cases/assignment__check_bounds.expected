@@ -1,0 +1,90 @@
+[stdout]
+| <simpleWarning in x[5] <- 1L: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in x[[7]] <- 1L: assignment outside vector/list limits (extending from 5 to 7)>
+| <simpleWarning in x[8] <- 1L: assignment outside vector/list limits (extending from 7 to 8)>
+| [1]  1  2  3 NA  1 NA  1  1
+| <simpleWarning in x[5] <- 1L: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in x[[3]] <- 1: assignment outside vector/list limits (extending from 1 to 3)>
+| <simpleWarning in x[4] <- list(1): assignment outside vector/list limits (extending from 3 to 4)>
+| <simpleWarning in x["a"] <- 1: assignment outside vector/list limits (extending from 4 to 5)>
+| <simpleWarning in x[["b"]] <- 1: assignment outside vector/list limits (extending from 5 to 6)>
+| <simpleWarning in x[["b"]] <- 1: assignment outside vector/list limits (extending from 5 to 6)>
+| [1] 7
+| <simpleWarning in x["b"] <- 2: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x["b"] <- 2: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[["c"]] <- 2: assignment outside vector/list limits (extending from 2 to 3)>
+| <simpleWarning in x[["c"]] <- 2: assignment outside vector/list limits (extending from 2 to 3)>
+| <simpleWarning in x[c(TRUE, TRUE, TRUE, TRUE, TRUE)] <- 2: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in x[c(TRUE, TRUE, TRUE, TRUE, TRUE)] <- 2: assignment outside vector/list limits (extending from 3 to 5)>
+| a b c     
+| 2 2 2 2 2 
+| <simpleWarning in x[i] <- i: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[i] <- i: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[i] <- i: assignment outside vector/list limits (extending from 2 to 3)>
+| [1] 3
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 2 to 3)>
+| [1] 3
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[[i]] <- i: assignment outside vector/list limits (extending from 2 to 3)>
+| [1] 3
+| <simpleWarning in x[[length(x) + 1L]] <- i: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[[length(x) + 1L]] <- i: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[[length(x) + 1L]] <- i: assignment outside vector/list limits (extending from 2 to 3)>
+| [1] 3
+| <simpleWarning in x[length(x) + 1L] <- i: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[length(x) + 1L] <- i: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[length(x) + 1L] <- i: assignment outside vector/list limits (extending from 2 to 3)>
+| [1] 3
+| <simpleWarning in x[2] <- 1: assignment outside vector/list limits (extending from 0 to 2)>
+| <simpleWarning in x[["a"]] <- 1: assignment outside vector/list limits (extending from 0 to 1)>
+| <simpleWarning in x[5] <- list(1): assignment outside vector/list limits (extending from 4 to 5)>
+| <simpleWarning in x[[3]] <- 1: assignment outside vector/list limits (extending from 1 to 3)>
+| <simpleWarning in x[4] <- expression(b): assignment outside vector/list limits (extending from 3 to 4)>
+| [1] 1 2 3 4
+| <simpleWarning in x[[name]] <- value: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[[name]] <- value: assignment outside vector/list limits (extending from 1 to 2)>
+| <simpleWarning in x[[i]] <- value: assignment outside vector/list limits (extending from 2 to 3)>
+| <simpleWarning in x[[i]] <- value: assignment outside vector/list limits (extending from 2 to 3)>
+| <subscriptOutOfBoundsError in `[<-`(`*tmp*`, 3, 1, value = 1L): subscript out of bounds>
+| <simpleWarning in m[7] <- 1L: assignment outside vector/list limits (extending from 4 to 7)>
+| <simpleWarning in x[5] <- 2.5: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in x[5] <- "a": assignment outside vector/list limits (extending from 3 to 5)>
+| [1] NA NA NA
+| <simpleWarning in x[5] <- list(1): assignment outside vector/list limits (extending from 4 to 5)>
+| <simpleWarning in x[5] <- list(1): assignment outside vector/list limits (extending from 4 to 5)>
+| <simpleWarning in x[...] <- m: assignment outside vector/list limits (extending from 1 to 3)>
+| NULL
+| <simpleWarning in x[5] <- 1L: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleError in options(check.bounds = 1L): invalid value for 'check.bounds'>
+| <simpleWarning in x[7] <- 1L: assignment outside vector/list limits (extending from 5 to 7)>
+| <simpleError in options(check.bounds = "a"): invalid value for 'check.bounds'>
+| [1] NA
+| <simpleError in options(check.bounds = c(TRUE, TRUE)): invalid value for 'check.bounds'>
+| <simpleError in options(check.bounds = NULL): option 'check.bounds' cannot be deleted>
+| [1] NA
+| <simpleWarning in x[9] <- 1L: assignment outside vector/list limits (extending from 7 to 9)>
+| <simpleWarning in x[5] <- 1L: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleError in options(check.bounds = "a"): invalid value for 'check.bounds'>
+| [1] NA
+| <simpleError in options(check.bounds = c(TRUE, TRUE)): invalid value for 'check.bounds'>
+| <simpleError in options(check.bounds = NULL): option 'check.bounds' cannot be deleted>
+| [1] NA
+| <simpleWarning in x[9] <- 1L: assignment outside vector/list limits (extending from 5 to 9)>
+| <simpleWarning in l[c("x", "y")] <- 1:2: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in l[c("x", "y")] <- 1:2: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in l[["q"]] <- 1: assignment outside vector/list limits (extending from 6 to 7)>
+| <simpleWarning in l[["q"]] <- 1: assignment outside vector/list limits (extending from 6 to 7)>
+| [1] "a" "b" "c" "x" "y" "z" "q"
+| <simpleWarning in levels(l)[2] <- "a": assignment outside vector/list limits (extending from 0 to 2)>
+| <simpleWarning in x[5] <- 1L: assignment outside vector/list limits (extending from 3 to 5)>
+| <simpleWarning in x[[9]] <- 1L: assignment outside vector/list limits (extending from 3 to 9)>
+| [1] 9
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| 9L

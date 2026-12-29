@@ -21,11 +21,10 @@ use {
 pub unsafe fn do_d(call: &NativeCall<'_>) -> R<Sexp> {
     let mut expression = call.arg(0);
     if expression.kind() == SexpType::Expression {
-        expression = if length(expression) > 0 {
-            values::list_elt(expression, 0)
-        } else {
-            nil()
-        };
+        if length(expression) == 0 {
+            return Err(call.error("attempt access index 0/0 in VECTOR_ELT"));
+        }
+        expression = values::list_elt(expression, 0);
     }
     if !matches!(
         expression.kind(),
@@ -64,19 +63,18 @@ pub unsafe fn do_d(call: &NativeCall<'_>) -> R<Sexp> {
 pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
     let mut expression = call.arg(0);
     if expression.kind() == SexpType::Expression {
-        expression = if length(expression) > 0 {
-            values::list_elt(expression, 0)
-        } else {
-            nil()
-        };
+        if length(expression) == 0 {
+            return Err(call.error("attempt access index 0/0 in VECTOR_ELT"));
+        }
+        expression = values::list_elt(expression, 0);
     }
     let names_argument = call.arg(1);
     if names_argument.kind() != SexpType::String || length(names_argument) == 0 {
         return Err(call.error("invalid variable names"));
     }
-    let names: Vec<String> = values::strings(names_argument)
-        .into_iter()
-        .map(Option::unwrap_or_default)
+    // The names as `CHARSXP`s, because a missing one stays missing in the dimnames.
+    let names: Vec<Sexp> = (0..length(names_argument))
+        .map(|index| values::string_elt(names_argument, index))
         .collect();
     let function_argument = call.arg(2);
     let tag = match values::first_string(call.arg(3)) {
@@ -93,7 +91,10 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
     let f_index = table.find(call, values::duplicate(expression)?)?;
     let variables: Vec<Sexp> = names
         .iter()
-        .map(|name| values::install(name))
+        .map(|&name| match name == values::na_string() {
+            true => values::install("NA"),
+            false => values::install_charsxp(name),
+        })
         .collect::<R<_>>()?;
     let mut d_index = vec![0usize; count];
     let mut d2_index = Vec::new();
@@ -203,20 +204,20 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
         entries[position] = values::call(assign, &[hessian_symbol, create])?;
         position += 1;
     }
-    let subscript = |target: Sexp, indices: &[&str]| -> R<Sexp> {
+    let subscript = |target: Sexp, indices: &[Sexp]| -> R<Sexp> {
         let mut items = vec![
             (nil(), symbols().bracket),
             (nil(), target),
             (nil(), values::missing_arg()),
         ];
-        for index in indices {
-            items.push((nil(), values::scalar_string(index)?));
+        for &index in indices {
+            items.push((nil(), values::scalar_string_charsxp(index)?));
         }
         values::pairlist(&items, SexpType::Language)
     };
     for i in 0..count {
         let value = add_parens(entries[position])?;
-        let target = subscript(gradient_symbol, &[&names[i]])?;
+        let target = subscript(gradient_symbol, &[names[i]])?;
         entries[position] = values::call(assign, &[target, value])?;
         position += 1;
         if hessian {
@@ -224,11 +225,11 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
                 if entries[position] != slot {
                     let value = add_parens(entries[position])?;
                     entries[position] = if i == j {
-                        let target = subscript(hessian_symbol, &[&names[i], &names[i]])?;
+                        let target = subscript(hessian_symbol, &[names[i], names[i]])?;
                         values::call(assign, &[target, value])?
                     } else {
-                        let first_target = subscript(hessian_symbol, &[&names[i], &names[j]])?;
-                        let second_target = subscript(hessian_symbol, &[&names[j], &names[i]])?;
+                        let first_target = subscript(hessian_symbol, &[names[i], names[j]])?;
+                        let second_target = subscript(hessian_symbol, &[names[j], names[i]])?;
                         let inner = values::call(assign, &[second_target, value])?;
                         values::call(assign, &[first_target, inner])?
                     };
@@ -272,8 +273,9 @@ pub unsafe fn deriv(call: &NativeCall<'_>) -> R<Sexp> {
         ),
         SexpType::String => {
             let mut formals = Vec::with_capacity(length(function_argument));
-            for name in values::strings(function_argument).into_iter().flatten() {
-                formals.push((values::install(&name)?, values::missing_arg()));
+            for name in values::strings(function_argument) {
+                let name = values::install(name.as_deref().unwrap_or("NA"))?;
+                formals.push((name, values::missing_arg()));
             }
             let formals = values::pairlist(&formals, SexpType::Pairlist)?;
             interp::eval::make_closure(formals, body, values::nil(), values::global_env())
@@ -386,10 +388,10 @@ unsafe fn replace(symbol: Sexp, replacement: Sexp, expression: Sexp) -> Sexp {
     }
 }
 
-unsafe fn names_call(names: &[String]) -> R<Sexp> {
+unsafe fn names_call(names: &[Sexp]) -> R<Sexp> {
     let items: Vec<Sexp> = names
         .iter()
-        .map(|name| values::scalar_string(name))
+        .map(|&name| values::scalar_string_charsxp(name))
         .collect::<R<_>>()?;
     values::call(values::install("c")?, &items)
 }
@@ -752,7 +754,7 @@ unsafe fn differentiate(call: &NativeCall<'_>, expression: Sexp, variable: Sexp)
             };
             simplify(Times, derivative(a)?, Some(factor))
         }
-        _ => Err(not_in_table(call, &name)),
+        _ => Err(not_in_table(call, &interp::deparse::deparse_one_line(head))),
     }
 }
 

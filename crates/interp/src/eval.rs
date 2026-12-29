@@ -2624,7 +2624,7 @@ unsafe fn eval_call(call: Sexp, env: Sexp) -> R<Sexp> {
 /// Calls `function` for `call` with the unevaluated argument pairlist `arguments`.
 pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp) -> R<Sexp> {
     match function.kind() {
-        SexpType::Special => {
+        SexpType::Builtin | SexpType::Special if !function.takes_values() => {
             let definition = builtin_def(function)?;
             if definition.is_dispatch_or_eval() {
                 let mut args = Args::new();
@@ -2643,7 +2643,7 @@ pub unsafe fn apply_call(call: Sexp, function: Sexp, arguments: Sexp, env: Sexp)
                 env,
             )
         }
-        SexpType::Builtin => {
+        SexpType::Builtin | SexpType::Special => {
             let definition = builtin_def(function)?;
             let args = evaluate_args(arguments, env, definition.keep_missing, call)?;
             if definition.generic != Generic::None
@@ -2777,7 +2777,7 @@ unsafe fn temporary_argument(arguments: Sexp, args: &[Arg], env: Sexp) -> R<Opti
             continue;
         }
         let operator = find_fun(expression.car(), env)?;
-        if operator.kind() == SexpType::Builtin && builtin_def(operator)?.reuses_first_argument {
+        if operator.takes_values() && builtin_def(operator)?.reuses_first_argument {
             best = Some(value);
         }
     }
@@ -3624,7 +3624,7 @@ pub unsafe fn apply(call: Sexp, function: Sexp, args: &[Arg], env: Sexp) -> R<Se
         SexpType::Closure => apply_closure(call, function, args, env, None),
         SexpType::Builtin | SexpType::Special => {
             let definition = builtin_def(function)?;
-            if function.kind() == SexpType::Special && !definition.is_dispatch_or_eval() {
+            if !function.takes_values() && !definition.is_dispatch_or_eval() {
                 // A special needs expressions; quote the values so they evaluate to themselves.
                 let mut quoted = Vec::with_capacity(args.len());
                 for arg in args {
@@ -7737,7 +7737,7 @@ fn pending_slot_is_missing(
 
 pub const BUILTINS: &[BuiltinDef] = &[
     special("{", -1, safe!(do_begin)).keep_visibility(),
-    special("(", 1, safe!(do_paren)),
+    builtin("(", 1, |call| Ok(call.arg(0))).accepting_native(),
     special("if", -1, safe!(do_if)).keep_visibility(),
     special("for", 3, safe!(do_for)).invisible(),
     special("while", 2, safe!(do_while)).invisible(),
@@ -7772,7 +7772,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("delayedAssign", 4, safe!(do_delayed_assign)).invisible(),
     internal("makeLazy", 5, safe!(do_make_lazy)).invisible(),
     builtin("standardGeneric", -1, dispatch::do_standard_generic).keep_visibility(),
-    builtin("call", -1, safe!(do_call)),
+    builtin("call", -1, safe!(do_call)).seen_as(SexpType::Special),
     special("expression", -1, safe!(do_expression)),
     internal("all.names", 4, safe!(do_all_names)),
     internal("returnValue", 1, |call| {
@@ -7971,32 +7971,6 @@ pub fn statement_source(srcrefs: Gc<'_>, index: usize) -> Option<Gc<'_>> {
 /// `srcrefs` is a live object.
 pub unsafe fn statement_srcref(srcrefs: Sexp, index: usize) -> Sexp {
     statement_source(Gc::adopt(srcrefs), index).map_or_else(nil, Gc::raw)
-}
-
-fn do_paren<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R<Local<'s>> {
-    arguments.check_arity(1)?;
-    let environment = arguments.environment(context)?;
-    let expression = arguments.value(0);
-    if !expression.is(handles::symbol(|s| s.dots)) {
-        return handles::evaluate(context, expression, environment);
-    }
-    // `(...)` is a builtin call in GNU R, so the dots expand into its single argument.
-    let call = arguments.expression();
-    let cells = call
-        .downcast::<Language>()
-        .map_or_else(handles::null, |call| {
-            context.root(call.read(context).rest())
-        });
-    let mut expanded = SmallVec::<[Tagged<'s>; 8]>::new();
-    handles::evaluate_arguments(context, &mut expanded, (cells, call), environment, false)?;
-    match expanded.as_slice() {
-        [argument] => Ok(argument.value),
-        _ => Err(arguments.error(format!(
-            "{} argument{} passed to '(' which requires 1",
-            expanded.len(),
-            if expanded.len() == 1 { "" } else { "s" },
-        ))),
-    }
 }
 
 /// The condition of `if` and `while`, with GNU R's messages.
@@ -8561,8 +8535,8 @@ pub(crate) unsafe fn switch_alternative(
     let default = defaults.next();
     if let (Some(first), Some(second)) = (default, defaults.next()) {
         return Err(duplicate_defaults_error(
-            &deparse::deparse_one_line(first.value),
-            &deparse::deparse_one_line(second.value),
+            &deparse::deparse_abbreviated(first.value),
+            &deparse::deparse_abbreviated(second.value),
         ));
     }
     for (position, arg) in alternatives.iter().enumerate() {
@@ -8716,7 +8690,7 @@ fn do_internal<'s>(context: &mut Cx<'s>, arguments: &handles::Args<'_, 's>) -> R
     let environment = arguments.environment(context)?;
     let cells = context.root(inner.read(context).rest());
     let mut values = SmallVec::<[Tagged<'s>; 8]>::new();
-    if function.r_type() == SexpType::Builtin {
+    if function.takes_values() {
         handles::evaluate_arguments(
             context,
             &mut values,
@@ -9174,7 +9148,7 @@ pub unsafe fn force_and_call_with(
             let definition = builtin_def(function)?;
             crate::heap().root(value);
             let mut args = Args::new();
-            if function.kind() == SexpType::Special {
+            if !function.takes_values() {
                 if !definition.is_dispatch_or_eval() {
                     return apply_call(call, function, arguments, env);
                 }
@@ -9941,12 +9915,16 @@ pub(crate) unsafe fn rebind(target: Sexp, value: Sexp, env: Sexp) -> R<Sexp> {
 /// the closure runs, and shared, as in GNU R, otherwise.
 pub unsafe fn rebind_call(call: Sexp, function: Sexp, target: Sexp, env: Sexp) -> R<Sexp> {
     match function.kind() {
-        SexpType::Builtin
-            if target.kind() == SexpType::Symbol && builtin_def(function)?.name == ".ry_update" =>
+        SexpType::Builtin | SexpType::Special
+            if function.takes_values()
+                && target.kind() == SexpType::Symbol
+                && builtin_def(function)?.name == ".ry_update" =>
         {
             rebind_update(call, function, target, env)
         }
-        SexpType::Builtin if builtin_def(function)?.reuses_first_argument => {
+        SexpType::Builtin | SexpType::Special
+            if function.takes_values() && builtin_def(function)?.reuses_first_argument =>
+        {
             reuse_first_argument(target, call, function, env, false)
         }
         SexpType::Closure if target.kind() == SexpType::Symbol => {
@@ -10043,7 +10021,7 @@ pub unsafe fn updates_own_field(expression: Sexp, name: Sexp, target: Sexp) -> b
 /// still lasts once the arguments are evaluated and no closure made in the frame can outlive it
 /// (`moves::frame_private`).
 pub unsafe fn tail_update(call: Sexp, function: Sexp, target: Sexp, env: Sexp) -> R<Sexp> {
-    if function.kind() != SexpType::Builtin || !builtin_def(function)?.reuses_first_argument {
+    if !function.takes_values() || !builtin_def(function)?.reuses_first_argument {
         return apply_call(call, function, call.cdr(), env);
     }
     reuse_first_argument(target, call, function, env, true)
@@ -10317,6 +10295,17 @@ pub fn complex_assign<'s>(
     superassign: bool,
     evaluated: &[Local<'s>],
 ) -> R<()> {
+    for (base, place) in [
+        (handles::base_namespace(), "namespace"),
+        (handles::base_environment(), "environment"),
+    ] {
+        if environment.is(base) {
+            return Err(handles::error_in(
+                whole,
+                format!("cannot do complex assignments in base {place}"),
+            ));
+        }
+    }
     let mut getters: SmallVec<[Local<'s, Language>; 4]> = SmallVec::new();
     let mut inner = target;
     while let Some(getter) = inner.downcast::<Language>() {
@@ -10686,7 +10675,7 @@ fn replace_through_primitive<'s>(
     evaluated: &[Local<'s>],
 ) -> R<Option<Local<'s>>> {
     let definition = handles::builtin_definition(function)?;
-    let special = function.r_type() == SexpType::Special;
+    let special = function.takes_expressions();
     let dollar = definition.symbol == Some(symbols().dollar_assign);
     // Of the specials, `[<-` and `[[<-` evaluate every argument, and `$<-` all but the name.
     if special && !dollar && !definition.is_dispatch_or_eval() {
@@ -10932,7 +10921,7 @@ fn assignment_shape(context: &mut Cx<'_>, assignment: &Assignment<'_, '_>) -> R<
             .and_then(|head| handles::primitive(&format!("{}<-", handles::text(head.name()))))
         {
             let definition = handles::builtin_definition(function)?;
-            if (definition.generic == Generic::Internal || function.r_type() == SexpType::Special)
+            if (definition.generic == Generic::Internal || function.takes_expressions())
                 && handles::has_internal_method(
                     context,
                     definition,

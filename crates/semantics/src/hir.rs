@@ -2477,7 +2477,8 @@ fn field_name_text(node: NodeRef<'_>) -> Option<Symbol> {
         SyntaxKind::NAME => name_symbol(node),
         SyntaxKind::LITERAL => {
             let token = node.first_token()?;
-            (token.kind() == SyntaxKind::STRING).then(|| Symbol::new(string_value(token.text())))
+            matches!(token.kind(), SyntaxKind::STRING | SyntaxKind::RAW_STRING)
+                .then(|| Symbol::new(string_value(token.text())))
         }
         _ => None,
     }

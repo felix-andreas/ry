@@ -840,6 +840,7 @@ pub enum HeapError {
     EmptySymbol,
     EmptyEnvironment,
     LockedBinding { name: String },
+    LockedBase { name: String },
     LockedEnvironment,
     LockedEnvironmentRemove,
     NotResizable,
@@ -909,6 +910,10 @@ impl fmt::Display for HeapError {
                     "cannot change value of locked binding for '{name}'"
                 )
             }
+            HeapError::LockedBase { name } => write!(
+                formatter,
+                "cannot add binding of '{name}' to the base environment"
+            ),
             HeapError::LockedEnvironment => {
                 write!(formatter, "cannot add bindings to a locked environment")
             }
@@ -1899,12 +1904,20 @@ impl Heap {
         Ok(object)
     }
 
-    pub unsafe fn alloc_primitive(&mut self, kind: SexpType, index: u32) -> HeapResult<Sexp> {
+    /// The primitive at `index` of the builtin table. `kind` is the type R code and C code see;
+    /// `takes_values` says how it is called.
+    pub unsafe fn alloc_primitive(
+        &mut self,
+        kind: SexpType,
+        takes_values: bool,
+        index: u32,
+    ) -> HeapResult<Sexp> {
         let Some(size) = object_size(kind, 0) else {
             return Err(HeapError::TooLong);
         };
         let object = self.allocate(kind, size, &[])?;
         object.set_primitive_index(index);
+        object.set_flag(flag_bits::TAKES_VALUES, takes_values);
         Ok(object)
     }
 
@@ -2906,20 +2919,21 @@ impl Heap {
         self.define_unbound(env, symbol, value)
     }
 
-    /// [`Heap::define`] into the base environment past a locked binding, as GNU R's
-    /// `SET_SYMVALUE` writes the variables the runtime keeps there itself (`.Last.value`,
-    /// `.Traceback`, `.Options`), whose bindings start-up locks with the rest of base's.
+    /// [`Heap::define`] into the base environment past its locks, as GNU R's `SET_SYMVALUE`
+    /// writes the variables the runtime keeps there itself (`.Last.value`, `.Traceback`,
+    /// `.Options`): start-up locks the environment and every binding in it.
     pub unsafe fn define_base_variable(&mut self, symbol: Sexp, value: Sexp) -> HeapResult<()> {
         let env = self.known.base_env;
-        if let Some(cell) = self.frame_cell(env, symbol)
-            && cell.has_gp(gp::BINDING_LOCKED)
-        {
-            cell.set_gp_bits(gp::BINDING_LOCKED, false);
-            let written = self.set_binding_value(cell, value);
-            cell.set_gp_bits(gp::BINDING_LOCKED, true);
-            return written;
-        }
-        self.define(env, symbol, value)
+        let locked = match self.frame_cell(env, symbol) {
+            Some(cell) => (cell, gp::BINDING_LOCKED),
+            None => (env, gp::FRAME_LOCKED),
+        };
+        let (holder, lock) = locked;
+        let was_locked = holder.has_gp(lock);
+        holder.set_gp_bits(lock, false);
+        let written = self.define(env, symbol, value);
+        holder.set_gp_bits(lock, was_locked);
+        written
     }
 
     /// [`Heap::define`] for a `symbol` that `env`'s own frame does not bind, which the caller
@@ -2934,7 +2948,13 @@ impl Heap {
             return Err(HeapError::EmptyEnvironment);
         }
         if env.has_gp(gp::FRAME_LOCKED) {
-            return Err(HeapError::LockedEnvironment);
+            return Err(if self.is_symbol_frame(env) {
+                HeapError::LockedBase {
+                    name: String::from_utf8_lossy(symbol.car().bytes()).into_owned(),
+                }
+            } else {
+                HeapError::LockedEnvironment
+            });
         }
         if env.has_gp(gp::SLOT_FRAME) {
             // The probe that found the symbol unbound may not have asked the frame's slots.

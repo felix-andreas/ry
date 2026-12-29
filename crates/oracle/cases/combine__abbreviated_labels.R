@@ -1,0 +1,20 @@
+# A label made from an expression keeps ten characters and three dots.
+p <- function(e) print(tryCatch(e, error = conditionMessage, warning = conditionMessage))
+p(switch("z", abcdefghijklmnop, zyxwvutsrqponmlkjihg))
+p(switch("z", 1+2, zyxwvutsrqponmlkjihg+1))
+p(as.symbol(quote(cos(pi * x * 2))))
+p(as.symbol(quote(f(x))))
+p(as.symbol(expression(cos(pi * x * 2))))
+p(as.symbol(list(quote(cos(pi * x * 2)))))
+p(as.symbol(1.123456789012345))
+p(as.symbol(c("a","b")))
+p(as.symbol(quote({a;b})))
+x <- 1:2
+p(rbind(x, cos(pi * x), {x}, 1:2, deparse.level=2))
+p(cbind(x, {
+ x}, "abcdefghijk"[1:2], deparse.level=2))
+p(cbind(1:10 + 100, `a b`=2, deparse.level=2))
+p(cbind(c(1.5,2,3,4,5), deparse.level=2))
+p(rbind(function(x) x+1, deparse.level=2))
+π <- 1; p(charToRaw(colnames(cbind(cos(12345*π), deparse.level=2))))
+x <- 1:2; print(rbind(x, cos(pi * x), deparse.level = 1)); print(cbind(cos(pi * x), deparse.level = 0))

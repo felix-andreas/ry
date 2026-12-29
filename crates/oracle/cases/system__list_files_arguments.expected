@@ -1,0 +1,44 @@
+[stdout]
+| [1] TRUE TRUE TRUE
+| [1] "invalid 'pattern' argument"
+| [1] "invalid 'pattern' argument"
+| [1] "invalid 'pattern' argument"
+| [1] "abc"     "ldpaths" "sub"    
+| [1] "ldpaths"
+| [1] "abc"     "ldpaths" "sub"    
+| character(0)
+| [1] "invalid 'path' argument"
+| character(0)
+| [1] "NA in coercion to boolean"
+| [1] "invalid 'full.names' argument"
+| [1] "NA in coercion to boolean"
+| [1] "invalid 'ignore.case' argument"
+| [1] "NA in coercion to boolean"
+| [1] "invalid 'no..' argument"
+| character(0)
+| [1] "invalid 'directory' argument"
+| [1] "invalid 'full.names' argument"
+| [1] "NA in coercion to boolean"
+| [1] "invalid 'pattern' argument"
+| [1] TRUE
+| [1] "sub/x.R"
+| [1] "sub/."   "sub/.."  "sub/x.R"
+| [1] "x.R"
+| [1] "sub"
+| [1] "sub//x.R"
+| [1] "sub//."   "sub//.."  "sub//x.R"
+| [1] "x.R"
+| [1] "sub/"
+| [1] "./sub///x.R"
+| [1] "./sub///."   "./sub///.."  "./sub///x.R"
+| [1] "x.R"
+| [1] "./sub//"
+| [1] ".//abc"     ".//ldpaths" ".//sub/x.R"
+| [1] "./"     ".//sub"
+| character(0)
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

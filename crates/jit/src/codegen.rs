@@ -69,6 +69,9 @@ const CDR: i32 = 24;
 const TAG: i32 = 32;
 pub(crate) const DATA: i32 = VECTOR_DATA_OFFSET as i32;
 const ALTREP_FLAG: i64 = 1 << 1;
+/// On a function: a primitive that takes the values of its arguments. Other functions never have
+/// it, so the test needs no look at the kind.
+const TAKES_VALUES_FLAG: i64 = 1 << 6;
 /// ry's `Array<T>`: its own JIT types (`Ty::IntArr` and so on), and it fails every guard for a
 /// plain vector, whose operator and indexing rules differ.
 const ARRAY_FLAG: i64 = 1 << 4;
@@ -1093,11 +1096,8 @@ impl<'p> Translator<'p> {
             }
             Action::BranchUnlessBuiltin { function } => {
                 let value = self.load_register(function);
-                let kind = self.builder.ins().uload8(I32, flags(), value, KIND);
-                let builtin =
-                    self.builder
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, kind, SexpType::Builtin as i64);
+                let bits = self.builder.ins().uload8(I32, flags(), value, FLAGS);
+                let builtin = self.builder.ins().band_imm_u(bits, TAKES_VALUES_FLAG);
                 let target = jump_target(inst).ok_or(Refusal("a branch without a target"))?;
                 let taken = self.edge(position, target)?;
                 let next = self.next_pc(position)?;

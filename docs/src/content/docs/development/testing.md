@@ -838,9 +838,7 @@ run from a fresh base: `just fuzz-ci`, which the Fuzz workflow runs, takes the c
 base and prints a replay command for each finding. An error entry in which GNU R itself is at fault
 (`REFERENCE_BUGS` in `fuzz.rs`), or that compares a factor's codes with another object, does not
 count as a difference. Parser programs run under GNU R and tier 0, which must
-agree on every fragment (`fuzz_parser_matches_gnu_r`). Frame programs run under GNU R with the model, tier 0 and the JIT, which must agree, together with fixed programs that pin past fixes (`fuzz_frame_queries_match_their_model`). A construct ry and GNU R are known to read
-differently is not generated: `oracle::parser::known_difference` names each one, the backlog
-lists it, and an entry leaves the function with its fix.
+agree on every fragment (`fuzz_parser_matches_gnu_r`). Frame programs run under GNU R with the model, tier 0 and the JIT, which must agree, together with fixed programs that pin past fixes (`fuzz_frame_queries_match_their_model`).
 
 A divergent program is 50 to 300 lines, so a finding is reduced before it becomes an oracle case.
 `oracle reduce FILE --engine NAME` (`just fuzz-reduce FILE ENGINE`, or `oracle fuzz --reduce` for

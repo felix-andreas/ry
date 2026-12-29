@@ -594,7 +594,7 @@ SOURCE_FILE@0..71
           EQ@68..69 "="
           WHITESPACE@69..70 " "
       R_PAREN@70..71 ")"
-err: 68..69: expected an expression after `=`
+err: 68..69: `=` can't assign here; use `==` to compare or `<-` to assign
 
 #---- unsupported_subset2_with_over_multiple_lines_177_ts_error
 x[["a"]

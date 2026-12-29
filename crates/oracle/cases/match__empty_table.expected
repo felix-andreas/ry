@@ -1,0 +1,21 @@
+[stdout]
+|  [1] NA NA NA NA NA NA NA NA NA NA NA
+| [1] NA NA
+| [1] 1 2
+|  [1] NA NA NA NA NA NA NA NA NA NA NA
+|  [1] NA NA NA NA NA NA NA NA NA NA NA
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE
+| [1] NA NA
+| [1] NA
+| [1] NA
+| integer(0)
+| integer(0)
+| [1] NA NA
+| [1] 0 0 0
+| [1] NA NA
+[messages]
+[warnings]
+[errors]
+[value]
+integer
+| c(NA_integer_, NA_integer_)
