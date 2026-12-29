@@ -1,20 +1,10 @@
 # A native fast path shows in nothing a program can read: a base function has GNU R's body, its
 # saved copy holds no name of ry's, and a function that was edited or moved runs its own code.
-internals <- function(code) {
-  if (is.call(code)) {
-    inner <- if (identical(code[[1L]], quote(.Internal)) && length(code) > 1L && is.call(code[[2L]])) as.character(code[[2L]][[1L]])
-    return(c(inner, unlist(lapply(as.list(code), internals))))
-  }
-  if (is.pairlist(code)) unlist(lapply(as.list(code), internals))
-}
 for (package in c("base", "compiler", "graphics", "grDevices", "grid", "methods", "parallel", "splines", "stats", "stats4", "tools", "utils")) {
   space <- asNamespace(package); found <- character()
   for (name in ls(space, all.names = TRUE)) {
     value <- get(name, space)
-    if (is.function(value) && !is.primitive(value) && !grepl("^\\.?ry_", name)) {
-      used <- c(internals(formals(value)), internals(body(value)))
-      if (any(grepl("^ry[A-Z]", used))) found <- c(found, name)
-    }
+    if (is.function(value) && !is.primitive(value) && any(grepl("^ry[A-Z]", all.names(body(value))))) found <- c(found, name)
   }
   cat(package, found, "\n")
 }
