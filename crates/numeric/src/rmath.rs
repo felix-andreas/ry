@@ -3726,14 +3726,6 @@ pub fn pgamma(x: f64, shape: f64, scale: f64, lower: bool, log: bool) -> f64 {
             dt1(lower, log)
         };
     }
-    // An infinite shape moves all the mass to infinity.
-    if shape == f64::INFINITY {
-        return if x == f64::INFINITY {
-            dt1(lower, log)
-        } else {
-            dt0(lower, log)
-        };
-    }
     pgamma_raw(x, shape, lower, log)
 }
 
@@ -3827,7 +3819,8 @@ fn pgamma_smallx(x: f64, alph: f64, lower_tail: bool, log_p: bool) -> f64 {
         c *= -x / n;
         let term = c / (alph + n);
         sum += term;
-        if term.abs() <= DBL_EPSILON * sum.abs() {
+        // An infinite `alph` makes the term NaN, which ends the sum too.
+        if term.is_nan() || term.abs() <= DBL_EPSILON * sum.abs() {
             break;
         }
     }
@@ -6982,7 +6975,8 @@ pub fn qbinom(p: f64, n: f64, pr: f64, lower: bool, log: bool) -> f64 {
     if !finite(n) || !finite(pr) || (!finite(p) && !log) {
         return f64::NAN;
     }
-    if n != (n + 0.5).floor() || !(0.0..=1.0).contains(&pr) || n < 0.0 {
+    let n = n.round_ties_even();
+    if !(0.0..=1.0).contains(&pr) || n < 0.0 {
         return f64::NAN;
     }
     if let Some(boundary) = q_p01_boundaries(p, lower, log, 0.0, n) {
@@ -8066,11 +8060,14 @@ pub fn qnchisq(p: f64, df: f64, ncp: f64, lower: bool, log: bool) -> f64 {
     if p.is_nan() || df.is_nan() || ncp.is_nan() {
         return p + df + ncp;
     }
-    if !finite(df) || !finite(ncp) || df < 0.0 || ncp < 0.0 || (df == 0.0 && ncp == 0.0) {
+    if !finite(df) || df < 0.0 || ncp < 0.0 {
         return f64::NAN;
     }
     if let Some(boundary) = q_p01_boundaries(p, lower, log, 0.0, f64::INFINITY) {
         return boundary;
+    }
+    if !finite(ncp) || (df == 0.0 && ncp == 0.0) {
+        return f64::NAN;
     }
     let below_root = |x: f64| {
         let value = pnchisq(x, df, ncp, lower, log);
@@ -8194,14 +8191,14 @@ pub fn pnbeta(x: f64, a: f64, b: f64, ncp: f64, lower: bool, log: bool) -> f64 {
     if x.is_nan() || a.is_nan() || b.is_nan() || ncp.is_nan() {
         return x + a + b + ncp;
     }
-    if a <= 0.0 || b <= 0.0 || ncp < 0.0 || !finite(a) || !finite(b) || !finite(ncp) {
-        return f64::NAN;
-    }
     if x <= 0.0 {
         return dt0(lower, log);
     }
     if x >= 1.0 {
         return dt1(lower, log);
+    }
+    if a <= 0.0 || b <= 0.0 || ncp < 0.0 || !finite(a) || !finite(b) || !finite(ncp) {
+        return f64::NAN;
     }
     pnbeta_both(x, 0.5 - x + 0.5, a, b, ncp, lower, log)
 }
@@ -8249,11 +8246,14 @@ pub fn qnbeta(p: f64, a: f64, b: f64, ncp: f64, lower: bool, log: bool) -> f64 {
     if p.is_nan() || a.is_nan() || b.is_nan() || ncp.is_nan() {
         return p + a + b + ncp;
     }
-    if a <= 0.0 || b <= 0.0 || ncp < 0.0 || !finite(a) || !finite(b) || !finite(ncp) {
+    if a <= 0.0 || b <= 0.0 || ncp < 0.0 || !finite(a) {
         return f64::NAN;
     }
     if let Some(boundary) = q_p01_boundaries(p, lower, log, 0.0, 1.0) {
         return boundary;
+    }
+    if !finite(b) || !finite(ncp) {
+        return f64::NAN;
     }
     if (ncp / 2.0).floor() > i32::MAX as f64 {
         precision_warning("qnbeta");

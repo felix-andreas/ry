@@ -646,6 +646,10 @@ pub unsafe fn print_matrix(
     options: &PrintOptions,
     top: bool,
 ) -> R<()> {
+    if rows == 0 && cols == 0 {
+        out("<0 x 0 matrix>\n");
+        return Ok(());
+    }
     if !top {
         return print_matrix_rows(matrix, rows, cols, rows, true, options);
     }
@@ -697,10 +701,6 @@ unsafe fn print_matrix_rows(
     cells: bool,
     options: &PrintOptions,
 ) -> R<()> {
-    if rows == 0 && cols == 0 && cells {
-        out("<0 x 0 matrix>\n");
-        return Ok(());
-    }
     let dimnames = get_attr(matrix, symbols().dimnames);
     let (row_names, col_names) = if dimnames.kind() == SexpType::List && length(dimnames) == 2 {
         (dimnames.element(0), dimnames.element(1))
@@ -794,7 +794,7 @@ unsafe fn print_matrix_rows(
         })
         .collect();
     if cols == 0 {
-        // GNU R prints the row labels alone, under the column title line of named dimnames.
+        // GNU R prints every row's label alone, under the column title line of named dimnames.
         let mut text = String::new();
         if titled {
             text.push_str(&" ".repeat(row_label_width));
@@ -803,7 +803,7 @@ unsafe fn print_matrix_rows(
         }
         text.push_str(&pad(&row_title, row_label_width, false));
         text.push('\n');
-        for label in &row_labels[..shown] {
+        for label in &row_labels {
             text.push_str(label);
             text.push('\n');
         }
