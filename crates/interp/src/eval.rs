@@ -7737,7 +7737,7 @@ fn pending_slot_is_missing(
 
 pub const BUILTINS: &[BuiltinDef] = &[
     special("{", -1, safe!(do_begin)).keep_visibility(),
-    special("(", 1, safe!(do_paren)),
+    special("(", 1, safe!(do_paren)).seen_as(SexpType::Builtin),
     special("if", -1, safe!(do_if)).keep_visibility(),
     special("for", 3, safe!(do_for)).invisible(),
     special("while", 2, safe!(do_while)).invisible(),
@@ -7772,7 +7772,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
     internal("delayedAssign", 4, safe!(do_delayed_assign)).invisible(),
     internal("makeLazy", 5, safe!(do_make_lazy)).invisible(),
     builtin("standardGeneric", -1, dispatch::do_standard_generic).keep_visibility(),
-    builtin("call", -1, safe!(do_call)),
+    builtin("call", -1, safe!(do_call)).seen_as(SexpType::Special),
     special("expression", -1, safe!(do_expression)),
     internal("all.names", 4, safe!(do_all_names)),
     internal("returnValue", 1, |call| {

@@ -238,14 +238,17 @@ pub const BUILTINS: &[BuiltinDef] = &[
         .reusing_first_argument(),
     builtin("log", -1, do_log)
         .generic(Generic::Math)
-        .keep_missing(),
+        .keep_missing()
+        .seen_as(SexpType::Special),
     builtin("round", -1, |call| unsafe { round_like(call, false) })
         .generic(Generic::Math)
         .keep_missing()
+        .seen_as(SexpType::Special)
         .direct(direct_round),
     builtin("signif", -1, |call| unsafe { round_like(call, true) })
         .generic(Generic::Math)
-        .keep_missing(),
+        .keep_missing()
+        .seen_as(SexpType::Special),
     builtin("cumsum", 1, |call| unsafe {
         cumulative(call, Cumulative::Sum)
     })
@@ -310,7 +313,8 @@ pub const BUILTINS: &[BuiltinDef] = &[
     builtin("seq.int", -1, do_seq_int).generic(Generic::Internal),
     builtin("rep", -1, do_rep)
         .generic(Generic::Internal)
-        .keep_missing(),
+        .keep_missing()
+        .seen_as(SexpType::Special),
     internal("rep.int", 2, do_rep_int).generic(Generic::Internal),
     internal("rep_len", 2, do_rep_len).generic(Generic::Internal),
     internal("atan2", 2, |call| unsafe { do_atan2(call) }),
@@ -3760,43 +3764,8 @@ unsafe fn summary(call: &Call<'_>, function: Summary) -> R<Sexp> {
         Summary::Max | Summary::Min => {
             let is_max = function == Summary::Max;
             if kind == SexpType::String {
-                let mut best: Option<String> = None;
-                for &item in &items {
-                    // GNU R turns a logical into a string through its integer value.
-                    let item = if item.kind() == SexpType::Logical {
-                        coerce_vector(item, SexpType::Integer)?
-                    } else {
-                        item
-                    };
-                    let strings = coerce_vector(item, SexpType::String)?;
-                    for index in 0..length(strings) {
-                        match values::string_at(strings, index) {
-                            None => {
-                                if !na_rm {
-                                    return values::scalar_string_charsxp(values::na_string());
-                                }
-                            }
-                            Some(text) => {
-                                let better = match &best {
-                                    None => true,
-                                    Some(current) => {
-                                        let ordering = crate::sort::collate(&text, current);
-                                        if is_max {
-                                            ordering.is_gt()
-                                        } else {
-                                            ordering.is_lt()
-                                        }
-                                    }
-                                };
-                                if better {
-                                    best = Some(text.into_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-                return match best {
-                    Some(text) => values::scalar_string(&text),
+                return match extreme_text(&items, na_rm, is_max)? {
+                    Some(text) => values::scalar_string_charsxp(text),
                     None => {
                         conditions::warning_call(
                             call.call,
@@ -3809,6 +3778,60 @@ unsafe fn summary(call: &Call<'_>, function: Summary) -> R<Sexp> {
             extreme(call.call, &numeric_extremes(&items, kind)?, na_rm, is_max)
         }
     }
+}
+
+/// The string that `max` (`is_max`) or `min` finds among items of which at least one is a
+/// character vector, or `None` without a non-missing element. As in GNU R, the numbers before
+/// the first string are compared as numbers, and so are those within one later item, before
+/// their extreme becomes a string: `max(c(9, 10), "1")` is `"10"`.
+unsafe fn extreme_text(items: &[Sexp], na_rm: bool, is_max: bool) -> R<Option<Sexp>> {
+    let numbers = items
+        .iter()
+        .position(|item| item.kind() == SexpType::String)
+        .unwrap_or(items.len());
+    let (leading, rest) = items.split_at(numbers);
+    let groups = std::iter::once(leading).chain(rest.chunks(1));
+    let mut best: Option<Sexp> = None;
+    for group in groups {
+        let strings = if let [item] = group
+            && item.kind() == SexpType::String
+        {
+            *item
+        } else {
+            let kind = match group.iter().any(|item| item.kind() == SexpType::Real) {
+                true => SexpType::Real,
+                false => SexpType::Integer,
+            };
+            let extremes = numeric_extremes(group, kind)?;
+            let Some(value) = extreme_number(&extremes, na_rm, is_max)? else {
+                continue;
+            };
+            values::scalar_string_charsxp(crate::coerce::displayed_element(value, 0)?)?
+        };
+        crate::heap().root(strings);
+        for index in 0..length(strings) {
+            let text = values::string_elt(strings, index);
+            if text == values::na_string() {
+                if na_rm {
+                    continue;
+                }
+                return Ok(Some(text));
+            }
+            let better = best.is_none_or(|best| {
+                let ordering =
+                    crate::sort::collate(&values::char_str(text), &values::char_str(best));
+                if is_max {
+                    ordering.is_gt()
+                } else {
+                    ordering.is_lt()
+                }
+            });
+            if better {
+                best = Some(text);
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// The extremes of the numeric items of `min`, `max` or `range`, which make one pass over each.
@@ -3884,28 +3907,29 @@ unsafe fn numeric_extremes(items: &[Sexp], kind: SexpType) -> R<NumericExtremes>
     })
 }
 
-/// `max` (`is_max`) or `min` of numeric items from their [`NumericExtremes`].
-unsafe fn extreme(call: Sexp, extremes: &NumericExtremes, na_rm: bool, is_max: bool) -> R<Sexp> {
+/// The value of `max` (`is_max`) or `min` for numeric items, or `None` without a non-missing one.
+unsafe fn extreme_number(extremes: &NumericExtremes, na_rm: bool, is_max: bool) -> R<Option<Sexp>> {
     match extremes {
         NumericExtremes::Integer(found) if found.na && !na_rm => {
-            return scalar_integer(NA_INTEGER);
+            scalar_integer(NA_INTEGER).map(Some)
         }
-        NumericExtremes::Integer(found) => {
-            if let Some((low, high)) = found.bounds {
-                return scalar_integer(if is_max { high } else { low });
-            }
-        }
-        NumericExtremes::Real(found) => {
-            if found.na && !na_rm {
-                return scalar_real(NA_REAL);
-            }
-            if found.nan && !na_rm {
-                return scalar_real(f64::NAN);
-            }
-            if let Some((low, high)) = found.bounds {
-                return scalar_real(if is_max { high } else { low });
-            }
-        }
+        NumericExtremes::Integer(found) => found
+            .bounds
+            .map(|(low, high)| scalar_integer(if is_max { high } else { low }))
+            .transpose(),
+        NumericExtremes::Real(found) if found.na && !na_rm => scalar_real(NA_REAL).map(Some),
+        NumericExtremes::Real(found) if found.nan && !na_rm => scalar_real(f64::NAN).map(Some),
+        NumericExtremes::Real(found) => found
+            .bounds
+            .map(|(low, high)| scalar_real(if is_max { high } else { low }))
+            .transpose(),
+    }
+}
+
+/// `max` (`is_max`) or `min` of numeric items from their [`NumericExtremes`].
+unsafe fn extreme(call: Sexp, extremes: &NumericExtremes, na_rm: bool, is_max: bool) -> R<Sexp> {
+    if let Some(value) = extreme_number(extremes, na_rm, is_max)? {
+        return Ok(value);
     }
     conditions::warning_call(
         call,

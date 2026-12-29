@@ -488,8 +488,11 @@ impl Deparser {
             SexpType::Nil => self.print("NULL"),
             SexpType::Symbol => {
                 let name = symbol_name(object);
-                // The empty symbol, `R_MissingArg`, prints as nothing even when quoted.
-                if !name.is_empty() {
+                // The empty symbol, `R_MissingArg`, prints as nothing even when quoted, but it
+                // indents the line it starts, as the last argument of `x[i, ]` can.
+                if name.is_empty() {
+                    self.print("");
+                } else {
                     let quoted = self.opts & options::QUOTE_EXPRESSIONS != 0;
                     if quoted {
                         self.print("quote(");
@@ -1036,14 +1039,15 @@ impl Deparser {
             // A primitive's name and a `%op%` follow `backtick`, as an argument's tag does, and
             // any other function's name is written in backticks.
             let primitive = crate::builtins::primitive(&name_text).is_some();
-            let quoted = if matches!(name, b"[<-" | b"[[<-" | b"$<-" | b"@<-") {
+            let subassign = matches!(name, b"[<-" | b"[[<-" | b"$<-" | b"@<-");
+            let quoted = if subassign {
                 format!("`{name_text}`")
             } else if primitive || user_binop {
                 tag_text(&name_text, self.backtick)
             } else {
                 quote_name(&name_text)
             };
-            self.plain_call(&quoted, primitive, arguments);
+            self.plain_call(&quoted, primitive && !subassign, arguments);
             return;
         }
         // A call whose function is itself an expression.
@@ -1378,8 +1382,8 @@ impl Deparser {
     unsafe fn plain_call(&mut self, name: &str, primitive: bool, arguments: Sexp) {
         self.print(name);
         self.print("(");
-        // GNU R keeps a braced `if` on one line inside the arguments of a call to a
-        // primitive (`c`, `list`, `quote`), but breaks it inside any other call's.
+        // GNU R keeps a braced `if` on one line inside the arguments of a call to a primitive
+        // (`c`, `list`, `quote`), but breaks it inside those of any other call and of `[<-`.
         if primitive {
             self.in_list += 1;
         }

@@ -300,6 +300,32 @@ pub unsafe fn element_as_charsxp(vector: Sexp, index: usize) -> R<Sexp> {
 }
 
 /// A double as the `CHARSXP` `as.character` gives it, under scientific-notation penalty `scipen`.
+/// Element `index` of an atomic vector as a `CHARSXP`, where a double or complex number is
+/// written as it prints, with `options(digits)`, rather than with the 15 digits of
+/// `as.character`. GNU R's `StringFromReal` does this for `as.symbol(1/3)` and `max("0", 1/3)`.
+pub unsafe fn displayed_element(vector: Sexp, index: usize) -> R<Sexp> {
+    let vector = values::materialize(vector)?;
+    let settings = crate::format::Settings::current();
+    let text = match vector.kind() {
+        SexpType::Real => {
+            let value = values::reals(vector)[index];
+            if is_na_real(value) {
+                return Ok(na_string());
+            }
+            crate::format::format_real_alone_scipen(value, settings.digits, settings.scipen)
+        }
+        SexpType::Complex => {
+            let value = values::complexes(vector)[index];
+            if is_na_real(value.r) || is_na_real(value.i) {
+                return Ok(na_string());
+            }
+            crate::format::format_complex_alone(value, settings.digits, settings.scipen)
+        }
+        _ => return element_as_charsxp(vector, index),
+    };
+    values::mkchar(&crate::format::localize_decimal(text))
+}
+
 unsafe fn real_as_charsxp(value: f64, scipen: i32) -> R<Sexp> {
     if is_na_real(value) {
         return Ok(na_string());
@@ -346,14 +372,17 @@ pub unsafe fn coerce_vector_quiet(
         values::refuse_bytes(object)?;
         // A missing first element names the symbol `NA`, as GNU R's `installTrChar` of
         // `NA_STRING` does; only an empty vector has no name to give.
-        return match values::as_string_scalar(object)? {
-            Some(text) => values::install(&text),
-            None if values::length(object) > 0 => values::install("NA"),
-            None => Err(error(format!(
+        if values::length(object) == 0 {
+            return Err(error(format!(
                 "invalid data of mode '{}' (too short)",
                 type_name(object)
-            ))),
-        };
+            )));
+        }
+        let name = displayed_element(object, 0)?;
+        if name == na_string() {
+            return values::install("NA");
+        }
+        return values::install_charsxp(name);
     }
     let result = match source {
         SexpType::Nil => {
@@ -1190,7 +1219,8 @@ pub const BUILTINS: &[BuiltinDef] = &[
                 SexpType::Builtin | SexpType::Special
             ))
         }
-    }),
+    })
+    .stand_in(),
     builtin("is.single", 1, |call| {
         Err(call.error("type \"single\" unimplemented in R"))
     }),
@@ -1564,7 +1594,7 @@ pub unsafe fn type_name(object: Sexp) -> &'static str {
     match object.kind() {
         SexpType::Record => crate::records::native_kind(object).type_name(),
         SexpType::Object if !object.has_gp(gp::S4_OBJECT) => "object",
-        kind => kind.name(),
+        _ => crate::builtins::visible_type(object).name(),
     }
 }
 
@@ -1572,7 +1602,10 @@ pub unsafe fn type_name(object: Sexp) -> &'static str {
 pub unsafe fn type_of(object: Sexp) -> R<Sexp> {
     match object.kind() {
         SexpType::Record | SexpType::Object => scalar_string(type_name(object)),
-        kind => values::scalar_string_charsxp(symbols().type_names[kind as usize]),
+        _ => {
+            let kind = crate::builtins::visible_type(object);
+            values::scalar_string_charsxp(symbols().type_names[kind as usize])
+        }
     }
 }
 

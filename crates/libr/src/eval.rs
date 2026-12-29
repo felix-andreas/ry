@@ -472,16 +472,18 @@ unsafe fn task_callback_routine(routine: TaskCallbackRoutine, args: &[Sexp]) -> 
 /// Stand-ins for a few base R closures, so a host that never loads base R (the C API tests) can
 /// still drive native code. Loading base R rebinds these names to base R's own closures.
 const BOOTSTRAP_BUILTINS: &[BuiltinDef] = &[
-    builtin("dyn.load", -1, |call| unsafe { do_dyn_load(call) }),
+    builtin("dyn.load", -1, |call| unsafe { do_dyn_load(call) }).stand_in(),
     builtin("stop", -1, |call| unsafe {
         Err(error_in(runtime().nil(), paste(call.args)?))
-    }),
+    })
+    .stand_in(),
     builtin("warning", -1, |call| unsafe {
         let message = paste(call.args)?;
         interp::conditions::warning_call(runtime().nil(), message.clone())?;
         interp::values::scalar_string(&message)
-    }),
-    builtin("identity", 1, |call| Ok(call.arg(0))),
+    })
+    .stand_in(),
+    builtin("identity", 1, |call| Ok(call.arg(0))).stand_in(),
 ];
 
 unsafe fn paste(args: &[Arg]) -> ApiResult<String> {

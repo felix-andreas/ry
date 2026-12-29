@@ -366,6 +366,7 @@ pub const BUILTINS: &[BuiltinDef] = &[
         }
         Ok(nil())
     })
+    .seen_as(SexpType::Builtin)
     .invisible(),
     builtin("tracemem", 1, |call| unsafe {
         scalar_string(&format!("<{:p}>", call.arg(0).as_ptr()))

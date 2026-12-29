@@ -162,6 +162,12 @@ pub struct BuiltinDef {
     /// Whether a call of the builtin is ry code (`own_arguments::is_own`): at registration for
     /// every builtin of ry's own packages, and by [`BuiltinDef::written_in_ry`] for one in base.
     pub own: bool,
+    /// The type R code and C code see where it differs from `kind`, which says how ry calls the
+    /// builtin: set by [`BuiltinDef::seen_as`] and read through [`visible_type`].
+    pub seen_as: Option<SexpType>,
+    /// Whether the builtin only fills in for a closure of base R in a host that never loads it:
+    /// set by [`BuiltinDef::stand_in`]. `.Primitive` and the deparser do not know it.
+    pub stand_in: bool,
     /// Derived from the fields above by [`register`].
     pub checks: Checks,
     pub function: BuiltinFn,
@@ -293,6 +299,8 @@ pub const fn builtin(name: &'static str, arity: i32, function: BuiltinFn) -> Bui
         reuses_first_argument: false,
         prologue: false,
         own: false,
+        seen_as: None,
+        stand_in: false,
         checks: Checks::UNDERIVED,
         function,
         unary: None,
@@ -419,6 +427,23 @@ impl BuiltinDef {
         BuiltinDef { own: true, ..self }
     }
 
+    /// Marks a primitive that GNU R calls the other way, such as `log`, which is a special
+    /// there because it matches its arguments itself. Code that sorts primitives by `typeof`
+    /// sees GNU R's answer.
+    pub const fn seen_as(self, seen_as: SexpType) -> BuiltinDef {
+        BuiltinDef {
+            seen_as: Some(seen_as),
+            ..self
+        }
+    }
+
+    pub const fn stand_in(self) -> BuiltinDef {
+        BuiltinDef {
+            stand_in: true,
+            ..self
+        }
+    }
+
     pub const fn reusing_first_argument(self) -> BuiltinDef {
         BuiltinDef {
             reuses_first_argument: true,
@@ -442,6 +467,8 @@ impl BuiltinDef {
             accepts_native: self.accepts_native,
             reuses_first_argument: self.reuses_first_argument,
             own: self.own,
+            seen_as: self.seen_as,
+            stand_in: self.stand_in,
             checks: self.checks,
             function: self.function,
             unary: self.unary,
@@ -618,6 +645,19 @@ fn index_key(name: &'static str, internal: bool) -> &'static str {
     }
 }
 
+/// The type of `object` as `typeof`, `TYPEOF` and a serialized stream report it.
+#[inline]
+pub unsafe fn visible_type(object: Sexp) -> SexpType {
+    let kind = object.kind();
+    if !matches!(kind, SexpType::Builtin | SexpType::Special) {
+        return kind;
+    }
+    interp()
+        .builtin(object.primitive_index())
+        .and_then(|definition| definition.seen_as)
+        .unwrap_or(kind)
+}
+
 /// The internal function `.Internal(name(...))` calls, if any.
 pub unsafe fn internal_function(symbol: Sexp) -> Option<Sexp> {
     let object = symbol.tag();
@@ -628,7 +668,8 @@ pub unsafe fn internal_function(symbol: Sexp) -> Option<Sexp> {
 pub unsafe fn primitive(name: &str) -> Option<Sexp> {
     let interp = interp();
     let &index = interp.builtin_index.get(name)?;
-    interp.builtins[index as usize].object
+    let definition = &interp.builtins[index as usize];
+    definition.object.filter(|_| !definition.stand_in)
 }
 
 impl Call<'_> {

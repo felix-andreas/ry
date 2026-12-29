@@ -4042,8 +4042,16 @@ unsafe fn identical_skipping(x: Sexp, y: Sexp, flags: &IdenticalFlags, skipped: 
         }
         SexpType::Closure => {
             let source = [symbols().srcref, symbols().srcfile, symbols().whole_srcref];
-            let body_skipped: &[Sexp] = if flags.ignore_srcref { &source } else { &[] };
-            identical(x.car(), y.car(), flags)
+            // Byte code is compared with the source references the compiled expression carries.
+            let body_skipped: &[Sexp] = if flags.ignore_srcref && flags.ignore_bytecode {
+                &source
+            } else {
+                &[]
+            };
+            // Two compiled bodies hold the same code when their expressions agree.
+            (flags.ignore_bytecode
+                || crate::bytecode::is_compiled(x) == crate::bytecode::is_compiled(y))
+                && identical(x.car(), y.car(), flags)
                 && identical_skipping(
                     crate::bytecode::closure_body(x),
                     crate::bytecode::closure_body(y),

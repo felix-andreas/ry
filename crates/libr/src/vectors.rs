@@ -947,7 +947,7 @@ unsafe fn identical_attributes(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn TYPEOF(object: Sexp) -> c_int {
-    object.kind() as c_int
+    interp::builtins::visible_type(object) as c_int
 }
 
 #[unsafe(no_mangle)]

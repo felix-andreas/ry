@@ -291,8 +291,7 @@ fn dimension_title(title: Option<Cow<'_, str>>) -> String {
 unsafe fn print_primitive(value: Sexp) -> R<()> {
     let name = values::primitive_name(value);
     // Primitives print their formals from `.ArgsEnv` when there are any.
-    let mut header = String::from("function ");
-    let mut found = false;
+    let mut header = String::new();
     for env_name in [".ArgsEnv", ".GenericArgsEnv"] {
         let symbol = values::install(env_name)?;
         let env = eval::find_var_in_frame(symbol, values::base_namespace())?;
@@ -319,16 +318,12 @@ unsafe fn print_primitive(value: Sexp) -> R<()> {
                 );
                 header = lines.first().cloned().unwrap_or_default();
                 header = header.trim_end().to_owned();
-                header.push(' ');
-                found = true;
+                header.push_str("  ");
                 break;
             }
         }
     }
-    if !found {
-        header = "function () ".to_owned();
-    }
-    out(&format!("{header} .Primitive(\"{name}\")\n"));
+    out(&format!("{header}.Primitive(\"{name}\")\n"));
     Ok(())
 }
 
