@@ -299,7 +299,6 @@ pub unsafe fn element_as_charsxp(vector: Sexp, index: usize) -> R<Sexp> {
     }
 }
 
-/// A double as the `CHARSXP` `as.character` gives it, under scientific-notation penalty `scipen`.
 /// Element `index` of an atomic vector as a `CHARSXP`, where a double or complex number is
 /// written as it prints, with `options(digits)`, rather than with the 15 digits of
 /// `as.character`. GNU R's `StringFromReal` does this for `as.symbol(1/3)` and `max("0", 1/3)`.
@@ -326,6 +325,7 @@ pub unsafe fn displayed_element(vector: Sexp, index: usize) -> R<Sexp> {
     values::mkchar(&crate::format::localize_decimal(text))
 }
 
+/// A double as the `CHARSXP` `as.character` gives it, under scientific-notation penalty `scipen`.
 unsafe fn real_as_charsxp(value: f64, scipen: i32) -> R<Sexp> {
     if is_na_real(value) {
         return Ok(na_string());

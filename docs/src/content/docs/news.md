@@ -5,6 +5,26 @@ description: Release announcements and project news
 
 ## Unreleased
 
+- **A base function shows GNU R's body, and its saved copy runs in GNU R.** `saveRDS(isTRUE, "f.rds")`
+  wrote ry's native fast path into the file, so GNU R stopped with "there is no .Internal function
+  'ryIsTrue'", and `body(`%in%`)` showed it. The fast paths live outside the function. Editing or
+  copying such a function gives a function that runs the code it shows.
+- **`stl()` agrees with GNU R to the last digit.** `robust = TRUE` gave components that differed in
+  the fourth digit: GNU R's weights rest on a partial sort that does not always place the true
+  median, and ry follows its steps.
+- **Corrected values.** `as.character()` of a `POSIXlt` keeps fractional seconds in full,
+  `rchisq(n, Inf, ncp = 1)` is `Inf`, `max(c(9, 10), "1")` is `"10"`, `isIncomplete()` is `TRUE` for
+  an output text connection without a final newline, and `match()` with an empty table,
+  `print(max =)`, `iconv(sub = "Unicode")`, `asS4(complete = 2)` and the column names of
+  `cbind(deparse.level = 2)` follow GNU R.
+- **More of GNU R's errors and warnings.** The base environment is locked, `x["a", exact = TRUE]` on
+  a vector, `D(expression(), "x")`, `dwilcox(1, 3e9, 3)` and `list.files(pattern = NA)` are errors,
+  and `options(check.bounds = TRUE)` warns about an assignment that extends a vector.
+- **`=` and `::` parse only where R's grammar has them.** `if (a = 1) b`, `f(TRUE = 1)`, `f(a + b = 1)`
+  and `a::b::c` are syntax errors.
+- **Functions print and compare as in GNU R.** `typeof()` of `log`, `rep`, `round`, `signif`, `call`,
+  `(` and `browser`, printing a keyword such as `` `if` ``, the line breaks of an `if` inside `stop()`,
+  and `identical(ignore.bytecode = FALSE)`.
 - **`match()` finds dates given as strings.** With `d <- as.Date(c("2024-01-31", "2024-02-01"))`,
   `"2024-01-31" %in% d` was `FALSE`, `match(d, c("2024-01-31", "2024-02-01"))` was `NA NA` and
   `factor(d, levels = d)` held two `NA`s. All releases up to 0.5.1 have this bug, and code that looks

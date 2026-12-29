@@ -125,12 +125,12 @@ Each has a pinned fixture that shows the wrong output.
 
 - **S3 and frames.** A builtin generic passes promises of the call's code where GNU R passes values. `nargs()` evaluated in another function's frame is 0. An out-of-bounds `v[[k]]` is signalled a frame deeper. `integer` and the other vector constructors are builtins, so errors show a frame less.
 - **Assignment.** `x[{x <- obj; 1}] <- v` decides on dispatch before the subscript runs. `*tmp*` does not exist during the assignment. A replacement closure that keeps its `value` promise sees later changes.
-- **Small differences.** `environmentIsLocked(baseenv())` is `FALSE`; `tracemem()` reports nothing; `typeof(rep)`, `typeof(log)` and `typeof(round)` are "builtin"; `` lapply(list(1), `repeat`) `` loops forever; `list.files(pattern = NA_character_)` lists everything; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
-- **Parser.** ry accepts some text that GNU R rejects (`f(TRUE = 1)`, `a::b::c`), reads a raw string as an argument name or after `$` differently, and turns `'\ud800'` into U+FFFD without a warning. The fuzzer skips what `oracle::parser::known_difference` names; an entry leaves it with its fix.
+- **Small differences.** `tracemem()` reports nothing; `` lapply(list(1), `repeat`) `` loops forever; `debug()` prints less than GNU R; `names(x)[9] <- "a"` names `*vtmp*` in the call of its error at top level; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
+- **Parser.** `'\ud800'` becomes U+FFFD without a warning.
 - **Left from the long fuzz run.** Each is one small cause:
-  - Values: `x["a", exact = FALSE]` on a vector and `intToBits(<double>)` are accepted; `rchisq(n, Inf, ncp = 1)` is `NaN`, not `Inf`; `dwilcox(1:3, Inf, 2)`; `D(expression(), "x")` is `NA`, not an error; `match(<POSIXlt>, NULL)` gives an `NA` per date, not per field; `rep(1L, <list>, 0L)` is refused.
+  - Values: `intToBits(<double>)` is accepted; `rep(1L, <list>, 0L)` is refused.
   - Text: no "unable to translate" warning from regex and `strsplit()`; `readChar()`, `scan()` and `parse()` of invalid UTF-8; `writeLines()` of a code point beyond Unicode's planes; `file(encoding = "UTF-8-BOM")`; names marked UTF-8 where GNU R's are native; `ignore.case` folds by full case mapping.
-  - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix, `print(max = 0)`.
+  - Frames: `within.list(keepAttrs = TRUE)` with duplicate names, `write.table()` of a list matrix.
   - Messages: `KalmanForecast()`, `.difftime()` and `.POSIXlt()` without an argument, `strptime(<bytes>, NA)`, `[.numeric_version`.
   - `ar(method = "burg")` of several series needs the routine `multi_burg`.
 - `substitute()` through `sys.frame()` into `tryCatchList`'s `names` gives `"error"` where GNU R gives `classes`. With active bindings, `af(av) + af(1)` reads them 3 times on its first call where GNU R reads 6 times.
@@ -172,9 +172,13 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 `tools/unsafe.py` reads these lines. Each is a file whose `unsafe` count was raised, with the reason.
 
 - `crates/interp/src/handles.rs` 107 to 346: safe wrappers over raw helpers live here.
+- `crates/interp/src/arith.rs` 176 to 178: extremes of numbers and strings.
+- `crates/interp/src/builtins.rs` 17 to 18: the type `typeof` reports.
 - `crates/interp/src/bytecode.rs` 409 to 425: call and return handlers.
+- `crates/interp/src/coerce.rs` 65 to 66: a number's displayed text.
+- `crates/interp/src/fast_paths.rs` 0 to 2: the collector marks the table.
 - `crates/interp/src/connections.rs` 175 to 180: callbacks of package connections.
-- `crates/interp/src/deparse.rs` 44 to 45: raw entry for the evaluator.
+- `crates/interp/src/deparse.rs` 44 to 46: raw entries for the evaluator.
 - `crates/interp/src/envir.rs` 125 to 127: element calls of functionals.
 - `crates/interp/src/serialize.rs` 69 to 70: reference hooks.
 - `crates/interp/src/session.rs` 26 to 28: start-up roots.

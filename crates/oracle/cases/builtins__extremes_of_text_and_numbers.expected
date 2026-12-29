@@ -1,0 +1,48 @@
+[stdout]
+| [1] "0.3333333"
+| [1] "0.3333333"
+| [1] "0.333333333333333" "a"                
+| [1] "0.3333333"
+| [1] "1.152922e+18"
+| [1] "1e+05"
+| [1] "0.3333333"
+| [1] "1"
+| [1] "10"
+| [1] "10"
+| [1] "9"
+| [1] "10"
+| [1] "9"
+| [1] "10"
+| [1] "a"
+| [1] "a"
+| [1] "a"
+| [1] "a"
+| [1] "1"
+| [1] "2.5"
+| [1] "b"
+| [1] "b"
+| [1] NA
+| [1] NA
+| [1] "b"
+| [1] "NaN"
+| [1] a
+| Levels: a
+| [1] "0.333333333333333"
+| [1] "3"
+| [1] "B"
+| [1] "Error in max(\"a\", 0+1i) : invalid 'type' (complex) of argument\n"
+| attr(,"class")
+| [1] "try-error"
+| attr(,"condition")
+| <simpleError in max("a", 0+1i): invalid 'type' (complex) of argument>
+[messages]
+[warnings]
+- no non-missing arguments, returning NA (in max(NA_character_, na.rm = TRUE))
+- no non-missing arguments, returning NA (in max(character()))
+[errors]
+[value]
+character
+| structure("Error in max(\"a\", 0+1i) : invalid 'type' (complex) of argument\n", class = "try-error", condition = structure(list(
+|     message = "invalid 'type' (complex) of argument", call = max("a", 
+|         0+1i)), class = c("simpleError", "error", "condition"
+| )))

@@ -56,7 +56,7 @@ it.
   `with`, `on.exit`, `sys.function` and `do.call` of a named function are accepted, because every
   route by which a callee reaches the frame (`parent.frame`, `sys.frame`, `environment(fn)` of a
   closure made inside) gets the frame's environment on demand. The body also has at most 64 formals and does not
-  open with one of the fast-path prologues that evaluate code in their frame or define variables
+  run one of the fast-path prologues that evaluate code in their frame or define variables
   there (`match.arg`, `Reduce` and rlang's `trace_back`, listed in
   `base_fast_paths::prologue_needs_environment`). The other prologues read their formals from the
   slots and return through the pending environment (`base_fast_paths::ClosureFrame`), so

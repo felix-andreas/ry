@@ -1,0 +1,49 @@
+[stdout]
+| [1] "duplicate 'switch' defaults: 'abcdefghij...' and 'zyxwvutsrq...'"
+| [1] "duplicate 'switch' defaults: '1 + 2' and 'zyxwvutsrq...'"
+| [1] "'language' object cannot be coerced to type 'symbol'"
+| [1] "'language' object cannot be coerced to type 'symbol'"
+| [1] "'list' object cannot be coerced to type 'symbol'"
+| [1] "'list' object cannot be coerced to type 'symbol'"
+| `1.123457`
+| a
+| [1] "'language' object cannot be coerced to type 'symbol'"
+|               [,1] [,2]
+| x                1    2
+| cos(pi * x...   -1    1
+| {                1    2
+| 1:2              1    2
+|      x   {   "abcdefghi...
+| [1,] "1" "1" "abcdefghijk"
+| [2,] "2" "2" NA           
+|       1:10 + 100 a b
+|  [1,]        101   2
+|  [2,]        102   2
+|  [3,]        103   2
+|  [4,]        104   2
+|  [5,]        105   2
+|  [6,]        106   2
+|  [7,]        107   2
+|  [8,]        108   2
+|  [9,]        109   2
+| [10,]        110   2
+|      c(1.5, 2, ...
+| [1,]           1.5
+| [2,]           2.0
+| [3,]           3.0
+| [4,]           4.0
+| [5,]           5.0
+| [1] "cannot coerce type 'closure' to vector of type 'list'"
+|  [1] 63 6f 73 28 31 32 33 34 35 20 2e 2e 2e
+|   [,1] [,2]
+| x    1    2
+|     -1    1
+|      [,1]
+| [1,]   -1
+| [2,]    1
+[messages]
+[warnings]
+[errors]
+[value]
+double
+| structure(c(-1, 1), dim = 2:1)

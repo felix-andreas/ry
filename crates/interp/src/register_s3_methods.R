@@ -10,7 +10,7 @@
 # published by the Free Software Foundation, either version 2 of the License, or (at your
 # option) any later version.
 #
-# The runtime installs this in place of base R's own `registerS3methods()` only when that one is
+# The runtime runs this in place of the body of base R's `registerS3methods()` only when that is
 # the GNU R 4.6.2 function this copies (`session::install_register_s3_methods`). The two loops
 # that look at every method run natively (`ryLocalS4Generics`, `ryRegisterS3Methods` in
 # `envir.rs`); every other step is GNU R's. It also installs the native fast paths of the package

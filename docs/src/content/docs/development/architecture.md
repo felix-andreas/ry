@@ -598,9 +598,11 @@ Running the definitions and using the classes goes through the methods package's
 (`crates/interp/src/methods_core.rs`). The methods package keeps GNU R's R code and its metadata
 objects (class representations, the `.__C__` and `.__T__` tables, the method tables), which stay the
 only source of truth; the core reads and writes those same objects. When the methods namespace
-loads, `install_fast_paths` puts a native prologue from `methods_core.R` in front of the body of each
-function it covers, but only if the function's hash matches the GNU R version the prologue was
-written against. A prologue either does the function's whole work, with the same result and
+loads, `install_fast_paths` has each function it covers run a native prologue from `methods_core.R`
+in front of its body, but only if the function's hash matches the GNU R version the prologue was
+written against. The prologue is no part of the body: `fast_paths.rs` keeps it in a side table that
+only the compiler reads, so `body()`, printing, `identical()` and a saved copy show GNU R's code,
+and a function that a program edits or moves runs its own. A prologue either does the function's whole work, with the same result and
 effects, or returns without observable effect and lets GNU R's body run, so a case the core does
 not handle stays exact. When the methods package's version is the bundled one, every prologue must
 install, so a mismatch stops start-up with an error; on any other version a mismatch only leaves

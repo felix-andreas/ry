@@ -1,0 +1,34 @@
+[stdout]
+| [1] TRUE
+| [1] TRUE
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot change value of locked binding for 'T'"
+| [1] "cannot change value of locked binding for 'sum'"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot remove variables from the base environment"
+| [1] "cannot remove variables from the base environment"
+| [1] "cannot remove variables from base namespace"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot remove bindings from a locked environment"
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] 1
+| [1] "cannot add binding of 'zz' to the base environment"
+| [1] "cannot do complex assignments in base environment"
+| [1] "cannot do complex assignments in base environment"
+| [1] 1
+| [1] "symbol already has a regular binding"
+| [1] "'3' is not an existing file"
+| [1] FALSE
+| [1] "null device"
+| [1] TRUE
+| [1] 0
+| NULL
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

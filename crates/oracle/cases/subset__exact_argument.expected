@@ -1,0 +1,56 @@
+[stdout]
+| <simpleError in x["a", exact = TRUE]: incorrect number of dimensions>
+| <simpleError in x["a", exact = FALSE]: incorrect number of dimensions>
+| <simpleError in l["a", exact = TRUE]: incorrect number of dimensions>
+| <simpleError in m["a", "c", exact = TRUE]: incorrect number of dimensions>
+| c d 
+| 1 3 
+| c d 
+| 1 3 
+| a b 
+| 1 2 
+| a 
+| 1 
+| [1] 1
+| [1] 1
+| [1] 1
+| a b 
+| 1 2 
+| a 
+| 1 
+| <simpleError in x["a", foo = 1]: incorrect number of dimensions>
+| a 
+| 1 
+| [1] 1
+| a 
+| 1 
+| <simpleError in l[["a", foo = 1]]: incorrect number of subscripts>
+| [1] 1
+| NULL
+| <simpleError in `[.data.frame`(d, "a", exact = TRUE): unused argument (exact = TRUE)>
+| <simpleError in quote(f(x))[1, exact = TRUE]: incorrect number of dimensions>
+| <simpleError in x["a", drop = TRUE, exact = TRUE]: incorrect number of dimensions>
+| <simpleError in x["a", drop = TRUE, drop = FALSE]: incorrect number of dimensions>
+| <simpleError in l[["a", exact = TRUE, exact = TRUE]]: incorrect number of subscripts>
+| [1] 1
+| <simpleError in l[[exact = TRUE]]: no index specified>
+| [1] 1
+| [1] 1
+| [1] 1
+| <simpleError in x["a", exact = TRUE]: incorrect number of dimensions>
+| <simpleError in x["a", exact = TRUE]: incorrect number of dimensions>
+| <simpleError in x["a", exact = TRUE]: incorrect number of dimensions>
+| [1] 1
+| [1] 1
+| [1] 1
+| <simpleError in y["a", exact = TRUE] <- 3: incorrect number of subscripts on matrix>
+| <simpleError in y[["a", exact = TRUE]] <- 3: [[ ]] improper number of subscripts>
+| <simpleError in y["a", drop = TRUE] <- 3: incorrect number of subscripts on matrix>
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| structure(list(message = "incorrect number of subscripts on matrix", 
+|     call = y["a", drop = TRUE] <- 3), class = c("simpleError", 
+| "error", "condition"))

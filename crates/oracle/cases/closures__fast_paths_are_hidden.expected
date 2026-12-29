@@ -1,0 +1,74 @@
+[stdout]
+| base  
+| compiler  
+| graphics  
+| grDevices  
+| grid  
+| methods  
+| parallel  
+| splines  
+| stats  
+| stats4  
+| tools  
+| utils  
+| match(x, table, nomatch = 0L) > 0L
+| is.logical(x) && length(x) == 1L && !is.na(x) && x
+| is.logical(x) && length(x) == 1L && !is.na(x) && !x
+| `{`
+| if (missing(choices)) {
+|     formal.args <- formals(sys.function(sysP <- sys.parent()))
+|     choices <- eval(formal.args[[as.character(substitute(arg))]], 
+|         envir = sys.frame(sysP))
+| }
+| [1] 8
+| function (x, y) 
+| NULL
+| {
+|     if (is.null(x)) 
+|         return(NULL)
+|     if (.set_ops_need_as_vector(x, y)) {
+|         x <- as.vector(x)
+|         y <- as.vector(y)
+|     }
+|     x <- unique(x)
+|     names(x) <- NULL
+|     y <- unique(y)
+|     names(y) <- NULL
+|     x[match(x, y, 0L) == 0L]
+| }
+| [1] "function (x) "                                     
+| [2] "is.logical(x) && length(x) == 1L && !is.na(x) && x"
+| [1] TRUE
+|  [1] FALSE FALSE FALSE FALSE FALSE FALSE FALSE FALSE  TRUE FALSE
+| is.logical(x) && length(x) == 1L && !is.na(x) && x
+| [1] TRUE
+| [1] FALSE  TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] TRUE
+| [1] FALSE
+| [1] TRUE
+| [1] TRUE
+| is.logical(x) && length(x) == 1L && !is.na(x) && x
+| [1] "mine"
+| [1] "mine"
+| [1] TRUE
+| [1] FALSE
+| $x
+| 
+| 
+| [[2]]
+| is.logical(x) && length(x) == 1L && !is.na(x) && x
+| 
+| [1] TRUE
+| [1] TRUE
+| [1] "function (x) "                                     
+| [2] "is.logical(x) && length(x) == 1L && !is.na(x) && x"
+| [1] "function (x, table) "               "match(x, table, nomatch = 0L) > 0L"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| c("function (x, table) ", "match(x, table, nomatch = 0L) > 0L"
+| )

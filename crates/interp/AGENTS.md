@@ -11,7 +11,8 @@
 - **`R_PreserveObject` counts no reference.** Ask `Heap::is_preserved` as well.
 - **Names compare through `values::same_string`**, never by pointer, because one spelling has a `CHARSXP` per encoding.
 - **A profile summary never chooses a path.** `activity::observers()` decides, not `activity::enabled()`.
-- **A prologue is guarded by a hash of the R body, declines what it does not model, and keeps every frame R code could see.** The hashes are of GNU R 4.6.2 (`RY_PRINT_FAST_PATH_HASHES=1` prints them). After removing a `FAST_PATHS` entry, rebuild the tree (`just base-r`).
+- **A prologue is guarded by a hash of the R body, declines what it does not model, and keeps every frame R code could see.** It lives in the table of `fast_paths.rs`, never in the closure's body. The hashes are of GNU R 4.6.2 (`RY_PRINT_FAST_PATH_HASHES=1` prints them).
+- **A `BCODESXP` can run another expression than its source** (`bytecode::RUNNING`). Never save that one.
 - **State the environment can change is derived again in `session::start_from_image`.** `Sys.getenv` reads `environ` each time.
 - **`perl = TRUE` goes through `pcre.rs`**, never the crate's `Regex`, which is quadratic. BLAS buffers go through `Placed`.
 - **Gate a behavior GNU R changed on `system::r_at_least`.** NEWS omits most message changes, so find the release in the r-source tags.

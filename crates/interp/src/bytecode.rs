@@ -4,8 +4,9 @@
 //! code image then; the closures of the namespaces the start-up image holds arrive compiled. The
 //! code replaces the body as a `BCODESXP`, as GNU R stores compiled closures, and everything that
 //! reads a body as source (`body()`, `deparse`, `identical`, serialization) goes through
-//! [`closure_body`], which returns the expression. Closures over one body expression share its
-//! code (see [`Bodies`]), which lives as long as the expression does.
+//! [`closure_body`], which returns the expression. A closure with a native fast path runs another
+//! expression than the one it shows (see [`fast_paths`]); its code keeps both. Closures over one
+//! body expression share its code (see [`Bodies`]), which lives as long as the expression does.
 //!
 //! The machine has registers instead of an operand stack: each instruction names the registers
 //! it reads and writes, and the register file is a stack the collector traces. Every construct
@@ -24,8 +25,9 @@
 //!   number of registers the code uses, the sixth the profile counters (an integer vector, see
 //!   [`profile`]) the seventh the optimizing tier's compiled code, `NULL` until it exists, the eighth the
 //!   slot hints (an integer vector, one per lookup site), the ninth the last
-//!   argument-match plan of a closure body (see `eval::match_args_cached`), and the tenth the
-//!   slot table (see [`SLOTS`]).
+//!   argument-match plan of a closure body (see `eval::match_args_cached`), the tenth the slot
+//!   table (see [`SLOTS`]), and the eleventh the expression that runs in place of the source, or
+//!   `NULL` when the source does (see [`RUNNING`]).
 //! - `tag`: the inline caches, a list with two slots per cache: the enclosure the lookup started
 //!   from and the binding cell it found. The list holds them weakly, because closures that share
 //!   a body share its code, and a strong cache would keep the last caller's environment alive.

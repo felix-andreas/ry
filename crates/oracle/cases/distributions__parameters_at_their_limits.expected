@@ -1,0 +1,566 @@
+[stdout]
+| rexp Inf : 0 0 0 | |  0.2655087 
+| rexp 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rexp -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rexp NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rchisq Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rchisq 0 : 0 0 0 | |  0.2655087 
+| rchisq -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rchisq NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rgeom Inf : NA NA NA | NAs produced |  0.2655087 
+| rgeom 0 : NA NA NA | NAs produced |  0.2655087 
+| rgeom -1 : NA NA NA | NAs produced |  0.2655087 
+| rgeom NaN : NA NA NA | NAs produced |  0.2655087 
+| rpois Inf : NA NA NA | NAs produced |  0.2655087 
+| rpois 0 : 0 0 0 | |  0.2655087 
+| rpois -1 : NA NA NA | NAs produced |  0.2655087 
+| rpois NaN : NA NA NA | NAs produced |  0.2655087 
+| rt Inf : -0.626453810742  0.183643324222 -0.835628612410 | |  0.9446753 
+| rt 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rsignrank Inf : 0 0 0 | |  0.2655087 
+| rsignrank 0 : 0 0 0 | |  0.2655087 
+| rsignrank -1 : NA NA NA | NAs produced |  0.2655087 
+| rsignrank NaN : NA NA NA | NAs produced |  0.2655087 
+| rnorm Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm Inf 0 : Inf Inf Inf | |  0.2655087 
+| rnorm Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm 0 0 : 0 0 0 | |  0.2655087 
+| rnorm 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm -1 0 : -1 -1 -1 | |  0.2655087 
+| rnorm -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnorm NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| runif Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| runif Inf 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| runif Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| runif Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| runif 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| runif 0 0 : 0 0 0 | |  0.2655087 
+| runif 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| runif 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| runif -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| runif -1 0 : -0.734491336858 -0.627876100363 -0.427146636648 | |  0.9082078 
+| runif -1 -1 : -1 -1 -1 | |  0.2655087 
+| runif -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| runif NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| runif NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| runif NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| runif NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma Inf Inf : 0 0 0 | |  0.2655087 
+| rgamma Inf 0 : Inf Inf Inf | |  0.2655087 
+| rgamma Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma 0 Inf : 0 0 0 | |  0.2655087 
+| rgamma 0 0 : 0 0 0 | |  0.2655087 
+| rgamma 0 -1 : 0 0 0 | |  0.2655087 
+| rgamma 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma -1 Inf : 0 0 0 | |  0.2655087 
+| rgamma -1 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rgamma NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta Inf Inf : 0.5 0.5 0.5 | |  0.2655087 
+| rbeta Inf 0 : 1 1 1 | |  0.2655087 
+| rbeta Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta 0 Inf : 0 0 0 | |  0.2655087 
+| rbeta 0 0 : 0 0 1 | |  0.9082078 
+| rbeta 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta -1 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rbeta NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rbinom Inf Inf : NA NA NA | NAs produced |  0.2655087 
+| rbinom Inf 0 : NA NA NA | NAs produced |  0.2655087 
+| rbinom Inf -1 : NA NA NA | NAs produced |  0.2655087 
+| rbinom Inf NaN : NA NA NA | NAs produced |  0.2655087 
+| rbinom 0 Inf : NA NA NA | NAs produced |  0.2655087 
+| rbinom 0 0 : 0 0 0 | |  0.2655087 
+| rbinom 0 -1 : NA NA NA | NAs produced |  0.2655087 
+| rbinom 0 NaN : NA NA NA | NAs produced |  0.2655087 
+| rbinom -1 Inf : NA NA NA | NAs produced |  0.2655087 
+| rbinom -1 0 : NA NA NA | NAs produced |  0.2655087 
+| rbinom -1 -1 : NA NA NA | NAs produced |  0.2655087 
+| rbinom -1 NaN : NA NA NA | NAs produced |  0.2655087 
+| rbinom NaN Inf : NA NA NA | NAs produced |  0.2655087 
+| rbinom NaN 0 : NA NA NA | NAs produced |  0.2655087 
+| rbinom NaN -1 : NA NA NA | NAs produced |  0.2655087 
+| rbinom NaN NaN : NA NA NA | NAs produced |  0.2655087 
+| rnbinom Inf mu Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom Inf Inf : NA NA NA | NAs produced |  0.2655087 
+| rnbinom Inf mu 0 : 0 0 0 | |  0.2655087 
+| rnbinom Inf 0 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom Inf mu -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom Inf -1 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom Inf mu NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom Inf NaN : NA NA NA | NAs produced |  0.2655087 
+| rnbinom 0 mu Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom 0 Inf : NA NA NA | NAs produced |  0.2655087 
+| rnbinom 0 mu 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom 0 0 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom 0 mu -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom 0 -1 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom 0 mu NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom 0 NaN : NA NA NA | NAs produced |  0.2655087 
+| rnbinom -1 mu Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom -1 Inf : NA NA NA | NAs produced |  0.2655087 
+| rnbinom -1 mu 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom -1 0 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom -1 mu -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom -1 -1 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom -1 mu NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom -1 NaN : NA NA NA | NAs produced |  0.2655087 
+| rnbinom NaN mu Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom NaN Inf : NA NA NA | NAs produced |  0.2655087 
+| rnbinom NaN mu 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom NaN 0 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom NaN mu -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom NaN -1 : NA NA NA | NAs produced |  0.2655087 
+| rnbinom NaN mu NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rnbinom NaN NaN : NA NA NA | NAs produced |  0.2655087 
+| rcauchy Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy Inf 0 : Inf Inf Inf | |  0.2655087 
+| rcauchy Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy 0 0 : 0 0 0 | |  0.2655087 
+| rcauchy 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy -1 0 : -1 -1 -1 | |  0.2655087 
+| rcauchy -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rcauchy NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis Inf 0 : Inf Inf Inf | |  0.2655087 
+| rlogis Inf -1 : Inf Inf Inf | |  0.2655087 
+| rlogis Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis 0 0 : 0 0 0 | |  0.2655087 
+| rlogis 0 -1 :  1.017530731246  0.523115992229 -0.293502407953 | |  0.9082078 
+| rlogis 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis -1 0 : -1 -1 -1 | |  0.2655087 
+| rlogis -1 -1 :  0.0175307312462 -0.4768840077713 -1.2935024079531 | |  0.9082078 
+| rlogis -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlogis NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm Inf 0 : Inf Inf Inf | |  0.2655087 
+| rlnorm Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm 0 0 : 1 1 1 | |  0.2655087 
+| rlnorm 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm -1 0 : 0.367879441171 0.367879441171 0.367879441171 | |  0.2655087 
+| rlnorm -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rlnorm NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull Inf 0 : 0 0 0 | |  0.2655087 
+| rweibull Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull 0 0 : 0 0 0 | |  0.2655087 
+| rweibull 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull -1 0 : 0 0 0 | |  0.2655087 
+| rweibull -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull NaN 0 : 0 0 0 | |  0.2655087 
+| rweibull NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rweibull NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rf Inf Inf : 1 1 1 | |  0.2655087 
+| rf Inf 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rf 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rf 0 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rf -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rf -1 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rf NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rf NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rf NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rwilcox Inf Inf : E m+n(inf) > INT_MAX | |  0.2655087 
+| rwilcox Inf 0 : 0 0 0 | |  0.2655087 
+| rwilcox Inf -1 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox Inf NaN : NA NA NA | NAs produced |  0.2655087 
+| rwilcox 0 Inf : 0 0 0 | |  0.2655087 
+| rwilcox 0 0 : 0 0 0 | |  0.2655087 
+| rwilcox 0 -1 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox 0 NaN : NA NA NA | NAs produced |  0.2655087 
+| rwilcox -1 Inf : NA NA NA | NAs produced |  0.2655087 
+| rwilcox -1 0 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox -1 -1 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox -1 NaN : NA NA NA | NAs produced |  0.2655087 
+| rwilcox NaN Inf : NA NA NA | NAs produced |  0.2655087 
+| rwilcox NaN 0 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox NaN -1 : NA NA NA | NAs produced |  0.2655087 
+| rwilcox NaN NaN : NA NA NA | NAs produced |  0.2655087 
+| rchisq ncp Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp Inf Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rhyper Inf Inf : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp Inf Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp Inf Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom Inf Inf : E NA in probability vector | |  0.2655087 
+| rchisq ncp Inf 0 : Inf Inf Inf | |  0.2655087 
+| rt ncp Inf 0 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper Inf 0 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp Inf 0 : NaN NaN NaN | |  0.6607978 
+| rf ncp Inf 0 : NaN NaN NaN | |  0.6607978 
+| rmultinom Inf 0 : E NA in probability vector | |  0.2655087 
+| rchisq ncp Inf -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp Inf -1 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper Inf -1 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp Inf -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp Inf -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom Inf -1 : E NA in probability vector | |  0.2655087 
+| rchisq ncp Inf NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp Inf NaN : NaN NaN NaN | NAs produced NAs produced |  0.2655087 
+| rhyper Inf NaN : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp Inf NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp Inf NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom Inf NaN : E NA in probability vector | |  0.2655087 
+| rchisq ncp 0 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp 0 Inf : NaN NaN NaN | |  0.2655087 
+| rhyper 0 Inf : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp 0 Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp 0 Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom 0 Inf : E NA in probability vector | |  0.2655087 
+| rchisq ncp 0 0 : 0 0 0 | |  0.2655087 
+| rt ncp 0 0 : NaN NaN NaN | |  0.9446753 
+| rhyper 0 0 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp 0 0 : 0 0 0 | |  0.6607978 
+| rf ncp 0 0 : NaN NaN NaN | |  0.6607978 
+| rmultinom 0 0 : E no positive probabilities | |  0.2655087 
+| rchisq ncp 0 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp 0 -1 : NaN NaN NaN | |  0.9446753 
+| rhyper 0 -1 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp 0 -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp 0 -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom 0 -1 : E negative probability | |  0.2655087 
+| rchisq ncp 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp 0 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rhyper 0 NaN : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp 0 NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp 0 NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom 0 NaN : E NA in probability vector | |  0.2655087 
+| rchisq ncp -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp -1 Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rhyper -1 Inf : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp -1 Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp -1 Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom -1 Inf : E negative probability | |  0.2655087 
+| rchisq ncp -1 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp -1 0 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper -1 0 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp -1 0 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp -1 0 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom -1 0 : E negative probability | |  0.2655087 
+| rchisq ncp -1 -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp -1 -1 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper -1 -1 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp -1 -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp -1 -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom -1 -1 : E negative probability | |  0.2655087 
+| rchisq ncp -1 NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp -1 NaN : NaN NaN NaN | NAs produced NAs produced |  0.2655087 
+| rhyper -1 NaN : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp -1 NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp -1 NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom -1 NaN : E negative probability | |  0.2655087 
+| rchisq ncp NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp NaN Inf : NaN NaN NaN | NAs produced |  0.2655087 
+| rhyper NaN Inf : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp NaN Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp NaN Inf : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom NaN Inf : E NA in probability vector | |  0.2655087 
+| rchisq ncp NaN 0 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp NaN 0 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper NaN 0 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp NaN 0 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp NaN 0 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom NaN 0 : E NA in probability vector | |  0.2655087 
+| rchisq ncp NaN -1 : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp NaN -1 : NaN NaN NaN | NAs produced |  0.9446753 
+| rhyper NaN -1 : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp NaN -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp NaN -1 : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom NaN -1 : E NA in probability vector | |  0.2655087 
+| rchisq ncp NaN NaN : NaN NaN NaN | NAs produced |  0.2655087 
+| rt ncp NaN NaN : NaN NaN NaN | NAs produced NAs produced |  0.2655087 
+| rhyper NaN NaN : NA NA NA | NAs produced |  0.2655087 
+| rbeta ncp NaN NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rf ncp NaN NaN : NaN NaN NaN | NAs produced |  0.6607978 
+| rmultinom NaN NaN : E NA in probability vector | |  0.2655087 
+| d norm Inf Inf :  0  0  0  0  0  0 NA | |  0.3721239 
+| d norm Inf 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.5728534 
+| d norm Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.9082078 
+| d norm 2.5 Inf :  0  0  0  0  0  0 NA | |  0.2016819 
+| d norm 2.5 0 :  0  0  0  0  0  0 NA | |  0.8983897 
+| d norm 2.5 1 : 0.000872682695046 0.017528300493569 0.035474592846231 0.129517595665892 0.352065326764300 0.000000000000000                NA | |  0.9446753 
+| p norm Inf Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.6607978 
+| p norm Inf 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.629114 
+| p norm Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.06178627 
+| p norm 2.5 Inf : 0.5 0.5 0.5 0.5 0.5 1.0  NA | |  0.2059746 
+| p norm 2.5 0 :  0  0  0  0  0  1 NA | |  0.1765568 
+| p norm 2.5 1 : 0.000232629079036 0.006209665325776 0.013903447513499 0.066807201268858 0.308537538725987 1.000000000000000                NA | |  0.6870228 
+| q norm Inf Inf :  NaN -Inf  NaN  Inf  NaN  NaN   NA | NaNs produced |  0.3841037 
+| q norm Inf 0 :  NaN -Inf  Inf  Inf  NaN  NaN   NA | NaNs produced |  0.7698414 
+| q norm Inf 1 :  NaN -Inf  Inf  Inf  NaN  NaN   NA | NaNs produced |  0.4976992 
+| q norm 2.5 Inf :  NaN -Inf -Inf  Inf  NaN  NaN   NA | NaNs produced |  0.7176185 
+| q norm 2.5 0 :  NaN -Inf  2.5  Inf  NaN  NaN   NA | NaNs produced |  0.9919061 
+| q norm 2.5 1 :           NaN          -Inf 1.97559948729           Inf           NaN           NaN            NA | NaNs produced |  0.3800352 
+| d unif Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7774452 
+| d unif Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9347052 
+| d unif Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2121425 
+| d unif 2.5 Inf :  0  0  0  0  0  0 NA | |  0.6516738 
+| d unif 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1255551 
+| d unif 2.5 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2672207 
+| p unif Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3861141 
+| p unif Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.01339033 
+| p unif Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.382388 
+| p unif 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8696908 
+| p unif 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.340349 
+| p unif 2.5 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4820801 
+| q unif Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.5995658 
+| q unif Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4935413 
+| q unif Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1862176 
+| q unif 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8273733 
+| q unif 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6684667 
+| q unif 2.5 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7942399 
+| d gamma Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1079436 
+| d gamma Inf 0 :  0  0  0  0  0  0 NA | |  0.7237109 
+| d gamma Inf 1 :  0  0  0  0  0  0 NA | |  0.4112744 
+| d gamma 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8209463 
+| d gamma 2.5 0 :  0  0  0  0  0  0 NA | |  0.6470602 
+| d gamma 2.5 1 : 0.0000000000000 0.0000000000000 0.0915708694522 0.2767383316137 0.2879518214037 0.0000000000000              NA | |  0.7829328 
+| p gamma Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.5530363 
+| p gamma Inf 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.5297196 
+| p gamma Inf 1 :   0   0 NaN   0   0   1  NA | NaNs produced |  0.7893562 
+| p gamma 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.0233312 
+| p gamma 2.5 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.4772301 
+| p gamma 2.5 1 : 0.0000000000000 0.0000000000000 0.0119967572059 0.1508549639154 0.4505840486472 1.0000000000000              NA | |  0.7323137 
+| q gamma Inf Inf : NaN   0 NaN Inf NaN NaN  NA | NaNs produced |  0.6927316 
+| q gamma Inf 0 : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.4776196 
+| q gamma Inf 1 : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.8612095 
+| q gamma 2.5 Inf : NaN   0 NaN Inf NaN NaN  NA | NaNs produced |  0.4380971 
+| q gamma 2.5 0 : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.2447973 
+| q gamma 2.5 1 :           NaN 0.00000000000 1.49995406638           Inf           NaN           NaN            NA | NaNs produced |  0.07067905 
+| d beta Inf Inf :  0  0  0  0  0  0 NA | |  0.09946616 
+| d beta Inf 0 :   0   0   0 Inf   0   0  NA | |  0.3162717 
+| d beta Inf 1 :   0   0   0 Inf   0   0  NA | |  0.5186343 
+| d beta 2.5 Inf :   0 Inf   0   0   0   0  NA | |  0.6620051 
+| d beta 2.5 0 :   0   0   0 Inf   0   0  NA | |  0.4068302 
+| d beta 2.5 1 : 0.000000000000 0.000000000000 0.410791918129 2.500000000000 0.000000000000 0.000000000000             NA | |  0.9128759 
+| p beta Inf Inf :  0  0  0  1  1  1 NA | |  0.2936034 
+| p beta Inf 0 :  0  0  0  1  1  1 NA | |  0.4590657 
+| p beta Inf 1 :  0  0  0  1  1  1 NA | |  0.3323947 
+| p beta 2.5 Inf :  1  1  1  1  1  1 NA | |  0.6508705 
+| p beta 2.5 0 :  0  0  0  1  1  1 NA | |  0.2580168 
+| p beta 2.5 1 : 0.0000000000000 0.0000000000000 0.0492950301755 1.0000000000000 1.0000000000000 1.0000000000000              NA | |  0.4785452 
+| q beta Inf Inf : NaN 0.0 0.5 1.0 NaN NaN  NA | NaNs produced |  0.7663107 
+| q beta Inf 0 : NaN   0   1   1 NaN NaN  NA | NaNs produced |  0.08424691 
+| q beta Inf 1 : NaN   0   1   1 NaN NaN  NA | NaNs produced |  0.8753213 
+| q beta 2.5 Inf : NaN   0   0   1 NaN NaN  NA | NaNs produced |  0.3390729 
+| q beta 2.5 0 : NaN   0   1   1 NaN NaN  NA | NaNs produced |  0.8394404 
+| q beta 2.5 1 :            NaN 0.000000000000 0.617800850567 1.000000000000            NaN            NaN             NA | NaNs produced |  0.3466835 
+| d binom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3337749 
+| d binom Inf 0 :  0  1  0  0  0  0 NA | non-integer x = 0.300000 |  0.4763512 
+| d binom Inf 1 :  0  0  0  0  0  0 NA | non-integer x = 0.300000 |  0.8921983 
+| d binom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8643395 
+| d binom 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3899895 
+| d binom 2.5 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7773207 
+| p binom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.960618 
+| p binom Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4346595 
+| p binom Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7125147 
+| p binom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3999944 
+| p binom 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 NaNs produced |  0.3253522 
+| p binom 2.5 1 : NaN NaN NaN NaN NaN NaN  NA | non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 non-integer n = 2.500000 NaNs produced |  0.7570871 
+| q binom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2026923 
+| q binom Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7111212 
+| q binom Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1216919 
+| q binom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2454885 
+| q binom 2.5 0 : NaN   0   0   2 NaN NaN  NA | NaNs produced |  0.1433044 
+| q binom 2.5 1 : NaN   0   2   2 NaN NaN  NA | NaNs produced |  0.2396294 
+| d nbinom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.05893438 
+| d nbinom Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6422883 
+| d nbinom Inf 1 :  0  1  0  0  0  0 NA | non-integer x = 0.300000 |  0.8762692 
+| d nbinom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7789147 
+| d nbinom 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7973088 
+| d nbinom 2.5 1 :  0  1  0  0  0  0 NA | non-integer x = 0.300000 |  0.4552745 
+| p nbinom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4100841 
+| p nbinom Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8108702 
+| p nbinom Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6049333 
+| p nbinom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6547239 
+| p nbinom 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3531973 
+| p nbinom 2.5 1 :  0  1  1  1  1  1 NA | |  0.2702601 
+| q nbinom Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9926841 
+| q nbinom Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6334933 
+| q nbinom Inf 1 :  0  0  0  0  0  0 NA | |  0.2132081 
+| q nbinom 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1293723 
+| q nbinom 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.478118 
+| q nbinom 2.5 1 :  0  0  0  0  0  0 NA | |  0.9240745 
+| d cauchy Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.598761 
+| d cauchy Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9761707 
+| d cauchy Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.7317925 
+| d cauchy 2.5 Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.3567269 
+| d cauchy 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4314737 
+| d cauchy 2.5 1 : 0.0240233876365 0.0439048118874 0.0545051174972 0.0979415034412 0.2546479089470 0.0000000000000              NA | |  0.1482116 
+| p cauchy Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.01307758 
+| p cauchy Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7155661 
+| p cauchy Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.1031842 
+| p cauchy 2.5 Inf : 0.5 0.5 0.5 0.5 0.5 NaN  NA | NaNs produced |  0.4462843 
+| p cauchy 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.640101 
+| p cauchy 2.5 1 : 0.0885855327829 0.1211189415908 0.1357997487801 0.1871670418110 0.3524163823496 1.0000000000000              NA | |  0.9918386 
+| q cauchy Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.4955936 
+| q cauchy Inf 0 : NaN Inf Inf Inf NaN NaN  NA | NaNs produced |  0.4843495 
+| q cauchy Inf 1 : NaN NaN Inf Inf NaN NaN  NA | NaNs produced |  0.1734423 
+| q cauchy 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7548209 
+| q cauchy 2.5 0 : NaN 2.5 2.5 2.5 NaN NaN  NA | NaNs produced |  0.4538955 
+| q cauchy 2.5 1 :           NaN          -Inf 1.77345747199           Inf           NaN           NaN            NA | NaNs produced |  0.5111698 
+| d logis Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2075451 
+| d logis Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2286581 
+| d logis Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.595712 
+| d logis 2.5 Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.5748722 
+| d logis 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.07706438 
+| d logis 2.5 1 : 0.0284530238797 0.0701037165451 0.0898003290401 0.1491464520703 0.2350037122016 0.0000000000000              NA | |  0.03554058 
+| p logis Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6427955 
+| p logis Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9286152 
+| p logis Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.5980924 
+| p logis 2.5 Inf : 0.5 0.5 0.5 0.5 0.5 NaN  NA | NaNs produced |  0.5609007 
+| p logis 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.5260277 
+| p logis 2.5 1 : 0.0293122307514 0.0758581800212 0.0997504891197 0.1824255238064 0.3775406687981 1.0000000000000              NA | |  0.9850952 
+| q logis Inf Inf :  NaN -Inf  NaN  Inf  NaN  NaN   NA | NaNs produced |  0.5076418 
+| q logis Inf 0 :  NaN -Inf  Inf  Inf  NaN  NaN   NA | NaNs produced |  0.6827881 
+| q logis Inf 1 :  NaN -Inf  Inf  Inf  NaN  NaN   NA | NaNs produced |  0.6015412 
+| q logis 2.5 Inf :  NaN -Inf -Inf  Inf  NaN  NaN   NA | NaNs produced |  0.2388687 
+| q logis 2.5 0 :  NaN -Inf  2.5  Inf  NaN  NaN   NA | NaNs produced |  0.2581659 
+| q logis 2.5 1 :           NaN          -Inf 1.65270213961           Inf           NaN           NaN            NA | NaNs produced |  0.7293096 
+| d lnorm Inf Inf :   0   0 NaN NaN NaN NaN  NA | NaNs produced |  0.4525708 
+| d lnorm Inf 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.1751268 
+| d lnorm Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.7466983 
+| d lnorm 2.5 Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.1049876 
+| d lnorm 2.5 0 :  0  0  0  0  0  0 NA | |  0.8645449 
+| d lnorm 2.5 1 : 0.00000000000000 0.00000000000000 0.00139526209941 0.01752830049357 0.03899022640248 0.00000000000000               NA | |  0.614645 
+| p lnorm Inf Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.5571595 
+| p lnorm Inf 0 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.3287773 
+| p lnorm Inf 1 :   0   0   0   0   0 NaN  NA | NaNs produced |  0.4531314 
+| p lnorm 2.5 Inf : 0.0 0.0 0.5 0.5 0.5 1.0  NA | |  0.500441 
+| p lnorm 2.5 0 :  0  0  0  0  0  1 NA | |  0.1808664 
+| p lnorm 2.5 1 : 0.000000000000000 0.000000000000000 0.000106124511526 0.006209665325776 0.035392615281162 1.000000000000000                NA | |  0.5296306 
+| q lnorm Inf Inf : NaN   0 NaN Inf NaN NaN  NA | NaNs produced |  0.07527575 
+| q lnorm Inf 0 : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.2777559 
+| q lnorm Inf 1 : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.2126995 
+| q lnorm 2.5 Inf : NaN   0   0 Inf NaN NaN  NA | NaNs produced |  0.2847905 
+| q lnorm 2.5 0 :           NaN  0.0000000000 12.1824939607           Inf           NaN           NaN            NA | NaNs produced |  0.8950941 
+| q lnorm 2.5 1 :           NaN 0.00000000000 7.21094122596           Inf           NaN           NaN            NA | NaNs produced |  0.4462353 
+| d weibull Inf Inf :   0 NaN NaN NaN NaN   0  NA | NaNs produced |  0.7799849 
+| d weibull Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.880619 
+| d weibull Inf 1 :   0 NaN NaN Inf NaN   0  NA | NaNs produced |  0.4131242 
+| d weibull 2.5 Inf :  0  0  0  0  0  0 NA | |  0.06380848 
+| d weibull 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3354875 
+| d weibull 2.5 1 : 0.0000000000000 0.0000000000000 0.3910329291413 0.9196986029286 0.0247026995752 0.0000000000000              NA | |  0.7237259 
+| p weibull Inf Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.3376153 
+| p weibull Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6304141 
+| p weibull Inf 1 : 0.000000000000 0.000000000000 0.000000000000 0.632120558829 1.000000000000 1.000000000000             NA | |  0.8406146 
+| p weibull 2.5 Inf :   0   0   0   0   0 NaN  NA | NaNs produced |  0.8561317 
+| p weibull 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3913593 
+| p weibull 2.5 1 : 0.0000000000000 0.0000000000000 0.0480997510311 0.6321205588286 0.9965065107234 1.0000000000000              NA | |  0.3804939 
+| q weibull Inf Inf : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.8954454 
+| q weibull Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.6443158 
+| q weibull Inf 1 : NaN   0   1 Inf NaN NaN  NA | NaNs produced |  0.7410786 
+| q weibull 2.5 Inf : NaN   0 Inf Inf NaN NaN  NA | NaNs produced |  0.6053034 
+| q weibull 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9030816 
+| q weibull 2.5 1 :            NaN 0.000000000000 0.662077822529            Inf            NaN            NaN             NA | NaNs produced |  0.2937302 
+| d f Inf Inf :   0   0   0 Inf   0   0  NA | |  0.1912601 
+| d f Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8864509 
+| d f Inf 1 : 0.000000000000 0.000000000000 0.458568318794 0.241970724519 0.109847822367            NaN             NA | NaNs produced |  0.5033395 
+| d f 2.5 Inf : 0.000000000000 0.000000000000 0.741713725080 0.417780658574 0.142343528341 0.000000000000             NA | |  0.8770575 
+| d f 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1891936 
+| d f 2.5 1 : 0.0000000000000 0.0000000000000 0.4998477921273 0.2007959606709 0.0929751441561 0.0000000000000              NA | |  0.7581031 
+| p f Inf Inf : 0.0 0.0 0.0 0.5 1.0 1.0  NA | |  0.7244989 
+| p f Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9437248 
+| p f Inf 1 : 0.0000000000000 0.0000000000000 0.0678891548618 0.3173105078629 0.4795001221870 1.0000000000000              NA | |  0.5476466 
+| p f 2.5 Inf : 0.000000000000 0.000000000000 0.211428132537 0.618528771997 0.876911428847 1.000000000000             NA | |  0.7117439 
+| p f 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3889051 
+| p f 2.5 1 : 0.000000000000 0.000000000000 0.183462190759 0.404061027278 0.539656200348 1.000000000000             NA | |  0.1008731 
+| q f Inf Inf : NaN   0   1 Inf NaN NaN  NA | NaNs produced |  0.9273021 
+| q f Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2832325 
+| q f Inf 1 :            NaN 0.000000000000 0.930930391478            Inf            NaN            NaN             NA | NaNs produced |  0.5905732 
+| q f 2.5 Inf :            NaN 0.000000000000 0.423217008638            Inf            NaN            NaN             NA | NaNs produced |  0.1103606 
+| q f 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.840507 
+| q f 2.5 1 :            NaN 0.000000000000 0.590205649231            Inf            NaN            NaN             NA | NaNs produced |  0.3179637 
+| d wilcox Inf Inf : E m(inf) > INT_MAX | |  0.7828513 
+| d wilcox Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2675082 
+| d wilcox Inf 1 : E m(inf) > INT_MAX | |  0.2186453 
+| d wilcox 2.5 Inf : E n(inf) > INT_MAX | |  0.5167968 
+| d wilcox 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2689506 
+| d wilcox 2.5 1 : 0.000000000000 0.333333333333 0.000000000000 0.333333333333 0.333333333333 0.000000000000             NA | |  0.1811683 
+| p wilcox Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.5185761 
+| p wilcox Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.5627829 
+| p wilcox Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1291569 
+| p wilcox 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.2563676 
+| p wilcox 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7179353 
+| p wilcox 2.5 1 : 0.000000000000 0.333333333333 0.333333333333 0.666666666667 1.000000000000 1.000000000000             NA | |  0.9614099 
+| q wilcox Inf Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1001408 
+| q wilcox Inf 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.7632227 
+| q wilcox Inf 1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.9479664 
+| q wilcox 2.5 Inf : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.8186347 
+| q wilcox 2.5 0 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3082923 
+| q wilcox 2.5 1 : NaN   0   0   2 NaN NaN  NA | NaNs produced |  0.6495795 
+| qchisq ncp Inf : NaN   0 NaN Inf NaN NaN  NA | NaNs produced |  0.9533555 
+| qchisq ncp 0 : NaN   0 NaN Inf NaN NaN  NA | NaNs produced |  0.9537327 
+| qchisq ncp -1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.3399792 
+| qbeta ncp 0 :            NaN 0.000000000000 0.163339973466 1.000000000000            NaN            NaN             NA | NaNs produced |  0.2624741 
+| qbeta ncp -1 : NaN NaN NaN NaN NaN NaN  NA | NaNs produced |  0.1654539 
+| pbeta ncp Inf :   0   0 NaN   1   1   1  NA | NaNs produced |  0.3221681 
+| pbeta ncp 0 :   0   0 NaN   1   1   1  NA | NaNs produced |  0.5101252 
+| pbeta ncp -1 :   0   0 NaN   1   1   1  NA | NaNs produced |  0.9239685 
+| pbeta ncp 2 :   0   0 NaN   1   1   1  NA | NaNs produced |  0.5109597 
+| [1] "m(3e+09) > INT_MAX"
+| [1] "n(3e+09) > INT_MAX"
+| [1] "m(3e+09) > INT_MAX"
+| [1] "n(3e+09) > INT_MAX"
+| [1] "m(inf) > INT_MAX"
+| [1] "m+n(3e+09) > INT_MAX"
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

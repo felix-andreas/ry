@@ -1,0 +1,42 @@
+[stdout]
+| <simpleError in D(e0, "x"): attempt access index 0/0 in VECTOR_ELT>
+| <simpleError in deriv.default(e0, "x"): attempt access index 0/0 in VECTOR_ELT>
+| <simpleError in deriv3.default(e0, "x"): attempt access index 0/0 in VECTOR_ELT>
+| <simpleError in deriv.default(e0, "x", function(x) 1): attempt access index 0/0 in VECTOR_ELT>
+| <simpleError in deriv.formula(~x, character()): invalid variable names>
+| [1] NA
+| <simpleError in D(expression(), character()): attempt access index 0/0 in VECTOR_ELT>
+| expression({
+|     .value <- x
+|     .grad <- array(0, c(length(.value), 1L), list(NULL, c("x")))
+|     .grad[, "x"] <- 1
+|     attr(.value, "gradient") <- .grad
+|     .value
+| })
+| 2 * x
+| <simpleError in D("a", "x"): expression must not be type 'character'>
+| <simpleError in D(expression("a"), "x"): expression must not be type 'character'>
+| <simpleError in deriv.default(expression("a"), "x"): invalid expression in 'FindSubexprs'>
+| expression({
+|     .value <- 0+1i
+|     .grad <- array(0, c(length(.value), 1L), list(NULL, c("x")))
+|     .grad[, "x"] <- 0
+|     attr(.value, "gradient") <- .grad
+|     .value
+| })
+| [1] 0
+| <simpleError in D(list(quote(x)), "x"): expression must not be type 'list'>
+| <simpleError in D(function(x) x, "x"): expression must not be type 'closure'>
+| <simpleError in deriv.default(function(x) x, "x"): invalid expression in 'FindSubexprs'>
+| <simpleError in deriv.default(expression(NULL), "x"): invalid expression in 'FindSubexprs'>
+| [1] NA
+| <getvarError in D(e0): argument "name" is missing, with no default>
+| <simpleError in deriv.default(e0, NA_character_): attempt access index 0/0 in VECTOR_ELT>
+[messages]
+[warnings]
+[errors]
+[value]
+list
+| structure(list(message = "attempt access index 0/0 in VECTOR_ELT", 
+|     call = deriv.default(e0, NA_character_)), class = c("simpleError", 
+| "error", "condition"))

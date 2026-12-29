@@ -1,0 +1,61 @@
+[stdout]
+| [1] TRUE
+| [1] "object of class \"classRepresentation\" does not correspond to a valid S3 object"
+| [1] "object of class \"classRepresentation\" does not correspond to a valid S3 object"
+| [1] FALSE
+| [1] FALSE
+| $class
+| [1] "num"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| 
+| [1] TRUE
+| [1] FALSE
+| NULL
+| [1] TRUE
+| [1] FALSE
+| NULL
+| [1] TRUE
+| [1] FALSE
+| NULL
+| [1] TRUE
+| [1] FALSE
+| [1] "environment"
+| [1] FALSE
+| [1] "environment"
+| [1] FALSE
+| [[1]]
+| [1] 1
+| 
+| attr(,"a")
+| [1] 2
+| [1] FALSE
+| [[1]]
+| [1] 1
+| 
+| attr(,"a")
+| [1] 2
+| [1] "object of class \"P\" does not correspond to a valid S3 object"
+| [1] FALSE
+| [1] "character"
+| An object of class "P"
+| Slot "a":
+| [1] 1
+| 
+| [1] TRUE
+| [1] "P"
+| attr(,"package")
+| [1] ".GlobalEnv"
+| [1] 1 2 3
+| [1] TRUE
+| [1] 1
+| [1] "NA in coercion to boolean"
+| [1] "'length = 2' in coercion to 'logical(1)'"
+| [1] "invalid 'complete' argument"
+| [1] "NA in coercion to boolean"
+[messages]
+[warnings]
+[errors]
+[value]
+character
+| "NA in coercion to boolean"

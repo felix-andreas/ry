@@ -3,10 +3,11 @@
 //! their time in a dozen nested closure calls (`sys.function`, `formals`, `eval`, `identical`,
 //! `tryCatch`) that each cost a full call. When base loads, [`install_all`] has each function run a
 //! one-call prologue in front of its body, `.Internal(ryMatchArg())` and so on, which its body does
-//! not show ([`crate::fast_paths`]). The prologue either finishes the call with the result and the effects the R body would have, by returning from the closure's
-//! frame as `return()` does, or changes nothing observable and lets the R body run. A prologue
-//! forces only arguments the R body forces, in the same order, and a forced promise keeps its
-//! value, so the R body that runs after a declined fast path sees the same arguments.
+//! not show ([`crate::fast_paths`]). The prologue either finishes the call with the result and the
+//! effects the R body would have, by returning from the closure's frame as `return()` does, or
+//! changes nothing observable and lets the R body run. A prologue forces only arguments the R body
+//! forces, in the same order, and a forced promise keeps its value, so the R body that runs after
+//! a declined fast path sees the same arguments.
 //!
 //! Each fast path follows the code of one GNU R release, so it is installed only when the loaded
 //! function is exactly that code, recognised by its hash; any other version keeps its own body.
