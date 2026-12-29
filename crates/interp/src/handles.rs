@@ -2236,7 +2236,7 @@ fn store_attribute<'s, N: Kind>(
         unlink_attribute(object, name);
         return Ok(());
     }
-    values::check_attributable(object.r_type())?;
+    values::check_attributable(crate::builtins::visible_type(object.read(context)))?;
     let symbols = values::symbols();
     let value = inner(context, value);
     let value = if value.is(object) {
@@ -2429,6 +2429,30 @@ pub fn coerce<'s>(context: &mut Cx<'s>, value: Local<'s>, kind: SexpType) -> R<L
     }
     // SAFETY: the value is rooted, and coercion allocates, which `&mut Cx` permits.
     Ok(unsafe { rooted(context, coerce_vector(value.raw(), kind)?) })
+}
+
+/// The first element of a vector, or a symbol's name, as GNU R's C `asChar` gives it: a number as
+/// it prints. `None` for a missing value and for anything without a first element of that sort.
+pub fn displayed_text(context: &mut Cx<'_>, value: Local<'_>) -> R<Option<String>> {
+    let kind = value.r_type();
+    let number = matches!(kind, SexpType::Real | SexpType::Complex);
+    let vector = number
+        || matches!(
+            kind,
+            SexpType::String | SexpType::Integer | SexpType::Logical
+        );
+    if kind != SexpType::Symbol && !(vector && length(context, value) > 0) {
+        return Ok(None);
+    }
+    // SAFETY: the value is rooted, and its text is read before anything else allocates.
+    let text = unsafe {
+        let element = match kind {
+            SexpType::Symbol => value.raw().car(),
+            _ => crate::coerce::displayed_element(value.raw(), 0)?,
+        };
+        (element != values::na_string()).then(|| values::char_str(element).into_owned())
+    };
+    Ok(text.or_else(|| number.then(|| "NA".to_owned())))
 }
 
 /// `value` coerced to another type `kind` with no attributes, as a dimnames component is

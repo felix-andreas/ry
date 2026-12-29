@@ -6,7 +6,9 @@
 //! An entry belongs to one definition: the formals, the body and the environment the function was
 //! installed with, all compared by identity. A closure that a program edits, redefines or moves
 //! to another environment differs in one of them and runs its own code. So does one that
-//! `debug()` flags, because a debugger steps through the code its user sees.
+//! `debug()` flags, because a debugger steps through the code its user sees. A function that
+//! another one's body defines has a new environment on each call, so its entry is matched through
+//! the function that makes it.
 
 use {
     crate::{
@@ -29,6 +31,8 @@ pub struct FastPaths {
     bodies: Vec<Sexp>,
     formals: Vec<Sexp>,
     environments: Vec<Sexp>,
+    /// The body whose evaluation makes the closure, or the definition's own body.
+    makers: Vec<Sexp>,
     expressions: Vec<Sexp>,
 }
 
@@ -44,23 +48,25 @@ impl FastPaths {
     }
 
     /// The columns, which have one length and which the start-up image stores.
-    pub(crate) fn columns(&self) -> [&Vec<Sexp>; 4] {
+    pub(crate) fn columns(&self) -> [&Vec<Sexp>; 5] {
         [
             &self.bodies,
             &self.formals,
             &self.environments,
+            &self.makers,
             &self.expressions,
         ]
     }
 
     /// The fast paths whose [`FastPaths::columns`] are `columns`.
     pub(crate) fn from_columns(
-        [bodies, formals, environments, expressions]: [Vec<Sexp>; 4],
+        [bodies, formals, environments, makers, expressions]: [Vec<Sexp>; 5],
     ) -> FastPaths {
         FastPaths {
             bodies,
             formals,
             environments,
+            makers,
             expressions,
         }
     }
@@ -68,6 +74,24 @@ impl FastPaths {
     fn position(&self, body: Sexp, formals: Sexp) -> Option<usize> {
         (0..self.bodies.len())
             .find(|&index| self.bodies[index] == body && self.formals[index] == formals)
+    }
+
+    fn is_nested(&self, index: usize) -> bool {
+        self.makers[index] != self.bodies[index]
+    }
+
+    /// The expression of definition `index` for `function`, which `defined_in` is the environment
+    /// of or of the function that makes it.
+    fn expression_at<'a>(
+        &self,
+        index: usize,
+        function: Gc<'a, Closure>,
+        defined_in: Gc<'a, Environment>,
+    ) -> Option<Gc<'a>> {
+        let runs = defined_in.raw() == self.environments[index]
+            && !function.has_flag(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP);
+        // SAFETY: the table keeps its expressions, and only code that changes the heap changes it.
+        runs.then(|| unsafe { Gc::adopt(self.expressions[index]) })
     }
 
     /// Drops the definitions made in `environment`, a namespace that is unloaded.
@@ -78,6 +102,7 @@ impl FastPaths {
                 self.bodies.swap_remove(index);
                 self.formals.swap_remove(index);
                 self.environments.swap_remove(index);
+                self.makers.swap_remove(index);
                 self.expressions.swap_remove(index);
             } else {
                 index += 1;
@@ -87,20 +112,28 @@ impl FastPaths {
 }
 
 /// The expression that `function`, a closure defined with `body`, runs instead of `body`, if
-/// any. A closure that a function of the definition's environment makes on each call has that
-/// call's frame as its environment, so the enclosure counts too.
+/// any. The environment of a closure that another definition makes is the frame of the call that
+/// made it, which that definition's environment encloses.
 pub fn expression_to_run<'a>(function: Gc<'a, Closure>, body: Gc<'a>) -> Option<Gc<'a>> {
     let paths = &interp().globals.fast_paths;
     let index = paths.position(body.raw(), function.formals().raw())?;
-    let home = paths.environments[index];
     let environment = function.environment();
-    let at_home = environment.raw() == home
-        || environment
-            .enclosure()
-            .is_some_and(|enclosure| enclosure.raw() == home);
-    // SAFETY: the table keeps its expressions, and only code that changes the heap changes it.
-    (at_home && !function.has_flag(gp::CLOSURE_DEBUG | gp::CLOSURE_STEP))
-        .then(|| unsafe { Gc::adopt(paths.expressions[index]) })
+    let defined_in = match paths.is_nested(index) {
+        true => environment.enclosure()?,
+        false => environment,
+    };
+    paths.expression_at(index, function, defined_in)
+}
+
+/// [`expression_to_run`] for code that is compiled inside the code of the function that makes the
+/// closure. No call has made a frame, so `function` has the environment of that function.
+pub fn expression_to_compile<'a>(function: Gc<'a, Closure>, body: Gc<'a>) -> Option<Gc<'a>> {
+    let paths = &interp().globals.fast_paths;
+    let index = paths.position(body.raw(), function.formals().raw())?;
+    match paths.is_nested(index) {
+        true => paths.expression_at(index, function, function.environment()),
+        false => None,
+    }
 }
 
 /// Makes `function` run `expression`, and every other closure over its formals, body and
@@ -117,12 +150,14 @@ pub fn install<'s>(context: &mut Cx<'s>, definition: &Definition<'s>, expression
     match paths.position(body.raw(), formals.raw()) {
         Some(index) => {
             paths.environments[index] = environment.raw();
+            paths.makers[index] = source.raw();
             paths.expressions[index] = expression.raw();
         }
         None => {
             paths.bodies.push(body.raw());
             paths.formals.push(formals.raw());
             paths.environments.push(environment.raw());
+            paths.makers.push(source.raw());
             paths.expressions.push(expression.raw());
         }
     }

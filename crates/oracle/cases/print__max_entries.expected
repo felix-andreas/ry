@@ -163,11 +163,68 @@
 |     
 |  [ reached 'max' / getOption("max.print") -- omitted 2 columns ]
 |  [ reached 'max' / getOption("max.print") -- omitted 2 rows ]
+| [[1]]
+| [1] 1
+| 
+| $b
+| [1] 2
+| 
+| [[3]]
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 7 entries ]
+| 
+| [[1]]
+| [1] 1
+| 
+| [[2]]
+| [[2]][[1]]
+| [1] 1
+| 
+|  [ reached 'max' / getOption("max.print") -- omitted 2 entries ]
+| 
+| [[3]]
+| [1] 3
+| 
+| [[1]]
+| [[1]][[1]]
+| [1] 1
+| 
+| [[1]][[2]]
+| [1] 2
+| 
+| [[1]][[3]]
+| [1] 3
+| 
+| 
+| [[2]]
+| [1] 1
+|  [ reached 'max' / getOption("max.print") -- omitted 8 entries ]
+| 
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 9 entries ]
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 26 entries ]
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 2 entries ]
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 3 entries ]
+| 
+|  [ reached 'max' / getOption("max.print") -- omitted 2 entries ]
+| 
+|  [ reached 'max' / getOption("max.print") -- omitted 3 entries ]
+|  [1]
+|  [ reached 'max' / getOption("max.print") -- omitted 4 entries ]
+| attr(,"foo")
+| [1] "u"
+| 
+|  [ reached 'max' / getOption("max.print") -- omitted 3 entries ]
+| 
+| 
+|  [ reached 'max' / getOption("max.print") -- omitted 2 entries ]
 [messages]
 [warnings]
 - NAs introduced by coercion (in print.default(1:3, max = "a"))
 [errors]
 [value]
-list
-| structure(list(V1 = 1:2, V2 = 3:4), class = "data.frame", row.names = c(NA, 
-| -2L))
+NULL
+| NULL

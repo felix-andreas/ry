@@ -2973,7 +2973,12 @@ unsafe fn compile_within(
     function: Sexp,
     frames: Option<&[Rc<FxHashSet<Sexp>>]>,
 ) -> R<Sexp> {
-    let running = expression_to_run(function, body);
+    let running = match frames {
+        Some([_, ..]) => {
+            fast_paths::expression_to_compile(Gc::adopt(function), Gc::adopt(body)).map(Gc::raw)
+        }
+        _ => expression_to_run(function, body),
+    };
     let expression = running.unwrap_or(body);
     let formals = function.car();
     let binding = match frames {

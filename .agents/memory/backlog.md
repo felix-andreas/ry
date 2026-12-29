@@ -126,6 +126,7 @@ Each has a pinned fixture that shows the wrong output.
 - **S3 and frames.** A builtin generic passes promises of the call's code where GNU R passes values. `nargs()` evaluated in another function's frame is 0. An out-of-bounds `v[[k]]` is signalled a frame deeper. `integer` and the other vector constructors are builtins, so errors show a frame less.
 - **Assignment.** `x[{x <- obj; 1}] <- v` decides on dispatch before the subscript runs. `*tmp*` does not exist during the assignment. A replacement closure that keeps its `value` promise sees later changes.
 - **Small differences.** `tracemem()` reports nothing; `` lapply(list(1), `repeat`) `` loops forever; `debug()` prints less than GNU R; `names(x)[9] <- "a"` names `*vtmp*` in the call of its error at top level; `Rprof` has no memory, GC or line data; `.row_names_info` after `attributes<-` has the other sign.
+- A native fast path does not call a replaced base helper: with `unique` rebound in base, `setdiff()` skips it.
 - **Parser.** `'\ud800'` becomes U+FFFD without a warning.
 - **Left from the long fuzz run.** Each is one small cause:
   - Values: `intToBits(<double>)` is accepted; `rep(1L, <list>, 0L)` is refused.
@@ -173,7 +174,6 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 
 - `crates/interp/src/handles.rs` 107 to 346: safe wrappers over raw helpers live here.
 - `crates/interp/src/arith.rs` 176 to 178: extremes of numbers and strings.
-- `crates/interp/src/builtins.rs` 17 to 18: the type `typeof` reports.
 - `crates/interp/src/bytecode.rs` 409 to 425: call and return handlers.
 - `crates/interp/src/coerce.rs` 65 to 66: a number's displayed text.
 - `crates/interp/src/fast_paths.rs` 0 to 2: the collector marks the table.

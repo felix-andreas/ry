@@ -2110,7 +2110,7 @@ fn validate_option<'s>(context: &mut Cx<'s>, name: &str, value: Local<'s>) -> R<
             if !(100..=8170).contains(&length) {
                 return Err(invalid());
             }
-            handles::integer(context, length)
+            Ok(value)
         }
         "max.print" | "nwarnings" => {
             let count = integer_option(context, value)?;
@@ -2158,19 +2158,10 @@ fn validate_option<'s>(context: &mut Cx<'s>, name: &str, value: Local<'s>) -> R<
         }
         "par.ask.default" => Err(replaced_option()),
         "editor" if value.r_type() != SexpType::String => Ok(value),
-        "editor" | "continue" | "prompt" => {
-            let text = match value.r_type() {
-                kind if kind.is_atomic() => handles::coerce(context, value, SexpType::String)?,
-                _ => value,
-            };
-            let text = handles::first_string(context, text).map(Cow::into_owned);
-            match text {
-                Some(text) if !text.is_empty() => {
-                    Ok(text_vector(context, &[text.as_str()])?.value())
-                }
-                _ => Err(invalid()),
-            }
-        }
+        "editor" | "continue" | "prompt" => match handles::displayed_text(context, value)? {
+            Some(text) if !text.is_empty() => Ok(text_vector(context, &[text.as_str()])?.value()),
+            _ => Err(invalid()),
+        },
         "PCRE_use_JIT" | "PCRE_study" | "PCRE_limit_recursion" => {
             let flag = handles::logical_scalar(context, value);
             match name {

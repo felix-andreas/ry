@@ -69,6 +69,7 @@ unsafe extern "C" fn subtree(object: Sexp, pre: c_int, deep: c_int, pvec: c_int)
 unsafe fn tree(pre: c_int, object: Sexp, deep: c_int, pvec: c_int) -> ApiResult<()> {
     let mut out = indent(pre);
     let kind = object.kind();
+    let shown = interp::builtins::visible_type(heap::handle::Gc::adopt(object));
     let mut flags: Vec<String> = Vec::new();
     if object.is_object() {
         flags.push("OBJ".into());
@@ -91,8 +92,8 @@ unsafe fn tree(pre: c_int, object: Sexp, deep: c_int, pvec: c_int) -> ApiResult<
     out.push_str(&format!(
         "@{:x} {:02} {} g0c0 [{}] ",
         object.as_ptr() as usize,
-        kind.code(),
-        kind.constant_name(),
+        shown.code(),
+        shown.constant_name(),
         flags.join(",")
     ));
     if object.is_altrep() {

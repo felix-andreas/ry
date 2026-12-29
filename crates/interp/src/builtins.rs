@@ -8,6 +8,7 @@
 
 use {
     crate::{
+        handles::{self, Gc},
         interp,
         unwind::{R, error, error_in},
         values::{self, nil},
@@ -647,13 +648,10 @@ fn index_key(name: &'static str, internal: bool) -> &'static str {
 
 /// The type of `object` as `typeof`, `TYPEOF` and a serialized stream report it.
 #[inline]
-pub unsafe fn visible_type(object: Sexp) -> SexpType {
-    let kind = object.kind();
-    if !matches!(kind, SexpType::Builtin | SexpType::Special) {
-        return kind;
-    }
-    interp()
-        .builtin(object.primitive_index())
+pub fn visible_type(object: Gc<'_>) -> SexpType {
+    let kind = object.r_type();
+    handles::primitive_index(object)
+        .and_then(|index| interp().builtin(index))
         .and_then(|definition| definition.seen_as)
         .unwrap_or(kind)
 }

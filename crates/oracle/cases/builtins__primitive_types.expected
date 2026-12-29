@@ -76,6 +76,16 @@
 | [1] TRUE
 | [1] TRUE
 | [1] TRUE
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
+| [1] "cannot set an attribute on a 'builtin'"
+| 08 BUILTINSXP 
+| [1] "cannot set an attribute on a 'builtin'"
+| 08 BUILTINSXP 
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
+| [1] "cannot set an attribute on a 'special'"
+| 07 SPECIALSXP 
 [messages]
 [warnings]
 [errors]

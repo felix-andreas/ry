@@ -393,6 +393,9 @@ pub unsafe fn coerce_vector(object: Sexp, target: SexpType) -> ApiResult<Sexp> {
         let name = sexp_elt(object, 0)?;
         return Ok(runtime.heap.install_char(name)?);
     }
+    if source.is_atomic() && target == SexpType::Symbol {
+        return Ok(interp::coerce::coerce_vector(object, target)?);
+    }
     if source == SexpType::Symbol {
         if target == SexpType::String {
             return scalar_string(object.car());
@@ -947,7 +950,7 @@ unsafe fn identical_attributes(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn TYPEOF(object: Sexp) -> c_int {
-    interp::builtins::visible_type(object) as c_int
+    interp::builtins::visible_type(heap::handle::Gc::adopt(object)) as c_int
 }
 
 #[unsafe(no_mangle)]

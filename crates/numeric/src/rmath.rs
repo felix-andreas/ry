@@ -345,9 +345,6 @@ fn nonint_warning(x: f64) -> bool {
     }
 }
 
-/// `MATHLIB_WARNING`. The functions stay free of interpreter state, so a warning is collected
-/// here and raised by the caller afterwards: the builtins as R warnings, the C API through its
-/// own warning path.
 /// What a function reported while it computed. An error is the last one.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Raised {
@@ -355,6 +352,9 @@ pub enum Raised {
     Error(String),
 }
 
+/// `MATHLIB_WARNING`. The functions stay free of interpreter state, so a warning is collected
+/// here and raised by the caller afterwards: the builtins as R warnings, the C API through its
+/// own warning path.
 fn warning(message: String) {
     raise(Raised::Warning(message));
 }

@@ -2391,6 +2391,7 @@ struct WallClock {
     fraction: Vec<f64>,
 }
 
+/// The [`WallClock`] of a POSIXlt, its fields recycled to the longest.
 fn wall_clock<'s>(context: &mut Cx<'s>, list: Local<'s, List>) -> R<WallClock> {
     // `wday` and `yday` are derived, so only formatting needs them present.
     require_nonempty_components(context, list, [0, 1, 2, 3, 4, 5, 8].into_iter())?;
@@ -3660,16 +3661,17 @@ unsafe fn do_file_info(call: &Call<'_>) -> R<Sexp> {
 }
 
 /// The entries below `directory`, in the order the system lists them. A directory is listed
-/// itself only on request, and is descended into when `recursive`.
+/// itself only on request, and is descended into when `recursive`. `false` when `directory` cannot
+/// be read.
 fn walk(
     directory: &Path,
     recursive: bool,
     include_dirs: bool,
     output: &mut Vec<PathBuf>,
     all: bool,
-) {
+) -> bool {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
+        return false;
     };
     for entry in entries.flatten() {
         if !all && entry.file_name().as_encoded_bytes().starts_with(b".") {
@@ -3691,6 +3693,21 @@ fn walk(
         } else {
             output.push(path);
         }
+    }
+    true
+}
+
+/// `path`, found in `directory`, as a listing shows it: relative to the directory, or in full
+/// with the directory as the caller wrote it, a trailing separator included. Only Windows adds no
+/// second one.
+fn listed(directory: &str, path: &Path, full: bool) -> String {
+    let relative = slashed(path.strip_prefix(directory).unwrap_or(path));
+    let ends =
+        directory.ends_with(['/', '\\']) || (directory.len() == 2 && directory.ends_with(':'));
+    match full {
+        false => relative,
+        true if cfg!(windows) && ends => format!("{directory}{relative}"),
+        true => format!("{directory}/{relative}"),
     }
 }
 
@@ -3729,25 +3746,21 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
         };
         let directory = crate::connections::expand_path(&directory);
         let mut paths = Vec::new();
-        walk(
+        let readable = walk(
             Path::new(&directory),
             recursive,
             include_dirs,
             &mut paths,
             all,
         );
-        if all && !recursive && !no_dots {
+        if readable && all && !recursive && !no_dots {
             for dots in [".", ".."] {
                 if let Some(pattern) = &pattern
                     && !pattern.matches(dots)?
                 {
                     continue;
                 }
-                names.push(if full {
-                    format!("{directory}/{dots}")
-                } else {
-                    dots.into()
-                });
+                names.push(listed(&directory, Path::new(dots), full));
             }
         }
         for path in paths {
@@ -3760,15 +3773,7 @@ unsafe fn do_list_files(call: &Call<'_>) -> R<Sexp> {
             {
                 continue;
             }
-            let shown = if full {
-                slashed(&path)
-            } else {
-                match path.strip_prefix(&directory) {
-                    Ok(relative) => slashed(relative),
-                    Err(_) => name.into_owned(),
-                }
-            };
-            names.push(shown);
+            names.push(listed(&directory, &path, full));
         }
     }
     crate::sort::sort_strings(&mut names);
@@ -3808,13 +3813,7 @@ unsafe fn do_list_dirs(call: &Call<'_>) -> R<Sexp> {
         let mut paths = Vec::new();
         walk(Path::new(&directory), recursive, true, &mut paths, true);
         for path in paths.into_iter().filter(|path| path.is_dir()) {
-            names.push(if full {
-                slashed(&path)
-            } else {
-                path.strip_prefix(&directory)
-                    .map(slashed)
-                    .unwrap_or_default()
-            });
+            names.push(listed(&directory, &path, full));
         }
     }
     crate::sort::sort_strings(&mut names);
@@ -5779,7 +5778,7 @@ impl Converter {
     /// `bytes` converted, or `None` when they hold a sequence the target cannot represent and
     /// there is no substitute. A substitute of "byte" writes `<xx>` for each offending byte,
     /// "Unicode" and "c99" write the code point of an offending UTF-8 character, and any other
-    /// text replaces each offending byte.
+    /// text, or one of these two in another encoding, replaces each offending byte.
     fn convert(
         &mut self,
         bytes: &[u8],
@@ -5814,7 +5813,7 @@ impl Converter {
                         }
                     }
                 }
-                "byte" | "Unicode" | "c99" => {
+                "byte" => {
                     output.extend_from_slice(format!("<{:02x}>", rest.first()?).as_bytes());
                     1
                 }

@@ -55,7 +55,7 @@ pub unsafe fn host_environment() -> Option<Sexp> {
 /// The start-up image's format stamp. Its last byte goes up whenever what an image holds or
 /// how it lays it out changes, so that an image from an older format reads as stale and is
 /// written again rather than misread.
-pub const MAGIC: &[u8; 8] = b"RYSTART\x0a";
+pub const MAGIC: &[u8; 8] = b"RYSTART\x0b";
 
 /// Whether the file at `path` is a start-up image the runtime build `identity` loads: one of this
 /// format that the same build wrote. A missing or unreadable file is not.
@@ -719,7 +719,7 @@ unsafe fn restore_state(
     }
 
     let count = input.u32()?;
-    let mut columns = [const { Vec::new() }; 4];
+    let mut columns = [const { Vec::new() }; 5];
     for column in &mut columns {
         for _ in 0..count {
             column.push(root(&mut input)?);

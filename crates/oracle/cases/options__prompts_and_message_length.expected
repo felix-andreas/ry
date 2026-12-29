@@ -1,0 +1,56 @@
+[stdout]
+| [1] "a"
+| [1] "a"
+| [1] "invalid value for 'prompt'"
+| [1] "invalid value for 'prompt'"
+| [1] "invalid value for 'prompt'"
+| [1] "invalid value for 'prompt'"
+| [1] "TRUE"
+| [1] "invalid value for 'prompt'"
+| [1] "2"
+| [1] "NA"
+| [1] "0.3333333"
+| [1] "1e+05"
+| [1] "0+1i"
+| [1] "invalid value for 'prompt'"
+| [1] "object 'x' not found"
+| [1] "1"
+| [1] "invalid value for 'prompt'"
+| [1] "invalid value for 'prompt'"
+| [1] "invalid value for 'prompt'"
+| [1] "a"
+| [1] "a"
+| [1] "invalid value for 'continue'"
+| [1] "invalid value for 'continue'"
+| [1] "invalid value for 'continue'"
+| [1] "invalid value for 'continue'"
+| [1] "TRUE"
+| [1] "invalid value for 'continue'"
+| [1] "2"
+| [1] "NA"
+| [1] "0.3333333"
+| [1] "1e+05"
+| [1] "0+1i"
+| [1] "invalid value for 'continue'"
+| [1] "object 'x' not found"
+| [1] "1"
+| [1] "invalid value for 'continue'"
+| [1] "invalid value for 'continue'"
+| [1] "invalid value for 'continue'"
+| [1] 100.5
+| [1] "100"
+| [1] 100
+| [1] "invalid value for 'warning.length'"
+| [1] 8170
+| [1] "invalid value for 'warning.length'"
+| [1] "invalid value for 'warning.length'"
+| [1] 200   1
+| [1] 200+0i
+| [1] "invalid value for 'warning.length'"
+| [1] "invalid value for 'warning.length'"
+[messages]
+[warnings]
+[errors]
+[value]
+NULL
+| NULL

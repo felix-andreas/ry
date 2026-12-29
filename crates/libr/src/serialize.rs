@@ -631,7 +631,7 @@ impl Writer<'_, '_> {
                 }
             }
             let flags = pack_flags(
-                interp::builtins::visible_type(object).code(),
+                interp::builtins::visible_type(heap::handle::Gc::adopt(object)).code(),
                 levels,
                 object.is_object(),
                 has_attr,

@@ -8,3 +8,4 @@ print(serialize(list(log, `(`, rep, call), NULL, version = 2)); str(log); str(`(
 identical(unserialize(serialize(log, NULL)), log)
 # Closures of base are no primitives.
 for (n in c("stop", "warning", "identity", "is.primitive", "dyn.load", "foo")) print(inherits(try(.Primitive(n), silent = TRUE), "try-error"))
+for (n in c("log", "(", "sum", "if", "rep")) { x <- get(n); print(tryCatch({ attr(x, "a") <- 1; "set" }, error = conditionMessage)); cat(substring(sub("^@[^ ]* ", "", capture.output(.Internal(inspect(x)))[1L]), 1, 13), "\n") }

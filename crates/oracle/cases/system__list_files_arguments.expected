@@ -20,9 +20,25 @@
 | [1] "invalid 'full.names' argument"
 | [1] "NA in coercion to boolean"
 | [1] "invalid 'pattern' argument"
+| [1] TRUE
+| [1] "sub/x.R"
+| [1] "sub/."   "sub/.."  "sub/x.R"
+| [1] "x.R"
+| [1] "sub"
+| [1] "sub//x.R"
+| [1] "sub//."   "sub//.."  "sub//x.R"
+| [1] "x.R"
+| [1] "sub/"
+| [1] "./sub///x.R"
+| [1] "./sub///."   "./sub///.."  "./sub///x.R"
+| [1] "x.R"
+| [1] "./sub//"
+| [1] ".//abc"     ".//ldpaths" ".//sub/x.R"
+| [1] "./"     ".//sub"
+| character(0)
 [messages]
 [warnings]
 [errors]
 [value]
-character
-| "invalid 'pattern' argument"
+NULL
+| NULL

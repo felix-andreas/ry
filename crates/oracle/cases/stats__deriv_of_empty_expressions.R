@@ -22,3 +22,6 @@ t(deriv(expression(NULL),"x"))
 t(D(expression(NULL),"x"))
 t(D(e0))
 t(deriv(e0, NA_character_))
+# A missing name stays missing in the dimnames, and an unknown function is named as code.
+t(deriv(quote(x^2), NA_character_)); t(deriv(quote(x^2), c("x", NA), function.arg = TRUE)); t(deriv(quote(x^2), NA_character_, hessian = TRUE)); t(deriv(quote(x^2), ""))
+t(D(quote(x[1]), "x")); t(D(quote(`a b`(x)), "x")); t(D(quote(x %*% y), "x")); t(D(quote((function(x) x)(x)), "x"))

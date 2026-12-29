@@ -1594,7 +1594,7 @@ pub unsafe fn type_name(object: Sexp) -> &'static str {
     match object.kind() {
         SexpType::Record => crate::records::native_kind(object).type_name(),
         SexpType::Object if !object.has_gp(gp::S4_OBJECT) => "object",
-        _ => crate::builtins::visible_type(object).name(),
+        _ => crate::builtins::visible_type(Gc::adopt(object)).name(),
     }
 }
 
@@ -1603,7 +1603,7 @@ pub unsafe fn type_of(object: Sexp) -> R<Sexp> {
     match object.kind() {
         SexpType::Record | SexpType::Object => scalar_string(type_name(object)),
         _ => {
-            let kind = crate::builtins::visible_type(object);
+            let kind = crate::builtins::visible_type(Gc::adopt(object));
             values::scalar_string_charsxp(symbols().type_names[kind as usize])
         }
     }

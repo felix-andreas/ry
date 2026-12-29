@@ -26,3 +26,10 @@ assign("isTRUE", kept, baseenv()); isTRUE(TRUE)
 trace_target <- setdiff; debugged <- isTRUE; isdebugged(debugged)
 as.list(isTRUE); all.equal(isTRUE, kept); object.size(1) > 0
 capture.output(isTRUE)[1:2]; capture.output(`%in%`)[1:2]
+# So does a copy moved below its own namespace, where a caller can put other helpers in its way.
+helpers <- new.env(parent = .BaseNamespaceEnv)
+helpers$is.logical <- function(x) stop("mine"); helpers$match <- function(...) stop("mine too"); helpers$tryCatchList <- function(...) "list"; helpers$sys.call <- function(...) stop("call")
+move <- function(f) { environment(f) <- helpers; f }
+try(move(isTRUE)(TRUE)); try(move(`%in%`)(1, 2)); try(move(setdiff)(1:3, 2)); move(tryCatch)(stop("x"), error = function(e) 1)
+try(eval(call("function", formals(isTRUE), body(isTRUE)), helpers)(TRUE)); try(move(withRestarts)(invokeRestart("k", 3), k = function(v) v))
+withRestarts(invokeRestart("k", 3), k = function(v) v); tryCatch(stop("x"), error = function(e) "caught")
