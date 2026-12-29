@@ -18,9 +18,9 @@ description: Release announcements and project news
   `print(max =)`, `iconv(sub = "Unicode")`, `asS4(complete = 2)` and the column names of
   `cbind(deparse.level = 2)` follow GNU R.
 - **More of GNU R's errors and warnings.** The base environment is locked (a site profile defines
-  its variables in the global environment), `x["a", exact = TRUE]` on a vector, `D(expression(),
-  "x")`, `dwilcox(1, 3e9, 3)` and `list.files(pattern = NA)` are errors, and `options(check.bounds =
-  TRUE)` warns about an assignment that extends a vector.
+  its variables in the global environment). `x["a", exact = TRUE]` on a vector,
+  `D(expression(), "x")`, `dwilcox(1, 3e9, 3)` and `list.files(pattern = NA)` are errors, and
+  `options(check.bounds = TRUE)` warns about an assignment that extends a vector.
 - **`=` and `::` parse only where R's grammar has them.** `if (a = 1) b`, `f(TRUE = 1)`, `f(a + b = 1)`
   and `a::b::c` are syntax errors.
 - **Functions print and compare as in GNU R.** `typeof()` of `log`, `rep`, `round`, `signif`, `call`,

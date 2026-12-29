@@ -3754,7 +3754,7 @@ fn do_args<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
 /// `match.call(definition, call, expand.dots, envir)`.
 fn do_match_call<'s>(context: &mut Cx<'s>, arguments: &Args<'_, 's>) -> R<Local<'s>> {
     let target = match arguments.value(1).standard::<Expression>() {
-        Some(expressions) if expressions.len() == 0 => return Err(handles::no_first_expression()),
+        Some(expressions) if expressions.is_empty() => return Err(handles::no_first_expression()),
         Some(expressions) => context.root(expressions.get(context, 0)),
         None => arguments.value(1),
     };

@@ -394,7 +394,7 @@ pub unsafe fn coerce_vector(object: Sexp, target: SexpType) -> ApiResult<Sexp> {
         return Ok(runtime.heap.install_char(name)?);
     }
     if source.is_atomic() && target == SexpType::Symbol {
-        return Ok(interp::coerce::coerce_vector(object, target)?);
+        return interp::coerce::coerce_vector(object, target);
     }
     if source == SexpType::Symbol {
         if target == SexpType::String {
