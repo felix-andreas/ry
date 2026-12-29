@@ -7,7 +7,7 @@ use {
         Classed, Lookahead, Parse, SyntaxError, Unexpected,
         annotation::is_definition_keyword,
         kind::SyntaxKind::{self, *},
-        lexer::{Token, lex},
+        lexer::{Token, lex, raw_string_content},
         tree::{Checkpoint, TreeBuilder},
         validation::validate,
     },
@@ -46,6 +46,7 @@ pub fn parse(text: &str) -> Parse {
         statement_had_lexer_error: false,
         statement_left_group_open: false,
         spread_allowed: false,
+        equals_assigns: true,
         examined: Cell::new(0),
         statement_start: None,
         lambda_on_one_line: None,
@@ -101,6 +102,9 @@ struct Parser<'a> {
     /// leading `..base` is a record update's spread. The list clears it before parsing any item,
     /// so it never reaches a nested list.
     spread_allowed: bool,
+    /// Whether `=` assigns where the parser stands. R's grammar has it only where a statement
+    /// can be: at the top level, in `{` and `(`, as a body, and after a unary `?`.
+    equals_assigns: bool,
     /// The furthest token index the current top-level statement has read or stood on. Every
     /// read of a token at or past `pos` goes through [`Parser::kind_at`], [`Parser::token_str`]
     /// or [`Parser::adjacent`], which keep it.
@@ -1498,7 +1502,7 @@ impl Parser<'_> {
             return true;
         }
         let Some(assignment) = self.annotated_binding_ahead() else {
-            return self.expression(min_bp);
+            return self.assignable(min_bp);
         };
         if self.depth >= MAX_DEPTH {
             self.error_here("expression nesting is too deep");
@@ -1540,9 +1544,27 @@ impl Parser<'_> {
             self.recover_to_pos(assignment);
         }
         self.finish();
-        self.operators(checkpoint, min_bp);
+        let outer = std::mem::replace(&mut self.equals_assigns, true);
+        self.operators(checkpoint, min_bp, false);
+        self.equals_assigns = outer;
         self.depth -= 1;
         true
+    }
+
+    /// An expression where a statement can stand, so that `=` assigns.
+    fn assignable(&mut self, min_bp: u8) -> bool {
+        let outer = std::mem::replace(&mut self.equals_assigns, true);
+        let produced = self.expression(min_bp);
+        self.equals_assigns = outer;
+        produced
+    }
+
+    /// An expression where only a value can stand, such as a condition or an argument.
+    fn value(&mut self) -> bool {
+        let outer = std::mem::replace(&mut self.equals_assigns, false);
+        let produced = self.expression(0);
+        self.equals_assigns = outer;
+        produced
     }
 
     /// The position of the `<-` or `=` closing an annotated binding that starts
@@ -1763,20 +1785,27 @@ impl Parser<'_> {
 
     fn expression_inner(&mut self, min_bp: u8) -> bool {
         let checkpoint = self.checkpoint();
+        let start = self.pos;
+        let may_name = matches!(
+            self.current(),
+            Some(IDENT | DOTS | DOTDOTI | STRING | RAW_STRING)
+        );
         if !self.primary() {
             return false;
         }
-        self.operators(checkpoint, min_bp);
+        self.operators(checkpoint, min_bp, may_name && self.pos == start + 1);
         true
     }
 
     /// The postfix and infix operators applying to the operand that starts at
-    /// `checkpoint`.
-    fn operators(&mut self, checkpoint: Checkpoint, min_bp: u8) {
+    /// `checkpoint`. `names_package` tells that the operand is a lone name or string, the only
+    /// thing that can stand before `::`.
+    fn operators(&mut self, checkpoint: Checkpoint, min_bp: u8, mut names_package: bool) {
         let mut after_comparison = false;
         loop {
             self.eat_trivia(false);
             let Some(kind) = self.current() else { break };
+            let names_package = std::mem::take(&mut names_package);
             match kind {
                 L_PAREN if CALL_BP >= min_bp => {
                     self.start_at(checkpoint, CALL_EXPR);
@@ -1803,6 +1832,12 @@ impl Parser<'_> {
                 }
                 COLON2 | COLON3 if NAMESPACE_BP >= min_bp => {
                     self.start_at(checkpoint, NAMESPACE_EXPR);
+                    if !names_package {
+                        self.error_here(format!(
+                            "{} takes the name of a package on its left",
+                            kind.display()
+                        ));
+                    }
                     self.bump();
                     // GNU R ends the statement at a line break after `::`.
                     self.eat_trivia(false);
@@ -1828,9 +1863,22 @@ impl Parser<'_> {
                         );
                     }
                     after_comparison = left_bp == COMPARE_BP;
+                    let misplaced = kind == EQ && !self.equals_assigns;
+                    if misplaced {
+                        self.error_at(
+                            operator_range,
+                            "`=` can't assign here; use `==` to compare or `<-` to assign",
+                        );
+                    }
                     self.bump();
                     self.eat_trivia(true);
-                    if !self.expression(right_bp) {
+                    // One mistake, one finding: `=` associates to the right, so the operand holds
+                    // the rest of a chain.
+                    let produced = match misplaced {
+                        true => self.assignable(right_bp),
+                        false => self.expression(right_bp),
+                    };
+                    if !produced && !misplaced {
                         self.error_at(
                             operator_range,
                             format!("expected an expression after {operator}"),
@@ -1845,7 +1893,7 @@ impl Parser<'_> {
     fn field_name(&mut self, operator: SyntaxKind) {
         match self.current() {
             Some(IDENT | DOTS | DOTDOTI) => self.wrap(NAME),
-            Some(STRING) => self.wrap(LITERAL),
+            Some(STRING | RAW_STRING) => self.wrap(LITERAL),
             // R skips line breaks after `$` and `@` and inside `(` and `[`, so only a `::`
             // outside them can stand before one.
             Some(NEWLINE) | None
@@ -1907,7 +1955,7 @@ impl Parser<'_> {
                 self.open_group();
                 self.bump();
                 self.eat_trivia(true);
-                if !self.expression(0) {
+                if !self.assignable(0) {
                     self.error_expected("an expression inside `(`");
                 }
                 self.eat_trivia(true);
@@ -1970,7 +2018,7 @@ impl Parser<'_> {
         self.eat_trivia(false);
         let checkpoint = self.checkpoint();
         if self.primary() {
-            self.operators(checkpoint, FIELD_BP);
+            self.operators(checkpoint, FIELD_BP, true);
         }
         self.finish();
     }
@@ -2005,7 +2053,7 @@ impl Parser<'_> {
                 range,
                 "this interpolation is empty; write `{{` for a literal brace",
             );
-        } else if !self.expression(0) {
+        } else if !self.value() {
             self.error_expected("an expression inside the f-string's `{}`");
         }
         self.eat_trivia(true);
@@ -2043,9 +2091,14 @@ impl Parser<'_> {
         self.start(UNARY_EXPR);
         let operator = self.describe_current();
         let operator_range = self.token_range(self.pos);
+        let asks_help = self.at(QUESTION);
         self.bump();
         self.eat_trivia(true);
-        if !self.expression(right_bp) {
+        let produced = match asks_help {
+            true => self.assignable(right_bp),
+            false => self.expression(right_bp),
+        };
+        if !produced {
             self.error_at(
                 operator_range,
                 format!("expected an expression after {operator}"),
@@ -2130,7 +2183,7 @@ impl Parser<'_> {
                 self.error_expected("`in` in the `for` head");
             }
             self.eat_trivia(true);
-            if !self.expression(0) {
+            if !self.value() {
                 self.error_expected("a sequence expression in the `for` head");
             }
             self.eat_trivia(true);
@@ -2174,7 +2227,7 @@ impl Parser<'_> {
         self.open_group();
         self.bump();
         self.eat_trivia(true);
-        if !self.expression(0) {
+        if !self.value() {
             self.error_expected(&format!("a condition inside `{construct} (…)`"));
         }
         self.eat_trivia(true);
@@ -2307,7 +2360,7 @@ impl Parser<'_> {
                                 self.error_here("expected a default value after `=`");
                             }
                             _ => {
-                                if !self.expression(0) {
+                                if !self.value() {
                                     self.error_here("expected a default value after `=`");
                                 }
                             }
@@ -2460,7 +2513,7 @@ impl Parser<'_> {
         let start = self.pos;
         let named = matches!(
             self.current(),
-            Some(IDENT | STRING | DOTS | DOTDOTI | NULL_KW)
+            Some(IDENT | STRING | RAW_STRING | DOTS | DOTDOTI | NULL_KW)
         ) && self
             .peek_significant(self.pos + 1, true)
             .is_some_and(|(kind, _)| kind == EQ);
@@ -2504,13 +2557,13 @@ impl Parser<'_> {
         // R's grammar admits `NULL` as a tag (the `switch(x, NULL = , …)` idiom).
         let tagged = matches!(
             self.current(),
-            Some(IDENT | STRING | DOTS | DOTDOTI | NULL_KW)
+            Some(IDENT | STRING | RAW_STRING | DOTS | DOTDOTI | NULL_KW)
         ) && self
             .peek_significant(self.pos + 1, true)
             .is_some_and(|(kind, _)| kind == EQ);
         if tagged {
             match self.current() {
-                Some(STRING | NULL_KW) => self.wrap(LITERAL),
+                Some(STRING | RAW_STRING | NULL_KW) => self.wrap(LITERAL),
                 _ => self.wrap(NAME),
             }
             self.eat_trivia(true);
@@ -2521,13 +2574,13 @@ impl Parser<'_> {
                 Some(COMMA) | None => {}
                 Some(kind) if kind == closer => {}
                 _ => {
-                    if !self.expression(0) {
+                    if !self.value() {
                         self.error_expected("an argument value");
                         self.recover_argument(closer);
                     }
                 }
             }
-        } else if !self.expression(0) {
+        } else if !self.value() {
             self.error_expected("an argument");
             self.recover_argument(closer);
         }
@@ -2805,7 +2858,7 @@ impl Parser<'_> {
             self.open_group();
             self.bump();
             self.eat_trivia(true);
-            if !self.expression(0) {
+            if !self.value() {
                 self.error_expected("a value to match inside `match (…)`");
             }
             self.eat_trivia(true);
@@ -2887,7 +2940,7 @@ impl Parser<'_> {
             let arrow_range = self.token_range(self.pos);
             self.bump();
             self.eat_trivia(true);
-            if !self.expression(0) {
+            if !self.assignable(0) {
                 self.error_at(arrow_range, "expected an expression after `=>`");
             }
         } else {
@@ -3344,6 +3397,9 @@ struct PatternListShape {
 
 /// A field name written as a string or in backticks names the same field as a bare name.
 fn unquoted(text: &str) -> &str {
+    if text.ends_with(['"', '\'']) && text.starts_with(['r', 'R']) {
+        return raw_string_content(text);
+    }
     let bytes = text.as_bytes();
     match (bytes.first(), bytes.last()) {
         (Some(b'"' | b'\'' | b'`'), Some(last)) if bytes.len() >= 2 && last == &bytes[0] => {

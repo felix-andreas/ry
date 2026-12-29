@@ -420,3 +420,87 @@ low < x && x < high
 low < !x == high
 #++++
 no errors
+
+#==== misplaced_operators
+#---- equals_where_only_a_value_can_stand
+if (a = 1) b
+while (a = 1) b
+for (i in a = 1) b
+f(TRUE = 1)
+f(x$a = b = 2)
+x[a = b = 2]
+function(a = b = 1) a
+f(a ? b = 1)
+#++++
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 1:7
+  | if (a = 1) b
+  |       ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 2:10
+  | while (a = 1) b
+  |          ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 3:13
+  | for (i in a = 1) b
+  |             ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 4:8
+  | f(TRUE = 1)
+  |        ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 5:7
+  | f(x$a = b = 2)
+  |       ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 6:9
+  | x[a = b = 2]
+  |         ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 7:16
+  | function(a = b = 1) a
+  |                ^
+error: `=` can't assign here; use `==` to compare or `<-` to assign
+ --> 8:9
+  | f(a ? b = 1)
+  |         ^
+
+#---- equals_where_a_statement_can_stand
+a = b = c
+(a = 1)
+f((a = 1), { b = 2 }, ? c = 3)
+f(if (a) b = 1, function(x) y = x, while (a) b = 1)
+f("a" = 1, `b` = 2, NULL = 3, r"(d)" = 4)
+#++++
+no errors
+
+#---- package_operator_after_something_else
+a::b::c
+f()::b
+x$a:::b
+1::b
+#++++
+error: `::` takes the name of a package on its left
+ --> 1:5
+  | a::b::c
+  |     ^^
+error: `::` takes the name of a package on its left
+ --> 2:4
+  | f()::b
+  |    ^^
+error: `:::` takes the name of a package on its left
+ --> 3:4
+  | x$a:::b
+  |    ^^^
+error: `::` takes the name of a package on its left
+ --> 4:2
+  | 1::b
+  |  ^^
+
+#---- package_operator_between_names
+a::b$c
+"a"::"b"
+a::r"(b)"
+x$r"(b)"
+#++++
+no errors
