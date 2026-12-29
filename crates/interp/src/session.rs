@@ -26,8 +26,8 @@ pub const BUILTINS: &[BuiltinDef] = &[internal("mkUnbound", 1, safe!(do_mk_unbou
 pub struct StartOptions {
     /// `commandArgs()`.
     pub command_args: Vec<String>,
-    /// Sources the site profile (`R_PROFILE`, else `R_HOME/etc/Rprofile.site`), which
-    /// `--vanilla` and `--no-site-file` turn off.
+    /// Sources the site profile (`R_PROFILE`, else `R_HOME/etc/Rprofile.site`) into the global
+    /// environment, which `--vanilla` and `--no-site-file` turn off.
     pub site_profile: bool,
     /// Sources the user profile (`R_PROFILE_USER`, else `./.Rprofile`, else `~/.Rprofile`) into
     /// the global environment, which `--vanilla` and `--no-init-file` turn off.
@@ -221,7 +221,7 @@ unsafe fn start_from_image(
         }
         crate::heap().set_enclosure(global_env(), methods);
         if let Some(site) = site_profile {
-            source_file(&site, base_env())?;
+            source_file(&site, global_env())?;
         }
         eval_text(REMOVE_LIBRARY_SITE, global_env())?;
         if let Some(user) = user_profile {
@@ -421,7 +421,7 @@ unsafe fn start_slowly(
     eval_text(".OptRequireMethods()", global_env())?;
     // GNU R's order: the site profile, then the user profile, both after `methods` loads.
     if let Some(site) = site_profile {
-        source_file(&site, base_env())?;
+        source_file(&site, global_env())?;
     }
     eval_text(REMOVE_LIBRARY_SITE, global_env())?;
     if let Some(user) = user_profile {

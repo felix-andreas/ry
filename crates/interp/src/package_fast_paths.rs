@@ -1,8 +1,8 @@
 //! Native fast paths for hot closures of installed packages, made the way `base_fast_paths.rs`
-//! makes them for base: a one-call prologue in front of the closure's body that either finishes
-//! the call with exactly the value the R body would return, or changes nothing observable and lets
-//! the R body run. Each fast path follows one release of the package, so it is installed only when
-//! the loaded function's formals and body hash to the recorded value.
+//! makes them for base: a one-call prologue that runs in front of the closure's body and either
+//! finishes the call with exactly the value the R body would return, or changes nothing observable
+//! and lets the R body run. Each fast path follows one release of the package, so it is installed
+//! only when the loaded function's formals and body hash to the recorded value.
 //!
 //! `loadNamespace` installs them through `ryPackageFastPaths(package, env)`, which ry's copy of
 //! `registerS3methods` calls once the namespace's code is loaded.
@@ -30,6 +30,7 @@ use {
 
 pub const BUILTINS: &[BuiltinDef] = &[
     internal("ryPackageFastPaths", 2, safe!(do_package_fast_paths)).invisible(),
+    internal("ryRunningExpression", 1, safe!(do_running_expression)),
     internal("ryCompilerCompile", 0, safe!(do_compiler_compile)).prologue(),
     internal("ryCompilerCmpfun", 0, safe!(do_compiler_cmpfun)).prologue(),
     internal("ryTraceBack", 0, safe!(do_trace_back)).prologue(),
@@ -159,6 +160,15 @@ fn do_package_fast_paths<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Loc
         install_prologue(context, definition, name, internal_name, expected)?;
     }
     Ok(handles::null())
+}
+
+/// `ryRunningExpression(function)`: the expression that `function` runs in place of its body, or
+/// `NULL` for one that runs its body. A function's body never shows a fast path, so this is how
+/// a test sees that one is installed.
+fn do_running_expression<'s>(context: &mut Cx<'s>, args: &Args<'_, 's>) -> R<Local<'s>> {
+    let running =
+        Definition::of(context, args.value(0)).and_then(|definition| definition.running(context));
+    Ok(running.unwrap_or(handles::null()))
 }
 
 /// compiler's `compile(e, env = .GlobalEnv, options = NULL, srcref = NULL)`: `e` itself. ry

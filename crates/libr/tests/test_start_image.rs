@@ -100,7 +100,8 @@ fn a_stale_start_image_is_written_again_and_never_loaded() {
 
     // A session that sources a site and a user profile starts from the image, runs the
     // profiles and `.First()` with only `methods`, `Autoloads` and base attached, and ends with
-    // GNU R's search path: the default packages in front of what the profiles attached.
+    // GNU R's search path: the default packages in front of what the profiles attached. Both
+    // profiles run in the global environment, because base is locked.
     fs::write(&image, &current).expect("write the current image");
     let home = scratch.join("home-0");
     fs::write(
@@ -119,7 +120,7 @@ fn a_stale_start_image_is_written_again_and_never_loaded() {
     let mut command = rscript_command(&home, Some(&touches));
     command.env("R_PROFILE", home.join("site.R")).args([
         "-e",
-        "cat('script:', setdiff(search(), c('tools:ry', 'package:std', 'package:ry')), site_value, '\\n')",
+        "cat('script:', setdiff(search(), c('tools:ry', 'package:std', 'package:ry')), site_value, ls(), '\\n')",
     ]);
     let (stdout, stderr) = output_of(command);
     assert_eq!(
@@ -128,7 +129,7 @@ fn a_stale_start_image_is_written_again_and_never_loaded() {
          user: .GlobalEnv package:methods Autoloads package:base \n\
          first: .GlobalEnv package:tools package:methods Autoloads package:base \n\
          script: .GlobalEnv package:stats package:grDevices package:utils package:datasets \
-         package:splines package:tools package:methods Autoloads package:base 42 \n",
+         package:splines package:tools package:methods Autoloads package:base 42 site_value \n",
         "stderr: {stderr}"
     );
     if RECORDS_TOUCHES {
