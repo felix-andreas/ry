@@ -27,7 +27,8 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 
 ## In flight
 
-- **Work has stopped (user, 12-24).** Nothing runs and the scheduled check-in is switched off. Start nothing, the second worker included, until the user says to continue.
+- **Work has stopped (user, 12-24)**, with one exception: on 12-29 the user asked for an agent to fix issue 856. Start nothing else, the second worker included, until the user says to continue.
+- **Issue worker** session_0111kWqF9EjCbztjSDfvSQiU: about 25 differences from GNU R 4.6.2, branch `fix/issue-856`, one draft pull request. When it reports: review, start CI, merge if green, answer on and close the issue only if the user agrees.
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs is idle, not stale: never archive it. When the user continues, it finishes `fix/table-types` (64bba25f): seven 0.5.1 reports, no oracle run or battery, no pull request. The speed work on the code bases pauses at 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench): the side-by-side in `decisions/runtime.md` shows that only closures and interpretation are worth 10%, and no native experiment there gave more than 5%. A redesign starts again only on a native experiment that shows 10%.
 - **Second worker, only when the user continues**, and after the weekly usage limit resets on 12-28 10:00 UTC. The Antigravity agent has stopped, and the user said 12-23: "you can pick up their work". Brief, in this order: what is left of the 0.5.1 reports, the backtick formal, the collector design and the cut of the development docs (all in `backlog.md`). It stays out of the execution core in `crates/interp` and `crates/jit`. The rework's code block needs the collector to mark a code object, so the two agree on that boundary first. The orphan branch `board` is the old message board, kept for its task files.
 - **Main** is green as of 9e66f1f5: CI run 51687765899 passed on the same code, with all three stress seeds.
