@@ -305,13 +305,23 @@ fn typed_hover(
             });
         }
     }
+    let naming = item_naming(db, position.item).as_ref();
+    // A block another function evaluates is not checked, so a name it assigns has no type; the
+    // hover is about that name all the same, as the hover at its uses is.
+    let unchecked_name = position.expression_at().filter(|innermost| {
+        matches!(hir.kind(*innermost), ExpressionKind::NameRef(_))
+            && naming.is_some_and(|naming| naming.resolutions.contains_key(innermost))
+            && check.editor().expression_types.get(innermost).is_none()
+    });
     // Write targets and operators record no type, so the hover widens to the enclosing typed
     // expression.
-    let (expression, ty) = position
-        .expressions_at()
-        .into_iter()
-        .find_map(|id| check.editor().expression_types.get(&id).map(|ty| (id, *ty)))?;
-    let naming = item_naming(db, position.item).as_ref();
+    let (expression, ty) = match unchecked_name {
+        Some(name) => (name, unknown(db)),
+        None => position
+            .expressions_at()
+            .into_iter()
+            .find_map(|id| check.editor().expression_types.get(&id).map(|ty| (id, *ty)))?,
+    };
     // The string of `assign("x", v)` declares `x`, whose value the checker does not track.
     let writes_at_run_time = naming.is_some_and(|naming| {
         naming.extras().run_time_writes.keys().any(|&call| {
@@ -465,12 +475,16 @@ fn member_at<'db>(
                     .iter()
                     .find(|parameter| parameter.range.contains_inclusive(relative))
                 {
-                    let TyKind::Function(function) = check
-                        .editor()
-                        .expression_types
-                        .get(&ExprId::new(index))?
-                        .kind(db)
+                    // A function in a block another function evaluates is not checked.
+                    let Some(checked) = check.editor().expression_types.get(&ExprId::new(index))
                     else {
+                        return Some(Member {
+                            range: parameter.range,
+                            label: Some(parameter.name.to_string()),
+                            ty: unknown(db),
+                        });
+                    };
+                    let TyKind::Function(function) = checked.kind(db) else {
                         return None;
                     };
                     let ty = match parameter.name.as_str() {
@@ -497,7 +511,12 @@ fn member_at<'db>(
                 return Some(Member {
                     range: hir.name_range(*variable),
                     label: Some(hir.name(*variable).to_string()),
-                    ty: *check.editor().loop_variables.get(&ExprId::new(index))?,
+                    ty: check
+                        .editor()
+                        .loop_variables
+                        .get(&ExprId::new(index))
+                        .copied()
+                        .unwrap_or_else(|| unknown(db)),
                 });
             }
             ExpressionKind::Record(fields) => {
@@ -2387,11 +2406,57 @@ pub fn completion_with(
     offset: TextSize,
     installed: &mut dyn Installed,
 ) -> Option<CompletionResult> {
-    let (context, query) = completion_context(file.text(db), offset)?;
+    let (_, query) = completion_context(file.text(db), offset)?;
     let root = semantics::parse(db, file).syntax_node();
-    if annotation_at(&root, offset).is_some() || at_inline_type_start(&root, offset) {
+    if annotation_at(&root, offset).is_some() {
         return annotation_completion(db, files, file, &query);
     }
+    match inline_type_start(&root, offset) {
+        Some(InlineTypeStart::Annotation) => {
+            return annotation_completion(db, files, file, &query);
+        }
+        Some(InlineTypeStart::Operand) => {
+            let types = annotation_completion(db, files, file, &query);
+            if query.is_empty() {
+                return types;
+            }
+            let values = value_completion(db, files, file, offset, installed);
+            return types_before_values(types, values);
+        }
+        None => {}
+    }
+    value_completion(db, files, file, offset, installed)
+}
+
+/// The types a word may name, then the values it may name.
+fn types_before_values(
+    types: Option<CompletionResult>,
+    values: Option<CompletionResult>,
+) -> Option<CompletionResult> {
+    let (mut result, values) = match (types, values) {
+        (Some(types), Some(values)) => (types, values),
+        (types, values) => return types.or(values),
+    };
+    let labels: HashSet<String> = result.items.iter().map(|item| item.label.clone()).collect();
+    result.is_incomplete |= values.is_incomplete;
+    result.items.extend(
+        values
+            .items
+            .into_iter()
+            .filter(|item| !labels.contains(&item.label)),
+    );
+    Some(result)
+}
+
+fn value_completion(
+    db: &dyn Db,
+    files: ProjectFiles,
+    file: SourceFile,
+    offset: TextSize,
+    installed: &mut dyn Installed,
+) -> Option<CompletionResult> {
+    let (context, query) = completion_context(file.text(db), offset)?;
+    let root = semantics::parse(db, file).syntax_node();
     // R value names never resolve inside string content; only record-field subscripts complete
     // there. A string still being typed (`x[["al`) ends at its line break, so the cursor at its
     // end is inside it.
@@ -4825,47 +4890,46 @@ fn is_type_region(node: &SyntaxNode) -> bool {
     node.kind() == ANNOTATION || is_inline_annotation(node)
 }
 
-/// Whether `offset` is where a type is being typed inline: right after a parameter's or a
+enum InlineTypeStart {
+    Annotation,
+    /// `count: word` at the start of a statement, which is R's `:` operator until a type and an
+    /// assignment follow, so the word may be a type or a value.
+    Operand,
+}
+
+/// How a type is being typed inline at `offset`, if one is: right after a parameter's or a
 /// binding's `:`, or a function's `->`, before any type exists to form a region.
-fn at_inline_type_start(root: &SyntaxNode, offset: TextSize) -> bool {
-    let Some(mut token) = root.token_at_offset(offset).left_biased() else {
-        return false;
-    };
+fn inline_type_start(root: &SyntaxNode, offset: TextSize) -> Option<InlineTypeStart> {
+    let mut token = root.token_at_offset(offset).left_biased()?;
     // Step back over the word being typed and the spacing before it.
     let word = token.kind() == IDENT;
     if word {
-        let Some(previous) = token.prev_token() else {
-            return false;
-        };
-        token = previous;
+        token = token.prev_token()?;
     }
     let spaced = token.kind() == WHITESPACE;
     if spaced {
-        let Some(previous) = token.prev_token() else {
-            return false;
-        };
-        token = previous;
+        token = token.prev_token()?;
     }
     if let Some(region) = token.parent_ancestors().find(is_inline_annotation) {
         // A word after a function's complete return type starts the body.
-        return !(word
+        let starts_body = word
             && spaced
             && region.kind() == RETURN_TYPE
             && !matches!(
                 token.kind(),
                 MINUS_GREATER | PIPE | COMMA | COLON | EQ | LESS | L_PAREN | L_BRACKET | L_BRACE
-            ));
+            );
+        return (!starts_body).then_some(InlineTypeStart::Annotation);
     }
-    // `count: ` at the start of a statement still reads as R's `:` until a type and an
-    // assignment follow.
-    token.kind() == COLON
+    let operand = token.kind() == COLON
         && token.parent().is_some_and(|parent| {
             parent.kind() == BINARY_EXPR
                 && parent.first_child().is_some_and(|lhs| lhs.kind() == NAME)
                 && parent
                     .parent()
                     .is_some_and(|statement| matches!(statement.kind(), SOURCE_FILE | BRACE_EXPR))
-        })
+        });
+    operand.then_some(InlineTypeStart::Operand)
 }
 
 fn child_node(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {

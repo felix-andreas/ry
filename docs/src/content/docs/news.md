@@ -129,6 +129,11 @@ With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
 - **An inferred annotation writes a parameter name in backticks where R needs them.** For
   ``function(`my value`) ...`` the editor and `ry check --annotate` wrote `[my value]: T`, which does
   not parse.
+- **Names in a block that another function evaluates hover as themselves.** Where
+  a function runs the block `{ helper <- function(x) x }` with `eval()`, `helper` and `x` showed the
+  type of the whole block.
+- **Completion after `name: ` at the start of a statement offers types first, then values**, because
+  R reads that `:` as its own operator until an assignment follows.
 - **A lint you fixed disappears in Zed.** An editor that asks the server for diagnostics kept the
   first ones it was sent on screen after the code was corrected.
 

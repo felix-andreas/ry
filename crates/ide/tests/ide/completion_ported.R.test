@@ -196,7 +196,7 @@ definition: installed al from base, stats, utils, methods, graphics, grDevices, 
 references: none
 rename: none
 signature: none
-completion: none
+completion (21): alarm, alias, alist, all, all.equal, all.equal.character, all.equal.default, all.equal.environment
 
 #---- case_insensitive_prefix
 MyValue <- 1L

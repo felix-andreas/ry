@@ -148,7 +148,8 @@ encapsulate({
   user <- function(x) helper(x$0, NULL)
 })
 #++++
-hover 64..162: Any
+hover 151..152: x: Unknown
+hover-definition: local 141..142
 definition 141..142
 references: 141..142*, 151..152
 rename: 2 edit(s)

@@ -80,7 +80,7 @@ definition: installed Mo from base, stats, utils, methods, graphics, grDevices, 
 references: none
 rename: none
 signature: none
-completion (1): Money
+completion (2): Money, Mod
 
 #---- completion_after_the_return_arrow
 #: @type Money {double}
