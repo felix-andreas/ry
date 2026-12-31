@@ -1476,3 +1476,18 @@ references: none
 rename: none
 signature: none
 completion (1): amount_due
+
+#---- an_annotation_right_after_the_typed_name_leaves_it_a_value
+total_due <- 1
+total_du$0#: integer
+#++++
+hover 15..23: total_du
+hover-definition: installed total_du from base, stats, utils, methods, graphics, grDevices, datasets
+definition: installed total_du from base, stats, utils, methods, graphics, grDevices, datasets
+references: none
+rename: none
+signature: none
+action: Add inferred type annotations for the whole file
+  edit 9..9 -> ": double"
+completion (1): total_due
+hint @9: double

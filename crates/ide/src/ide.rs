@@ -2408,7 +2408,8 @@ pub fn completion_with(
 ) -> Option<CompletionResult> {
     let (_, query) = completion_context(file.text(db), offset)?;
     let root = semantics::parse(db, file).syntax_node();
-    if annotation_at(&root, offset).is_some() {
+    // A word the annotation follows with no space, as in `total#: double`, is no part of it.
+    if annotation_at(&root, offset).is_some_and(|region| region.text_range().start() < offset) {
         return annotation_completion(db, files, file, &query);
     }
     match inline_type_start(&root, offset) {
@@ -5031,7 +5032,7 @@ fn annotation_definition_hover(db: &dyn Db, file: SourceFile, offset: TextSize) 
                 return None;
             }
             let name = child_node(&directive, NAME)?.text().to_string();
-            Some(annotation_type_hover(
+            let hover = annotation_type_hover(
                 db,
                 file,
                 &AnnotationTypeCursor {
@@ -5039,7 +5040,12 @@ fn annotation_definition_hover(db: &dyn Db, file: SourceFile, offset: TextSize) 
                     range,
                     navigable: true,
                 },
-            ))
+            );
+            // The cursor is on the declaration, not on a name that leads to one.
+            Some(Hover {
+                definition: None,
+                ..hover
+            })
         })
 }
 
@@ -5059,8 +5065,10 @@ fn type_name_occurrences(db: &dyn Db, files: ProjectFiles, name: &str) -> Vec<Oc
             let shadowed = binder_names(&annotation)
                 .iter()
                 .any(|binder| binder == name);
+            // Inside code a definition is an error and declares nothing.
+            let top_level = annotation.parent().as_ref() == Some(&root);
             for node in annotation.descendants() {
-                let is_declaration = match node.kind() {
+                let defines = match node.kind() {
                     TYPE_REF => false,
                     NAME => match node.parent() {
                         Some(parent) if parent.kind() == TYPE_APPLY => false,
@@ -5078,13 +5086,13 @@ fn type_name_occurrences(db: &dyn Db, files: ProjectFiles, name: &str) -> Vec<Oc
                 let Some(token) = child_token(&node, IDENT) else {
                     continue;
                 };
-                if token.text() != name || (shadowed && !is_declaration) {
+                if token.text() != name || (shadowed && !defines) {
                     continue;
                 }
                 result.push(Occurrence {
                     file,
                     range: token.text_range(),
-                    is_declaration,
+                    is_declaration: defines && top_level,
                 });
             }
         }

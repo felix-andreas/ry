@@ -64,6 +64,8 @@ const REGRESSIONS: &[&str] = &[
     "f <- function(`my value` = 1, `if`, `a\\\\b`, `c\\`d`, `e\\nf` = 2) `if`\n",
     "f <- function(x) list(`c\\`d` = x, `e\\nf` = x)\n",
     "f <- function(x) x{+ 2.5\n",
+    "total <- 1\ntotal#: integer |\nb <- 2\n",
+    "sort(1L, decreasing = TRUE #: @alias Result<T> {:Good(T) | :Bad}\n)\n",
 ];
 
 fn package(source: &str) -> Vec<Project> {
