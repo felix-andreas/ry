@@ -1320,7 +1320,10 @@ fn check_navigation(root: &SyntaxNode, input: &str) {
         assert_eq!(enclosed, expected, "enclosure diverged for input {input:?}");
     }
     for node in &descendants {
-        let first = descendants
+        // A walk in preorder meets nodes in the order of their starts.
+        let start = node.text_range().start();
+        let from = descendants.partition_point(|other| other.text_range().start() < start);
+        let first = descendants[from..]
             .iter()
             .find(|other| other.kind() == node.kind() && other.text_range() == node.text_range());
         assert_eq!(
@@ -1361,13 +1364,30 @@ fn check_navigation(root: &SyntaxNode, input: &str) {
             assert_eq!(found, expected, "node search diverged for input {input:?}");
         }
     }
+    // Offsets ascend, so one cursor over the tokens in order finds those that touch each.
+    let tokens: Vec<crate::SyntaxToken> = elements
+        .into_iter()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|token| !token.text_range().is_empty())
+        .collect();
+    let mut first = 0;
     let end = u32::from(root.text_range().end());
     for offset in 0..=end {
         let offset = crate::TextSize::from(offset);
+        while tokens
+            .get(first)
+            .is_some_and(|token| token.text_range().end() < offset)
+        {
+            first += 1;
+        }
+        let touching: Vec<_> = tokens[first..]
+            .iter()
+            .take_while(|token| token.text_range().start() <= offset)
+            .cloned()
+            .collect();
         let fast: Vec<_> = root.token_at_offset(offset).collect();
         assert_eq!(
-            fast,
-            nested_token_at_offset(&NodeOrToken::Node(root.clone()), offset),
+            fast, touching,
             "token_at_offset at {offset:?} diverged for input {input:?}"
         );
     }
@@ -1455,26 +1475,6 @@ fn nested_next_token(token: &crate::SyntaxToken) -> Option<crate::SyntaxToken> {
             .find_map(|ancestor| ancestor.next_sibling_or_token())
             .and_then(first_token),
     }
-}
-
-fn nested_token_at_offset(
-    element: &crate::SyntaxElement,
-    offset: crate::TextSize,
-) -> Vec<crate::SyntaxToken> {
-    let node = match element {
-        NodeOrToken::Token(token) => return vec![token.clone()],
-        NodeOrToken::Node(node) => node,
-    };
-    if node.text_range().is_empty() {
-        return Vec::new();
-    }
-    node.children_with_tokens()
-        .filter(|child| {
-            let range = child.text_range();
-            !range.is_empty() && range.start() <= offset && offset <= range.end()
-        })
-        .flat_map(|child| nested_token_at_offset(&child, offset))
-        .collect()
 }
 
 /// What [`generate_project`] knows about the program so far.

@@ -53,7 +53,10 @@ pub(crate) fn validate(tree: &Tree, errors: &mut Vec<SyntaxError>) {
                     }
                     Some(argument)
                         if argument.kind() == ARGUMENT
-                            && argument.child_nodes().next() == Some(parent)
+                            && argument
+                                .child_nodes()
+                                .find(|child| !child.kind().is_erased())
+                                == Some(parent)
                             && argument.child_tokens().any(|token| token.kind() == EQ) =>
                     {
                         "an argument's name cannot be empty: name the argument, or drop the empty string and its `=`"
