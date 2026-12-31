@@ -3,71 +3,134 @@ title: News
 description: Release announcements and project news
 ---
 
-## Unreleased
+## ry 0.5.2
 
-- **A base function shows GNU R's body, and its saved copy runs in GNU R.** `saveRDS(isTRUE, "f.rds")`
-  wrote ry's native fast path into the file, so GNU R stopped with "there is no .Internal function
-  'ryIsTrue'", and `body(`%in%`)` showed it. The fast paths live outside the function. Editing or
-  copying such a function gives a function that runs the code it shows.
-- **`stl()` agrees with GNU R to the last digit.** `robust = TRUE` gave components that differed in
-  the fourth digit: GNU R's weights rest on a partial sort that does not always place the true
-  median, and ry follows its steps.
-- **Corrected values.** `as.character()` of a `POSIXlt` keeps fractional seconds in full,
-  `rchisq(n, Inf, ncp = 1)` is `Inf`, `max(c(9, 10), "1")` is `"10"`, `isIncomplete()` is `TRUE` for
-  an output text connection without a final newline, and `match()` with an empty table,
-  `print(max =)`, `iconv(sub = "Unicode")`, `asS4(complete = 2)` and the column names of
-  `cbind(deparse.level = 2)` follow GNU R.
-- **More of GNU R's errors and warnings.** The base environment is locked (a site profile defines
-  its variables in the global environment). `x["a", exact = TRUE]` on a vector,
-  `D(expression(), "x")`, `dwilcox(1, 3e9, 3)` and `list.files(pattern = NA)` are errors, and
-  `options(check.bounds = TRUE)` warns about an assignment that extends a vector.
-- **`=` and `::` parse only where R's grammar has them.** `if (a = 1) b`, `f(TRUE = 1)`, `f(a + b = 1)`
-  and `a::b::c` are syntax errors.
-- **Functions print and compare as in GNU R.** `typeof()` of `log`, `rep`, `round`, `signif`, `call`,
-  `(` and `browser`, printing a keyword such as `` `if` ``, the line breaks of an `if` inside `stop()`,
-  and `identical(ignore.bytecode = FALSE)`.
-- **`match()` finds dates given as strings.** With `d <- as.Date(c("2024-01-31", "2024-02-01"))`,
-  `"2024-01-31" %in% d` was `FALSE`, `match(d, c("2024-01-31", "2024-02-01"))` was `NA NA` and
-  `factor(d, levels = d)` held two `NA`s. All releases up to 0.5.1 have this bug, and code that looks
-  up, merges or filters dates by strings can have silently lost rows. ry gives GNU R's results.
-- **A bad argument to a stats function no longer ends the session.** `loglin()` with a margin the
-  table does not have, `kmeans()` with no centres and `rwilcox()` with too many ranks aborted the
-  process. They are errors that `tryCatch()` can handle, as in GNU R.
-- **A raw value compared with a logical compares as a logical.** `as.raw(2) == TRUE` was `FALSE` and
-  is `TRUE`, as in GNU R.
-- **`mapply()` and `Map()` pass the function promises.** `substitute()` in the function gives
-  `dots[[2L]][[1L]]`, as in GNU R, instead of the value.
+*Released in December 2026.*
+
+Version 0.5.2 corrects results that ry 0.5.1 gets wrong without an error, above all lookups of dates
+by strings, and agrees with GNU R 4.6.2 in many more places. Small DataFrames, `gc()` and the end of
+a session are faster, and the style lints are opt-in. Every figure was reported by the change that
+introduced it; none was re-measured for these notes.
+
+### Highlights
+
+- **Upgrade if your code looks up, merges or filters dates by strings.** All releases up to 0.5.1
+  fail to match a date with a string and say nothing, so such code can have silently lost rows. The
+  next section shows the calls.
+- **Small DataFrames take microseconds.** A pipeline that builds a table of 500 rows, filters,
+  groups and sorts it runs 13 times as fast.
+- **Sessions that use lgr end sooner.** On a code base of 9,400 tests the end of the session takes
+  3 s instead of 32.
+- **Bad arguments to several stats functions are errors**, which `tryCatch()` can handle. In 0.5.1
+  they end the process.
+- **Lints report likely bugs by default**, and style and object-system lints are opt-in.
+
+### Wrong results in 0.5.1
+
+With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
+
+| Call | ry 0.5.1 | ry 0.5.2 |
+| --- | --- | --- |
+| `"2024-01-31" %in% d` | `FALSE` | `TRUE` |
+| `match(d, c("2024-01-31", "2024-02-01"))` | `NA NA` | `1 2` |
+| `factor(d, levels = d)` | two `NA`s | both dates |
+| `merge()` of a date column with a string column | no rows | the matching rows |
+| `as.raw(2) == TRUE` | `FALSE` | `TRUE` |
+| `max(c(9, 10), "1")` | `"9"` | `"10"` |
+
+- **Only a direct match of dates with strings changed.** GNU R itself compares a date-time as a
+  number, and so do `union()`, `intersect()`, `setdiff()` and `is.element()` with a date and a
+  string. Such code finds no match in GNU R or in any ry release.
 - **`ifelse()` between two literals keeps the order of a sorted query.**
   `DT[order(-x), .(large = ifelse(x > 3L, 1L, 0L))]` gave the column in the order of the unsorted
   rows. A join on a factor, a string and a comparison (`on = .(f, s, v <= w)`) stopped with "cannot
   cast extension types to String".
-- **Operations on small DataFrames take microseconds.** On 500 rows, a filter, a sort, a join and a
-  grouped sum take 20 to 30 microseconds each, where they took 0.2 to 1 millisecond, and
-  `DataFrame.unique` takes 46 where it took 2,400. A pipeline that builds such a table, filters,
-  groups and sorts it runs 13 times as fast.
-- **Large tables group faster by text and doubles.** Grouping 2 million rows by a text column takes
-  0.08 seconds instead of 0.2 with 200,000 groups, and 0.16 instead of 1.2 when every row is a group
-  of its own.
-- **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
-  takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
-  logger, made the end of a session wait on a full collection each time: 3 s instead of 32 on a code
-  base of 9,400 tests.
+- **`stl()` agrees with GNU R to the last digit.** With `robust = TRUE` its components differed in
+  the fourth digit.
+- **A base function shows GNU R's body, and its saved copy runs in GNU R.**
+  `saveRDS(isTRUE, "f.rds")` wrote ry's native fast path into the file, so GNU R stopped with "there
+  is no .Internal function 'ryIsTrue'", and `` body(`%in%`) `` showed it. Editing or copying such a
+  function gives a function that runs the code it shows.
+
+### Agreement with GNU R 4.6.2
+
+- **Values.** `as.character()` of a `POSIXlt` keeps fractional seconds in full,
+  `rchisq(n, Inf, ncp = 1)` is `Inf`, and `isIncomplete()` is `TRUE` for an output text connection
+  without a final newline. `match()` with an empty table, `print(max =)`, `iconv(sub = "Unicode")`,
+  `asS4(complete = 2)`, the column names of `cbind(deparse.level = 2)` and the width of
+  `sprintf("%5s")` on text that is not valid UTF-8 follow GNU R.
+- **Syntax errors.** `=` and `::` parse only where R's grammar has them, so `if (a = 1) b`,
+  `f(TRUE = 1)`, `f(a + b = 1)` and `a::b::c` are errors, and so is an empty parameter, as in
+  `function(x, ) 1`.
+- **Other errors and warnings.** The base environment is locked, so a site profile defines its
+  variables in the global environment. `x["a", exact = TRUE]` on a vector, `D(expression(), "x")`,
+  `dwilcox(1, 3e9, 3)` and `list.files(pattern = NA)` are errors, and
+  `options(check.bounds = TRUE)` warns about an assignment that extends a vector.
+- **Functions print and compare as in GNU R**: `typeof()` of `log`, `rep`, `round`, `signif`, `call`,
+  `(` and `browser`, printing a keyword such as `` `if` ``, the line breaks of an `if` inside
+  `stop()`, and `identical(ignore.bytecode = FALSE)`.
+- **`mapply()` and `Map()` pass the function promises**, so `substitute()` in the function gives
+  `dots[[2L]][[1L]]` instead of the value.
 - **Finalizers run in GNU R's order**, newest registration first, also those that become ready while
   another one runs and those of the end of the session.
-- **A conversion written inside a call keeps the call native.** `prefix(List.from_r(x), size)` ran
-  `prefix` in the interpreter, 40 times slower than with the list bound to a name first. An argument
-  that R code writes in ry (a call of ry's own functions, a literal or a `match`) is computed at
-  the call, in order, as typed code computes every argument.
+- **`options(error =)` also runs after a syntax error** in the console and in scripts, and the
+  console goes on with the next line.
+
+### Speed
+
+- **DataFrames.** On 500 rows, a filter, a sort, a join and a grouped sum take 20 to 30 microseconds
+  each, where they took 0.2 to 1 millisecond, and `DataFrame.unique` takes 46 where it took 2,400.
+  Grouping 2 million rows by a text column takes 0.08 seconds instead of 0.2 with 200,000 groups,
+  and 0.16 instead of 1.2 when every row is a group of its own.
+- **A repeated `gc()` costs what changed, not what the heap holds.** A second `gc()` on a 59 MB heap
+  takes 0.5 ms instead of 20. Packages that call `gc()` from finalizers, as lgr does for every
+  logger, made the end of a session wait on a full collection each time.
+- **Small functions that call each other compile**, and call each other's machine code directly. Of
+  the application benchmarks, the orders program runs 17% fewer instructions, the expression tree
+  12% and the bond book 10%.
+- **Kernels that had become slower in 0.5.1 are fast again.** On 5,000 elements, `unique()` of
+  strings takes 30% fewer instructions, `which()` 28%, and `%in%` and `format()` of dates 9%.
 - **The Linux release build runs R code faster**, because its profile-guided build trains on a better
   mix of programs. The three benchmark code bases run 3 to 4% faster, the application benchmarks 8%
   and the numeric kernels at the same speed, measured against a build with the 0.5.1 training.
+
+### Robustness
+
+- **A bad argument no longer ends the session.** `loglin()` with a margin the table does not have,
+  `kmeans()` with no centres under Lloyd's or MacQueen's algorithm, `rwilcox()` with too many ranks
+  and `qr.influence()` with fewer residuals than rows aborted the process. They are errors, as in
+  GNU R.
+- **An exact `fisher.test()` that needs more than its workspace is an error**, as in GNU R, instead
+  of a search without end.
+- **renv projects start on Windows.** `file.access()` reported every directory as not executable, so
+  `installed.packages()` found no base packages and renv stopped.
+
+### Typed ry
+
+- **A number bound outside any function keeps R's type unless the file is strict.** One typed
+  function anywhere in a file made `n <- 5` an `I64`, so `seq_len(n)` stopped at run time while
+  `ry check` said nothing. A script that is not strict and relied on this needs an annotation, such
+  as `count: I64 <- 4`, and `ry check` says where. See
+  [the type system reference](/reference/type-system).
+- **A conversion written inside a call keeps the call native.** `prefix(List.from_r(x), size)` ran
+  `prefix` in the interpreter, 40 times slower than with the list bound to a name first. An argument
+  that R code writes in ry (a call of ry's own functions, a literal such as a record, or a `match`)
+  is computed at the call, in order, even when the function never uses it.
+
+### Checker and editor
+
 - **Style and object-system lints are opt-in.** `assignment-operator`, `trailing-comma` and
   `object-system` (S4, R6 and Reference Class definitions) are off by default alongside the other
   style lints (`line-length`, `redundant-return`, `naming-style`, `single-quotes`, `data-table` and
   so on). Eight bug lints stay on by default (`boolean-shorthand`, `equals-na`, `vector-logic`,
   `length-sequence`, `class-equals`, `unreachable-code`, `sprintf-arguments`, `length-test`). Turn
-  any opt-in lint on per project under `[lint]` in `ry.toml` (or `roughly.toml`); `[check]
-  object-systems = false` still makes S4, R6 and Reference Class definitions errors.
+  any opt-in lint on per project under `[lint]` in `ry.toml` (or `roughly.toml`).
+  `[check] object-systems = false` makes S4, R6 and Reference Class definitions errors.
+- **An inferred annotation writes a parameter name in backticks where R needs them.** For
+  ``function(`my value`) ...`` the editor and `ry check --annotate` wrote `[my value]: T`, which does
+  not parse.
+- **A lint you fixed disappears in Zed.** An editor that asks the server for diagnostics kept the
+  first ones it was sent on screen after the code was corrected.
 
 ## ry 0.5.1
 
