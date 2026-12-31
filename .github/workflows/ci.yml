@@ -1,10 +1,11 @@
-# The job runs `just ci` in the flake's `ci` dev shell, which pins everything the tests touch: the
-# Rust toolchain, GNU R 4.6.2 as the oracle recorded it, the compiler, glibc and the locales. To
-# change what CI runs or what it runs on, edit the `ci` recipe in the justfile or the shell in
-# flake.nix, not this file. It runs when started by hand (user decision: the orchestrating agent
-# starts it on main at its hourly check when main has new commits) and inside a release, which calls
-# it, so nothing is published from a commit that fails it. The `stress` job runs `just ci-stress`
-# in the same shell, once per seed.
+# The gate's three jobs run the recipes `ci-lint`, `ci-oracle` and `ci-tests` in the flake's `ci`
+# dev shell, which pins everything the tests touch: the Rust toolchain, GNU R 4.6.2 as the oracle
+# recorded it, the compiler, glibc and the locales. `just ci` runs all three in one go. To change
+# what CI runs or what it runs on, edit those recipes in the justfile or the shell in flake.nix, not
+# this file. It runs when started by hand (user decision: the orchestrating agent starts it on main
+# at its hourly check when main has new commits) and inside a release, which calls it, so nothing is
+# published from a commit that fails it. The `stress` job runs `just ci-stress` in the same shell,
+# once per seed.
 name: CI
 
 on:
@@ -24,10 +25,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Each part's timeout is about twice its usual time with a warm cache: fmt and clippy take about 6
+  # minutes, the oracle's tests about 60 (base R 12, the case comparison 33) and the other tests
+  # about 50 (base R 12).
   gate:
-    name: fmt + clippy + tests
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - recipe: ci-lint
+            name: fmt + clippy
+            timeout: 30
+          - recipe: ci-oracle
+            name: oracle tests
+            timeout: 120
+          - recipe: ci-tests
+            name: workspace tests
+            timeout: 100
     steps:
       # `just unsafe` measures each file's `unsafe` count against the first version of
       # tools/unsafe-baseline.txt, which a shallow checkout does not have.
@@ -50,9 +67,13 @@ jobs:
       # first.
       - name: toolchain on PATH
         run: nix develop .#ci -c bash -c 'dirname "$(command -v cargo)"' >> "$GITHUB_PATH"
+      # The matrix's parts share the job's automatic key, under which only the first part to finish
+      # would save its build and the others would start cold, so each part keys its own.
       - uses: Swatinem/rust-cache@v2
-      - name: just ci
-        run: nix develop .#ci -c just ci
+        with:
+          key: ${{ matrix.recipe }}
+      - name: just ${{ matrix.recipe }}
+        run: nix develop .#ci -c just ${{ matrix.recipe }}
 
   stress:
     name: collection stress, seed ${{ matrix.seed }}
