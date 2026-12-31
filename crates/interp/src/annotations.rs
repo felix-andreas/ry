@@ -178,7 +178,7 @@ pub unsafe fn register_definition(node: &SyntaxNode, formals: Sexp, body: Sexp) 
         return Ok(());
     }
     let check = |ty: &Option<SyntaxNode>| match ty {
-        Some(ty) => (mask_of(ty), ty.text().to_string()),
+        Some(ty) => (mask_of(ty), one_line(ty)),
         None => (0, String::new()),
     };
     let mut slots: Vec<(Mask, String)> = vec![(0, String::new()); FIRST_FORMAL_SLOT];
@@ -218,10 +218,28 @@ pub unsafe fn register_definition(node: &SyntaxNode, formals: Sexp, body: Sexp) 
     let names = values::string_vector(&names)?;
     let binders = signature
         .binders
-        .map_or_else(String::new, |binders| binders.text().to_string());
+        .map_or_else(String::new, |binders| one_line(&binders));
     let binders = values::string_vector(&[binders.as_str()])?;
     let signature = values::list_vector(&[masks, texts, names, body, binders])?;
     register(key, signature)
+}
+
+/// The source of a type on one line without its comments, because it is shown inside a line of
+/// code. No R string holds a NUL, which a type's string literal in a `#:` comment may.
+fn one_line(ty: &SyntaxNode) -> String {
+    let mut line = String::new();
+    let mut blank = false;
+    for token in ty.node_ref().tokens() {
+        if token.kind().is_trivia() || token.kind() == SyntaxKind::ANNOTATION_MARKER {
+            blank = !line.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut blank) {
+            line.push(' ');
+        }
+        line.extend(token.text().chars().filter(|character| *character != '\0'));
+    }
+    line
 }
 
 /// The name of the attribute a serialized typed closure carries its signature under. A closure in

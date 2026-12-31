@@ -24,7 +24,7 @@
 
 use {
     interp::{
-        deparse, lower,
+        deparse, eval, lower,
         testing::{
             check_argument_reference_agreement, check_bytecode_agreement, check_bytecode_program,
             check_code_image_file, check_code_image_load, check_code_image_round_trip,
@@ -85,6 +85,49 @@ fn fuzz_parse_verdict_is_shared() {
         check_parse_verdict(&small_edit(&mut rng, &program, sample));
     });
 }
+
+/// R reads a `#:` comment as a comment wherever it stands, so one between any two tokens of any
+/// construct leaves the verdict and the expression as a plain comment there would.
+#[test]
+fn an_annotation_between_two_tokens_reads_as_a_comment() {
+    const ANNOTATIONS: &[&str] = &[
+        "#: double\n",
+        "#: (double, y: _) -> A | B\n",
+        "#: @trust x: double\n",
+        "#: )}] = _ function\n",
+    ];
+    for program in SEEDS.iter().chain(ANNOTATED_CONSTRUCTS) {
+        let mut start = 0;
+        for token in syntax::lex(program).0 {
+            start += usize::from(token.len);
+            for annotation in ANNOTATIONS {
+                let (before, after) = program.split_at(start);
+                check_parse_verdict(&format!("{before}{annotation}{after}"));
+                check_parse_verdict(&format!("{before}\n{annotation}{after}"));
+            }
+        }
+    }
+}
+
+/// The constructs `SEEDS` leaves out, of R and of ry.
+const ANNOTATED_CONSTRUCTS: &[&str] = &[
+    "f(a = 1, 'b' = x, NULL = , , ...)",
+    "function(a, b = 2, ...) a",
+    "x$a@b$'c'; base::c('d'); base:::`e`",
+    "x[a = 1, , drop = FALSE][[b = 2]][[]]",
+    "-x + !y ~ ~z ? ?w",
+    "x -> y ->> z; a <<- b = c; d := e",
+    "x |> f(y, z = _) |> _$a[[1]] |> g()",
+    "'f<-'(x, value = (1))",
+    "@pure function<T>(x: T, y: double = 1) -> T x",
+    "@pure function(x: double) -> double { x }",
+    "n: I64 <- 5\nxs: List<I64> <- [1, -2]",
+    "type Point = (x: double, y: double)\n@Point(x = 1, y = 2)",
+    "(1L,); (..base, x = 3); (x = 1, y = 2); :Some(1, a); :None",
+    "f\"a{x}b{{c}}{y + 1}\"",
+    "g <- function() { a <- try f(x)$y\n:Ok(a) }",
+    "match (x) {\n  :A(1, y) | :B(..) as b if (b > 1) => 1\n  (x = p, y =, ..) => 2, [a, ..rest] => 3\n  (-1) => 4; (a, _) => 5\n}",
+];
 
 /// Text on which the runtime and the `syntax` crate can come apart: each construct here has a
 /// check of its own on one side.
@@ -156,6 +199,24 @@ const PARSE_VERDICT_REGRESSIONS: &[&str] = &[
     "x |> `\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0if`(a, b)\n",
     "function(`a\0b`, `a\0c`) 1\n",
     "x |> `if\0a`(1)\n",
+    // A `#:` comment inside a named argument and inside a parameter, around its `=`.
+    "f(b = R #: 2, fn(\n)",
+    "f(b #: double\n = #: double\n R)",
+    "function(b #: double\n = #: double\n R #: double\n) b",
+    "~~~~ R/a.\n(pkg::\n#: }\nx <- lis)\n fn(a, b = R#: 2, fn(inte#\0r)/^ ->-.6..6.\n)\n",
+    // A mistake inside a `#:` comment on the right of a pipe, which leaves the pipe to be checked.
+    "x |> f(#: )\n _)",
+    // A `}` inside a `#:` comment does not close an f-string's interpolation.
+    "f\"{x #: }\n}\"",
+    // A `#:` comment between a type's name and its arguments, which an inline type has no place for.
+    "function(v: List #: a\n<I64>) v",
+    // A NUL inside a comment of a parameter's type, and inside a string that is a type.
+    "function(x: list{a: integer, # \0\n  b: double}) x",
+    "#: (x: \"a\0\") -> A\nf <- function(x) x",
+    "function<T # \0\n>(x: T) x",
+    // A lambda's `\\` alone on its line, which only a `{` of R code before it allows.
+    "#: a{\n\\\n(y) y",
+    "{ #: a\n\\\n(y) y }",
 ];
 
 /// Mutated streams of serialized seeds must read or fail with an R error, never panic.
@@ -405,6 +466,34 @@ fn deparse_round_trips_lowered_seeds() {
                     deparse::deparse_lines(again, 60, deparse::options::KEEP_INTEGER).join("\n");
                 assert_eq!(text, text_again, "{seed}: deparse is not stable");
             }
+        }
+    });
+}
+
+/// A typed closure without its source prints its types inside one line of code, where a comment
+/// would hide the rest of the line.
+#[test]
+fn a_typed_closure_prints_its_types_without_their_comments() {
+    let cases = [
+        (
+            "function<T # item\n>(x: list{a: integer, # first\n  b: T}) -> T x",
+            "function<T > (x: list{a: integer, b: T}) -> T ",
+        ),
+        (
+            "#: fn(x: list{a: integer,\n#: b: double}) -> double\nf <- function(x) x",
+            "function (x: list{a: integer, b: double}) -> double ",
+        ),
+    ];
+    with_interpreter(|| {
+        for (text, expected) in cases {
+            // SAFETY: the interpreter is installed, and every handle comes from its heap.
+            let lines = unsafe {
+                let closure = lower::parse_text(text, "<test>")
+                    .and_then(|parsed| eval::eval(parsed.element(0), values::global_env()))
+                    .unwrap_or_else(|failure| panic!("{text:?} failed: {failure:?}"));
+                deparse::deparse_lines(closure, 80, deparse::options::TYPED_SIGNATURES)
+            };
+            assert_eq!(lines, [expected, "x"]);
         }
     });
 }

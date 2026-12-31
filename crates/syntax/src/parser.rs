@@ -774,20 +774,13 @@ impl Parser<'_> {
     fn ann_constraint_ahead(&self, end: usize) -> bool {
         let mut pos = self.pos;
         loop {
-            let next = if self.inline_type {
-                self.peek_significant(pos + 1, !self.inline_newlines_significant())
-            } else {
-                (pos + 1..end).find_map(|at| match self.kind_at(at) {
-                    Some(WHITESPACE | COMMENT | ANNOTATION_MARKER) | None => None,
-                    Some(kind) => Some((kind, at)),
-                })
-            };
-            match next {
-                Some((IDENT, at)) if at < end => pos = at,
+            let across_newlines = self.inline_type && self.ann_crosses_lines();
+            match self.ann_peek(pos + 1, end, across_newlines) {
+                Some((IDENT, at)) => pos = at,
                 // A line break ends a `#:` constraint: `@forall T: numeric` is often the last
                 // thing on its line, and the next line's tag is no type.
                 Some((COMMA | GREATER | NEWLINE, _)) | None => return true,
-                Some((_, at)) => return at >= end,
+                Some(_) => return false,
             }
         }
     }
@@ -934,9 +927,9 @@ impl Parser<'_> {
                         self.ann_function_type(end);
                     }
                     _ if self
-                        .peek_significant(self.pos + 1, true)
+                        .ann_peek(self.pos + 1, end, self.ann_crosses_lines())
                         .is_some_and(|(kind, at)| {
-                            kind == L_BRACKET && !self.ann_bracket_is_suffix(at)
+                            kind == L_BRACKET && !self.ann_bracket_is_suffix(at, end)
                         }) =>
                     {
                         let name = self.token_str(self.pos).to_owned();
@@ -990,7 +983,7 @@ impl Parser<'_> {
             if !self.ann_at(L_BRACKET, end) {
                 break;
             }
-            if !self.ann_bracket_is_suffix(self.pos) {
+            if !self.ann_bracket_is_suffix(self.pos, end) {
                 break;
             }
             self.start_at(checkpoint, TYPE_VECTOR);
@@ -1008,13 +1001,13 @@ impl Parser<'_> {
     }
 
     /// Whether the `[` at `bracket` opens a vector suffix, `T[]` or `T[named]`.
-    fn ann_bracket_is_suffix(&self, bracket: usize) -> bool {
-        match self.peek_significant(bracket + 1, true) {
+    fn ann_bracket_is_suffix(&self, bracket: usize, end: usize) -> bool {
+        match self.ann_peek(bracket + 1, end, true) {
             Some((R_BRACKET, _)) => true,
             Some((IDENT, ident_pos)) => {
                 self.token_str(ident_pos) == "named"
                     && matches!(
-                        self.peek_significant(ident_pos + 1, true),
+                        self.ann_peek(ident_pos + 1, end, true),
                         Some((R_BRACKET, _))
                     )
             }
@@ -1022,7 +1015,6 @@ impl Parser<'_> {
         }
     }
 
-    /// The token right after the current one, with no trivia between.
     /// Nothing but trivia stands before the current token on its line.
     fn at_line_start(&self) -> bool {
         self.tokens[..self.pos]
@@ -1032,20 +1024,60 @@ impl Parser<'_> {
             .is_none_or(|token| matches!(token.kind, NEWLINE | SEMICOLON))
     }
 
+    /// Nothing but trivia, `;` and `#:` comments stands between a `{` and the current token.
+    fn right_after_open_brace(&self) -> bool {
+        let mut crossed_line = false;
+        let mut found = None;
+        for token in self.tokens[..self.pos].iter().rev() {
+            match token.kind {
+                NEWLINE if found.is_some() => break,
+                NEWLINE => crossed_line = true,
+                // What stood after the marker is a comment's text.
+                ANNOTATION_MARKER => found = None,
+                WHITESPACE | COMMENT | SEMICOLON => {}
+                kind => {
+                    found = found.or(Some(kind));
+                    if !crossed_line {
+                        break;
+                    }
+                }
+            }
+        }
+        found == Some(L_BRACE)
+    }
+
+    /// The token right after the current one, with no trivia between.
     fn next_token_is(&self, kind: SyntaxKind) -> bool {
         self.kind_at(self.pos + 1) == Some(kind)
     }
 
     fn ann_next_significant(&self, end: usize) -> Option<SyntaxKind> {
-        if self.inline_type {
-            let across_newlines = !self.inline_newlines_significant();
-            let (kind, pos) = self.peek_significant(self.pos + 1, across_newlines)?;
-            return (pos < end).then_some(kind);
+        self.ann_peek(self.pos + 1, end, self.ann_crosses_lines())
+            .map(|(kind, _)| kind)
+    }
+
+    /// Whether [`Parser::ann_trivia`] skips a line break here.
+    fn ann_crosses_lines(&self) -> bool {
+        !self.inline_type || !self.inline_newlines_significant()
+    }
+
+    /// The first token at or after `pos` that [`Parser::ann_trivia`] stops on. Inside a `#:`
+    /// region a later line's marker is trivia, while an inline type has no place for a `#:`.
+    fn ann_peek(
+        &self,
+        mut pos: usize,
+        end: usize,
+        across_newlines: bool,
+    ) -> Option<(SyntaxKind, usize)> {
+        while pos < end {
+            match self.kind_at(pos)? {
+                WHITESPACE | COMMENT => pos += 1,
+                NEWLINE if across_newlines => pos += 1,
+                ANNOTATION_MARKER if !self.inline_type => pos += 1,
+                kind => return Some((kind, pos)),
+            }
         }
-        // Inside a `#:` region a later line's marker is trivia, not a new region.
-        (self.pos + 1..end)
-            .filter_map(|pos| self.kind_at(pos))
-            .find(|kind| !matches!(kind, WHITESPACE | COMMENT | NEWLINE | ANNOTATION_MARKER))
+        None
     }
 
     fn ann_type_arg_list(&mut self, end: usize) {
@@ -1392,13 +1424,7 @@ impl Parser<'_> {
 
             // GNU R's lexer skips the line break after a lambda's `\` only where it skips one
             // before it, which at a statement start is right after `{`.
-            if self.at(BACKSLASH)
-                && self.tokens[..self.pos]
-                    .iter()
-                    .rev()
-                    .find(|token| !matches!(token.kind, WHITESPACE | COMMENT | NEWLINE | SEMICOLON))
-                    .is_none_or(|token| token.kind != L_BRACE)
-            {
+            if self.at(BACKSLASH) && !self.right_after_open_brace() {
                 self.lambda_on_one_line = Some(self.pos);
             }
             let statement_start = self.pos;

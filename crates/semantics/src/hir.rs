@@ -2513,6 +2513,7 @@ fn count_placeholders(node: NodeRef<'_>) -> usize {
     node.children()
         .map(|child| match child {
             ElementRef::Token(token) => usize::from(token.kind() == SyntaxKind::UNDERSCORE),
+            ElementRef::Node(child) if child.kind().is_erased() => 0,
             ElementRef::Node(child) => count_placeholders(child),
         })
         .sum()

@@ -107,6 +107,8 @@ With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
 
 ### Typed ry
 
+- **A `#:` comment after a named argument does not stop the script.** `f(b = 2 #: double` with the
+  closing `)` on the next line was the error "cannot lower type annotation" at run time.
 - **A number bound outside any function keeps R's type unless the file is strict.** One typed
   function anywhere in a file made `n <- 5` an `I64`, so `seq_len(n)` stopped at run time while
   `ry check` said nothing. A script that is not strict and relied on this needs an annotation, such

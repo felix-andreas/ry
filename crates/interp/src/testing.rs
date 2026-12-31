@@ -15,7 +15,7 @@ use {
         object::{CARD_ELEMENTS, LARGEST_SMALL_BYTES, Sexp, SexpType, VECTOR_DATA_OFFSET},
     },
     std::sync::{Mutex, Once},
-    syntax::testing::Entropy,
+    syntax::{SyntaxKind, testing::Entropy},
 };
 
 /// Runs `body` with the interpreter installed. The interpreter is single-threaded, so callers on
@@ -39,7 +39,8 @@ pub fn with_interpreter<T>(body: impl FnOnce() -> T) -> T {
 /// Lowering any text must not panic: it either fails with a parse error or produces expressions,
 /// and every expression it produces must deparse without panicking.
 pub fn check_lowering_input(text: &str) {
-    refusal(text);
+    // A refusal is an answer too: the property is that neither the parse nor the deparse panics.
+    drop(reading(text));
 }
 
 /// `ry check` and the runtime give one verdict on a text: the runtime refuses to parse it exactly
@@ -48,7 +49,8 @@ pub fn check_lowering_input(text: &str) {
 /// clean and the runtime stops on.
 ///
 /// The same text with `#: ` before every line is all comments to R, so the runtime must parse it
-/// whatever the lines hold.
+/// whatever the lines hold. And a `#:` comment inside code is a comment to R, so a text means the
+/// same with each `#:` spelled `# `. Only an inline type, which is no R, has no place for a `#:`.
 ///
 /// A text that holds a stand-in for a byte outside UTF-8 is exempt: only the runtime reads such
 /// bytes, and it refuses them where GNU R's lexer does.
@@ -70,45 +72,90 @@ pub fn check_parse_verdict(text: &str) {
             .iter()
             .find(|error| !error.in_annotation)
             .map(|error| error.message.clone());
-        match (&diagnosed, &refusal(text)) {
-            (None, Some(refused)) => {
+        let reading = reading(text);
+        match (&diagnosed, &reading) {
+            (None, Err(refused)) => {
                 panic!("the syntax crate accepts {text:?} and the runtime refuses it: {refused}")
             }
-            (Some(diagnosed), None) => {
+            (Some(diagnosed), Ok(_)) => {
                 panic!("the runtime parses {text:?} and the syntax crate reports: {diagnosed}")
             }
-            (Some(diagnosed), Some(_)) if is_comments => {
+            (Some(diagnosed), Err(_)) if is_comments => {
                 panic!("{text:?} is all comments to R and is refused: {diagnosed}")
             }
             _ => {}
         }
+        if !is_comments && let Some(plain) = with_plain_comments(text) {
+            match (&reading, &self::reading(&plain)) {
+                (Ok(annotated), Ok(commented)) => assert_eq!(
+                    annotated, commented,
+                    "a `#:` comment changes what the runtime reads in {text:?}"
+                ),
+                (Ok(_), Err(refused)) => {
+                    panic!(
+                        "the runtime parses {text:?} and refuses it with plain comments: {refused}"
+                    )
+                }
+                (Err(refused), Ok(_)) if !has_inline_types(&plain) => {
+                    panic!(
+                        "the runtime parses {plain:?} and refuses it with `#:` comments: {refused}"
+                    )
+                }
+                (Err(_), _) => {}
+            }
+        }
     }
 }
 
-/// The runtime's reason to refuse `text`, or `None` once it has parsed the text and deparsed
-/// every expression.
-fn refusal(text: &str) -> Option<String> {
+/// Whether `text`, which has no `#:` comment, holds a type written inline.
+fn has_inline_types(text: &str) -> bool {
+    syntax::parse(text)
+        .syntax_node()
+        .node_ref()
+        .any_kind(SyntaxKind::is_erased)
+}
+
+/// `text` with every `#:` that starts an annotation spelled `# `, or `None` when it has none.
+fn with_plain_comments(text: &str) -> Option<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut annotated = false;
+    for token in syntax::lex(text).0 {
+        let end = start + usize::from(token.len);
+        if token.kind == SyntaxKind::ANNOTATION_MARKER {
+            annotated = true;
+            plain.push_str("# ");
+        } else {
+            plain.push_str(&text[start..end]);
+        }
+        start = end;
+    }
+    annotated.then_some(plain)
+}
+
+/// The deparsed lines of every expression the runtime reads in `text`, or its reason to refuse
+/// the text.
+fn reading(text: &str) -> Result<Vec<String>, String> {
     with_interpreter(|| {
         let mark = crate::heap().handle_mark();
         // SAFETY: the interpreter is installed.
-        let refused = unsafe {
+        let reading = unsafe {
             match lower::parse_text(text, "<fuzz>") {
-                Ok(expressions) => {
-                    for index in 0..values::length(expressions) {
+                Ok(expressions) => Ok((0..values::length(expressions))
+                    .flat_map(|index| {
                         deparse::deparse_lines(
                             expressions.element(index),
                             60,
                             deparse::options::KEEP_INTEGER,
-                        );
-                    }
-                    None
-                }
-                Err(Unwind::Error(error)) => Some(error.message),
-                Err(other) => Some(format!("{other:?}")),
+                        )
+                    })
+                    .collect()),
+                Err(Unwind::Error(error)) => Err(error.message),
+                Err(other) => Err(format!("{other:?}")),
             }
         };
         crate::heap().release_handles(mark);
-        refused
+        reading
     })
 }
 

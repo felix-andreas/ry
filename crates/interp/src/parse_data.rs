@@ -17,7 +17,7 @@
 
 use {
     crate::{
-        lower::{SourceMap, position_near, trailing_columns},
+        lower::{SourceMap, position_near, significant_elements, trailing_columns},
         unwind::R,
         values::{self, symbols},
     },
@@ -1012,15 +1012,6 @@ fn push_comment(lexemes: &mut Vec<Lexeme<'_>>, text: &str, start: usize, end: us
 /// The child nodes of `node` that are R code, without annotations.
 fn expression_children<'a>(node: NodeRef<'a>) -> impl Iterator<Item = NodeRef<'a>> + use<'a> {
     node.child_nodes().filter(|child| !child.kind().is_erased())
-}
-
-/// The children of `node` that are R code: tokens other than trivia, and nodes other than
-/// annotations.
-fn significant_elements<'a>(node: NodeRef<'a>) -> impl Iterator<Item = ElementRef<'a>> + use<'a> {
-    node.children().filter(|element| match element {
-        NodeOrToken::Node(child) => !child.kind().is_erased(),
-        NodeOrToken::Token(token) => !token.kind().is_trivia(),
-    })
 }
 
 fn first_token(node: NodeRef<'_>) -> Option<TokenRef<'_>> {

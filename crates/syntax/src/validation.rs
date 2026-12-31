@@ -86,7 +86,7 @@ pub(crate) fn validate(tree: &Tree, errors: &mut Vec<SyntaxError>) {
         };
         // A right side that did not parse has its own report, and its tree is not the call R
         // would have built.
-        let checked = if right.any_kind(|kind| kind == ERROR) {
+        let checked = if holds_error(right) {
             Err(None)
         } else {
             pipe_target(right, &placeholders)
@@ -153,6 +153,16 @@ pub fn pipe_placeholder(right: NodeRef<'_>) -> Option<NodeRef<'_>> {
         .iter()
         .find(|argument| argument.value.is_some_and(is_placeholder))?;
     first.value.filter(|_| first.named)
+}
+
+/// Whether some code under `node` did not parse. A mistake inside a `#:` comment is none, because
+/// R reads past it.
+fn holds_error(node: NodeRef<'_>) -> bool {
+    node.descendants_of_kind(|kind| kind == ERROR).any(|error| {
+        !std::iter::successors(error.parent(), |ancestor| ancestor.parent())
+            .take_while(|ancestor| *ancestor != node)
+            .any(|ancestor| ancestor.kind() == ANNOTATION)
+    })
 }
 
 /// Checks the right side of one pipe the way R's grammar action does, in R's order, and

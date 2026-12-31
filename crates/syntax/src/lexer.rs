@@ -34,7 +34,10 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<SyntaxError>) {
             Some(&Mode::FormatText { quote, .. }) => lexer.format_text(quote),
             _ => {
                 let kind = lexer.next_token();
-                lexer.track_interpolation_brace(kind);
+                // A brace in a `#:` comment is a comment's text, which closes nothing.
+                if !lexer.in_annotation {
+                    lexer.track_interpolation_brace(kind);
+                }
                 kind
             }
         };

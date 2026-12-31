@@ -109,3 +109,33 @@ error: expected a statement, found `@`
  --> 2:1
   | @slot
   | ^
+
+#==== hash_colon_beside_inline_types
+#---- comment_before_type_arguments
+f <- function(x: List #: a
+<I64>) x
+#++++
+error: expected `,` or `)` in the parameter list, found `<`
+ --> 2:1
+  | <I64>) x
+  | ^
+
+#---- brace_in_a_comment_above_a_lambda
+#: list{a: integer} {
+\
+(y) y
+#++++
+error: expected a type, found `{`
+ --> 1:21
+  | #: list{a: integer} {
+  |                     ^
+error: expected `(` on the same line as `\`: R does not continue a lambda that starts a statement across a line break
+ --> 2:1
+  | \
+  | ^
+
+#---- type_definition_before_an_array_literal
+type A = double
+[1, 2]
+#++++
+no errors

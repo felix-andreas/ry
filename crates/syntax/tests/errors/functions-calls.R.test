@@ -341,6 +341,19 @@ error: the pipe placeholder `_` must be passed as a named argument, as in `f(dat
   | x |> f(1, _)
   |           ^
 
+#---- pipe_placeholder_without_a_name_beside_a_malformed_annotation
+x |> f( #: )
+  _)
+#++++
+error: expected a type, found `)`
+ --> 1:12
+  | x |> f( #: )
+  |            ^
+error: the pipe placeholder `_` must be passed as a named argument, as in `f(data = _)`
+ --> 2:3
+  |   _)
+  |   ^
+
 #---- pipe_placeholder_twice
 x |> f(a = _, b = _)
 #++++

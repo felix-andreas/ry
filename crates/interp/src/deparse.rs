@@ -687,7 +687,7 @@ impl Deparser {
         self.print("function");
         if let Some(signature) = signature {
             let binders = values::string_elt(signature.element(BINDERS), 0);
-            self.print(&annotation_line(binders.bytes()));
+            self.print(&String::from_utf8_lossy(binders.bytes()));
         }
         self.print(" (");
         self.formal_types = types;
@@ -697,7 +697,7 @@ impl Deparser {
             let result = values::string_elt(types, RETURN_SLOT);
             if !result.bytes().is_empty() {
                 self.print(" -> ");
-                self.print(&annotation_line(result.bytes()));
+                self.print(&String::from_utf8_lossy(result.bytes()));
             }
         }
         self.print(" ");
@@ -741,7 +741,7 @@ impl Deparser {
                         let text = values::string_elt(types, position + FIRST_FORMAL_SLOT);
                         if !text.bytes().is_empty() {
                             self.print(": ");
-                            self.print(&annotation_line(text.bytes()));
+                            self.print(&String::from_utf8_lossy(text.bytes()));
                         }
                     }
                     if list.car() != values::missing_arg() {
@@ -2187,18 +2187,4 @@ unsafe fn do_dput(call: &Call<'_>) -> R<Sexp> {
     text.push('\n');
     crate::connections::write_text(file, &text)?;
     Ok(object)
-}
-
-/// An annotation's source text on one line, because a type written across lines would
-/// otherwise break the line it prints on.
-fn annotation_line(text: &[u8]) -> String {
-    let text = String::from_utf8_lossy(text);
-    let mut line = String::with_capacity(text.len());
-    for word in text.split_whitespace() {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-    }
-    line
 }

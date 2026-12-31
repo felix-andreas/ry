@@ -1721,6 +1721,17 @@ fn expression_children(node: NodeRef<'_>) -> SmallVec<[NodeRef<'_>; 4]> {
         .collect()
 }
 
+/// The children of a node that are R code: tokens other than trivia, and nodes other than
+/// annotations.
+pub(crate) fn significant_elements<'a>(
+    node: NodeRef<'a>,
+) -> impl Iterator<Item = ElementRef<'a>> + use<'a> {
+    node.children().filter(|element| match element {
+        NodeOrToken::Node(child) => !child.kind().is_erased(),
+        NodeOrToken::Token(token) => !token.kind().is_trivia(),
+    })
+}
+
 fn significant_tokens(node: NodeRef<'_>) -> impl DoubleEndedIterator<Item = TokenRef<'_>> {
     node.child_tokens()
         .filter(|token| !token.kind().is_trivia())
@@ -2374,7 +2385,7 @@ unsafe fn argument_list(node: NodeRef<'_>, context: Lowering<'_>, items: &mut It
 unsafe fn argument_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, Sexp)> {
     let has_equals = significant_tokens(node).any(|token| token.kind() == SyntaxKind::EQ);
     if !has_equals {
-        return match node.children().find(|element| !element.kind().is_trivia()) {
+        return match significant_elements(node).next() {
             Some(NodeOrToken::Node(child)) => Ok((nil(), lower(child, context)?)),
             Some(NodeOrToken::Token(token)) => Ok((nil(), literal(token, context.known_utf8)?)),
             None => Ok((nil(), missing_arg())),
@@ -2383,12 +2394,11 @@ unsafe fn argument_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, S
     let mut tag = nil();
     let mut value = missing_arg();
     let mut after_equals = false;
-    for element in node.children() {
+    for element in significant_elements(node) {
         match element {
             NodeOrToken::Token(token) if token.kind() == SyntaxKind::EQ && !after_equals => {
                 after_equals = true;
             }
-            NodeOrToken::Token(token) if token.kind().is_trivia() => {}
             NodeOrToken::Node(child) if !after_equals => {
                 tag = tag_from_node(child)?;
             }
@@ -2511,9 +2521,8 @@ unsafe fn parameter_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, 
     let mut tag = nil();
     let mut default = missing_arg();
     let mut after_equals = false;
-    for element in node.children() {
+    for element in significant_elements(node) {
         match element {
-            NodeOrToken::Token(token) if token.kind().is_trivia() => {}
             NodeOrToken::Token(token) if token.kind() == SyntaxKind::EQ => after_equals = true,
             NodeOrToken::Token(token) if !after_equals => {
                 tag = match token.kind() {
@@ -2521,7 +2530,6 @@ unsafe fn parameter_value(node: NodeRef<'_>, context: Lowering<'_>) -> R<(Sexp, 
                     _ => install(&token_name(token)?)?,
                 };
             }
-            NodeOrToken::Node(child) if child.kind().is_erased() => {}
             NodeOrToken::Node(child) if !after_equals => tag = tag_from_node(child)?,
             NodeOrToken::Node(child) => default = lower(child, context)?,
             NodeOrToken::Token(token) => default = literal(token, context.known_utf8)?,

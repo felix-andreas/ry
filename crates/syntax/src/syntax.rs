@@ -436,7 +436,10 @@ fn statement_comment(
     if !assigns || target.kind() != SyntaxKind::NAME || paired_comment_block(statement) {
         return None;
     }
-    let value = statement.children().last()?;
+    let value = statement
+        .children()
+        .filter(|child| ast::is_expression_kind(child.kind()))
+        .last()?;
     let ascription = child(statement, SyntaxKind::TYPE_ASCRIPTION);
     let after_colon = |ascription: &SyntaxNode| {
         let colon = token(ascription, SyntaxKind::COLON)?;
