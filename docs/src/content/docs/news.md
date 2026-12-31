@@ -48,6 +48,8 @@ With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
 - **A lazy query reads the same values however few columns it uses.** In a CSV file with a stray
   quote inside a value, such as `O"a, b"`, `LazyFrame.scan_csv(path) |> LazyFrame.select("c0")` gave
   a later quoted value as `break"` where the whole file gives it as `line\nbreak`.
+  For the same reason, a badly quoted value such as `"Bob" S` in a column the query does not use
+  is an error, as it is in `DataFrame.read_csv`.
 - **`stl()` agrees with GNU R to the last digit.** With `robust = TRUE` its components differed in
   the fourth digit.
 - **A base function shows GNU R's body, and its saved copy runs in GNU R.**

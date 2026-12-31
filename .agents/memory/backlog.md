@@ -142,6 +142,8 @@ Each has a pinned fixture that shows the wrong output.
 - Collation of text that is not normalized, and ICU keywords other than `collation=`.
 - The console: `scan()` prompts for a list `what`, `select.list(graphics = TRUE)`, answers pasted with the command that reads them, resizing the terminal, and a string left open across lines.
 - R 4.4 and 4.5 are supported by reading GNU R's sources. Run the oracle under each.
+- `readRDS()` of numbers that GNU R saved as deferred strings under `options(OutDec = ",")` gives
+  `"1.5"` where GNU R gives `"1,5"`.
 
 ### Packages
 
