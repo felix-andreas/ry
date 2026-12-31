@@ -217,9 +217,9 @@ fn typed_hover(
         ));
     }
     if let Some(cursor) = annotation_type_at(db, file, offset) {
-        return Some(annotation_type_hover(db, file, &cursor));
+        return Some(annotation_type_hover(db, files, file, &cursor));
     }
-    if let Some(hover) = annotation_definition_hover(db, file, offset) {
+    if let Some(hover) = annotation_definition_hover(db, files, file, offset) {
         return Some(hover);
     }
 
@@ -322,25 +322,34 @@ fn typed_hover(
             .into_iter()
             .find_map(|id| check.editor().expression_types.get(&id).map(|ty| (id, *ty)))?,
     };
-    // The string of `assign("x", v)` declares `x`, whose value the checker does not track.
-    let writes_at_run_time = naming.is_some_and(|naming| {
-        naming.extras().run_time_writes.keys().any(|&call| {
-            matches!(hir.kind(call), ExpressionKind::Call { arguments, .. }
-                if hir[*arguments].first().and_then(|argument| argument.value) == Some(expression))
-        })
-    });
-    let ty = if writes_at_run_time {
-        unknown(db)
-    } else {
-        without_impossible_vectors(db, ty)
-    };
-
     // The string of `setGeneric("show", ...)` is the token that declares the item.
     let names_item = matches!(
         hir.kind(expression),
         ExpressionKind::Literal(LiteralKind::String(_))
     ) && item_name_range(db, position.item)
         .is_some_and(|range| (hir.range(expression) + position.item_offset).contains_range(range));
+    // The string of `assign("x", v)` declares `x`, whose value the checker does not track, and so
+    // does the one of a `setGeneric("x", ...)` that runs inside a function.
+    let writes_at_run_time = !names_item
+        && matches!(
+            hir.kind(expression),
+            ExpressionKind::Literal(LiteralKind::String(_))
+        )
+        && (naming.is_some_and(|naming| {
+            naming.extras().run_time_writes.keys().any(|&call| {
+                matches!(hir.kind(call), ExpressionKind::Call { arguments, .. }
+                    if hir[*arguments].first().and_then(|argument| argument.value) == Some(expression))
+            })
+        }) || s4_occurrences_in(db, file).iter().any(|occurrence| {
+            occurrence.kind == S4Kind::Generic
+                && occurrence.is_declaration
+                && (hir.range(expression) + position.item_offset).contains_range(occurrence.range)
+        }));
+    let ty = if writes_at_run_time {
+        unknown(db)
+    } else {
+        without_impossible_vectors(db, ty)
+    };
     let variable = match hir.kind(expression) {
         ExpressionKind::NameRef(name) => Some(name.as_str()),
         // `"x" <- 1` binds `x`, so the string is the variable's name there.
@@ -475,17 +484,19 @@ fn member_at<'db>(
                     .iter()
                     .find(|parameter| parameter.range.contains_inclusive(relative))
                 {
-                    // A function in a block another function evaluates is not checked.
-                    let Some(checked) = check.editor().expression_types.get(&ExprId::new(index))
+                    // A function in a block another function evaluates is not checked, and one
+                    // declared as something else has no parameter types to show.
+                    let Some(TyKind::Function(function)) = check
+                        .editor()
+                        .expression_types
+                        .get(&ExprId::new(index))
+                        .map(|checked| checked.kind(db))
                     else {
                         return Some(Member {
                             range: parameter.range,
                             label: Some(parameter.name.to_string()),
                             ty: unknown(db),
                         });
-                    };
-                    let TyKind::Function(function) = checked.kind(db) else {
-                        return None;
                     };
                     let ty = match parameter.name.as_str() {
                         "..." => function.variadic.as_ref()?.element,
@@ -4943,12 +4954,17 @@ fn child_token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
         .find(|token| token.kind() == kind)
 }
 
-fn annotation_type_hover(db: &dyn Db, file: SourceFile, cursor: &AnnotationTypeCursor) -> Hover {
-    // Resolves against the file's own declarations, matching how the checker's winner table
-    // folds files.
+fn annotation_type_hover(
+    db: &dyn Db,
+    files: ProjectFiles,
+    file: SourceFile,
+    cursor: &AnnotationTypeCursor,
+) -> Hover {
+    // The file's own declaration, else the package's, as in the checker.
     let declared = if cursor.navigable {
         file_type_definitions(db, file)
             .iter()
+            .chain(project_type_definitions(db, files).values())
             .find(|definition| definition.name.text(db) == cursor.name)
             .cloned()
     } else {
@@ -4989,15 +5005,18 @@ fn annotation_type_hover(db: &dyn Db, file: SourceFile, cursor: &AnnotationTypeC
         }
         None => cursor.name.clone(),
     };
+    // A definition with a mistake in it types nothing, and yet is where the name leads.
     let definition = if declared.is_none()
         && cursor.navigable
         && stubs(db).is_some_and(|library| library.nominals.contains(&cursor.name))
+        && let Some(DefinitionTarget::Stub(declaration)) =
+            type_name_definition(db, files, &cursor.name)
         && let Some(namespace) = declaring_namespace(db, &cursor.name)
     {
         Some(HoverDefinition::Stub {
             namespace: namespace.to_owned(),
             overloads: 0,
-            declaration: stub_type_target(db, &cursor.name),
+            declaration: Some(declaration),
             documentation: None,
         })
     } else {
@@ -5011,7 +5030,12 @@ fn annotation_type_hover(db: &dyn Db, file: SourceFile, cursor: &AnnotationTypeC
 }
 
 /// The hover range spans only the declaration's own lines: a stitched block may hold several.
-fn annotation_definition_hover(db: &dyn Db, file: SourceFile, offset: TextSize) -> Option<Hover> {
+fn annotation_definition_hover(
+    db: &dyn Db,
+    files: ProjectFiles,
+    file: SourceFile,
+    offset: TextSize,
+) -> Option<Hover> {
     let annotation = annotation_at(&semantics::parse(db, file).syntax_node(), offset)?;
     annotation
         .descendants()
@@ -5034,6 +5058,7 @@ fn annotation_definition_hover(db: &dyn Db, file: SourceFile, offset: TextSize) 
             let name = child_node(&directive, NAME)?.text().to_string();
             let hover = annotation_type_hover(
                 db,
+                files,
                 file,
                 &AnnotationTypeCursor {
                     name,
@@ -7709,7 +7734,10 @@ fn written_target_at<'db>(
     let (binding, info) = naming
         .bindings
         .iter()
-        .filter(|(_, info)| info.range.contains_inclusive(position.relative))
+        .filter(|(_, info)| {
+            info.range.contains(position.relative)
+                || info.range.end() == position.relative && !name_starts_at(db, file, offset)
+        })
         .min_by_key(|(binding, info)| (info.range.len(), binding.0))?;
     if binds_global(naming, *binding, info) {
         return Some(Target::Global(info.name.to_string()));
@@ -8505,6 +8533,16 @@ impl PositionedItem<'_> {
     fn expression_at(&self) -> Option<ExprId> {
         self.expressions_at().into_iter().next()
     }
+}
+
+/// Whether a name starts at `offset`. Where it touches the name before it, as in
+/// `` ...`total` `` with the comma missing, the cursor between them is on the second.
+fn name_starts_at(db: &dyn Db, file: SourceFile, offset: TextSize) -> bool {
+    semantics::parse(db, file)
+        .syntax_node()
+        .token_at_offset(offset)
+        .right_biased()
+        .is_some_and(|token| token.kind() == IDENT && token.text_range().start() == offset)
 }
 
 fn position_in_item(db: &dyn Db, file: SourceFile, offset: TextSize) -> Option<PositionedItem<'_>> {

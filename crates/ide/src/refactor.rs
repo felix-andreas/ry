@@ -848,12 +848,14 @@ fn evaluated_first(expression: &SyntaxNode, statement: &SyntaxNode, moves_call: 
                     .map(|operator| operator.kind());
                 match operator {
                     Some(AMP2 | PIPE2 | PIPE_GREATER) => is_first,
-                    Some(TILDE) => false,
+                    Some(TILDE | QUESTION) => false,
                     Some(SPECIAL) => is_first || !is_pipe_special(&parent),
                     _ => !is_assignment_target(&parent, &child),
                 }
             }
-            UNARY_EXPR => child_token(&parent, TILDE).is_none(),
+            UNARY_EXPR => {
+                child_token(&parent, TILDE).is_none() && child_token(&parent, QUESTION).is_none()
+            }
             CALL_EXPR => is_first || argument_evaluation(&parent).is_none(),
             _ => true,
         };
@@ -888,13 +890,16 @@ fn needs_grouping(expression: &SyntaxNode, text: &str) -> bool {
 }
 
 /// Whether `node` sits in code that is taken as code rather than evaluated in place: a formula,
-/// an argument of `quote()` or a data-masking call, or the index of a `[`, where data.table
-/// reads columns.
+/// the operand of `?`, an argument of `quote()` or a data-masking call, or the index of a `[`,
+/// where data.table reads columns.
 fn is_captured(node: &SyntaxNode) -> bool {
     let mut child = node.clone();
     for ancestor in node.ancestors().skip(1) {
         let captured = match ancestor.kind() {
-            BINARY_EXPR | UNARY_EXPR => child_token(&ancestor, TILDE).is_some(),
+            BINARY_EXPR | UNARY_EXPR => {
+                child_token(&ancestor, TILDE).is_some()
+                    || child_token(&ancestor, QUESTION).is_some()
+            }
             CALL_EXPR => argument_evaluation(&ancestor) == Some(ArgumentEvaluation::Captured),
             SUBSET_EXPR => ancestor.first_child().as_ref() != Some(&child),
             _ => false,
@@ -1113,29 +1118,32 @@ fn reindent(root: &SyntaxNode, text: &str, range: TextRange, base: &str) -> Stri
 }
 
 /// Where a new definition goes before `statement`: above its documentation comments and `#:`
-/// annotation, which belong to it.
+/// annotation, which belong to it. A comment with code in front of it on its line belongs to that
+/// code.
 fn leading_comments_start(statement: &SyntaxNode) -> TextSize {
     let mut start = statement.text_range().start();
+    let mut line_start = start;
     let mut newlines = 0;
     let mut element = statement.prev_sibling_or_token();
     while let Some(current) = element {
         match current.kind() {
             WHITESPACE => {}
             NEWLINE => {
+                start = line_start;
                 newlines += 1;
                 if newlines > 1 {
-                    break;
+                    return start;
                 }
             }
             COMMENT | ANNOTATION => {
                 newlines = 0;
-                start = current.text_range().start();
+                line_start = current.text_range().start();
             }
-            _ => break,
+            _ => return start,
         }
         element = current.prev_sibling_or_token();
     }
-    start
+    line_start
 }
 
 fn previous_node_is_annotation(statement: &SyntaxNode) -> bool {

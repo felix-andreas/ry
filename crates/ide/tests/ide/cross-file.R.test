@@ -238,7 +238,7 @@ hint @62 -> Any
 #: P$0erson
 who <- make_person()
 #++++
-hover 3..9: Person
+hover 3..9: @type Person {list{name: character}}
 definition R/types.R:9..15
 references: R/types.R:9..15*, R/main.R:3..9
 rename: 2 edit(s)

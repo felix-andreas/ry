@@ -325,3 +325,30 @@ action Inline variable `s`
     print("a
   b")
   }
+
+#---- an_annotation_after_the_statement_above_stays_there
+area <- function(width, height) {
+  scale #: double
+  width * $0(width + height)$1
+}
+#++++
+action Extract into variable
+  area <- function(width, height) {
+    scale #: double
+    value <- (width + height)
+    width * value
+  }
+action Extract into function
+  extracted <- function(width, height) (width + height)
+
+  area <- function(width, height) {
+    scale #: double
+    width * extracted(width, height)
+  }
+
+#---- help_takes_its_operand_as_code
+f <- function(df) {
+  ?-$0nrow(df)$1
+}
+#++++
+no refactors

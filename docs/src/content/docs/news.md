@@ -131,6 +131,8 @@ With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
 - **An inferred annotation writes a parameter name in backticks where R needs them.** For
   ``function(`my value`) ...`` the editor and `ry check --annotate` wrote `[my value]: T`, which does
   not parse.
+- **A type hovers with its definition in every file.** In `#: Person` the hover showed only the name
+  when another file of the package defines `Person`.
 - **Names in a block that another function evaluates hover as themselves.** Where
   a function runs the block `{ helper <- function(x) x }` with `eval()`, `helper` and `x` showed the
   type of the whole block.

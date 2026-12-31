@@ -1491,3 +1491,30 @@ action: Add inferred type annotations for the whole file
   edit 9..9 -> ": double"
 completion (1): total_due
 hint @9: double
+
+#---- a_parameter_of_a_function_declared_as_a_list_hovers_with_its_name
+#: list{a: integer}
+f <- function($0y) y
+#++++
+hover 34..35: y: T
+definition 34..35
+references: 34..35*, 37..38
+rename: 2 edit(s)
+signature: none
+completion (128+): y, f, function, integer, list, break, else, FALSE
+
+#---- a_generic_set_inside_a_function_hovers_with_its_name
+f <- function() {
+  setGeneric("st$0ep", function(object, ...) standardGeneric("step"))
+  step(1)
+}
+#++++
+hover 31..37: step: Unknown
+definition 32..36
+references: 32..36*, 78..82
+rename: 2 edit(s)
+signature: fn(name: character, [def]: Any, ...: Any) -> character
+parameters: [name: character] | [def]: Any | ...: Any
+completion: none
+hint @31name =
+hint @39def =

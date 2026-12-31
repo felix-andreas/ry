@@ -65,6 +65,11 @@ const REGRESSIONS: &[&str] = &[
     "f <- function(x) list(`c\\`d` = x, `e\\nf` = x)\n",
     "f <- function(x) x{+ 2.5\n",
     "total <- 1\ntotal#: integer |\nb <- 2\n",
+    "#: list{a: integer}\n\\(y) y\n",
+    "f <- function() {\n  setGeneric(\"step\", function(object) standardGeneric(\"step\"))\n  step(1)\n}\n",
+    "#: @alias Result<T> {:Good(T) | :&r}\n#: Result<double>\nx <- 1\n",
+    "guarded <- function(expr, ...`double[], finally) {\n  ba` qse::tryCatch(expr)\n}\n",
+    "f <- function(a`b`c, x`y`) x`y` + a`b`c$d`e`\n",
     "sort(1L, decreasing = TRUE #: @alias Result<T> {:Good(T) | :Bad}\n)\n",
 ];
 
