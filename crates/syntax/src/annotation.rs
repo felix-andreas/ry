@@ -412,12 +412,7 @@ pub fn formals(function: &SyntaxNode) -> Vec<Formal> {
         .filter(|child| child.kind() == SyntaxKind::PARAMETER)
         .filter_map(|parameter| {
             let token = parameter.first_token()?;
-            let text = token.text();
-            let name = text
-                .strip_prefix('`')
-                .and_then(|text| text.strip_suffix('`'))
-                .unwrap_or(text)
-                .to_owned();
+            let name = ast::name_text(token.text()).into_owned();
             Some(Formal {
                 name,
                 has_default: has_token(&parameter, SyntaxKind::EQ),

@@ -107,7 +107,6 @@ Each has a pinned fixture that shows the wrong output.
 
 ## Analysis and editor
 
-- **A formal whose name needs backticks breaks the inferred annotation** (the `ide` fuzz target): ``f <- function(`my value`, beta) beta`` prints `[my value]: T`, which does not parse. Check every place that prints a formal's name.
 - `line_column_utf16` and `line_column_chars` (`crates/ry/src/position.rs`) panic for an offset inside a character, and `offset_utf16` does not round-trip at `\r\n`.
 - `ry check` has no `--jobs` and reads no code from standard input.
 - A partial `ry check` parses every file. Persist each file's share of the project-wide folds.

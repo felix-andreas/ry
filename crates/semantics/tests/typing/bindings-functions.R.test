@@ -34,3 +34,10 @@ negate: <T: num> fn(x: T) -> T
 is_positive <- function(x) x > 0L
 #++++
 is_positive: <T: comparable or number> fn(x: T) -> Compared<T>
+
+#---- backticked_parameter_name_is_written_in_backticks
+area <- function(`side a`, `side b` = 2) `side a` * `side b` + 1
+doubled <- function(`a\`b`) list(`c\nd` = `a\`b`)
+#++++
+area: <T: num> fn(`side a`: T, [`side b`]: T) -> Promoted<T>
+doubled: <T> fn(`a\`b`: T) -> list{`c\nd`: T}

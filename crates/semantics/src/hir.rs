@@ -2293,14 +2293,7 @@ impl Lowering {
         {
             let first = parameter.first_token();
             let name = first
-                .map(|token| {
-                    let text = token.text();
-                    Symbol::new(
-                        text.strip_prefix('`')
-                            .and_then(|t| t.strip_suffix('`'))
-                            .unwrap_or(text),
-                    )
-                })
+                .map(|token| Symbol::new(&name_text(token.text())))
                 .unwrap_or_default();
             let default = expression_children(parameter)
                 .next()

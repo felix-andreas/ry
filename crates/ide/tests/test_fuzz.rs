@@ -57,6 +57,9 @@ const REGRESSIONS: &[&str] = &[
     "cond <- 1\nfor_all <- foreach(g = 1:3) %:% when(cond = g > cond) %do% (g + cond)\nprint(g)\n",
     "x <- {}\ny = { }\nz <<- {\n}\nf <- function() z\n",
     "library(data.table)\nsales <- data.table(region = c(\"eu\", \"us\"), units = c(3L, 5L))\nbig <- sales[un$0its > 2L]\n",
+    "f <- function(`my value`, beta) beta\nf(`my valeu` = 1, beta = 2)\n",
+    "f <- function(`my value` = 1, `if`, `a\\\\b`, `c\\`d`, `e\\nf` = 2) `if`\n",
+    "f <- function(x) list(`c\\`d` = x, `e\\nf` = x)\n",
 ];
 
 fn package(source: &str) -> Vec<Project> {

@@ -28,7 +28,7 @@ use {
         types::{FrameKind, TyKind},
     },
     std::collections::{HashMap, HashSet},
-    syntax::{SyntaxKind::*, SyntaxNode, SyntaxToken, TextRange, TextSize, ast, is_syntactic_name},
+    syntax::{SyntaxKind::*, SyntaxNode, SyntaxToken, TextRange, TextSize, ast, written_name},
 };
 
 /// One data.table form and the DataFrame code that replaces it.
@@ -909,7 +909,7 @@ impl<'db> Migration<'_, 'db> {
                 }
             };
             columns.push(Column {
-                name: written,
+                name: written.into_owned(),
                 value,
             });
         }
@@ -1434,7 +1434,7 @@ fn output_name(
 ) -> Option<(String, String)> {
     if let Some(tag) = tag {
         let name = tag_name(tag)?;
-        let written = written_name(&name);
+        let written = written_name(&name).into_owned();
         return Some((name, written));
     }
     let name = match value.kind() {
@@ -1442,7 +1442,7 @@ fn output_name(
         NAME => name_text(value),
         _ => format!("V{}", position + 1),
     };
-    Some((name.clone(), written_name(&name)))
+    Some((name.clone(), written_name(&name).into_owned()))
 }
 
 fn render_columns(columns: &[Column]) -> String {
@@ -1629,13 +1629,4 @@ fn string_value(node: &SyntaxNode) -> Option<String> {
 
 fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// A name as an argument tag: bare when R reads it as a name, backticked otherwise.
-fn written_name(name: &str) -> String {
-    if is_syntactic_name(name) {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "\\`"))
-    }
 }

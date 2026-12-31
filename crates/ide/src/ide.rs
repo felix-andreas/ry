@@ -42,13 +42,13 @@ use {
         SyntaxKind::{self, *},
         SyntaxNode, SyntaxToken, TextRange, TextSize, TokenAtOffset,
         annotation::{argument_value, attached_annotation, block_refusal, is_definition_keyword},
-        ast::BinaryExpr,
+        ast::{BinaryExpr, name_text},
         highlight::{
             classify_r_name, classify_ry_token, classify_type_token, is_tag_node, tag_node_of,
         },
         is_inline_annotation, is_syntactic_name,
         kind::KEYWORDS,
-        lex, raw_string_content,
+        lex, raw_string_content, written_name,
     },
 };
 
@@ -2056,7 +2056,7 @@ fn formals_signature(
             label.push_str(", ");
         }
         let start = TextSize::of(label.as_str());
-        label.push_str(&formal.name);
+        label.push_str(&written_name(&formal.name));
         if let Some(default) = &formal.default {
             label.push_str(" = ");
             label.push_str(&one_line_default(default));
@@ -2144,7 +2144,7 @@ fn formals_of(node: &SyntaxNode) -> Option<Vec<Formal>> {
                     .children_with_tokens()
                     .any(|element| element.kind() == EQ);
                 Some(Formal {
-                    name: name.text().trim_matches('`').to_owned(),
+                    name: name_text(name.text()).into_owned(),
                     default: has_default
                         .then(|| parameter.children().last())
                         .flatten()
@@ -5720,7 +5720,7 @@ fn dollar_completions(
                 .into_iter()
                 .map(|(name, ty)| {
                     CompletionItem::new(
-                        insertable_name(name),
+                        written_name(name).into_owned(),
                         CompletionKind::Field,
                         CompletionSource::Field,
                     )
@@ -5755,7 +5755,7 @@ fn dollar_completions(
                 .filter(|name| search_match(name.as_str(), query).is_some())
                 .map(|name| {
                     CompletionItem::new(
-                        insertable_name(name.as_str()),
+                        written_name(name.as_str()).into_owned(),
                         CompletionKind::Field,
                         CompletionSource::Field,
                     )
@@ -5945,7 +5945,7 @@ fn pattern_completions(
             }
             items.push(
                 CompletionItem::new(
-                    insertable_name(name),
+                    written_name(name).into_owned(),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
@@ -6313,7 +6313,7 @@ fn literal_expected_fields(
             }
             items.push(
                 CompletionItem::new(
-                    insertable_name(name),
+                    written_name(name).into_owned(),
                     CompletionKind::Field,
                     CompletionSource::Field,
                 )
@@ -6363,7 +6363,7 @@ fn frame_query_completions(
                 .iter()
                 .map(|column| {
                     CompletionItem::new(
-                        insertable_name(column.name.text(db)),
+                        written_name(column.name.text(db)).into_owned(),
                         CompletionKind::Field,
                         CompletionSource::Local,
                     )
@@ -6418,7 +6418,7 @@ fn namespace_completions(
                 .iter()
                 .filter(|name| search_match(name, query).is_some())
                 .map(|name| {
-                    let label = insertable_name(&name);
+                    let label = written_name(name.as_str()).into_owned();
                     match library
                         .schemes
                         .get(name)
@@ -7106,8 +7106,8 @@ fn argument_name_completions(
         .map(|(_, (name, detail))| {
             CompletionItem::new(
                 match renaming {
-                    Some(_) => insertable_name(&name),
-                    None => format!("{} = ", insertable_name(&name)),
+                    Some(_) => written_name(&name).into_owned(),
+                    None => format!("{} = ", written_name(&name)),
                 },
                 CompletionKind::Variable,
                 CompletionSource::Argument,
@@ -7137,15 +7137,6 @@ fn scheme_takes_arguments(db: &dyn Db, scheme: &TypeScheme<'_>) -> Option<bool> 
                 || function.variadic.is_some(),
         ),
         _ => None,
-    }
-}
-
-/// A non-syntactic name is insertable after `$` or `::` only backtick-quoted.
-fn insertable_name(name: &str) -> String {
-    if is_syntactic_name(name) {
-        name.to_owned()
-    } else {
-        format!("`{name}`")
     }
 }
 
@@ -7270,11 +7261,10 @@ fn render_signature<'db>(
         parts.push(renderer.render(db, *ty));
     }
     for field in function.named {
-        let name = if field.optional {
-            format!("[{}]", field.name.text(db))
-        } else {
-            field.name.text(db).to_owned()
-        };
+        let mut name = written_name(field.name.text(db));
+        if field.optional {
+            name = format!("[{name}]").into();
+        }
         parts.push(format!("{name}: {}", renderer.render(db, field.ty)));
     }
     if let Some(rest) = &function.variadic {

@@ -6,6 +6,7 @@ use {
     crate::{Classed, SyntaxError, Unexpected, kind::SyntaxKind},
     SyntaxKind::*,
     memchr::{memchr, memchr2},
+    std::borrow::Cow,
     text_size::{TextRange, TextSize},
 };
 
@@ -227,6 +228,29 @@ pub fn is_syntactic_name(text: &str) -> bool {
         return false;
     }
     chars.all(is_ident_continue) && SyntaxKind::from_keyword(text).is_none()
+}
+
+/// `name` as source text that reads back as it: bare when it is syntactic, else in backticks
+/// with the escapes [`crate::ast::name_text`] resolves, so it holds no line break and fits a
+/// `#:` line.
+pub fn written_name(name: &str) -> Cow<'_, str> {
+    if is_syntactic_name(name) {
+        return Cow::Borrowed(name);
+    }
+    let mut written = String::with_capacity(name.len() + 2);
+    written.push('`');
+    for character in name.chars() {
+        match character {
+            '\\' => written.push_str("\\\\"),
+            '`' => written.push_str("\\`"),
+            '\n' => written.push_str("\\n"),
+            '\t' => written.push_str("\\t"),
+            '\r' => written.push_str("\\r"),
+            other => written.push(other),
+        }
+    }
+    written.push('`');
+    Cow::Owned(written)
 }
 
 /// The content of a raw string literal such as `r"-(text)-"`: what lies between its opening

@@ -2403,6 +2403,9 @@ Parameter, field, and type names may contain `.`, matching R's convention for na
 `na.rm` and `length.out`: `fn(x: double, na.rm: logical) -> double`, `list{na.rm: logical}`, and
 `@type My.Type {integer}` are all valid.
 
+A parameter name that is not a syntactic R name is written, and rendered, in backticks, with R's
+escapes: `` fn(`my value`: double, [`max size`]: integer) -> double ``.
+
 ### Function type compatibility
 
 A function value is compatible with an expected function type when its parameters accept every call

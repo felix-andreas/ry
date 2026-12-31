@@ -50,7 +50,7 @@ use {
             statement_annotations,
         },
         ast::{BinaryExpr, is_expression_kind},
-        is_syntactic_name, node_text, paired_comment_definition,
+        is_syntactic_name, node_text, paired_comment_definition, written_name,
     },
 };
 
@@ -3252,11 +3252,7 @@ fn with_name_fix(diagnostic: Diagnostic, suggestion: Option<&str>) -> Diagnostic
     let Some(nearest) = suggestion else {
         return diagnostic;
     };
-    let replacement = if is_syntactic_name(nearest) {
-        nearest.to_owned()
-    } else {
-        format!("`{nearest}`")
-    };
+    let replacement = written_name(nearest).into_owned();
     let range = diagnostic.range;
     diagnostic.with_fix(
         Applicability::Unsafe,
@@ -5040,12 +5036,8 @@ impl<'db> TypeRenderer<'db> {
         let fields: Vec<String> = fields
             .iter()
             .map(|field| {
-                let name = field.name.text(db);
-                if is_syntactic_name(name) {
-                    format!("{name}: {}", self.render(db, field.ty))
-                } else {
-                    format!("`{name}`: {}", self.render(db, field.ty))
-                }
+                let name = written_name(field.name.text(db));
+                format!("{name}: {}", self.render(db, field.ty))
             })
             .collect();
         fields.join(", ")
@@ -5055,15 +5047,11 @@ impl<'db> TypeRenderer<'db> {
         let fields: Vec<String> = fields
             .iter()
             .map(|field| {
-                let name = field.name.text(db);
                 // Rendered types must be copyable into annotations, and an unquoted
                 // non-syntactic name can even parse as a different type
                 // (`list{a,b: integer}`).
-                if is_syntactic_name(name) {
-                    format!("{name}: {}", self.render(db, field.ty))
-                } else {
-                    format!("`{name}`: {}", self.render(db, field.ty))
-                }
+                let name = written_name(field.name.text(db));
+                format!("{name}: {}", self.render(db, field.ty))
             })
             .collect();
         fields.join(", ")
@@ -5082,11 +5070,10 @@ impl<'db> TypeRenderer<'db> {
             {
                 parameters.push(format!("...: {}", self.render(db, rest.element)));
             }
-            let name = if field.optional {
-                format!("[{}]", field.name.text(db))
-            } else {
-                field.name.text(db).to_owned()
-            };
+            let mut name = written_name(field.name.text(db));
+            if field.optional {
+                name = format!("[{name}]").into();
+            }
             parameters.push(format!("{name}: {}", self.render(db, field.ty)));
         }
         if let Some(rest) = &function.variadic
