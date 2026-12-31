@@ -878,6 +878,83 @@ fn corrupted_streams_fail_cleanly() {
     });
 }
 
+/// A compact integer sequence states its length as a double, so a stream can claim any length.
+/// One below the smallest 64-bit integer overflowed the computation of the last element.
+#[test]
+fn a_compact_sequence_of_impossible_length_is_refused() {
+    let _session = session();
+    let class = "580a000000030004060200030500000000055554462d38000000ee00000002\
+        00000001000400090000000e636f6d706163745f696e7473657100000002\
+        00000001000400090000000462617365\
+        000000020000000d000000010000000d000000fe0000000e00000003";
+    for (length, first, increment) in [
+        (-1e300, 5.0, -1.0),
+        (-1.0, 1.0, 1.0),
+        (1e300, -5.0, -1.0),
+        (1e300, 5.0, 1.0),
+        (3e9, 1.0, 1.0),
+    ] {
+        let mut stream = class.to_owned();
+        for value in [length, first, increment] {
+            stream.push_str(&format!("{:016x}", f64::to_bits(value)));
+        }
+        stream.push_str("000000fe");
+        let bytes: Vec<u8> = (0..stream.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&stream[at..at + 2], 16).expect("hexadecimal digits"))
+            .collect();
+        unsafe { check_unserialize_input(&bytes) };
+        let error = unsafe { from_bytes(&bytes) }.expect_err("no such sequence exists");
+        assert!(
+            format!("{error:?}").contains("out of the integer range"),
+            "{length}: {error:?}"
+        );
+    }
+}
+
+/// The writer names a package environment in a warning, and a name declared as bytes has no text
+/// to translate, so it is spelled with escapes instead of stopping the write.
+#[test]
+fn a_package_environment_named_by_bytes_writes_back() {
+    let _session = session();
+    let mut stream = b"X\n\0\0\0\x02\0\x04\x06\0\0\x02\x03\0".to_vec();
+    stream.extend_from_slice(b"\0\0\0\xf8\0\0\0\0\0\0\0\x01\0\x04\x20\x09\0\0\0\x0d");
+    stream.extend_from_slice(b"package:st\xbets");
+    unsafe {
+        from_bytes(&stream).expect("a placeholder environment");
+        check_unserialize_input(&stream);
+    }
+}
+
+/// An ALTREP object of a class nobody registered reads as an empty vector of the type it names.
+/// That type must be one of R's vector types: ry's own `I64` has no form in a stream, so the
+/// empty vector did not read again.
+#[test]
+fn an_unknown_altrep_class_names_a_vector_type_of_r() {
+    let _session = session();
+    let stream = |kind: u8| {
+        let mut stream = b"X\n\0\0\0\x02\0\x04\x06\0\0\x02\x03\0\0\0\0\xee".to_vec();
+        for name in [b"klass", b"stats"] {
+            stream.extend_from_slice(b"\0\0\0\x02\0\0\0\x01\0\x04\0\x09\0\0\0\x05");
+            stream.extend_from_slice(name);
+        }
+        stream.extend_from_slice(b"\0\0\0\x02\0\0\0\x0d\0\0\0\x01\0\0\0");
+        stream.push(kind);
+        stream.extend_from_slice(b"\0\0\0\xfe\0\0\0\xfe\0\0\0\xfe");
+        stream
+    };
+    for kind in 0..=u8::MAX {
+        let stream = stream(kind);
+        unsafe { check_unserialize_input(&stream) };
+        let read = unsafe { from_bytes(&stream) };
+        assert_eq!(
+            read.is_ok(),
+            matches!(kind, 10 | 13..=16 | 19 | 20 | 24),
+            "type {kind}: {read:?}"
+        );
+    }
+}
+
 /// The header normalization touches only the writer version, so a corrupted payload byte still
 /// makes a written stream differ from the recorded one, in every format.
 #[test]

@@ -41,7 +41,10 @@ use {
         object::{NA_INTEGER, NA_REAL, Rcomplex, Sexp, SexpType, gp, is_na_real},
         strings::Encoding,
     },
-    interp::builtins::{BuiltinDef, Call, internal},
+    interp::{
+        builtins::{BuiltinDef, Call, internal},
+        format::bytes_spelling,
+    },
     rustc_hash::FxHashMap,
     std::{
         borrow::Cow,
@@ -789,7 +792,12 @@ impl Writer<'_, '_> {
     unsafe fn write_environment(&mut self, env: Sexp) -> ApiResult<()> {
         self.remember(env);
         if let Some(name) = package_name(env) {
-            let text = utf8_text(name.element(0))?.into_owned();
+            let first = name.element(0);
+            let text = if first.has_gp(gp::BYTES) {
+                bytes_spelling(first.bytes())
+            } else {
+                utf8_text(first)?.into_owned()
+            };
             warn(format!(
                 "\u{2018}{text}\u{2019} may not be available when loading"
             ));
@@ -1939,7 +1947,7 @@ pub(crate) unsafe fn unserialize_altrep(
         return Err(malformed());
     }
     let kind = SexpType::from_code(type_code.slice::<i32>()[0] as u32)
-        .filter(|kind| kind.is_vector() && *kind != SexpType::Char)
+        .filter(|kind| kind.is_atomic() || matches!(kind, SexpType::List | SexpType::Expression))
         .ok_or_else(malformed)?;
     for handle in [info, state, attributes] {
         runtime().heap.root(handle);

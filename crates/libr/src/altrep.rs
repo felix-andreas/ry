@@ -1476,8 +1476,11 @@ pub unsafe fn compact_intseq(length: R_xlen_t, first: i32, increment: i32) -> Ap
             "compact sequences with increment {increment} not supported yet"
         )));
     }
-    let last = first as i64 + increment as i64 * (length as i64 - 1);
-    if length < 0 || last <= i32::MIN as i64 || last > i32::MAX as i64 {
+    // A length comes from a serialized stream too, so it is bounded before it is computed with.
+    let last = (0..=u32::MAX as R_xlen_t)
+        .contains(&length)
+        .then(|| first as i64 + increment as i64 * (length as i64 - 1));
+    if !last.is_some_and(|last| last > i32::MIN as i64 && last <= i32::MAX as i64) {
         return Err(error("compact integer sequence out of the integer range"));
     }
     new_sequence(
