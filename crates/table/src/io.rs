@@ -407,12 +407,18 @@ fn read_bytes(
         // Badly quoted text has rows only Polars can find, so it is parsed whole and cut after.
         rows.end = first_rows_end(bytes, rows.clone(), count, layout.separator);
     }
-    let (frame, pass) = match read_sliced(
+    // Polars skips a field it does not read by other rules than it reads one, so in badly quoted
+    // text the columns asked for would depend on the ones left out. All of them are read there.
+    let parsed = ReadOptions {
+        columns: options.columns.clone().filter(|_| !malformed),
+        ..options.clone()
+    };
+    let (mut frame, pass) = match read_sliced(
         bytes,
         &layout,
         &rows,
         malformed,
-        options,
+        &parsed,
         slice_bytes,
         release,
     ) {
@@ -421,7 +427,7 @@ fn read_bytes(
         // with every column as text, each then typed from all of its values.
         Err(Error::Polars(_)) => {
             let schema = schema(&layout, true);
-            let frame = parse(&bytes[rows.clone()], &layout, options, &schema)?;
+            let frame = parse(&bytes[rows.clone()], &layout, &parsed, &schema)?;
             let height = frame.height();
             let columns: Vec<Column> = frame
                 .into_columns()
@@ -432,6 +438,15 @@ fn read_bytes(
         }
         Err(error) => return Err(error),
     };
+    if let (true, Some(columns)) = (malformed, &options.columns) {
+        frame = frame.select(
+            layout
+                .columns
+                .iter()
+                .map(|column| PlSmallStr::from(column.name.as_str()))
+                .filter(|name| columns.contains(name)),
+        )?;
+    }
     let mut table = Table::new(frame)?;
     if options.factors {
         strings_as_factors(&mut table)?;
@@ -704,7 +719,8 @@ fn stretch_starts(bytes: &[u8], stretch_bytes: usize, separator: u8) -> Option<V
 
 /// Where a byte stands in the CSV quoting grammar. A quote opens a quoted field only at a field's
 /// start, so a stray quote inside an unquoted value, such as `5" pipe`, is text, and a doubled
-/// quote inside a quoted field is an escaped quote.
+/// quote inside a quoted field is an escaped quote. A carriage return ends a line only in front of
+/// its line feed; any other one is text, to Polars and to the sniffer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quoting {
     Outside = 0,
@@ -729,14 +745,17 @@ fn quoting_after(
     if !bytes[range.clone()].contains(&sniff::QUOTE) {
         return match (state, range.clone().next()) {
             (Quoting::JustClosed, Some(first)) => {
-                ends_field(bytes[first], separator).then_some(Quoting::Outside)
+                ends_field(bytes, first, separator).then_some(Quoting::Outside)
             }
             (state, _) => Some(state),
         };
     }
     range.into_iter().try_fold(state, |state, position| {
         let byte = bytes[position];
-        if state == Quoting::JustClosed && byte != sniff::QUOTE && !ends_field(byte, separator) {
+        if state == Quoting::JustClosed
+            && byte != sniff::QUOTE
+            && !ends_field(bytes, position, separator)
+        {
             return None;
         }
         let next = quoting_step(bytes, position, state, separator);
@@ -745,8 +764,12 @@ fn quoting_after(
     })
 }
 
-fn ends_field(byte: u8, separator: u8) -> bool {
-    matches!(byte, b'\n' | b'\r') || byte == separator
+fn ends_field(bytes: &[u8], position: usize, separator: u8) -> bool {
+    match bytes[position] {
+        b'\n' => true,
+        b'\r' => matches!(bytes.get(position + 1), None | Some(b'\n')),
+        byte => byte == separator,
+    }
 }
 
 fn quoting_step(bytes: &[u8], position: usize, state: Quoting, separator: u8) -> Quoting {
@@ -757,9 +780,9 @@ fn quoting_step(bytes: &[u8], position: usize, state: Quoting, separator: u8) ->
         (Quoting::JustClosed, true) => Quoting::Inside,
         (Quoting::Outside | Quoting::JustClosed, false) => Quoting::Outside,
         (Quoting::Outside, true) => {
-            let field_start = position.checked_sub(1).is_none_or(|before| {
-                matches!(bytes[before], b'\n' | b'\r') || bytes[before] == separator
-            });
+            let field_start = position
+                .checked_sub(1)
+                .is_none_or(|before| bytes[before] == b'\n' || bytes[before] == separator);
             if field_start {
                 Quoting::Inside
             } else {

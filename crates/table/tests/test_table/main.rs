@@ -4113,6 +4113,34 @@ fn a_stray_quote_in_the_header_is_text() {
     assert_eq!(get(&mut table, "c0"), ints(&[1, 3]));
 }
 
+/// Polars skips a badly quoted field by other rules than it reads one, so selecting `c0` gave its
+/// last row as `break"`.
+#[test]
+fn a_selected_column_does_not_depend_on_the_quotes_of_the_others() {
+    let text = "c0,c1\nO\"a, b\",70.9\n\"line\nbreak\",57.8\n";
+    let options = io::ReadOptions {
+        columns: Some(vec!["c0".into()]),
+        ..io::ReadOptions::default()
+    };
+    for slice_bytes in [1, 19, 1 << 20] {
+        io::check_csv_input(text.as_bytes(), &options, slice_bytes);
+    }
+}
+
+/// A carriage return with no line feed after it neither starts nor ends a field.
+#[test]
+fn a_lone_carriage_return_beside_a_quote_is_text() {
+    for text in [
+        "a,b\n1,\r\"x, y\"\n2,\"line\nbreak\"\n3,z\n",
+        "a,b\n1,\"x\"\r,\n2,\"line\nbreak\"\n3,z\n",
+        "a,b\r\n1,\"x, y\"\r\n2,\"line\nbreak\"\r",
+    ] {
+        for slice_bytes in 1..text.len() {
+            io::check_csv_input(text.as_bytes(), &io::ReadOptions::default(), slice_bytes);
+        }
+    }
+}
+
 #[test]
 fn a_first_row_that_fits_the_columns_is_data() {
     let table = read_text("1,2\n3,4\n");

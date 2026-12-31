@@ -45,6 +45,9 @@ With `d <- as.Date(c("2024-01-31", "2024-02-01"))`:
   `DT[order(-x), .(large = ifelse(x > 3L, 1L, 0L))]` gave the column in the order of the unsorted
   rows. A join on a factor, a string and a comparison (`on = .(f, s, v <= w)`) stopped with "cannot
   cast extension types to String".
+- **A lazy query reads the same values however few columns it uses.** In a CSV file with a stray
+  quote inside a value, such as `O"a, b"`, `LazyFrame.scan_csv(path) |> LazyFrame.select("c0")` gave
+  a later quoted value as `break"` where the whole file gives it as `line\nbreak`.
 - **`stl()` agrees with GNU R to the last digit.** With `robust = TRUE` its components differed in
   the fourth digit.
 - **A base function shows GNU R's body, and its saved copy runs in GNU R.**
