@@ -939,6 +939,11 @@ pub unsafe fn unserialize(
     Ok(Some(object))
 }
 
+/// Whether `object` is an ordinary integer vector of this length, whose data can be read in place.
+pub(crate) unsafe fn is_integer_vector(object: Sexp, length: R_xlen_t) -> bool {
+    object.kind() == SexpType::Integer && !object.is_altrep() && object.length() == length
+}
+
 unsafe fn symbol_text(symbol: Sexp) -> String {
     if symbol.kind() == SexpType::Symbol {
         String::from_utf8_lossy(symbol.car().bytes()).into_owned()
@@ -1926,7 +1931,10 @@ unsafe fn deferred_state(object: Sexp) -> ApiResult<Option<Sexp>> {
 }
 
 unsafe fn deferred_unserialize(class: Sexp, state: Sexp) -> ApiResult<Sexp> {
-    if state.kind() != SexpType::Pairlist {
+    if state.kind() != SexpType::Pairlist
+        || !matches!(state.car().kind(), SexpType::Integer | SexpType::Real)
+        || !is_integer_vector(state.cdr(), 1)
+    {
         return Err(error("invalid deferred string state"));
     }
     state.car().mark_not_mutable();
@@ -2441,10 +2449,14 @@ unsafe fn wrapper_state(object: Sexp) -> ApiResult<Option<Sexp>> {
 }
 
 unsafe fn wrapper_unserialize(class: Sexp, state: Sexp) -> ApiResult<Sexp> {
-    if state.kind() != SexpType::Pairlist {
+    let class = AltrepClass { pointer: class };
+    if state.kind() != SexpType::Pairlist
+        || state.car().kind() != class_methods(class).kind
+        || !is_integer_vector(state.cdr(), 2)
+    {
         return Err(error("invalid wrapper state"));
     }
-    new_altrep(AltrepClass { pointer: class }, state.car(), state.cdr())
+    new_altrep(class, state.car(), state.cdr())
 }
 
 /// A regular vector with an ALTREP object's elements and attributes, which is the same R value.

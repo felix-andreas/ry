@@ -917,8 +917,8 @@ fn a_compact_sequence_of_impossible_length_is_refused() {
 #[test]
 fn a_package_environment_named_by_bytes_writes_back() {
     let _session = session();
-    let mut stream = b"X\n\0\0\0\x02\0\x04\x06\0\0\x02\x03\0".to_vec();
-    stream.extend_from_slice(b"\0\0\0\xf8\0\0\0\0\0\0\0\x01\0\x04\x20\x09\0\0\0\x0d");
+    let mut stream = stream_header();
+    stream.extend(words(&[248, 0, 1, 0x4_2009, 13]));
     stream.extend_from_slice(b"package:st\xbets");
     unsafe {
         from_bytes(&stream).expect("a placeholder environment");
@@ -932,18 +932,17 @@ fn a_package_environment_named_by_bytes_writes_back() {
 #[test]
 fn an_unknown_altrep_class_names_a_vector_type_of_r() {
     let _session = session();
-    let stream = |kind: u8| {
-        let mut stream = b"X\n\0\0\0\x02\0\x04\x06\0\0\x02\x03\0\0\0\0\xee".to_vec();
-        for name in [b"klass", b"stats"] {
-            stream.extend_from_slice(b"\0\0\0\x02\0\0\0\x01\0\x04\0\x09\0\0\0\x05");
-            stream.extend_from_slice(name);
-        }
-        stream.extend_from_slice(b"\0\0\0\x02\0\0\0\x0d\0\0\0\x01\0\0\0");
-        stream.push(kind);
-        stream.extend_from_slice(b"\0\0\0\xfe\0\0\0\xfe\0\0\0\xfe");
+    let stream = |kind: i32| {
+        let mut stream = stream_header();
+        stream.extend(words(&[code::ALTREP, 2]));
+        stream.extend(symbol(b"klass"));
+        stream.extend(words(&[2]));
+        stream.extend(symbol(b"stats"));
+        stream.extend(words(&[2, 13, 1, kind]));
+        stream.extend(words(&[code::NULL; 3]));
         stream
     };
-    for kind in 0..=u8::MAX {
+    for kind in 0..256 {
         let stream = stream(kind);
         unsafe { check_unserialize_input(&stream) };
         let read = unsafe { from_bytes(&stream) };
@@ -953,6 +952,99 @@ fn an_unknown_altrep_class_names_a_vector_type_of_r() {
             "type {kind}: {read:?}"
         );
     }
+}
+
+/// The state of an ALTREP object is read in place later, so a stream whose state has other types
+/// or lengths than the class keeps is refused.
+#[test]
+fn an_altrep_state_of_another_shape_is_refused() {
+    let _session = session();
+    let class = |name: &[u8], kind: i32| {
+        let mut item = words(&[code::ALTREP, 2]);
+        item.extend(symbol(name));
+        item.extend(words(&[2]));
+        item.extend(symbol(b"base"));
+        item.extend(words(&[2, 13, 1, kind, code::NULL]));
+        item
+    };
+    let integers = |values: &[i32]| [words(&[13, values.len() as i32]), words(values)].concat();
+    let null = words(&[code::NULL]);
+    let reals = words(&[14, 1, 0, 0]);
+    let unknown = integers(&[i32::MIN, 0]);
+    let sorted = integers(&[1, 1]);
+    let numbers = integers(&[3, 4]);
+    for (name, kind, data, metadata, readable) in [
+        (b"wrap_integer".as_slice(), 13, &numbers, &unknown, true),
+        (b"wrap_integer", 13, &numbers, &sorted, true),
+        (b"wrap_integer", 13, &reals, &unknown, false),
+        (b"wrap_integer", 13, &null, &unknown, false),
+        (b"wrap_integer", 13, &numbers, &null, false),
+        (b"wrap_integer", 13, &numbers, &integers(&[1]), false),
+        (b"wrap_real", 14, &reals, &reals, false),
+        (b"deferred_string", 16, &numbers, &integers(&[0]), true),
+        (b"deferred_string", 16, &null, &integers(&[0]), false),
+        (b"deferred_string", 16, &numbers, &null, false),
+        (b"deferred_string", 16, &numbers, &integers(&[]), false),
+    ] {
+        let state = [&words(&[2]), data, metadata, &null]
+            .map(Vec::as_slice)
+            .concat();
+        let stream = [stream_header(), class(name, kind), state].concat();
+        unsafe { check_unserialize_input(&stream) };
+        let read = unsafe { from_bytes(&stream) };
+        assert_eq!(
+            read.is_ok(),
+            readable,
+            "{}: {read:?}",
+            show(&stream, Format::Xdr)
+        );
+    }
+}
+
+/// Bytecode shares cells by number. A cell that names itself in its own tail makes a call without
+/// an end, and writing one filled the memory.
+#[test]
+fn bytecode_that_holds_a_call_inside_itself_is_refused() {
+    let _session = session();
+    let stream = |tail: &[i32]| {
+        let mut stream = stream_header();
+        // One shared cell, the code vector, and one constant: the call, as shared cell 0.
+        stream.extend(words(&[21, 1, 13, 1, 12, 1, code::DEFINE_CELL, 0, 6]));
+        stream.extend(words(&[code::NULL, 0]));
+        stream.extend(symbol(b"f"));
+        stream.extend(words(tail));
+        stream
+    };
+    let call = stream(&[0, code::NULL]);
+    unsafe {
+        check_unserialize_input(&call);
+        let read = from_bytes(&call).expect("the call f()");
+        assert_eq!(read.kind(), SexpType::Language);
+        assert!(from_bytes(&stream(&[code::USE_CELL, 0])).is_err());
+    }
+}
+
+/// The type codes of a stream that stand for no R type.
+mod code {
+    pub const USE_CELL: i32 = 243;
+    pub const DEFINE_CELL: i32 = 244;
+    pub const ALTREP: i32 = 238;
+    pub const NULL: i32 = 254;
+}
+
+fn stream_header() -> Vec<u8> {
+    [b"X\n".to_vec(), words(&[2, 0x4_0600, 0x2_0300])].concat()
+}
+
+fn symbol(name: &[u8]) -> Vec<u8> {
+    [&words(&[1, 0x4_0009, name.len() as i32]), name].concat()
+}
+
+fn words(values: &[i32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_be_bytes())
+        .collect()
 }
 
 /// The header normalization touches only the writer version, so a corrupted payload byte still

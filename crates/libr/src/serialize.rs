@@ -1873,9 +1873,6 @@ impl<'s, 'h> Reader<'s, 'h> {
             let nil = self.known.nil;
             let cell = runtime().heap.alloc_triple(cell_type, nil, nil, nil)?;
             runtime().heap.root(cell);
-            if let Some(position) = position {
-                shared.insert(position, cell);
-            }
             if has_attr {
                 let attributes = self.read_item()?;
                 runtime().heap.set_attrib(cell, attributes);
@@ -1888,6 +1885,12 @@ impl<'s, 'h> Reader<'s, 'h> {
             let cdr_kind = self.read_integer()? as u32;
             let cdr = self.read_bytecode_language(cdr_kind, shared_count, shared)?;
             runtime().heap.set_cdr(cell, cdr);
+            // GNU R records the cell before it reads the cell's parts. A stream could then refer
+            // to a cell from inside itself and build a list without an end, which writing it
+            // again never finishes.
+            if let Some(position) = position {
+                shared.insert(position, cell);
+            }
             Ok(cell)
         })
     }
@@ -1941,8 +1944,7 @@ pub(crate) unsafe fn unserialize_altrep(
     let type_code = info.cdr().cdr().car();
     if class.kind() != SexpType::Symbol
         || package.kind() != SexpType::Symbol
-        || type_code.kind() != SexpType::Integer
-        || type_code.length() != 1
+        || !altrep::is_integer_vector(type_code, 1)
     {
         return Err(malformed());
     }
