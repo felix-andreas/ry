@@ -2516,7 +2516,7 @@ fn value_completion(
                 db, file, offset, &query, installed,
             ));
             items.extend(package_completions(db, files, &query));
-            if let Some(position) = position_in_item(db, file, offset)
+            if let Some(position) = typing_position(db, file, offset)
                 && let Some(naming) = item_naming(db, position.item)
                 && let Some(node) = item_node(db, position.item)
             {
@@ -5115,7 +5115,7 @@ fn string_subscript_completion(
     offset: TextSize,
     string_token: &SyntaxToken,
 ) -> Option<CompletionResult> {
-    let position = position_in_item(db, file, offset)?;
+    let position = typing_position(db, file, offset)?;
     let hir = item_hir(db, position.item).as_ref()?;
     let check = item_check(db, position.item)?;
 
@@ -5745,7 +5745,7 @@ fn dollar_completions(
     query: &str,
 ) -> Vec<CompletionItem> {
     let typed = (|| {
-        let position = position_in_item(db, file, offset)?;
+        let position = typing_position(db, file, offset)?;
         let hir = item_hir(db, position.item).as_ref()?;
         let check = item_check(db, position.item)?;
         let (_, target) = hir
@@ -5800,7 +5800,7 @@ fn dollar_completions(
     // An untyped receiver offers the fields its constructions declare first, then every name the
     // project spells after `$`, since R code adds fields that no construction shows.
     let mut items: Vec<CompletionItem> = (|| {
-        let position = position_in_item(db, file, offset)?;
+        let position = typing_position(db, file, offset)?;
         let hir = item_hir(db, position.item).as_ref()?;
         let field = hir
             .expressions()
@@ -6397,7 +6397,7 @@ fn frame_query_completions(
     query: &str,
 ) -> Vec<CompletionItem> {
     let columns = (|| {
-        let position = position_in_item(db, file, offset)?;
+        let position = typing_position(db, file, offset)?;
         let hir = item_hir(db, position.item).as_ref()?;
         let check = item_check(db, position.item)?;
         let target = hir
@@ -6694,7 +6694,7 @@ type UseRank = (bool, Reverse<u32>, Reverse<u32>);
 /// the parameter it fills.
 /// The expression is the name the cursor is in or, when that name is called, the call.
 fn expected_type<'db>(db: &'db dyn Db, file: SourceFile, offset: TextSize) -> Option<Ty<'db>> {
-    let position = position_in_item(db, file, offset)?;
+    let position = typing_position(db, file, offset)?;
     let hir = item_hir(db, position.item).as_ref()?;
     let name = hir
         .expression_ids()
@@ -6902,7 +6902,7 @@ struct Usage<'db> {
 impl<'db> Usage<'db> {
     fn of(db: &'db dyn Db, files: ProjectFiles, file: SourceFile, offset: TextSize) -> Self {
         let mut item: HashMap<String, u32> = HashMap::new();
-        if let Some(position) = position_in_item(db, file, offset)
+        if let Some(position) = typing_position(db, file, offset)
             && let Some(node) = item_node(db, position.item)
         {
             for token in node
@@ -7005,7 +7005,7 @@ fn argument_name_completions(
     query: &str,
     installed: &mut dyn Installed,
 ) -> Vec<CompletionItem> {
-    let Some(position) = position_in_item(db, file, offset) else {
+    let Some(position) = typing_position(db, file, offset) else {
         return Vec::new();
     };
     let (Some(hir), Some(check)) = (
@@ -8522,4 +8522,23 @@ fn position_in_item(db: &dyn Db, file: SourceFile, offset: TextSize) -> Option<P
         }
     }
     touching
+}
+
+/// The position completion answers for: the cursor follows what is being typed, so the item that
+/// ends at it wins over one that starts there, as the `{` in `function(x) x{` does.
+fn typing_position(db: &dyn Db, file: SourceFile, offset: TextSize) -> Option<PositionedItem<'_>> {
+    let position = position_in_item(db, file, offset)?;
+    if position.relative > TextSize::from(0) {
+        return Some(position);
+    }
+    let before = item_tree(db, file).iter().find_map(|&item| {
+        let range = item_node(db, item)?.text_range();
+        (range.end() == offset).then(|| PositionedItem {
+            db,
+            item,
+            item_offset: range.start(),
+            relative: range.len(),
+        })
+    });
+    before.or(Some(position))
 }

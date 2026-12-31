@@ -1466,3 +1466,13 @@ rename: 4 edit(s)
 signature: none
 completion: none
 hint @29: T | integer
+
+#---- a_brace_after_the_typed_name_leaves_it_in_its_function
+f <- function(amount_due) amount_du$0{
+#++++
+hover 35..36: Unknown
+definition: none
+references: none
+rename: none
+signature: none
+completion (1): amount_due

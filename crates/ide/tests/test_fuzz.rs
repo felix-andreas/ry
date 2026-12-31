@@ -63,6 +63,7 @@ const REGRESSIONS: &[&str] = &[
     "f <- function(`my value`, beta) beta\nf(`my valeu` = 1, beta = 2)\n",
     "f <- function(`my value` = 1, `if`, `a\\\\b`, `c\\`d`, `e\\nf` = 2) `if`\n",
     "f <- function(x) list(`c\\`d` = x, `e\\nf` = x)\n",
+    "f <- function(x) x{+ 2.5\n",
 ];
 
 fn package(source: &str) -> Vec<Project> {
