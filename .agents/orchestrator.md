@@ -27,11 +27,11 @@ You have full autonomy over the project (user directive): "You are in charge. Do
 
 ## In flight
 
-- **Release 0.5.2 is out** (4573c5ce, 2027-01-01): GitHub release, the Marketplace, the docs site and the progress dashboard. Its tag does not build with Nix, and neither does 0.5.1; main does since 847cc6a3. Cachix run 53207396866 fills the binary cache from main, and CI run 53207399098 checks the same commit, because it changes how base R is built.
+- **Release 0.5.2 is out** (4573c5ce, 2027-01-01), with its whole checklist done. Its tag does not build with Nix; main does, and the binary cache holds main's package at 847cc6a3.
 - **All other work has stopped (user, 12-24).** The scheduled check-in is switched off. Start nothing else, the second worker included, until the user says to continue.
 - **Worker** session_0111kWqCg81MVrNrDZdMzWCs is idle, not stale: never archive it. When the user continues, it finishes `fix/table-types` (64bba25f): seven 0.5.1 reports, no oracle run or battery, no pull request. The speed work on the code bases pauses at 2.32x (finbench), 1.90x (dsbench) and 2.13x (biobench): the side-by-side in `decisions/runtime.md` shows that only closures and interpretation are worth 10%, and no native experiment there gave more than 5%. A redesign starts again only on a native experiment that shows 10%.
 - **Second worker, only when the user continues**, and after the weekly usage limit resets on 12-28 10:00 UTC. The Antigravity agent has stopped, and the user said 12-23: "you can pick up their work". Brief, in this order: what is left of the 0.5.1 reports, the backtick formal, the collector design and the cut of the development docs (all in `backlog.md`). It stays out of the execution core in `crates/interp` and `crates/jit`. The rework's code block needs the collector to mark a code object, so the two agree on that boundary first. The orphan branch `board` is the old message board, kept for its task files.
-- **Main** is green as of a437d1b0: CI run 52572848607 passed on the same code, with all three stress seeds.
+- **Main** is green as of 847cc6a3: CI run 53207399098 passed, with all three stress seeds.
 - **The user owes** a try of the Windows archive of 0.5.2.
 
 User-only items, never asked again: a history rewrite that drops an old customer-project name, the Marketplace trusted-publishing policy, the Zed listing, a real Windows run, and deleting the remote branches `feat/runtime-stats`, `runtime-packages-round4` and `fix/forced-promise-fields`.
