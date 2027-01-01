@@ -114,7 +114,7 @@ def suite_programs(releases, repeat=3):
         for (entry, engine, _, _), runs in zip(engines, results):
             passed = [run for run in runs if "warm_s" in run]
             row = {**identity(entry), "program": program, "engine": engine, "repeat": repeat,
-                   "source": f"tools/bench/progress.py programs; programs from tools/bench/{kernels,applications} at {programs_commit}"}
+                   "source": f"tools/bench/progress.py programs; programs from tools/bench/{{kernels,applications}} at {programs_commit}"}
             if passed:
                 row.update(warm_s=min(run["warm_s"] for run in passed), cold_s=min(run["cold_s"] for run in passed),
                            peak_mib=round(max(run["peak_mib"] for run in passed), 1), checksum=passed[0]["checksum"])

@@ -300,7 +300,9 @@ tools/bench/progress.py code     --rev X.Y.Z-beta > code.json
 `check` needs the finance code base, from `tools/bench/tooling/generate.py --out benches --domain finance
 --lines 300000 --files 500 --ry $ry`. Pass several `--release` flags to measure more than one build
 in the sitting; a build of the checked-out commit is `--release main=target/release/ry`, which is
-recorded as `main@<commit>`. Run on an otherwise idle machine, because the timings are wall times.
+recorded as `main@<commit>`. Run on an otherwise idle machine, because the timings are wall times. GNU R's library needs
+data.table, lubridate, xts and R6. Start each binary once before the sitting, because its first start
+unpacks the runtime and raises its memory figures.
 
 | Dataset | Rows come from |
 | --- | --- |
