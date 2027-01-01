@@ -240,10 +240,14 @@
               ./types
               ./editors/code/package.json
               ./tools/base-r
+              # The benchmark programs and runner, which ry-lang's tests run.
+              ./tools/bench
+              ./tools/climb/friendly
             ];
           };
 
           baseRSource = self.lib.baseRSource pkgs;
+          runtimeLibrary = "libR${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
 
           commonArgs = {
             inherit src;
@@ -279,28 +283,66 @@
             commonArgsNative
             // {
               cargoArtifacts = cargoArtifactsNative;
+              nativeBuildInputs = [ pkgs.gfortran ];
+              # The runtime library of the recommended packages' Fortran code.
+              buildInputs = commonArgsNative.buildInputs ++ [ pkgs.gfortran.cc.lib ];
+              # Base R is built by the runtime the build just made, and goes where `just base-r`
+              # puts it, so the tests find it as they do in a checkout. preFixup installs it.
+              # Packages link `libblas.so.3` and `liblapack.so.3`, which here are the libraries
+              # build.sh puts beside the runtime. `ry` opens those before it loads a package, so the
+              # packages' dependency on them needs no run path.
+              postBuild = ''
+                linearAlgebra="$TMPDIR/linear-algebra"
+                mkdir -p "$linearAlgebra"
+                ln -s "$PWD/target/release/libRblas.so" "$linearAlgebra/libblas.so.3"
+                ln -s "$PWD/target/release/libRlapack.so" "$linearAlgebra/liblapack.so.3"
+                NIX_LDFLAGS="$NIX_LDFLAGS -L$linearAlgebra" \
+                R_SOURCE_TARBALL=${baseRSource} R_SOURCE_CACHE="$TMPDIR/base-r-source" \
+                  bash tools/base-r/build.sh target/base-r target/release/ry-rcmd \
+                  target/release/${runtimeLibrary}
+              '';
               # libr's own suites drive GNU R binaries and the corpus, which the sandbox lacks. The
               # docs examples test reads docs/, which the source set leaves out so that a docs edit
               # does not rebuild the package; `cargo test` runs it everywhere else.
               checkPhaseCargoCommand = "cargoWithProfile test -p ry-lang -- --skip docs_examples_hold";
-              # GNU R lets the CLI's runtime and `ry R` tests run instead of skipping.
-              nativeCheckInputs = [ pkgs.R ];
+              # GNU R lets the CLI's runtime and `ry R` tests run instead of skipping. python3 runs
+              # the benchmark runner's tests, and the sandbox has no time zone database of its own.
+              nativeCheckInputs = [
+                pkgs.R
+                pkgs.python3
+                pkgs.tzdata
+              ];
               # Stub materialization writes to the user cache; the sandbox's HOME is read-only.
               preCheck = ''
                 export XDG_CACHE_HOME="$TMPDIR/.cache"
               '';
               # `ry run` finds ry's runtime at ../lib/ry/libR.so relative to the executable, and the
               # name must stay libR.so, the soname compiled packages record. `ry load` looks for
-              # ry-rcmd beside the runtime to compile a package's src/. Base R is built with them
-              # into ../lib/ry/base-r, where `ry` looks for it.
+              # ry-rcmd beside the runtime to compile a package's src/, and `ry` for base R in
+              # ../lib/ry/base-r.
               postInstall = ''
                 mkdir -p "$out/lib/ry"
-                mv "$out"/lib/libR${pkgs.stdenv.hostPlatform.extensions.sharedLibrary} "$out/lib/ry/"
+                mv "$out"/lib/${runtimeLibrary} "$out/lib/ry/"
                 mv "$out"/bin/ry-rcmd "$out/lib/ry/"
                 rm -f "$out"/lib/libR.a "$out"/lib/*.rlib
-                R_SOURCE_TARBALL=${baseRSource} R_SOURCE_CACHE="$TMPDIR/base-r-source" \
-                  bash tools/base-r/build.sh "$out/lib/ry/base-r" "$out/lib/ry/ry-rcmd" \
-                  "$out/lib/ry/libR${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              '';
+              # Base R goes in after crane's postInstall hooks. The one that strips the references
+              # to the vendored sources hands its script to the first batch of files only, and base
+              # R's files would push libR.so into a second batch, which keeps 660 MiB in the closure.
+              preFixup = ''
+                cp -r target/base-r "$out/lib/ry/base-r"
+              ''
+              # The BLAS and LAPACK that build.sh puts beside the runtime, the only ones `ry` finds
+              # where no global library path exists.
+              + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                cp target/release/libRblas.so target/release/libRlapack.so "$out/lib/ry/"
+              ''
+              # A code image records the modification time of its database, and Nix sets every time
+              # in the store to 1. So the databases get that time before their images are written.
+              + ''
+                find "$out/lib/ry/base-r" -name '*.rdb' -exec touch -d @1 {} +
+                "$out/lib/ry/ry-rcmd" start-image "$out/lib/ry/base-r" \
+                  --libr "$out/lib/ry/${runtimeLibrary}"
               '';
               meta.mainProgram = "ry";
             }

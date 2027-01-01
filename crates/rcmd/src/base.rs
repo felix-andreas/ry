@@ -19,8 +19,8 @@
 
 use {
     crate::{
-        Error, HomeSources, Platform, Result, Toolchain, assemble, images, io_error, libr_path,
-        read_directory, shlib, staging_suffix, write, write_script,
+        Error, HomeSources, Platform, REFERENCE_LINEAR_ALGEBRA, Result, Toolchain, assemble,
+        images, io_error, libr_path, read_directory, shlib, staging_suffix, write, write_script,
     },
     std::{
         ffi::OsStr,
@@ -344,34 +344,62 @@ pub fn write_start_image(
     layout: Option<&Path>,
 ) -> Result<PathBuf> {
     let build = crate::front_end::runtime_identity(libr)?;
-    let libr_link = libr_path(root);
-    let front_end = if Platform::HOST == Platform::Windows {
-        root.join("bin").join("R.exe")
-    } else {
-        root.join("bin/exec/ry-rcmd")
-    };
     let work = root.join(format!(".image-{}", staging_suffix()));
-    for path in [&libr_link, &front_end, &work] {
+    fs::create_dir_all(&work).map_err(io_error(&work))?;
+    link_runtime(root, libr, rcmd)?;
+    let written = run_image_writer(&front_end(root), root, &work, &build, layout);
+    fs::remove_dir_all(&work).map_err(io_error(&work))?;
+    unlink_runtime(root)?;
+    written.map(|()| images::start_image(root, &build))
+}
+
+/// Links the runtime `libr` and the front end `rcmd` where an R home keeps them, so that R runs
+/// through the base tree at `root`: `ry-rcmd` finds `libR` at `lib/` of `R_HOME`. The reference
+/// BLAS and LAPACK that `tools/base-r/lapack.sh` built beside the runtime come along, because
+/// grDevices calls `solve` while it loads and the system may have no LAPACK.
+fn link_runtime(root: &Path, libr: &Path, rcmd: &Path) -> Result<()> {
+    unlink_runtime(root)?;
+    let libr_link = libr_path(root);
+    let front_end = front_end(root);
+    for path in [&libr_link, &front_end] {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error(parent))?;
         }
     }
-    fs::create_dir_all(&work).map_err(io_error(&work))?;
-    remove_if_present(&libr_link)?;
-    remove_if_present(&front_end)?;
     crate::link(libr, &libr_link)?;
     crate::link(rcmd, &front_end)?;
-    let written = run_image_writer(&front_end, root, &work, &build, layout);
-    fs::remove_dir_all(&work).map_err(io_error(&work))?;
-    remove_if_present(&libr_link)?;
-    remove_if_present(&front_end)?;
+    for name in REFERENCE_LINEAR_ALGEBRA {
+        let built = libr.with_file_name(name);
+        if built.is_file() {
+            crate::link(&built, &root.join("lib").join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes what [`link_runtime`] linked, because ry's assembled home supplies its own.
+fn unlink_runtime(root: &Path) -> Result<()> {
+    remove_if_present(&libr_path(root))?;
+    remove_if_present(&front_end(root))?;
+    for name in REFERENCE_LINEAR_ALGEBRA {
+        remove_if_present(&root.join("lib").join(name))?;
+    }
     for directory in ["lib", "bin/exec", "bin/x64"] {
         let path = root.join(directory);
         if path.is_dir() && read_directory(&path)?.is_empty() {
             fs::remove_dir(&path).map_err(io_error(&path))?;
         }
     }
-    written.map(|()| images::start_image(root, &build))
+    Ok(())
+}
+
+/// The front end [`link_runtime`] links into the tree at `root`.
+fn front_end(root: &Path) -> PathBuf {
+    if Platform::HOST == Platform::Windows {
+        root.join("bin").join("R.exe")
+    } else {
+        root.join("bin/exec/ry-rcmd")
+    }
 }
 
 /// Runs `front_end write-start-image` in the home `root` for the runtime build `build`, laid out
@@ -664,20 +692,14 @@ impl<'a> Builder<'a> {
         self.build_help()?;
         self.compile_native()?;
         let build = crate::front_end::runtime_identity(self.sources.libr)?;
-        run_image_writer(&self.front_end(), &self.root, &self.work, &build, None)?;
+        run_image_writer(&front_end(&self.root), &self.root, &self.work, &build, None)?;
         self.finish()
     }
 
-    /// The runtime and the front end, linked where an R home keeps them so that every step can
-    /// run R through this home: `ry-rcmd` finds `libR` at `lib/` of `R_HOME`. Both links are
-    /// removed when the build finishes, because ry's assembled home supplies its own.
+    /// The runtime and the front end, which every step runs R through until the build finishes
+    /// ([`link_runtime`]).
     fn install_runtime_links(&self) -> Result<()> {
-        let libr = libr_path(&self.root);
-        if let Some(parent) = libr.parent() {
-            fs::create_dir_all(parent).map_err(io_error(parent))?;
-        }
-        crate::link(self.sources.libr, &libr)?;
-        crate::link(self.sources.rcmd, &self.front_end())?;
+        link_runtime(&self.root, self.sources.libr, self.sources.rcmd)?;
         // Windows has no system LAPACK, so the tree keeps GNU R's `Rblas.dll` and `Rlapack.dll`
         // (copied beside the runtime by `tools/base-r/lapack.sh`) in `bin/x64`. There the build's
         // own R steps find them under `R_HOME` (grDevices calls `solve` while it loads), and
@@ -692,14 +714,6 @@ impl<'a> Builder<'a> {
             }
         }
         Ok(())
-    }
-
-    fn front_end(&self) -> PathBuf {
-        if self.platform == Platform::Windows {
-            self.root.join("bin").join("R.exe")
-        } else {
-            self.root.join("bin/exec/ry-rcmd")
-        }
     }
 
     /// The files of an installed GNU R home that are not packages: `share/` as the sources hold
@@ -1272,14 +1286,7 @@ impl<'a> Builder<'a> {
     /// Removes the build's scaffolding and writes the manifest, which marks the build complete.
     fn finish(&self) -> Result<()> {
         fs::remove_dir_all(&self.work).map_err(io_error(&self.work))?;
-        remove_if_present(&libr_path(&self.root))?;
-        remove_if_present(&self.front_end())?;
-        for directory in ["lib", "bin/exec", "bin/x64"] {
-            let path = self.root.join(directory);
-            if path.is_dir() && read_directory(&path)?.is_empty() {
-                fs::remove_dir(&path).map_err(io_error(&path))?;
-            }
-        }
+        unlink_runtime(&self.root)?;
         write(
             &self.root.join(MANIFEST),
             &format!(
@@ -1297,7 +1304,7 @@ impl<'a> Builder<'a> {
     fn run_r(&self, code: &str, default_packages: &str) -> Result<()> {
         let script = self.work.join("step.R");
         write(&script, code)?;
-        let mut command = Command::new(self.front_end());
+        let mut command = Command::new(front_end(&self.root));
         // `bin/R.exe` is R already, while the Unix front end is `ry-rcmd`, which takes the mode.
         if self.platform != Platform::Windows {
             command.arg("R");

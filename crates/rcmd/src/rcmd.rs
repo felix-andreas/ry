@@ -103,6 +103,10 @@ pub fn libr_path(home: &Path) -> PathBuf {
     }
 }
 
+/// GNU R's reference BLAS and LAPACK, which `tools/base-r/lapack.sh` builds beside the runtime on
+/// Linux and an R home keeps in `lib/`.
+const REFERENCE_LINEAR_ALGEBRA: [&str; 2] = ["libRblas.so", "libRlapack.so"];
+
 /// The operating system an R home builds packages for. It fixes the conventions GNU R follows
 /// there: the shared-object suffix, the architecture directory under `libs/`, and which
 /// platform-specific `Makevars`, `Makefile` and `configure` files take precedence over a
@@ -395,7 +399,7 @@ fn assemble_as(root: &Path, home: &Path, sources: &HomeSources<'_>) -> Result<()
     }
     // GNU R's reference BLAS and LAPACK, built beside the runtime (`tools/base-r/lapack.sh`), are
     // where linear algebra falls back to when the system has neither, as in GNU R's own home.
-    for name in ["libRblas.so", "libRlapack.so"] {
+    for name in REFERENCE_LINEAR_ALGEBRA {
         let built = sources.libr.with_file_name(name);
         if cfg!(windows) || !built.is_file() {
             continue;

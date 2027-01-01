@@ -56,7 +56,7 @@ for patch in "$here"/patches/*.patch; do
 	[ -e "$patch" ] || continue
 	patch -d "$source" -p1 --quiet < "$patch"
 done
-[ -n "${R_BASE_PACKAGES_ONLY:-}" ] || "$here/lapack.sh" "$source" "$libr"
+[ -n "${R_BASE_PACKAGES_ONLY:-}" ] || bash "$here/lapack.sh" "$source" "$libr"
 "$rcmd" build-base "$source" "$output" --include "$root/crates/libr/include" --libr "$libr" --sha256 "$checksum"
 [ -z "${R_BASE_PACKAGES_ONLY:-}" ] || exit 0
 

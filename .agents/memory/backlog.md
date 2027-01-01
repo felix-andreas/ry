@@ -261,7 +261,6 @@ The rest of the raw code, in order: connections, sorting, `utils.rs`, `arith.rs`
 - BOLT training writes about 21 GB of `.fdata`. Merge the files as programs finish.
 - The two diagnostics in `editors/code/README.md` are pasted text that nothing checks.
 - The kernels, applications, typed and hot suites need a recorded release run (`--release ARCHIVE --write`).
-- `nix build` has not been run since the flake builds base R.
 
 ## Out of scope
 
