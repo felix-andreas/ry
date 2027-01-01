@@ -5,7 +5,7 @@ description: Release announcements and project news
 
 ## ry 0.5.2
 
-*Released in December 2026.*
+*Released in January 2027.*
 
 Version 0.5.2 corrects results that ry 0.5.1 gets wrong without an error, above all lookups of dates
 by strings, and agrees with GNU R 4.6.2 in many more places. Small DataFrames, `gc()` and the end of
